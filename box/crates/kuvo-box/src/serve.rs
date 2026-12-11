@@ -933,19 +933,6 @@ pub async fn run(
     work.register(&mut routes);
     let work_watch = work.watch();
     let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
-    let (backup_mail, backup_receiver) = if let Some(relay) = peers.relay_handle()
-        && let Some((mail, receiver)) = kuvo_setup::backup::relay::mail::start(
-            home.to_owned(),
-            account.clone(),
-            setup.handle(),
-            peers.reader(),
-            relay,
-        ) {
-        peers.advertise_backup_receiver().await;
-        (Some(mail), Some(receiver))
-    } else {
-        (None, None)
-    };
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone());
     kuvo_keeper::note_startup(home, generation, "Checking saved plan sign-ins");
     usage::verify_sign_ins(
@@ -1127,29 +1114,6 @@ pub async fn run(
     if kind == ComputerKind::Mac {
         super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?);
     }
-    // (Backups that missed days say so in the bell, once, in the box's words.)
-    let backup_notices = work.notices.clone();
-    let tell_backups: kuvo_setup::backup::routes::Tell = Arc::new(move |missed| {
-        let mut data = serde_json::Map::new();
-        data.insert("system".into(), "0".into());
-        backup_notices.tell(kuvo_work::notices::Notice {
-            title: missed.title,
-            body: Some(missed.body),
-            category: "backup".into(),
-            data,
-            ..Default::default()
-        });
-    });
-    let daily_backups = kuvo_setup::backup::routes::register(
-        &mut routes,
-        kuvo_store::home::Home::new(home.to_owned())?,
-        account,
-        setup.handle(),
-        backup_mail,
-        Some(vault.clone()),
-        Some(work_queue.queue_review()),
-        Some(tell_backups),
-    );
     let removal = setup.handle();
     // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who
     // keeps the records. The peers' view isn't told again for those. Each is followed while it
@@ -1488,8 +1452,6 @@ pub async fn run(
     skills.stop();
     resident_marketplace.stop().await;
     let _ = session_source.await;
-    drop(daily_backups);
-    drop(backup_receiver);
     drop(setup);
     result?;
     Ok(())

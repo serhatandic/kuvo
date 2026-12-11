@@ -45,9 +45,7 @@ struct Facts {
     grant_details: Vec<Value>,
     #[serde(default)]
     computer_key: Option<String>,
-    /// When this computer's vault was last backed up (`kuvo/vault/backup/last`), in ms.
-    #[serde(default)]
-    last_backup: Option<i64>,
+
 }
 #[derive(Deserialize)]
 struct Bot {
@@ -71,11 +69,10 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
         .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     known.item_details = raw["items"].as_array().into_iter().flatten().filter_map(|item| Some((item["id"].as_str()?.into(), item.clone()))).collect();
     known.grant_details = raw["grants"].as_array().cloned().unwrap_or_default();
-    let (computers, asks, lines, last, bots) = tokio::join!(
+    let (computers, asks, lines, bots) = tokio::join!(
         ctx.ask(Method::GET, "kuvo/computers", None),
         ctx.ask(Method::GET, "kuvo/vault/asks", None),
         async { if activity && known.state.made && !known.state.locked { Some(ctx.ask(Method::GET, "kuvo/vault/activity?limit=50", None).await) } else { None } },
-        async { if activity && known.state.made { Some(ctx.ask(Method::GET, "kuvo/vault/backup/last", None).await) } else { None } },
         ctx.ask(Method::GET, "kuvo/bots", None)
     );
     // A whole tab must not make an unread list look empty.
@@ -91,9 +88,6 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
     }
     if let Some(lines) = lines.map(required).transpose()?.flatten() {
         known.activity = lines["entries"].as_array().cloned().unwrap_or_default();
-    }
-    if let Some(last) = last.map(required).transpose()?.flatten() {
-        known.last_backup = last["last"]["at"].as_i64();
     }
     if let Some(bots) = required(bots)? {
         known.bots = bots["bots"].as_array().into_iter().flatten()
@@ -1139,11 +1133,10 @@ pub async fn read(ctx: &Context) -> Value {
     let rows = known.items.iter().map(item_row).collect::<Vec<_>>();
     let mut list = json!({"id":"items","title":"Items","kind":"list","items":rows,"add":add_menu(&known,&computer,local_caller),
         "empty":format!("Keep website sign-ins, API keys, SSH keys, files and secret notes here so your bots can use them on {computer} and your other computers.")});
-    // (Empty: what it's for, then Add…, and from the app on this computer, an import or a backup.)
+    // (Empty: what it's for, then Add…, and from the app on this computer, an import.)
     let mut first_steps = vec![json!({"id":"add","title":"Add…","style":"primary","menu":list["add"]["menu"].clone()})];
     if local_caller {
         first_steps.push(json!({"id":"import","title":"Import from a Password Manager…","sheet":"vault-import"}));
-        first_steps.push(json!({"id":"restore","title":"Restore a Backup…","sheet":"vault-restore","style":"quiet"}));
     }
     list["emptyActions"] = json!(first_steps);
     let count = known.items.len();
@@ -1199,18 +1192,6 @@ pub async fn read(ctx: &Context) -> Value {
         ]);
         pause["title"] = json!("Agents’ Access");
         groups.push(pause);
-        // Backup: only from the app on this computer, where the file is saved and opened.
-        if local_caller && count > 0 {
-            let last = known.last_backup.and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
-                .map_or_else(|| "No backup yet".to_owned(), |at| format!("Last backup: {}", day_words(at.to_zoned(zone.clone()), &now)));
-            // (Under its heading, the row says when.)
-            let mut backup = group("backup", vec![json!({"id":"backup","title":last,"kind":"actions","actions":[
-                {"id":"restore","title":"Restore…","sheet":"vault-restore"},
-                {"id":"backup","title":"Back Up…","sheet":"vault-backup"},
-            ]})]);
-            backup["title"] = json!("Backup");
-            groups.push(backup);
-        }
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}
             let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|{let at=at.to_zoned(zone.clone());format!("{}, {}",capitalized(&day_words(at.clone(),&now)),at.strftime("%-I:%M %p"))}).unwrap_or_default();
@@ -1589,7 +1570,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let known = facts(ctx, false).await?;
     let id = text(&at["id"]);
     let action = text(&action["id"]);
-    if id == "items" && matches!(action, "import" | "restore" | "backup") {
+    if id == "items" && action == "import" {
         // (An app from before these sheets presses them as actions: they're the app's own.)
         return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));
     }
@@ -1916,7 +1897,7 @@ mod tests {
     fn facts(bots: &[(&str, &str)], grants: Value) -> Facts {
         Facts { state: state(json!({})), items: Vec::new(), grants: serde_json::from_value(grants).unwrap(), asks: Vec::new(), activity: Vec::new(),
             bots: bots.iter().map(|(id, name)| Bot { id: (*id).into(), name: (*name).into(), look: Some(json!({"color":"sky","shape":"round","face":"calm"})) }).collect(),
-            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None, last_backup: None }
+            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None }
     }
 
     fn item(kind: &str, more: Value) -> Item {

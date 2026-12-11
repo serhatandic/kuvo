@@ -261,6 +261,10 @@
       "area": "box",
       "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."
     },
+    "POST kuvo/vault/export": {
+      "area": "vault",
+      "description": "Authenticated local client only, after device authentication. Write unencrypted Bitwarden JSON to a new absolute path without overwriting an existing file. Returns count and exclusions (files, integration tokens, unavailable items), never values. Import reads the JSON back; grants and computer scope are chosen anew."
+    },
     "GET kuvo/box/backups/status": {
       "area": "box",
       "description": "Backup health on this computer for a paired device: whether on, destination, last check, attention, and the computer's one backup row in words (`row`)."

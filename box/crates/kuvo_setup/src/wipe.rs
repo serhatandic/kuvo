@@ -377,25 +377,9 @@ async fn prepare_configured_backup(
     kept: &Files,
     erase_boundary: &Path,
     link: &mut Link,
-    authority: crate::SetupHandle,
-    kind: model::ComputerKind,
+    _authority: crate::SetupHandle,
+    _kind: model::ComputerKind,
 ) -> io::Result<()> {
-    if saved_backup(link)?.is_none() {
-        let home = kept.root().to_owned();
-        let boundary = erase_boundary.to_owned();
-        let point = tokio::task::spawn_blocking(move || {
-            crate::backup::prepare_configured_disk(&home, &boundary, authority)
-        })
-        .await
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)?;
-        if let Some(point) = point {
-            let mut next = link.clone();
-            next.extra["localWipe"]["backup"] = serde_json::to_value(point)?;
-            crate::actor::update_link(kept, link, &mut next, kind).map_err(io::Error::other)?;
-            *link = next;
-        }
-    }
     crate::backup::with_verified_configured_disk(
         kept.root(),
         erase_boundary,
@@ -783,12 +767,6 @@ pub fn finish(home: &Path) -> io::Result<bool> {
             return Ok(false);
         };
         let backup = saved_backup(&candidate)?;
-        if backup.is_none()
-            && !is_prepared(&candidate)
-            && crate::backup::pre_wipe_backup_enabled(&root).map_err(io::Error::other)?
-        {
-            return Ok(false);
-        }
         check(&root)?;
         let source =
             identity(&root)?.ok_or_else(|| io::Error::other("The folder to erase is missing."))?;

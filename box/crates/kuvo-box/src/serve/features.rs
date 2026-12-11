@@ -11,7 +11,6 @@ pub(super) fn advertised(
         "info",
         "line",
         "engine.restart",
-        "box.backups.status",
         "box.atWork",
         "box.permissions",
         "box.permissions.list",
@@ -129,12 +128,10 @@ pub(super) fn advertised(
         "bots.peer-activity",
         "bots.wake-ups",
     ]);
-    // backup, keeper, helper and fleet update (kuvo_setup/backup; kuvo_keeper; kuvo-box/updates.rs and box_app.rs).
+    // keeper, helper and fleet update (kuvo_keeper; kuvo-box/updates.rs and box_app.rs).
     features.extend([
         "box.app",
         "box.app.host",
-        "box.backups",
-        "box.backups.relay",
         "box.helper",
         "box.ownHome",
         "box.update",
@@ -251,7 +248,7 @@ pub(super) fn advertised(
     // vault routes and service (kuvo_services/vault).
     features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", "vault.browser-fill", "vault.browser-asks", "vault.browser-password-prompts", "vault.ssh-keys"]);
     features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default", "vault.holder-changes"]);
-    features.push("vault.backup");
+    features.push("vault.export");
     features.push("vault.import");
     features.push("vault.ssh-key-check");
     // Agents use API keys, files and notes in commands (vault_run); Add takes `who` (#5655).

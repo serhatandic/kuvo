@@ -52,9 +52,6 @@ box.app
 box.app.host
 box.appKeys
 box.atWork
-box.backups
-box.backups.relay
-box.backups.status
 box.helper
 box.ownHome
 box.permissions
@@ -299,11 +296,11 @@ usage.notices
 usage.settings
 vault
 vault.activity-merged
-vault.backup
 vault.browser-asks
 vault.browser-fill
 vault.browser-password-prompts
 vault.copies
+vault.export
 vault.grants-default
 vault.holder-changes
 vault.import

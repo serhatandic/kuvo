@@ -1,17 +1,17 @@
-//! Import website sign-ins from a password manager's export file into the Vault.
+//! Import items from a password manager's export file into the Vault.
 //!
 //! Three local-only routes (`read`, `add`, `forget`) implement a two-step preview
 //! and pick flow:
 //! 1. `POST kuvo/vault/import/read`: reads and parses the file on this computer,
-//!    stages the logins only in zeroized memory under a short-lived token, and
-//!    returns metadata without passwords.
-//! 2. `POST kuvo/vault/import/add`: adds the chosen logins with the selected
+//!    stages items only in zeroized memory under a short-lived token, and
+//!    returns metadata without values.
+//! 2. `POST kuvo/vault/import/add`: adds the chosen items with the selected
 //!    grants (written with each item, never after it), reporting each success and per-item failure without letting one
 //!    bad item stop the others. Drops and wipes the staged data on success.
 //! 3. `POST kuvo/vault/import/forget`: immediately drops and wipes staged data.
 
 mod csv;
-mod formats;
+pub(super) mod formats;
 #[cfg(test)]
 mod tests;
 
@@ -30,18 +30,18 @@ use kuvo_server::{Access, Refusal, Registry};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use self::formats::{ImportError, LeftOutFields, ParsedLogin, SkippedCounts};
 pub(super) use self::formats::canonical_site;
+use self::formats::{ImportError, LeftOutFields, ParsedLogin, SkippedCounts};
 use super::{
-    Error, How, Item, Kind, Secret, Who,
-    store::Choice,
-    crypto,
+    Error, How, Item, Kind, Secret, Who, crypto,
     items::one_line,
     routes::{CLIENTS_ONLY, Resident, VerifiedVaultClient, on_this_computer, typed, who},
+    store::Choice,
 };
 
-const LOCAL_ONLY_MESSAGE: &str = "Import files are read only on the computer where they live, never over the relay or SSH.";
-const TOKEN_EXPIRED_MESSAGE: &str = "That import preview expired or was already finished; choose the file again to import more sign-ins.";
+const LOCAL_ONLY_MESSAGE: &str =
+    "Import files are read only on the computer where they live, never over the relay or SSH.";
+const TOKEN_EXPIRED_MESSAGE: &str = "That import preview expired or was already finished; choose the file again to import more items.";
 const STAGED_TTL: Duration = Duration::from_secs(600);
 const MAX_STAGED: usize = 8;
 
@@ -60,6 +60,7 @@ struct StagedImport {
 }
 
 struct StagedLogin {
+    extra: Option<formats::ExtraItem>,
     name: String,
     sites: Vec<String>,
     had_app_uri: bool,
@@ -187,9 +188,13 @@ fn import_refusal(error: ImportError) -> Refusal {
     if let Some(source) = error.source {
         body.insert("source".into(), json!(source));
         // An encrypted export: the app it's from, and how to export one that works, in its words.
-        if let Some((name, line)) = export_help(source).filter(|_| error.code == "encrypted_export") {
+        if let Some((name, line)) = export_help(source).filter(|_| error.code == "encrypted_export")
+        {
             body.insert("sourceName".into(), json!(name));
-            body.insert("help".into(), json!({ "title": format!("How to export one from {name}"), "line": line }));
+            body.insert(
+                "help".into(),
+                json!({ "title": format!("How to export one from {name}"), "line": line }),
+            );
         }
     }
     Refusal::json(status, Value::Object(body))
@@ -198,8 +203,14 @@ fn import_refusal(error: ImportError) -> Refusal {
 /// The app an export is from, by name, and how to export one Kuvo can read, in that app's words.
 fn export_help(source: &str) -> Option<(&'static str, &'static str)> {
     match source {
-        "bitwarden" => Some(("Bitwarden", "Open Tools › Export Vault, choose .json (not .json (Encrypted)), and export again. Kuvo will offer to trash the file right after importing.")),
-        "proton-pass" => Some(("Proton Pass", "Open Settings › Export, turn off Encrypt with PGP, and export again. Kuvo will offer to trash the file right after importing.")),
+        "bitwarden" => Some((
+            "Bitwarden",
+            "Open Tools › Export Vault, choose .json (not .json (Encrypted)), and export again. Kuvo will offer to trash the file right after importing.",
+        )),
+        "proton-pass" => Some((
+            "Proton Pass",
+            "Open Settings › Export, turn off Encrypt with PGP, and export again. Kuvo will offer to trash the file right after importing.",
+        )),
         _ => None,
     }
 }
@@ -219,6 +230,13 @@ fn vault_refusal(error: Error) -> Refusal {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PreviewItem {
+    kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readable: Option<bool>,
     id: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,6 +245,10 @@ struct PreviewItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<String>,
     already_in_vault: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_conflict: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_conflict: Option<bool>,
     duplicate_in_file: bool,
 }
 
@@ -285,13 +307,10 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 call.request.clone(),
                 call.extension::<VerifiedVaultClient>().cloned(),
             );
-            let existing = resident
-                .on_lane(move |resident| {
-                    resident.with(|local| {
-                        local.client_as(&request, verified.as_ref())?;
-                        local.require_unlocked()?;
-                        current_items(resident, local)
-                    })
+            resident
+                .block(move |local| {
+                    local.client_as(&request, verified.as_ref())?;
+                    local.require_unlocked()
                 })
                 .await
                 .map_err(vault_refusal)?;
@@ -308,32 +327,143 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 })?
                 .map_err(import_refusal)?;
 
+            let bitwarden_json = parsed.source == formats::Source::Bitwarden
+                && parsed.format == formats::Format::Json;
+            let (parsed, exact, existing) = resident
+                .on_lane(move |r| {
+                    r.with(|local| {
+                        let mut exact = HashSet::new();
+                        let current = local.vault.items()?;
+                        let by_name: HashMap<_, _> =
+                            current.iter().map(|i| (i.name.as_str(), i)).collect();
+                        let mut by_login: HashMap<_, Vec<_>> = HashMap::new();
+                        if bitwarden_json {
+                            for item in current.iter().filter(|i| i.kind == Kind::Login) {
+                                by_login
+                                    .entry((exact_sites(&item.sites), item.username.clone()))
+                                    .or_default()
+                                    .push(item);
+                            }
+                        }
+                        for (index, login) in parsed.logins.iter().enumerate() {
+                            let Some(extra) = &login.extra else {
+                                if bitwarden_json && let Some(password) = login.password.as_ref() {
+                                    for item in by_login
+                                        .get(&(exact_sites(&login.sites), login.username.clone()))
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        let values = local.vault.values(&item.id)?;
+                                        if values
+                                            .get("password")
+                                            .is_some_and(|v| v.expose() == password.expose())
+                                        {
+                                            exact.insert(index);
+                                            break;
+                                        }
+                                    }
+                                }
+                                continue;
+                            };
+                            let Some(item) = by_name.get(login.name.as_str()).filter(|i| {
+                                i.kind == extra.kind
+                                    && i.sites == login.sites
+                                    && i.username == login.username
+                                    && i.readable == extra.readable
+                                    && i.sign_in_only == extra.sign_in_only
+                            }) else {
+                                continue;
+                            };
+                            let values = local.vault.values(&item.id)?;
+                            if values.len() == extra.values.len()
+                                && values.iter().all(|(k, v)| {
+                                    extra
+                                        .values
+                                        .get(k)
+                                        .is_some_and(|other| other.expose() == v.expose())
+                                })
+                            {
+                                exact.insert(index);
+                            }
+                        }
+                        let existing = current_items(r, local)?;
+                        Ok((parsed, exact, existing))
+                    })
+                })
+                .await
+                .map_err(vault_refusal)?;
             let existing_keys = login_keys(&existing);
+            let existing_names: HashSet<_> =
+                existing.iter().map(|i| i.name.to_lowercase()).collect();
+            let fingerprint_key = crypto::random::<32>().map_err(vault_refusal)?;
+            let mut seen_fingerprints = HashSet::new();
+            let mut seen_names = HashSet::new();
             let mut seen_in_file: HashSet<(String, String)> = HashSet::new();
             let mut preview = Vec::with_capacity(parsed.logins.len());
-            let mut staged = BTreeMap::new();
+            let mut staged: BTreeMap<String, StagedLogin> = BTreeMap::new();
 
             for (index, login) in parsed.logins.into_iter().enumerate() {
                 let id = format!("i_{}", index + 1);
                 let user_key = normalized_username(login.username.as_deref());
-                let already_in_vault = login.sites.iter().any(|site| {
-                    existing_keys.contains(&(canonical_site(site), user_key.clone()))
+                let matches_existing = login
+                    .sites
+                    .iter()
+                    .any(|site| existing_keys.contains(&(canonical_site(site), user_key.clone())));
+                let matches_file = login
+                    .sites
+                    .iter()
+                    .any(|site| seen_in_file.contains(&(canonical_site(site), user_key.clone())));
+                let already_in_vault = if login.extra.is_some() || bitwarden_json {
+                    exact.contains(&index)
+                } else {
+                    matches_existing
+                };
+                let name_conflict = login.extra.as_ref().map(|_| {
+                    let repeated_name = !seen_names.insert(login.name.to_lowercase());
+                    !already_in_vault
+                        && (existing_names.contains(&login.name.to_lowercase()) || repeated_name)
                 });
-                let duplicate_in_file = !login.sites.is_empty()
-                    && login.sites.iter().any(|site| {
-                        seen_in_file.contains(&(canonical_site(site), user_key.clone()))
-                    });
+                let duplicate_in_file = if login.extra.is_some() {
+                    false
+                } else if bitwarden_json {
+                    !login.sites.is_empty()
+                        && login.password.as_ref().is_some_and(|password| {
+                            // A per-preview ephemeral key avoids keeping a second
+                            // plaintext copy or a reusable password digest.
+                            let fingerprint =
+                                crypto::hmac(&fingerprint_key[..], &[password.expose().as_bytes()]);
+                            !seen_fingerprints.insert((
+                                exact_sites(&login.sites),
+                                login.username.clone(),
+                                *fingerprint,
+                            ))
+                        })
+                } else {
+                    matches_file
+                };
+                let credential_conflict = (bitwarden_json && login.extra.is_none()).then_some(
+                    (matches_existing && !already_in_vault) || (matches_file && !duplicate_in_file),
+                );
                 for site in &login.sites {
                     seen_in_file.insert((canonical_site(site), user_key.clone()));
                 }
 
+                let kind = login.extra.as_ref().map(|e| e.kind).unwrap_or(Kind::Login);
                 preview.push(PreviewItem {
+                    kind,
+                    sign_in_only: (kind == Kind::Login)
+                        .then(|| login.extra.as_ref().and_then(|e| e.sign_in_only) != Some(false)),
+                    readable: (kind == Kind::Note)
+                        .then(|| login.extra.as_ref().and_then(|e| e.readable) == Some(true)),
+                    source_kind: login.extra.as_ref().and_then(|e| e.source_kind),
                     id: id.clone(),
                     name: login.name.clone(),
                     site: login.sites.first().cloned(),
                     sites: login.sites.clone(),
                     username: login.username.clone(),
                     already_in_vault,
+                    name_conflict,
+                    credential_conflict,
                     duplicate_in_file,
                 });
                 staged.insert(id, StagedLogin::from(login));
@@ -371,7 +501,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 return Err(import_refusal(ImportError::new(
                     400,
                     "no_selection",
-                    "Choose at least one sign-in to add.",
+                    "Choose at least one item to add.",
                 )));
             }
             let how = if call.body.ask_first.unwrap_or(false) {
@@ -433,40 +563,37 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                     failed.push(FailedItem {
                         source_id,
                         name: String::new(),
-                        reason: "That sign-in wasn't in the file Kuvo read.".into(),
+                        reason: "That item wasn't in the file Kuvo read.".into(),
                     });
                     continue;
                 };
 
-                if let Some(reason) = validate_for_add(login, &existing_keys) {
-                    failed.push(FailedItem {
-                        source_id,
-                        name: login.name.clone(),
-                        reason,
-                    });
-                    continue;
-                }
-
-                let chosen_name =
-                    unique_name(&login.name, login.username.as_deref(), &existing_names);
-                let password = login
-                    .password
-                    .as_ref()
-                    .expect("validated non-empty password")
-                    .expose()
-                    .to_owned();
-
-                let mut given = Map::new();
-                given.insert("kind".into(), json!("login"));
-                given.insert("name".into(), json!(chosen_name));
-                given.insert("sites".into(), json!(login.sites));
-                if let Some(username) = &login.username {
-                    given.insert("username".into(), json!(username));
-                }
-                if only_here {
-                    given.insert("onlyHere".into(), json!(true));
-                }
-                given.insert("values".into(), json!({ "password": password }));
+                let given = if let Some(extra) = &login.extra {
+                    if existing_names.contains(&login.name.to_lowercase()) {
+                        failed.push(FailedItem {source_id,name:login.name.clone(),reason:"An item with that name is already in your Vault. Nothing was overwritten.".into()});
+                        continue;
+                    }
+                    // The regular add normalizes names and usernames. Refuse instead
+                    // of silently altering any value from the export.
+                    if login.name.is_empty() || login.name != one_line(&login.name,120).trim() || login.username.as_ref().is_some_and(|u|u.is_empty() || u != one_line(u,200).trim()) || login.sites.iter().any(|site|super::items::site_of(site).as_deref()!=Some(site.as_str())) {
+                        failed.push(FailedItem {source_id,name:login.name.clone(),reason:"The name or username cannot be kept exactly in Kuvo.".into()});
+                        continue;
+                    }
+                    let mut given = json!({"kind":extra.kind,"name":login.name,"sites":login.sites,"username":login.username,
+                        "values":extra.values.iter().map(|(k,v)|(k,v.expose())).collect::<BTreeMap<_,_>>(),"onlyHere":only_here}).as_object().unwrap().clone();
+                    if let Some(readable)=extra.readable {given.insert("readable".into(),json!(readable));}
+                    if let Some(sign_in_only)=extra.sign_in_only {given.insert("signInOnly".into(),json!(sign_in_only));}
+                    given
+                } else {
+                    if let Some(reason) = validate_for_add(login, &existing_keys) {
+                        failed.push(FailedItem {source_id,name:login.name.clone(),reason});
+                        continue;
+                    }
+                    let chosen_name = unique_name(&login.name, login.username.as_deref(), &existing_names);
+                    let password = login.password.as_ref().expect("validated non-empty password").expose();
+                    json!({"kind":"login","name":chosen_name,"sites":login.sites,"username":login.username,
+                        "values":{"password":password},"onlyHere":only_here}).as_object().unwrap().clone()
+                };
 
                 // Who may use it goes with the add itself, so it's never open to more bots than
                 // chosen, not even for a moment (never added for My Bots, then narrowed).
@@ -554,6 +681,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
 impl From<ParsedLogin> for StagedLogin {
     fn from(login: ParsedLogin) -> Self {
         Self {
+            extra: login.extra,
             name: login.name,
             sites: login.sites,
             had_app_uri: login.had_app_uri,
@@ -563,18 +691,30 @@ impl From<ParsedLogin> for StagedLogin {
     }
 }
 
-fn current_items(resident: &Resident, local: &mut super::routes::Local) -> super::Result<Vec<Item>> {
-    let items = if let Some(catalogue) = resident
+fn current_items(
+    resident: &Resident,
+    local: &mut super::routes::Local,
+) -> super::Result<Vec<Item>> {
+    let local_items = local.vault.items()?;
+    let catalogue = resident
         .fleet
         .get()
         .map(|fleet| fleet.catalogue())
         .transpose()?
-        .flatten()
-    {
-        catalogue.items
-    } else {
-        local.vault.items()?
-    };
+        .flatten();
+    if catalogue.is_none() && resident.fleet.get().is_some_and(|fleet| fleet.managed()) {
+        return Err(Error::refused(
+            503,
+            "The shared Vault is not available yet.",
+        ));
+    }
+    let mut items = catalogue.map(|c| c.items).unwrap_or_default();
+    for item in local_items {
+        if !items.iter().any(|i| i.id == item.id) {
+            items.push(item);
+        }
+    }
+
     Ok(items
         .into_iter()
         .filter(|item| !item.integration_credential())
@@ -585,6 +725,13 @@ pub(super) fn normalized_username(username: Option<&str>) -> String {
     username
         .map(|u| u.trim().to_lowercase())
         .unwrap_or_default()
+}
+
+fn exact_sites(sites: &[String]) -> Vec<String> {
+    let mut sites = sites.to_vec();
+    sites.sort_unstable();
+    sites.dedup();
+    sites
 }
 
 fn login_keys(items: &[Item]) -> HashSet<(String, String)> {
@@ -634,7 +781,10 @@ fn validate_for_add(
         .iter()
         .any(|site| existing_keys.contains(&(canonical_site(site), user_key.clone())))
     {
-        return Some(format!("{} is already in your Vault.", login.name));
+        return Some(format!(
+            "A sign-in for this website and username is already in your Vault. Nothing was overwritten: {}.",
+            login.name
+        ));
     }
     None
 }

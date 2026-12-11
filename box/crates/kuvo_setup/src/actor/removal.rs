@@ -71,13 +71,7 @@ impl WipeReview {
         if !supported {
             return Ok(Some(Self::UnsupportedLayout));
         }
-        let relay = crate::backup::uses_automatic_relay_backup(home)
-            .map_err(|error| Error::Installer(error.to_string()))?;
-        Ok(if relay {
-            Some(Self::ChooseExport)
-        } else {
-            prior
-        })
+        Ok(prior)
     }
 }
 

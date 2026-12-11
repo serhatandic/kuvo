@@ -687,7 +687,7 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
   assert.ok(!mac.log().includes(secret), "Helper log hides the value");
 });
 
-test("a replacement Mac imports a vault point into its own Helper Keychain", helperScenario, async t => {
+test("a replacement Mac imports a Bitwarden file into its own Helper Keychain", helperScenario, async t => {
   const binary = boxBinary();
   const original = macBox(t, binary);
   const replacement = macBox(t, binary);
@@ -702,30 +702,26 @@ test("a replacement Mac imports a vault point into its own Helper Keychain", hel
   });
   assert.equal(made.status, 200, made.json?.message);
   const originalItem = made.json.item.id;
-  assert.equal((await ask("POST", vault + "/grants", {
-    item: originalItem, who: { everyone: true }, how: "own",
-  })).status, 200);
-  const source = "b_" + randomBytes(16).toString("base64url");
-  const computerKey = randomBytes(32).toString("base64url");
-  const destination = { kind: "disk", path: disk };
-  write(path.join(original.home, "backup/configuration.json"), JSON.stringify({
-    version: 1, enabled: true, source, key: computerKey, dest: destination, projects: [],
-  }), { mode: 0o600 });
-  const backup = "kuvo/box/backups/vault";
-  const point = await ask("POST", backup, { destination, source, confirm: true });
-  assert.equal(point.status, 200, point.json?.message);
-  const { id, recoveryKey } = point.json;
-  assert.ok(Buffer.from(recoveryKey, "base64url").length === 32 && recoveryKey !== computerKey,
-    "the vault point uses a separate recovery key");
+  const file = path.join(disk, "export.json");
+  const exported = await ask("POST", vault + "/export", { path: file });
+  assert.equal(exported.status, 200, exported.json?.message);
+  assert.equal(exported.json.items, 1);
+  assert.ok(!exported.text.includes(secret));
   await original.stop();
 
   let receive = await replacement.start();
   const empty = await receive("GET", vault);
   assert.equal(empty.json.state.store, "keychain");
   assert.deepEqual(empty.json.items, []);
-  const restored = await receive("POST", backup + "/import", { destination, source, id, recoveryKey, confirm: true });
+  const preview = await receive("POST", vault + "/import/read", { path: file });
+  assert.equal(preview.status, 200, preview.json?.message);
+  assert.ok(!preview.text.includes(secret));
+  const restored = await receive("POST", vault + "/import/add", {
+    token: preview.json.token, ids: preview.json.items.map(item => item.id), who: [],
+  });
   assert.equal(restored.status, 200, restored.json?.message);
-  assert.deepEqual(restored.json, { imported: 1, skipped: [], grants: "approval required" });
+  assert.equal(restored.json.added.length, 1);
+  assert.deepEqual(restored.json.failed, []);
   await replacement.stop();
   receive = await replacement.start();
   const kept = await receive("GET", vault);
@@ -738,9 +734,8 @@ test("a replacement Mac imports a vault point into its own Helper Keychain", hel
   assert.notEqual(item.id, originalItem);
   const check = await receive("POST", vault + "/items/" + item.id + "/same", { values: { password: secret } });
   assert.deepEqual(check.json, { same: true });
-  const forbidden = [secret, recoveryKey];
-  for (const folder of [original.home, replacement.home, disk]) checkNoPlaintext(folder, forbidden);
-  for (const mac of [original, replacement]) assert.ok(forbidden.every(value => !mac.log().includes(value)));
+  for (const folder of [original.home, replacement.home]) checkNoPlaintext(folder, [secret]);
+  for (const mac of [original, replacement]) assert.ok(!mac.log().includes(secret));
 });
 
 function shortP521(file) {
@@ -849,46 +844,6 @@ test("the conversation's SSH agent offers the vault keys and signs without relea
   assert.equal(activity.json.entries.filter(entry => entry.what === "used" && entry.program === "ssh").length, 6);
   checkNoPlaintext(box.home, secrets);
   assert.ok(secrets.every(secret => !proc.log().includes(secret)), "SSH agent log hides all private keys");
-});
-
-test("a vault point needs its own recovery key and restores fresh items without grants", async t => {
-  const { computer } = await bench(t);
-  const original = await computer("Original");
-  const target = await computer("Target");
-  const disk = fs.realpathSync(scratch());
-  t.after(() => fs.rmSync(disk, { recursive: true, force: true }));
-  const secret = value();
-  const { ask, key, item } = await create(original, secret);
-  const source = "b_" + randomBytes(16).toString("base64url");
-  const computerKey = randomBytes(32).toString("base64url");
-  const destination = { kind: "disk", path: disk };
-  write(path.join(original.home, "backup/configuration.json"), JSON.stringify({
-    version: 1, enabled: true, source, key: computerKey, dest: destination, projects: [],
-  }), { mode: 0o600 });
-  assert.equal((await ask("POST", vault + "/grants", { item: item.id, who: { everyone: true }, how: "own" }, header)).status, 200);
-  const backup = "kuvo/box/backups/vault";
-  const exported = await ask("POST", backup, { destination, source, confirm: true }, header);
-  assert.equal(exported.status, 200, exported.json?.message);
-  const { id, recoveryKey } = exported.json;
-  assert.ok(Buffer.from(recoveryKey, "base64url").length === 32 && ![key, computerKey].includes(recoveryKey), "vault point has a separate key");
-  const receive = target.connect(await target.start().ready());
-  for (const [key, status] of [[computerKey, 409], [recoveryKey, 200]]) {
-    const reply = await receive("POST", backup + "/import", { destination, source, id, recoveryKey: key, confirm: true }, header);
-    assert.equal(reply.status, status, reply.json?.message);
-    if (status === 200) assert.deepEqual(reply.json, { imported: 1, skipped: [], grants: "approval required" });
-    else assert.equal((await receive("GET", vault, undefined, header)).json.state.made, false);
-  }
-  const restored = await receive("GET", vault, undefined, header);
-  assert.deepEqual(restored.json.grants, []);
-  const restoredItem = restored.json.items[0];
-  assert.equal(restoredItem.name, item.name);
-  assert.notEqual(restoredItem.id, item.id);
-  assert.deepEqual((await receive("POST", vault + "/items/" + restoredItem.id + "/same", {
-    values: { password: secret },
-  }, header)).json, { same: true });
-  checkNoPlaintext(original.home, [secret]);
-  checkNoPlaintext(target.home, [secret]);
-  checkNoPlaintext(disk, [secret, recoveryKey]);
 });
 
 test("an unreadable vault item index refuses a new item without replacing the confirmed roster", async t => {

@@ -270,10 +270,15 @@ fn build() -> Result<(), Box<dyn Error>> {
         .and_then(|v| v["object"]["features"]["list"]["oneOf"].as_array())
         .ok_or("Missing machine feature shape")?;
     let baseline: std::collections::BTreeSet<&str> = machine.iter().filter_map(|v| v["literal"].as_str()).collect();
-    if baseline.iter().any(|name| !features.iter().any(|feature| feature == name)) {
+    // Old boxes may still report retired capabilities in info; keep the
+    // historical literals readable without advertising them on new boxes.
+    let retired = ["box.backups", "box.backups.relay", "box.backups.status"];
+    if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());
     }
     let native: Vec<String> = features.iter().filter(|name| !baseline.contains(name.as_str())).cloned().collect();
+    let mut native = native;
+    native.push("vault.backup".into());
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     reply_fields::extend(&mut answers)?;

@@ -101,8 +101,7 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         Ok(dirty) => (dirty, false),
         Err(()) => (Vec::new(), true),
     };
-    let all_waits = leaving::backup_why(&home)
-        .or_else(|| unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so All Data waits. Try again once the coding agents are ready."));
+    let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so All Data waits. Try again once the coding agents are ready.");
     choices(&mut answer, &places, &shown, others, all_waits, &dirty).await;
     if places.platform == kuvo_os::platform::Platform::Mac
         && super::advanced::from_here(ctx)
@@ -235,14 +234,10 @@ pub fn refusal(sheet: &Value, choice: Choice, discard: Option<u64>) -> Option<St
     None
 }
 
-/// The pre-wipe backup (All Data, where backups are on), the setup letting this computer go, and
-/// the worker started.
+/// The setup lets this computer go, then the removal worker starts.
 async fn carry_out(ctx: &Context, choice: Choice) -> Result<(), String> {
     let home = ctx.settings.home.clone();
-    let backup = match choice {
-        Choice::All => leaving::prepare_backup(&home, ctx.settings.setup.clone()).await.map_err(|error| format!("The backup before removing couldn’t be made: {error}"))?,
-        Choice::Keep => None,
-    };
+    let backup = None;
     let left_setup = setup_facts(ctx).0;
     leave_setup(ctx).await?;
     let job = Job { choice, after: std::process::id(), backup, left_setup, format_version: 1 };
@@ -413,10 +408,8 @@ pub mod while_stopped {
         if leaving::in_a_setup(home) {
             answer["line"] = json!(format!("{NEVER} Kuvo isn’t running here, so your other computers aren’t told: remove {name} from their Computers afterwards."));
         }
-        // (The backup made before an erase is the running Kuvo's to make.)
-        let waits = leaving::backup_on(home).then_some("Backups are on here, and the one made before erasing needs Kuvo running. Open Kuvo and remove it from there, or keep its data.");
         let dirty = changed_worktrees(home, Vec::new()).await;
-        choices(&mut answer, &places, &shown, false, waits, &dirty).await;
+        choices(&mut answer, &places, &shown, false, None, &dirty).await;
         answer
     }
 }

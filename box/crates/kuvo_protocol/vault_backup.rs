@@ -1,9 +1,5 @@
-//! Rust-only encrypted Vault backup and restore routes (`backup`, `last`, `open`, `restore`, `forget`).
-//! See docs/architecture/vault-08.md.
-//!
-//! `POST kuvo/vault/backup` and `POST kuvo/vault/backup/open` intentionally omit typed `body`
-//! shapes here so no generated `#[derive(Debug)]` type ever holds the backup password; their
-//! handlers deserialize directly into non-`Debug`, zeroizing types.
+//! Local Bitwarden export; the old backup route shapes remain here solely so
+//! clients built from this protocol can still decode released computers.
 use super::{Answers, Route};
 use serde_json::json;
 use std::error::Error;
@@ -33,6 +29,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     });
 
     for route in [
+        json!({
+            "route": "POST kuvo/vault/export",
+            "feature": "vault.export",
+            "body": { "object": { "path": "string" } },
+            "answers": {
+                "200": { "object": {"path":"string","items":"number","excluded":{"list":{"object":{"name":"string","reason":"string"}}}} },
+                "400": refusal, "403": refusal, "409": refusal, "423": refusal, "503": refusal, "507": refusal
+            }
+        }),
         json!({
             "route": "POST kuvo/vault/backup",
             "feature": "vault.backup",

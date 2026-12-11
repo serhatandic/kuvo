@@ -4,8 +4,8 @@
 //! - Proton Pass: `.zip` with `data.json`, standalone `.json`, and `.csv` (PGP-encrypted refused with code)
 //!
 //! All raw file buffers and secret fields are kept in `Zeroizing` containers
-//! and wiped on drop. Non-login secrets (cards, identities, notes, TOTP, custom
-//! fields) are never kept in memory; only counts are recorded.
+//! and wiped on drop. Bitwarden JSON also carries supported non-login items;
+//! fields that cannot be mapped are counted. Other formats keep their login-only import.
 
 use std::{
     borrow::Cow,
@@ -102,11 +102,24 @@ pub(crate) struct LeftOutFields {
     pub totp: usize,
     pub notes: usize,
     pub custom_fields: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub other: usize,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
-/// One parsed website sign-in. Intentionally does not implement `Debug` so
-/// passwords can never be printed by a log or failed assertion.
+/// Additional Bitwarden item data. Intentionally no Debug implementation.
+pub(crate) struct ExtraItem {
+    pub kind: crate::vault::Kind,
+    pub values: crate::vault::Values,
+    pub readable: Option<bool>,
+    pub sign_in_only: Option<bool>,
+    pub source_kind: Option<&'static str>,
+}
+
 pub(crate) struct ParsedLogin {
+    pub extra: Option<ExtraItem>,
     pub name: String,
     pub sites: Vec<String>,
     pub had_app_uri: bool,
@@ -623,7 +636,8 @@ fn looks_like_bitwarden_items(text: &str) -> bool {
         #[serde(rename = "type")]
         kind: u8,
     }
-    serde_json::from_str::<Check>(text).is_ok_and(|c| !c.items.is_empty() && c.items.iter().all(|i| (1..=5).contains(&i.kind)))
+    serde_json::from_str::<Check>(text)
+        .is_ok_and(|c| !c.items.is_empty() && c.items.iter().all(|i| (1..=8).contains(&i.kind)))
 }
 
 /// Deserializes any JSON value and records only whether it was non-empty,
@@ -744,9 +758,28 @@ fn parse_bitwarden_json(text: &str) -> Result<ParsedExport, ImportError> {
     let mut skipped = SkippedCounts::default();
     let mut left_out = LeftOutFields::default();
 
-    for item in doc.items {
+    let raw = crate::vault::bitwarden::PlainJson(serde_json::from_str(text).map_err(|_| {
+        ImportError::new(
+            400,
+            "corrupt_file",
+            "That Bitwarden export couldn't be read.",
+        )
+    })?);
+    let raw_items = raw.0["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (item, raw_item) in doc.items.into_iter().zip(raw_items) {
         if item.deleted_date.0 || item.archived_date.0 {
             skipped.archived_or_trashed += 1;
+            continue;
+        }
+        if bitwarden_has_unmapped(raw_item) {
+            left_out.other += 1;
+        }
+        if let Some(extra) = bitwarden_extra(raw_item, &mut left_out)? {
+            check_login_limit(logins.len())?;
+            logins.push(extra);
             continue;
         }
         match item.kind {
@@ -778,6 +811,7 @@ fn parse_bitwarden_json(text: &str) -> Result<ParsedExport, ImportError> {
                 let password = login.and_then(|l| l.password).and_then(nonempty_secret);
                 let name = clean_name(item.name.as_deref(), sites.first().map(String::as_str));
                 logins.push(ParsedLogin {
+                    extra: None,
                     name,
                     sites,
                     had_app_uri,
@@ -799,6 +833,266 @@ fn parse_bitwarden_json(text: &str) -> Result<ParsedExport, ImportError> {
         skipped,
         left_out_fields: left_out,
     })
+}
+
+/// Bitwarden fields that have no Kuvo equivalent. The preview reports these
+/// alongside the existing notes, custom field and TOTP counters.
+fn bitwarden_has_unmapped(raw: &serde_json::Value) -> bool {
+    let present = |v: &serde_json::Value| match v {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Array(a) => !a.is_empty(),
+        serde_json::Value::Object(o) => !o.is_empty(),
+        serde_json::Value::Number(n) => n.as_u64() != Some(0),
+        _ => true,
+    };
+    // Folder/collection placement, favourite, reprompt, attachments, and
+    // passkeys aren't supported by Kuvo. Site match rules aren't carried either.
+    [
+        "folderId",
+        "collectionIds",
+        "organizationId",
+        "favorite",
+        "reprompt",
+        "attachments",
+        "passwordHistory",
+    ]
+    .iter()
+    .any(|key| present(&raw[*key]))
+        || present(&raw["login"]["fido2Credentials"])
+        || raw["login"]["uris"].as_array().is_some_and(|uris| {
+            uris.iter().any(|uri| {
+                present(&uri["match"])
+                    || uri["uri"].as_str().is_some_and(|s| {
+                        let Some(site) = site_of(s) else {
+                            return true;
+                        };
+                        s != site && s != format!("https://{site}") && s != format!("http://{site}")
+                    })
+            })
+        })
+}
+
+/// Kuvo's own export uses Bitwarden's native fields plus hidden custom fields.
+/// The other native kinds can be kept as notes or keys, without interpreting
+/// their values as passwords.
+fn bitwarden_extra(
+    raw: &serde_json::Value,
+    left: &mut LeftOutFields,
+) -> Result<Option<ParsedLogin>, ImportError> {
+    use crate::vault::{
+        Kind, Values,
+        bitwarden::{FIELD, META},
+    };
+    let fields = raw["fields"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let marker = fields.iter().find(|f| f["name"] == META);
+    let kind = raw["type"].as_u64().unwrap_or_default();
+    let mut values = Values::new();
+    let mut duplicate = false;
+    let mut put = |name: &str, value: Option<&str>| {
+        if let Some(value) = value {
+            duplicate |= values
+                .insert(name.into(), Secret::new(value.to_owned()))
+                .is_some();
+        }
+    };
+    let (vault_kind, sites, username, readable, sign_in_only) = if let Some(marker) = marker {
+        let bad = || {
+            ImportError::new(
+                400,
+                "corrupt_file",
+                "A Kuvo export item has invalid metadata.",
+            )
+        };
+        let meta: serde_json::Value =
+            serde_json::from_str(marker["value"].as_str().ok_or_else(bad)?).map_err(|_| bad())?;
+        let vault_kind: Kind = serde_json::from_value(meta["kind"].clone()).map_err(|_| bad())?;
+        let mut sites: Vec<String> =
+            serde_json::from_value(meta["sites"].clone()).map_err(|_| bad())?;
+        let mut username = meta["username"].as_str().map(str::to_owned);
+        let readable = meta["readable"].as_bool();
+        let sign_in_only = meta["signInOnly"].as_bool();
+        match (vault_kind, kind) {
+            (Kind::Login, 1) => {
+                put("password", raw["login"]["password"].as_str());
+                let mut native_sites = Vec::new();
+                let mut app = false;
+                for uri in raw["login"]["uris"].as_array().into_iter().flatten() {
+                    if let Some(uri) = uri["uri"].as_str() {
+                        if let Some(site) = site_of(uri) {
+                            if !native_sites.contains(&site) {
+                                native_sites.push(site);
+                            }
+                        } else {
+                            app = true;
+                        }
+                    }
+                }
+                if app {
+                    return Err(bad());
+                }
+                // Native Bitwarden edits must win, not stale Kuvo custom metadata.
+                sites = native_sites;
+                username = raw["login"]["username"].as_str().map(str::to_owned);
+            }
+            (Kind::Key, 5) => put("private_key", raw["sshKey"]["privateKey"].as_str()),
+            (Kind::Key, 2) => {}
+            (Kind::Note, 2) => put("text", raw["notes"].as_str()),
+            _ => return Err(bad()),
+        }
+        if kind != 2 && raw["notes"].as_str().is_some_and(|n| !n.is_empty())
+            || (vault_kind == Kind::Key
+                && kind == 2
+                && raw["notes"].as_str().is_some_and(|n| !n.is_empty()))
+        {
+            left.notes += 1;
+        }
+        if raw["login"]["totp"].as_str().is_some_and(|s| !s.is_empty()) {
+            left.totp += 1;
+        }
+        for field in fields {
+            if let Some(name) = field["name"].as_str().and_then(|n| n.strip_prefix(FIELD)) {
+                put(name, Some(field["value"].as_str().ok_or_else(bad)?));
+            } else if field["name"] != META {
+                left.custom_fields += 1;
+            }
+        }
+        // A Kuvo export provides the exact field names. Do not turn a damaged
+        // export missing a native value into a seemingly successful import.
+        {
+            let expected = meta["fields"].as_array().ok_or_else(bad)?;
+            if expected.len() != values.len()
+                || expected
+                    .iter()
+                    .any(|f| f.as_str().is_none_or(|f| !values.contains_key(f)))
+            {
+                return Err(bad());
+            }
+        }
+        (vault_kind, sites, username, readable, sign_in_only)
+    } else {
+        match kind {
+            1 => return Ok(None),
+            2 => {
+                if let Some(note) = raw["notes"]
+                    .as_str()
+                    .filter(|n| n.encode_utf16().count() >= 4)
+                {
+                    put("text", Some(note));
+                    if !fields.is_empty() {
+                        put("bitwarden_fields", Some(&raw["fields"].to_string()));
+                    }
+                } else if !fields.is_empty() || raw["notes"].is_string() {
+                    // Keep even short notes and field-only notes as text rather than drop them.
+                    put("text", Some(&raw.to_string()));
+                } else {
+                    return Ok(None);
+                }
+                (Kind::Note, vec![], None, None, None)
+            }
+            3 | 4 | 6 | 7 | 8 => {
+                let member = match kind {
+                    3 => "card",
+                    4 => "identity",
+                    6 => "bankAccount",
+                    7 => "driversLicense",
+                    8 => "passport",
+                    _ => unreachable!(),
+                };
+                if !raw[member].is_object() {
+                    return Ok(None);
+                }
+                // No card/identity kind in Kuvo. Keep the full record, including
+                // all its optional fields, as a note; the preview names its new kind.
+                put("text", Some(&raw.to_string()));
+                (Kind::Note, vec![], None, None, None)
+            }
+            5 => {
+                if let Some(key) = raw["sshKey"]["privateKey"].as_str() {
+                    put("private_key", Some(key));
+                    if let Some(notes) = raw["notes"].as_str().filter(|s| !s.is_empty()) {
+                        // A short string cannot be a Vault value; encode as JSON
+                        // when necessary to keep its exact content.
+                        if notes.encode_utf16().count() >= 4 {
+                            put("bitwarden_notes", Some(notes));
+                        } else {
+                            put(
+                                "bitwarden_notes_json",
+                                Some(&serde_json::json!({"notes":notes}).to_string()),
+                            );
+                        }
+                    }
+                    if !fields.is_empty() {
+                        put("bitwarden_fields", Some(&raw["fields"].to_string()));
+                    }
+                    (Kind::Key, vec![], None, None, None)
+                } else {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+    };
+    if duplicate || fields.iter().filter(|f| f["name"] == META).count() > 1 {
+        return Err(ImportError::new(
+            400,
+            "corrupt_file",
+            "An export item has duplicate fields; no value was chosen.",
+        ));
+    }
+    if kind == 5 {
+        if let Some(secret) = values.get("private_key")
+            && let Ok(key) = crate::vault::ssh_keys::Key::read(secret)
+            && let Ok(public) = key.public_openssh()
+            && let Some(given) = raw["sshKey"]["publicKey"].as_str()
+            && !given
+                .split_whitespace()
+                .take(2)
+                .eq(public.split_whitespace().take(2))
+        {
+            // Kuvo derives its public key from the private material. Report a
+            // supplied public key that did not describe the imported key.
+            left.other += 1;
+        }
+    }
+    if marker.is_some() && !raw["name"].is_string() {
+        return Err(ImportError::new(
+            400,
+            "corrupt_file",
+            "An export item has no name.",
+        ));
+    }
+    let name = raw["name"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Untitled item".into());
+    Ok(Some(ParsedLogin {
+        name,
+        sites,
+        username,
+        had_app_uri: false,
+        password: None,
+        extra: Some(ExtraItem {
+            kind: vault_kind,
+            values,
+            readable,
+            sign_in_only,
+            source_kind: match kind {
+                2 if vault_kind == Kind::Key => Some("api-key"),
+                2 => Some("secure-note"),
+                5 => Some("ssh-key"),
+                3 => Some("card"),
+                4 => Some("identity"),
+                6 => Some("bank-account"),
+                7 => Some("drivers-license"),
+                8 => Some("passport"),
+                _ => None,
+            },
+        }),
+    }))
 }
 
 // --- 1Password .1pux (export.data) ---
@@ -1000,6 +1294,7 @@ fn parse_onepassword_1pux(text: &str) -> Result<ParsedExport, ImportError> {
                             sites.first().map(String::as_str),
                         );
                         logins.push(ParsedLogin {
+                            extra: None,
                             name,
                             sites,
                             had_app_uri,
@@ -1161,7 +1456,11 @@ fn parse_proton_pass_json(text: &str, format: Format) -> Result<ParsedExport, Im
                     let mut has_totp = item.data.content.totp_uri.0;
                     let mut has_custom = false;
                     for extra in item.data.extra_fields {
-                        if extra.kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("totp")) {
+                        if extra
+                            .kind
+                            .as_deref()
+                            .is_some_and(|k| k.eq_ignore_ascii_case("totp"))
+                        {
                             if extra.data.0 {
                                 has_totp = true;
                             }
@@ -1183,6 +1482,7 @@ fn parse_proton_pass_json(text: &str, format: Format) -> Result<ParsedExport, Im
                         sites.first().map(String::as_str),
                     );
                     logins.push(ParsedLogin {
+                        extra: None,
                         name,
                         sites,
                         had_app_uri,
@@ -1355,6 +1655,7 @@ fn parse_bitwarden_csv(
                 let name = clean_name(cell(&row, i_name), sites.first().map(String::as_str));
                 let password = take_secret_cell(&mut row, i_pass);
                 logins.push(ParsedLogin {
+                    extra: None,
                     name,
                     sites,
                     had_app_uri,
@@ -1463,6 +1764,7 @@ fn parse_onepassword_csv(
         let name = clean_name(cell(&row, i_title), sites.first().map(String::as_str));
         let password = take_secret_cell(&mut row, i_pass);
         logins.push(ParsedLogin {
+            extra: None,
             name,
             sites,
             had_app_uri,
@@ -1543,6 +1845,7 @@ fn parse_proton_pass_csv(
         let name = clean_name(cell(&row, i_name), sites.first().map(String::as_str));
         let password = take_secret_cell(&mut row, i_pass);
         logins.push(ParsedLogin {
+            extra: None,
             name,
             sites,
             had_app_uri,
@@ -1628,8 +1931,7 @@ fn split_uri_list(raw: &str) -> Vec<&str> {
             let parts: Vec<&str> = line.split(',').map(str::trim).collect();
             let looks_like_multi = parts.len() > 1
                 && parts.iter().skip(1).all(|p| {
-                    p.contains("://")
-                        || (!p.contains(' ') && !p.contains('=') && p.contains('.'))
+                    p.contains("://") || (!p.contains(' ') && !p.contains('=') && p.contains('.'))
                 });
             if looks_like_multi {
                 out.extend(parts.into_iter().filter(|p| !p.is_empty()));
@@ -1674,9 +1976,7 @@ fn extract_web_site(raw: &str) -> SiteOutcome {
                 None => SiteOutcome::EmptyOrInvalid,
             };
         }
-        if lower_scheme == "androidapp"
-            || lower_scheme == "iosapp"
-            || lower_scheme.ends_with("app")
+        if lower_scheme == "androidapp" || lower_scheme == "iosapp" || lower_scheme.ends_with("app")
         {
             return SiteOutcome::AppOnly;
         }

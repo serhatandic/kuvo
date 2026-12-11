@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo no longer makes daily backups to another computer. Existing backup files stay where they are, and safety copies before updates or moves remain. The Vault exports readable Bitwarden JSON (except files), and imports sign-ins, notes, API and SSH keys.
+
 - Agents reading many Work Queue items in parallel no longer lose track of running tool calls as newer steps appear in the conversation. The same fix keeps a running browser sign-in recognizable to the Vault.
 - Bots and sessions can have different automatic summary limits in Settings, and a conversation can have its own limit. Enter a token count instead of picking from a list; a conversation’s own choice stays even when Settings change.
 - Routine wake-ups and successful session reports that arrive close together go in one turn, rather than starting a turn each. Messages you send and failure notices do not wait for that gathering window. Where a small model is available on your coding agent's account, it first checks if routine news needs a turn at all. News that doesn't still goes with the next message; an uncertain or failed check wakes the agent as before.

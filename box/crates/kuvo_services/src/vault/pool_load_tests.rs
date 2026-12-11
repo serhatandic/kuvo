@@ -211,22 +211,7 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
         std::fs::create_dir_all(&sessions).unwrap();
 
         // The real pieces, in a home of their own.
-        let setup = kuvo_setup::SetupRuntime::prepare(&home, "Pool load".into(), false, Some("ws://127.0.0.1:1".into()))
-            .await
-            .unwrap()
-            .start(None)
-            .unwrap();
         let mut routes = Registry::new();
-        let _backups = kuvo_setup::backup::routes::register(
-            &mut routes,
-            kuvo_store::home::Home::new(home.clone()).unwrap(),
-            scratch.path().into(),
-            setup.handle(),
-            None,
-            None,
-            None,
-            None,
-        );
         let engine = Engine::new(home.clone(), Default::default())
             .unwrap()
             .with_agent_sessions(Arc::new(Line::default()));
@@ -295,20 +280,6 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
         .expect("a send answers while the pool is full");
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         let send_took = sent.elapsed();
-
-        // A backup route that waits on the setup from blocking code answers too: the setup's own
-        // answer (it refuses these made-up keys) comes back through the wait.
-        let (status, said) = tokio::time::timeout(
-            PROMPT,
-            post(&routes, "kuvo/box/backups/match", json!({ "source": "b_AAAAAAAAAAAAAAAAAAAAAA",
-                "previous": "old", "replacement": "new" })),
-        )
-        .await
-        .expect("a nested wait on the setup answers while the pool is full");
-        assert_eq!(
-            (status, said),
-            (StatusCode::CONFLICT, json!({ "message": "Choose the old computer and its new membership." }))
-        );
 
         // The Keychain answers: both vault waits finish, then the vault answers again.
         open.send(()).unwrap();
