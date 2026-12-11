@@ -1025,22 +1025,37 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   const project = (computer, directory) => path.join(computer.env.HOME,".claude","projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
   const own = JSON.stringify({ type: "user", cwd: workspace }) + "\n";
   write(path.join(project(source,workspace),native+".jsonl"),own);
+  // A project-owned bot and a portable bot are different kinds of bot. Seed
+  // both before the resident starts: rewriting bot.json under a live resident
+  // races its job/description migration and isn't how a bot changes projects.
+  const projectBot = "bot_projectOwned", projectSession = "ses_projectOwned";
+  const projectFolder = path.join(source.home, "bots", projectBot);
+  const projectDirectory = path.join(source.env.HOME, "fixtureProject");
+  fs.mkdirSync(projectDirectory, { recursive: true });
+  write(path.join(projectFolder, "bot.json"), JSON.stringify({
+    ...readJSON(path.join(folder, "bot.json")), id: projectBot, name: "Project bot", project: projectDirectory,
+  }));
+  write(path.join(projectFolder, "via"), "bridge");
+  write(path.join(projectFolder, "session"), projectSession);
+  write(path.join(projectFolder, "directory"), projectDirectory);
+  seedClaudeSession(source.home, projectSession, { directory: projectDirectory, model: "default" });
+  const projectHeader = path.join(source.home, "agents/sessions", projectSession, "session.json");
+  write(projectHeader, JSON.stringify({ ...readJSON(projectHeader), metadata: { kuvo: { bot: projectBot } } }));
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
   // The source's public move view says when the destination is ready.
   let firstPlaces;
   await until(async()=>{firstPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);return firstPlaces.status===200&&firstPlaces.json.places.some(place=>place.key===member.key&&place.ok);},()=>["The source did not see the destination's move capability.",firstPlaces?.text,srcProcess.log(),targetProcess.log()].join("\n"),15000);
   // A project-owned bot cannot leave its project's computer.
-  const description = path.join(folder,"bot.json");
-  const previous = readJSON(description);
-  write(description,JSON.stringify({...previous,project:"fixtureProject"}));
-  const projectPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+  const projectPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${projectBot}`);
   assert.equal(projectPlaces.status,200,projectPlaces.text);
-  assert.equal(projectPlaces.json.places.find(place=>place.key===member.key)?.note,"Works in a project",projectPlaces.text);
-  const refused=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
+  const projectPlace = projectPlaces.json.places.find(place => place.key === member.key);
+  assert.equal(projectPlace?.ok, false, projectPlaces.text);
+  assert.equal(projectPlace?.note,"Works in a project",projectPlaces.text);
+  const refused=await request(src,"POST","kuvo/moves",{kind:"bot",id:projectBot,to:member.key,receipt:true});
   assert.equal(refused.status,409,refused.text);
-  assert.ok(!fs.existsSync(path.join(folder,"paused")));
-  write(description,JSON.stringify(previous));
+  assert.equal(refused.json.message, projectPlace.why);
+  assert.ok(!fs.existsSync(path.join(projectFolder,"paused")));
   if (process.platform !== "win32") {
     const outside=path.join(source.home,"external-fixture.txt");write(outside,"outside the bot");
     const link=path.join(workspace,"external-tool");fs.symlinkSync(outside,link);
