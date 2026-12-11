@@ -256,7 +256,7 @@ stop_clients() {
   done
 }
 keeper_here() {
-  worker_here "$1" kuvo-start
+  worker_here "$1" kuvo-start && keeper_verb "$1" keep
 }
 # Marked off or paused first; the keeper won't start another resident meanwhile.
 stop_keeper() {
@@ -288,16 +288,46 @@ box)
     echo "Kuvo Helper was asked to keep Kuvo running." >&2
     exit 0
   fi
-  if is "$(cat "$R/box.pid" 2>/dev/null)" kuvo-start; then
+  if keeper_here "$(cat "$R/box.pid" 2>/dev/null)"; then
     echo "Kuvo's keeper is already running." >&2; exit 0
   fi
   if [ -f "$R/wsl-task" ]; then echo "Kuvo's Windows sign-in task keeps it running." >&2; exit 0; fi
   keeper=$(keeper_path)
   [ -f "$keeper" ] || { echo "Kuvo's keeper is missing." >&2; exit 1; }
   cd "$K" || exit 1
-  # The keeper outlives the SSH account's lock.
-  env -i HOME="$HOME" PATH="$PATH" "$S" sh "$keeper" keep </dev/null >/dev/null 2>&1 9>&- &
-  echo "Starting Kuvo's keeper." >&2
+  # The keeper outlives the SSH account's lock. Wait only for its own PID
+  # record, not for the resident or for the keeper to finish.
+  log="$R/keeper.log"
+  if ! (umask 077; : >>"$log"); then
+    echo "Kuvo couldn’t open its keeper log." >&2; exit 1
+  fi
+  env -i HOME="$HOME" PATH="$PATH" "$S" sh "$keeper" keep </dev/null >>"$log" 2>&1 9>&- &
+  child=$!
+  message="Kuvo couldn’t confirm its keeper started in time."
+  attempt=0
+  while [ "$attempt" -lt 100 ]; do
+    if keeper_here "$(cat "$R/box.pid" 2>/dev/null)"; then
+      echo "Kuvo's keeper started." >&2
+      exit 0
+    fi
+    if [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then
+      if wait "$child"; then
+        # A setsid implementation may fork and exit successfully while the
+        # actual keeper is still starting. Its PID record is the confirmation.
+        child=
+      else
+        status=$?
+        message="Kuvo couldn’t start its keeper. The launch command exited with status $status."
+        break
+      fi
+    fi
+    attempt=$((attempt + 1))
+    sleep 0.1
+  done
+  message="$message See $log for details."
+  printf '%s\n' "$message" >>"$log"
+  echo "$message" >&2
+  exit 1
   ;;
 wsl-keep)
   # A registered Windows task owns this invocation. If a previous Linux-style
@@ -321,11 +351,11 @@ keep)
   if [ -n "${KUVO_MACHINE_HELPER_PID-}" ]; then
     (umask 077; printf '%s %s\n' "$$" "$KUVO_MACHINE_HELPER_PID" >"$R/machine-keeper.$$" && mv -f "$R/machine-keeper.$$" "$R/machine-keeper") || exit 1
   fi
-  echo $$ >"$R/box.pid"
   selected=$(bin_target)
   # A keeper starting is Kuvo on this Mac starting again (at login, or as the app opens): a stop
-  # until then (`pause`) is over.
-  rm -f "$R/paused"
+  # until then (`pause`) is over. Publish only once startup has succeeded.
+  rm -f "$R/paused" || { echo "Kuvo couldn’t clear the pause mark." >&2; exit 1; }
+  echo $$ >"$R/box.pid" || { echo "Kuvo couldn’t record its keeper." >&2; exit 1; }
   echo "Kuvo's keeper is watching this computer." >&2
   # Keep the computer awake on power while its keeper runs, as before.
   hold() {
