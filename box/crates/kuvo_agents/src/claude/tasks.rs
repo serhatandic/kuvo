@@ -131,8 +131,9 @@ impl Tasks {
             .map(|(id, task)| {
                 let mut task = task.clone();
                 if !known.live.contains(id) {
-                    // Older readers restore every saved shell; a completed task only needs its
+                    // COMPAT(2027-03-11): Older readers restore every saved shell; a completed task only needs its
                     // description for a late notification, never a shell to restore.
+                    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                     task.shell = None;
                 }
                 (id.clone(), task)

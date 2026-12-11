@@ -153,10 +153,11 @@ impl Notes {
             }
             "stopped" => ("stopped by you", "You stopped it.".to_owned()),
             "asks" => {
-                // A question, as the box words it (`form_line`): `asks (ask frm_1): <question>`,
+                // COMPAT(2027-03-11): A question, as the box words it (`form_line`): `asks (ask frm_1): <question>`,
                 // its choices on the lines after, and how to answer it on the last. A permission:
                 // `asks to <what> (ask per_1). Answer with …`; from older boxes, `asks: <question>
                 // (ask frm_1). …`.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 let question = rest
                     .strip_prefix("asks (ask ")
                     .and_then(|after| after.split_once("): "))
@@ -172,7 +173,8 @@ impl Notes {
                 let said = said.strip_prefix("asks: ").unwrap_or(said).trim();
                 ("asks", sentence(if said.is_empty() { "asks something" } else { said }))
             }
-            // ("still working", from older boxes, shows nothing; a kind this box doesn't know, too.)
+            // COMPAT(2027-03-11): ("still working", from older boxes, shows nothing; a kind this box doesn't know, too.)
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             _ => return None,
         })
     }

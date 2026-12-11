@@ -262,7 +262,8 @@ impl Writer {
                     "Change that item's title, description or attachments at its source.",
                 ));
             }
-            // Legacy notes were assigned stable IDs when the edit baseline was observed.
+            // COMPAT(2027-03-11): Legacy notes were assigned stable IDs when the edit baseline was observed.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             let baseline = Item::read(&item.owner, &row).expect("queue item");
             let mut decision = None;
             self.edit_fields(

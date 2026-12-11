@@ -485,8 +485,9 @@ impl QueueStore {
         self.save_payload(prompt, None).await
     }
 
-    /// The unversioned file is an older reader's projection, not a second
+    /// COMPAT(2027-03-11): The unversioned file is an older reader's projection, not a second
     /// authority. It can be rebuilt even if its previous publication failed.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     async fn project_waiting(&self, prompt: &Prompt) -> io::Result<()> {
         let mut value = serde_json::to_value(prompt)?;
         value["formatVersion"] = json!(1);

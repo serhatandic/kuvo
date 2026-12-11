@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Read the old provider-keyed limits cache. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 //! Import only the reading belonging to a confirmed maker identity. Old sign-in
 //! fingerprints are not reinterpreted as live credentials, and old process state
 //! cannot enter the new reader's acceptance/projection evidence.

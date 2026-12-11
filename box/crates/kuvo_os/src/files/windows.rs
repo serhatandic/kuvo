@@ -302,7 +302,8 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 pub fn launcher_runs(pid: u32) -> io::Result<bool> {
-    // Legacy shell owners never ran natively. Leave any live PID alone.
+    // COMPAT(2027-03-11): Legacy shell owners never ran natively. Leave any live PID alone.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     Ok(crate::process::ProcessIdentity::read(pid)?.is_some())
 }
 

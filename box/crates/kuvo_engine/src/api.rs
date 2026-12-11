@@ -191,9 +191,10 @@ impl Engine {
         }
     }
 
-    /// Bring a legacy auth.json key into the computer's own OpenCode. This explicit
+    /// COMPAT(2027-03-11): Bring a legacy auth.json key into the computer's own OpenCode. This explicit
     /// action may start its server, but never installs OpenCode. Hold one lease and
     /// serialize the check and write with other provider credential operations.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn import_found_key(&self, provider: &str, key: &Value) -> Result<(), Refusal> {
         if !self.opencode_installed() {
             return Err(Refusal::new(

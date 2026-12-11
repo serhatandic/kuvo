@@ -904,6 +904,7 @@ impl Letters {
                     words,
                     timing: if note.is_none() {
                         LetterTiming::parse(letter.other.get("delivery").and_then(Value::as_str))
+                            // COMPAT(2027-03-11): Read mail written before typed letter timing. Goes when no supported peer, client or rollback release uses the earlier protocol.
                             .unwrap_or(LetterTiming::Legacy { steer })
                     } else {
                         LetterTiming::Legacy { steer }

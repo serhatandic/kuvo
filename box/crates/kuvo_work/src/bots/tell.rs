@@ -245,7 +245,8 @@ impl Bots {
         else {
             return;
         };
-        // (Its approval kept first, for one from before there were approvals.)
+        // COMPAT(2027-03-11): (Its approval kept first, for one from before there were approvals.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         self.inner
             .conversations
             .settle_session(engine, &here.session)

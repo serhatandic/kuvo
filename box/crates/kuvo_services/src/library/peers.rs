@@ -270,6 +270,7 @@ pub trait LibraryPeers: Send + Sync {
     fn merged_snapshot<'a>(&'a self, filter: &'a Filter, query: &'a str) -> PeerFuture<'a, (Vec<Asked>, Vec<PendingComputer>)>;
     fn changes(&self) -> watch::Receiver<u64>;
     fn next_change(&self, _query: &str) -> Option<std::time::Duration> { None }
+    // COMPAT(2027-03-11): Read the Library from peers before replicated inventory. Goes when no supported peer, client or rollback release uses the earlier protocol.
     fn legacy_keys(&self) -> std::collections::BTreeSet<String> { Default::default() }
     fn ask_legacy<'a>(&'a self, query: &'a str) -> PeerFuture<'a, Vec<Asked>> { self.ask_peers(query) }
     /// A search (`query` has words): each other computer that answers is asked for its matches

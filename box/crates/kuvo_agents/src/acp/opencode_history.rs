@@ -412,9 +412,10 @@ fn unreadable() -> io::Error {
     )
 }
 
-/// A released OpenCode 2.0.32 database has all these header columns except
+/// COMPAT(2027-03-11): A released OpenCode 2.0.32 database has all these header columns except
 /// time_busy. Its migration runs only once OpenCode starts. Read the old shape
 /// without changing it or waiting for that migration; the field is optional.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn header_columns(db: &Connection) -> rusqlite::Result<std::borrow::Cow<'static, str>> {
     let has_busy: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_v2') WHERE name = 'time_busy')",

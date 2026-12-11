@@ -44,6 +44,7 @@ struct Card {
 }
 
 #[derive(Default)]
+// COMPAT(2027-03-11): Read old enrollment discovery records. Goes when no supported peer, client or rollback release uses the earlier protocol.
 struct Legacy {
     macs: Vec<String>,
     seen: HashMap<String, f64>,

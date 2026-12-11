@@ -143,10 +143,11 @@ impl ResidentMarketplace {
     }
 }
 
-/// This computer's older skills (from before the shared library) are shared with every computer
+/// COMPAT(2027-03-11): This computer's older skills (from before the shared library) are shared with every computer
 /// once, by themselves: soon after it starts (its computers have found each other by then), then
 /// again in a while where one waited on a computer or the main computer, and twice a day for
 /// one put in its skill folder another way.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 async fn share_older_skills(service: Arc<routes::MarketplaceService>) {
     use kuvo_os::timer_fires::{self, Timer};
     use std::time::Duration;

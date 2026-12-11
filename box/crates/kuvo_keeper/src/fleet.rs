@@ -948,10 +948,11 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
         return Ok(());
     }
     let keeper = crate::shell_keeper(&home.root().join(target.to_string()));
-    // The staged shell keeper checks engine compatibility under its own
+    // COMPAT(2027-03-11): The staged shell keeper checks engine compatibility under its own
     // switch lock. Permit a restart if necessary rather than rejecting a
     // changed engine pin or plugin forever. No synchronous preflight can
     // strand the independent updater.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     let previous = home.run().join("previous");
     files::write_new(&previous, current.to_string().as_bytes())?;
     if let Err(error) = update_status::mark_shell_trial(home, &current, &target) {

@@ -315,7 +315,8 @@ impl Approvals {
                 why: WINDOWS,
             }),
             Approval::Auto => Some(Unavailable {
-                // COMPAT (2026-11-30): the shared wire enum uses this legacy code for Auto.
+                // COMPAT(2027-03-11): (since 2026-11-30) the shared wire enum uses this legacy code for Auto.
+                // Goes after all supported clients and peers understand the replacement Auto code.
                 reason: "sandbox",
                 why: NOT_IN_THIS_VERSION,
             }),

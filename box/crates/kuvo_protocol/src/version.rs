@@ -20,7 +20,9 @@ pub enum FormatRefusalCode {
 }
 
 impl UnsupportedFormatVersion {
-    /// Refusal for an explicit route header. An absent header is the legacy format.
+    /// Refusal for an explicit route header.
+    /// COMPAT(2027-03-11): An absent header is the legacy format. Accept it until
+    /// every supported caller supplies the route version.
     pub fn for_route(given: Option<&str>) -> Option<Self> {
         let given = given?;
         if given == ROUTE_VERSION {

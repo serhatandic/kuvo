@@ -1,4 +1,4 @@
-//! COMPAT(0.7 engine-passthrough): a released 0.7 Mac reads and writes its engine conversations
+//! COMPAT(0.7 engine-passthrough): [review 2027-03-11] a released 0.7 Mac reads and writes its engine conversations
 //! through `api/…`, passed through as it sent them to OpenCode's one server, where they are now.
 //! Goes on the user's word, once no Mac from before 1.0 connects.
 
@@ -150,9 +150,10 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
         if request.method == Method::DELETE
             && path.strip_prefix("api/session/").is_some_and(|tail| !tail.contains('/'))
         {
-            // Legacy raw deletes have no agent-store ownership transaction.
+            // COMPAT(2027-03-11): Legacy raw deletes have no agent-store ownership transaction.
             // A native recursive delete cannot atomically exclude a terminal
             // child. Keep the native row; use Kuvo's own conversation removal.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             return Refusal::new(StatusCode::CONFLICT, "Remove the conversation from Kuvo's conversation list.").reply();
         }
     }

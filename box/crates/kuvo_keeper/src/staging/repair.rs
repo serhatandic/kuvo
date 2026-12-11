@@ -155,8 +155,9 @@ fn modified(path: &Path) -> Option<SystemTime> {
         .ok()
 }
 
-/// Retire the old watchdog's day-old attachment marker, keeping the Mac's visit
+/// COMPAT(2027-03-11): Retire the old watchdog's day-old attachment marker, keeping the Mac's visit
 /// time without asking the engine (or stopping an unrecorded process).
+/// Goes when no supported old Mac can leave these visit records.
 fn retire_visit(home: &Home, now: SystemTime) -> io::Result<()> {
     let attached = home.run().join("attached");
     let Some(at) = modified(&attached) else {

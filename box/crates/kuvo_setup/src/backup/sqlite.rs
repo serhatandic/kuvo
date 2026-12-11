@@ -429,7 +429,8 @@ pub(super) fn rewrite_attachments(
     Ok(())
 }
 
-/// The Insights index from before #5574 copied whole to its new path (`to`), as the box moves it.
+/// COMPAT(2027-03-11): The Insights index from before #5574 copied whole to its new path (`to`), as the box moves it.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn copy_insights(older: &Path, to: &Path) -> Result<()> {
     let partial = to.with_extension("sqlite.partial");
     let _ = std::fs::remove_file(&partial);
@@ -640,8 +641,9 @@ mod insights_tests {
             .query_row("SELECT body FROM event WHERE key='restored'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(body, slim);
-        // A computer still on the index from before #5574 has it copied to the new path first,
+        // COMPAT(2027-03-11): A computer still on the index from before #5574 has it copied to the new path first,
         // as its move would, and the backup merged into that: the older one is left as it was.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let (older, newer) = (temp.path().join("insights.sqlite"), temp.path().join("insights-2.sqlite"));
         index(&older, 1, "mine", r#"{"key":"mine"}"#);
         let before = std::fs::read(&older).unwrap();

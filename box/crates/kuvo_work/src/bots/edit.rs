@@ -175,8 +175,9 @@ pub(super) fn times_of(folder: &Path, description: &Map<String, Value>) -> std::
         merge(canonical)?;
     }
     if let Some(bytes) = legacy {
-        // Older computers update only this ledger. A valid, newer legacy
+        // COMPAT(2027-03-11): Older computers update only this ledger. A valid, newer legacy
         // timestamp must still fence off an older held edit.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) if value.as_object().is_some_and(|fields| fields.values().all(Value::is_number)) => merge(&value)?,
             _ if canonical.is_some() => {},
@@ -487,8 +488,9 @@ impl Bots {
         let Some(engine) = self.inner.engine.bot_engine() else {
             return no(503, AGENTS_DOWN);
         };
-        // (Its approval kept first, for one from before there were approvals: what's said to it
+        // COMPAT(2027-03-11): (Its approval kept first, for one from before there were approvals: what's said to it
         // next is the last its conversation hears of this change.)
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         self.inner
             .conversations
             .settle_session(&engine, &here.session)
@@ -828,7 +830,7 @@ impl Bots {
         }
     }
 
-    // COMPAT(beta.1 deleted-bots): `bots/deleted.json`, for a Mac of 0.8.0-beta.1 or earlier.
+    // COMPAT(beta.1 deleted-bots): [review 2027-03-11] `bots/deleted.json`, for a Mac of 0.8.0-beta.1 or earlier.
     // Goes on the user's word, once no Mac from before 1.0 connects.
     fn note_deleted(&self, id: &str) -> std::io::Result<()> {
         let file = self.inner.bots.join("deleted.json");

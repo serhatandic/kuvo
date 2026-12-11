@@ -977,10 +977,11 @@ impl Owner {
         Ok(())
     }
 
-    /// Bring a released Mac's own machine into this setup as its signed update reaches it over
+    /// COMPAT(2027-03-11): Bring a released Mac's own machine into this setup as its signed update reaches it over
     /// SSH (`installer::brought`). Only a machine saved here under that identity, trusting no Mac
     /// or this one, and (for one the phone link knew) by the key it knew; never a key the setup
     /// can't take. The same machine asking again gets the same membership.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(super) async fn bring_machine(
         &mut self,
         destination: &str,

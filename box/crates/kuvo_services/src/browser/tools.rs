@@ -383,8 +383,9 @@ impl ToolServer {
         else {
             return Ok(None); // The handler reports an unavailable or unknown tool.
         };
-        // Published by older releases, no longer acted on. Keep stale agent
+        // COMPAT(2027-03-11): Published by older releases, no longer acted on. Keep stale agent
         // tool lists working, but make it clear the old field had no effect.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let retired = match name {
             "start_session" => &["mode", "step", "wait"][..],
             "send_message" => &["wait"][..],

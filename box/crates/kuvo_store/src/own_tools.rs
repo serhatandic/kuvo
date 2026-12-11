@@ -1,10 +1,12 @@
-//! The name Kuvo's own tools go by among an agent's MCP servers: `kuvo`, so its tools are
+//! COMPAT(2027-03-11): The name Kuvo's own tools go by among an agent's MCP servers: `kuvo`, so its tools are
 //! `kuvo_start_session` in the engine and `mcp__kuvo__start_session` in Claude Code. Steps
 //! kept from before, and older boxes, name them `kuvo-browser`.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 /// The server's name, as the box registers it in every agent.
 pub const SERVER: &str = "kuvo";
-/// The name before, read in past conversations' steps and from older boxes.
+/// COMPAT(2027-03-11): The name before, read in past conversations' steps and from older boxes.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub const OLD_SERVER: &str = "kuvo-browser";
 
 /// Tools only a bot is offered: it keeps a job, comes back on its own, and looks after the

@@ -154,7 +154,8 @@ impl Worker {
             &request,
             &serde_json::to_vec(&StopRequest {
                 identity: self.identity().clone(),
-                // COMPAT(0.8.0 residents): they read whether another comes after them here.
+                // COMPAT(0.8.0 residents): [review 2027-03-11] they read whether another comes after them here.
+                // Goes when no supported resident needs the old next-resident handover field.
                 next: Some(next),
             })?,
         ) {

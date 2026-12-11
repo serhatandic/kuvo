@@ -694,8 +694,9 @@ fn prepare_launch(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
     files::create_private_dirs(&run)?;
     let launch = run.join("launch.env");
     regular(&launch, false)?;
-    // Compatibility record for older Unix keepers. The Rust keeper takes its
+    // COMPAT(2027-03-11): Compatibility record for older Unix keepers. The Rust keeper takes its
     // current environment instead of exporting this file.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     if cfg!(unix) && !has_entry(&launch)? {
         let mut env = String::from("OPENCODE_CLIENT=desktop\n");
         for (name, value) in std::env::vars_os() {

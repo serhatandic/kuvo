@@ -1,6 +1,7 @@
 // Retain the compatibility documentation checks for the native box, helper and scripts.
 // The list also describes released implementations: not every entry has a native code marker.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -23,7 +24,7 @@ const retained = [
 const roots = ["box/crates", "box/resources", "mac/helper/Sources", "scripts"];
 const keeper = /^box\/resources\/keeper\/[^/.]+$/;
 const frozen = file => keeper.test(file) || file === "box/resources/browser/kuvo-browser.js";
-const excluded = new Set(["scripts/compat.sh", "scripts/test_compat_markers.mjs"]);
+const excluded = new Set(["scripts/compat.sh", "scripts/test_compat_markers.mjs", "scripts/test_compat_scan.mjs"]);
 function* files(folder) {
   for (const entry of fs.readdirSync(path.join(repo, folder), { withFileTypes: true })) {
     const file = `${folder}/${entry.name}`;
@@ -81,4 +82,12 @@ test("every native compatibility marker names a documented item and its removal 
     const rest = m.rest.trimEnd();
     return end ? !rest.endsWith(end) : rest.endsWith(KEPT) || rest.endsWith(NEXT);
   }).map(m => m.where), []);
+});
+
+// The helper and desktop app have their own compatibility cleanup. Every marker
+// in the box and its scripts must already carry a review date, however.
+test("every box and script compatibility marker has a valid review date", () => {
+  const report = execFileSync("sh", [path.join(repo, "scripts/compat.sh")], { encoding: "utf8" });
+  const undated = report.split("\n").filter(line => /^UNDATED\s+\S+\s+(box|scripts)\//.test(line));
+  assert.deepEqual(undated, []);
 });

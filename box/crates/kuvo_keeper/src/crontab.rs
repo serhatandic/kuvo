@@ -138,6 +138,7 @@ fn rewrite(table: &[u8], change: &Change, desired: &[u8]) -> (bool, Vec<u8>) {
     let mut found = false;
     let mut owned = Vec::new();
     for line in table.split_inclusive(|byte| *byte == b'\n') {
+        // COMPAT(2027-03-11): Recognize the crontab entry of the old shell keeper. Goes when no supported upgrade or recovery starts from those installations.
         let legacy = line.windows(TAG.len()).any(|part| part == TAG);
         let rescue = line
             .windows(crate::rescue::CRON_TAG.len())

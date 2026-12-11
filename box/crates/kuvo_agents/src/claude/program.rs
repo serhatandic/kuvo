@@ -68,6 +68,7 @@ struct Status {
     local_oauth: bool,
 }
 
+// COMPAT(2027-03-11): Read the old Claude Console sign-in record. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 #[derive(Deserialize)]
 struct Legacy {
     token: String,

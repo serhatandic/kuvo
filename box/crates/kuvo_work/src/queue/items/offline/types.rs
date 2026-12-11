@@ -161,6 +161,7 @@ pub(super) fn op(setup: &str, nonce: &str) -> String {
     key(json!([setup, nonce]))
 }
 
+// COMPAT(2027-03-11): Compute the old queue edit operation ID for pending records. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) fn legacy_op(setup: &str, sender: &str, nonce: &str) -> String {
     key(json!([setup, sender, nonce]))
 }

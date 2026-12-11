@@ -473,8 +473,9 @@ impl SkillStore {
 
 }
 
-/// Where an older skill came from on GitHub (`.kuvo-source.json`), where that's complete enough to
+/// COMPAT(2027-03-11): Where an older skill came from on GitHub (`.kuvo-source.json`), where that's complete enough to
 /// share: its repository, folder and exact commit. Older installs that kept no commit have none.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 fn legacy_source(folder: &Path) -> Option<SkillSource> {
     let path = folder.join(SKILL_SOURCE_FILE);
     let meta = fs::symlink_metadata(&path).ok()?;

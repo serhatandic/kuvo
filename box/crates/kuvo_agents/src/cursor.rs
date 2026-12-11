@@ -657,6 +657,7 @@ impl Adoption for Cursor {
             }
             // The predecessor uses the same sidecar line protocol; finish
             // its current turn, then let a new worker load this release's sidecar and SDK.
+            // COMPAT(2027-03-11): Recognize Cursor holders without bounded journals. Goes once no supported old holder can remain or be resumed.
             let legacy_holder = !record.bounded_journal();
             let outdated = legacy_holder
                 || record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)

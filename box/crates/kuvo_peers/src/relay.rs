@@ -388,7 +388,8 @@ impl Sender {
         .await
     }
 
-    /// Apply changes from the released Mac roster, including an enroller being let go.
+    /// COMPAT(2027-03-11): Apply changes from the released Mac roster, including an enroller being let go.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn trust_legacy(
         &self,
         grants: HashMap<[u8; 32], String>,
@@ -506,8 +507,9 @@ impl MailKeys {
             .iter()
             .map(|peer| (peer.address, peer.key))
             .collect();
-        // Keep a learned address for a still-trusted legacy enroller until its roster
+        // COMPAT(2027-03-11): Keep a learned address for a still-trusted legacy enroller until its roster
         // names an address. Neither a removed enroller nor a replaced roster key survives.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         for (&address, &key) in &self.known {
             if config.legacy_enrollers.contains(&key)
                 && !config.peers.iter().any(|peer| peer.key == key)

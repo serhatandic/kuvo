@@ -1,3 +1,6 @@
+//! COMPAT(2027-03-11): Move TypeScript-era machine settings, roster, kit, outbox, pages and agents
+//! into the native layout. Goes when no supported upgrade or restore starts from that layout.
+
 use crate::{Disk, Error, Step, entries, json_at, metadata, save_json};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kuvo_store::{
@@ -73,8 +76,9 @@ pub(super) fn run(
     Ok(())
 }
 
-// Project a stored beta.1 list. Accepting later mail and deciding where that
+// COMPAT(2027-03-11): Project a stored beta.1 list. Accepting later mail and deciding where that
 // Mac's peers are reachable belongs to the served compatibility path (7.3).
+// Goes once no supported upgrade, repair or rollback can reach this older installation.
 fn legacy_link(mut link: Fields) -> Option<Fields> {
     if ["peersFrom", "vouched", "macAts"]
         .iter()

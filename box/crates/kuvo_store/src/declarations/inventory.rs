@@ -773,6 +773,8 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("bots/*/job.json"),
             Location::bytes("bots/*/edited.json"),
             Location::bytes("bots/*/kit.json"),
+            // COMPAT(2027-03-11): Preserve the beta.1 deletion list until no supported
+            // client or rollback reads it and no supported restore needs it.
             Location::bytes("bots/deleted.json"),
         ]),
         restore: Restore::Portable,

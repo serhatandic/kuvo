@@ -366,8 +366,9 @@ impl SetupHandle {
         });
     }
 
-    /// A released beta.1 Mac let go of here: it never updates to leave by itself. Its list goes
+    /// COMPAT(2027-03-11): A released beta.1 Mac let go of here: it never updates to leave by itself. Its list goes
     /// with it; a signed Mac and one in a setup keep the setup's removal.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     async fn leave_legacy(&self, key: &str) -> Result<Option<Value>, Refusal> {
         let (Some(devices), Some(mac)) = (&self.legacy, kuvo_wire::keys::decode_exact::<32>(key)) else {
             return Ok(None);
@@ -382,7 +383,8 @@ impl SetupHandle {
         Ok(left.then(|| json!({"removal": {"operation": format!("leave-{}", &key[..12]), "accessRemoved": true, "state": "unlinked"}})))
     }
 
-    /// Save the usage settings through the same main-computer authority as the legacy bridge.
+    /// COMPAT(2027-03-11): Save the usage settings through the same main-computer authority as the legacy bridge.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn save_usage(
         &self,
         id: String,
@@ -623,7 +625,8 @@ impl JsonStatus<200> for SaveLocal {
     type Body = crate::Receipt;
 }
 
-/// A released beta.1 Mac's `box personalities` over SSH; internal, not in the public export.
+/// COMPAT(2027-03-11): A released beta.1 Mac's `box personalities` over SSH; internal, not in the public export.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub const PERSONALITY_EXCHANGE: &str = "kuvo/personalities/exchange";
 struct PersonalityExchange;
 impl RouteSpec for PersonalityExchange {

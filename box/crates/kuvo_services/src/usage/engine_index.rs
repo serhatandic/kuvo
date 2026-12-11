@@ -547,8 +547,9 @@ pub async fn follow(root: PathBuf, hub: WatchHub, send: tokio::sync::mpsc::Sende
             while let Ok(Some(next)) = tokio::time::timeout_at(until, watch.recv()).await {
                 add(next);
             }
-            // A directory change or legacy auth change is a full discovery,
+            // COMPAT(2027-03-11): A directory change or legacy auth change is a full discovery,
             // including the empty list when the last channel was removed.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             let all = all
                 || files.iter().any(|path| {
                     path.as_os_str().is_empty()
@@ -586,9 +587,10 @@ pub async fn live_events(
         None => std::future::pending().await,
     }
 }
-/// Read the active OpenCode credential rows from its own data, without an engine
+/// COMPAT(2027-03-11): Read the active OpenCode credential rows from its own data, without an engine
 /// process. A supported but empty credential table is a known signed-out answer.
 /// A missing legacy table may still use auth.json in that same engine directory.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn credentials(root: &Path) -> Result<Option<Value>> {
     credentials_in(databases(root)?, Some(root))
 }

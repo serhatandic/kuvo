@@ -9,7 +9,8 @@ pub enum RecordEditCall {
     Submit(Value),
     Outbox,
     Receipt(String),
-    /// Rename `key` on the released Mac that keeps it (`mac`).
+    /// COMPAT(2027-03-11): Rename `key` on the released Mac that keeps it (`mac`).
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     ReleasedRename {
         mac: [u8; 32],
         computer: Value,

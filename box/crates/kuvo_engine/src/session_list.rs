@@ -969,8 +969,9 @@ impl Checkpoint {
         let writing = snapshot.clone();
         let old = self.kept.clone();
         let writer = self.writer.take();
-        // The legacy reader gets the initial complete inventory, not another
+        // COMPAT(2027-03-11): The legacy reader gets the initial complete inventory, not another
         // full write whenever a later inventory is temporarily pending.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let reset = legacy || (!self.baseline_complete && writing.pending.is_empty());
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
@@ -1000,9 +1001,10 @@ impl Checkpoint {
             match result {
                 Ok(()) => (writer, true),
                 Err(error) => {
-                    // If the disposable overlay cannot be opened or committed,
+                    // COMPAT(2027-03-11): If the disposable overlay cannot be opened or committed,
                     // retain the complete legacy seed and retry next time.
                     // Never lose an error stop because the cache failed.
+                    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                     if let Some(writer) = writer {
                         writer.abandon(&error);
                     }

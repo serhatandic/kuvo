@@ -501,10 +501,11 @@ pub(super) fn rewrite_joined(
     }
 }
 
-/// An item saved by an older version may be missing an index. Rebuild it in
+/// COMPAT(2027-03-11): An item saved by an older version may be missing an index. Rebuild it in
 /// memory until the item's own next write, without touching a saved, valid binding:
 /// for the item at `shown`, and for each other that may mention it (its text has
 /// `#` and that item's number: a mention binds an item only through its number).
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
     let by_number = numbered(items);
     let named = items[shown].number.filter(|number| *number < 1_000_000.0).map(|number| number as u32);

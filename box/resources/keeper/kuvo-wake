@@ -356,6 +356,7 @@ listens() {
   esac
 }
 
+# COMPAT(2027-03-11): Accept unversioned HTTP replies until no supported older box serves them.
 # A legacy HTTP reply has no Kuvo route version. Refuse an explicit unknown
 # version before the caller uses the body or treats the reply as a receipt.
 route_headers_supported() {

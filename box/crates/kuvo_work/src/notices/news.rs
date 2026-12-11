@@ -232,7 +232,8 @@ pub enum Began {
     Unknown,
 }
 
-// ("still working" came only from older boxes: still read, in conversations that have it.)
+// COMPAT(2027-03-11): ("still working" came only from older boxes: still read, in conversations that have it.)
+// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 static SESSION_NEWS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\[Session (?:finished|still working|failed|asks|stopped)\] ""#)
         .expect("a pattern")

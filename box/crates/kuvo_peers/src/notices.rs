@@ -480,7 +480,8 @@ impl View {
         history
     }
 
-    /// The legacy updater's unread-only view observes the same marks as the bell.
+    /// COMPAT(2027-03-11): The legacy updater's unread-only view observes the same marks as the bell.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn update_acknowledged(&self, id: &str) -> bool {
         self.bell_marks
             .0
@@ -657,7 +658,8 @@ mod bell_tests {
             assert_eq!(row.title, "Codex 2.0 is available", "its computer is on its second line, not after its title");
             assert_eq!(row.computer_name.as_deref(), Some("Office"));
         }
-        // An older box's update, which says nothing of Update: it opens its computer.
+        // COMPAT(2027-03-11): An older box's update, which says nothing of Update: it opens its computer.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let older: Merged = serde_json::from_value(serde_json::json!({
             "id": "ntc_2", "at": 1, "computer": {"id": "key_office", "name": "Office"}, "away": false,
             "notice": {"category": "update", "title": "Grok 1.1 is available", "data": {}},

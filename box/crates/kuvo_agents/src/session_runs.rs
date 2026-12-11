@@ -2730,6 +2730,7 @@ impl Service {
     }
 }
 
+// COMPAT(2027-03-11): Resolve model selections saved before the portable header named the model. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) async fn resolve_legacy_model(
     store: &SessionStore,
     agents: &ResidentAgents,

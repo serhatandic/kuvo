@@ -77,7 +77,8 @@ pub(crate) enum PersonalityChange {
     Patch(String, Value),
     Delete(String),
     Merge(Value),
-    /// A released Mac's SSH `box personalities`: the same merge, answered with the library.
+    /// COMPAT(2027-03-11): A released Mac's SSH `box personalities`: the same merge, answered with the library.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     Exchange(Value),
 }
 
@@ -505,6 +506,8 @@ fn decode_rules(value: Option<&str>) -> Option<Vec<u8>> {
     (bytes.len() > 4 && bytes.len() < 16_384 && bytes.starts_with(b"TZif")).then_some(bytes)
 }
 
+// COMPAT(2027-03-11): Import a machine’s timezone from the old kit or launch environment.
+// Goes when no supported upgrade or restore starts with those old records.
 pub(crate) fn follow_carried_zone(
     files: &Files,
     link: &Link,

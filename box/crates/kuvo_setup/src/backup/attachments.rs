@@ -363,6 +363,7 @@ fn transcript(value: &mut Value, resolve: &mut Resolve<'_>) -> Result<()> {
     }
 }
 
+// COMPAT(2027-03-11): Find conversation attachment ownership in the old backup layout. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) fn legacy_session(name: &str, value: &Value) -> Option<String> {
     let mut parts = name.strip_prefix("engine/storage/")?.split('/');
     let kind = parts.next()?;

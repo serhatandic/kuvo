@@ -277,8 +277,9 @@ mod tests {
             Beta61SetupAnalytics { enabled: true, noted: true, setup_id: id.clone(), revision: 3 }
         );
 
-        // Direction 2: beta.61 main writes old shape without `setupSince` -> new box reads it with
+        // COMPAT(2027-03-11): Direction 2: beta.61 main writes old shape without `setupSince` -> new box reads it with
         // `setup_since: None` and preserves switch, noted, setup ID, and revision.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let old_wire = serde_json::to_value(&beta_read).unwrap();
         assert!(old_wire.get("setupSince").is_none());
         let Shared::Kept(read_old) = Shared::of(Some(&old_wire)) else {

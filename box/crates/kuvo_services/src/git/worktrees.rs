@@ -1092,9 +1092,10 @@ async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
         .subscribe(owner.home.join("agents/sessions"), Options { create: true, recursive: true })
         .await
         .ok();
-    // The agent can report a finished turn before its holder has durably
+    // COMPAT(2027-03-11): The agent can report a finished turn before its holder has durably
     // cleared the active-turn note. Watch the holder records too, but only
     // sweep when their set of held conversations changes.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let mut holder_files = files
         .subscribe(owner.home.join("run/agents/hold"), Options { create: true, recursive: false })
         .await

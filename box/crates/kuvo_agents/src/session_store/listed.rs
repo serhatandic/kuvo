@@ -32,7 +32,8 @@ fn transcript(folder: &Path) -> Option<[Stamp; 3]> {
 
 struct Kept {
     header_file: Stamp,
-    /// Only for a header whose activity or legacy Auto model its transcript told.
+    /// COMPAT(2027-03-11): Only for a header whose activity or legacy Auto model its transcript told.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     transcript: Option<[Stamp; 3]>,
     header: SessionHeader,
 }

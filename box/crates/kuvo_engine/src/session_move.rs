@@ -394,6 +394,7 @@ pub enum LetterTiming {
     Step,
     Turn,
     /// Internal notes and a new session's first task retain their existing behaviour.
+    // COMPAT(2027-03-11): Accept letters with only the old steer flag. Goes when no supported peer, client or rollback release uses the earlier protocol.
     Legacy {
         steer: bool,
     },

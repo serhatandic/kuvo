@@ -103,8 +103,9 @@ impl ManagedDevices for SetupHandle {
     }
 }
 
-/// Project the accepted membership for the existing device route. Added dates come from the
+/// COMPAT(2027-03-11): Project the accepted membership for the existing device route. Added dates come from the
 /// local compatibility copy when a signed grant has no date of its own.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn device_roster(
     link: &crate::model::Link,
     roster: &crate::model::Membership,

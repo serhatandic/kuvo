@@ -587,6 +587,7 @@ impl Shared {
                 .note(Metadata::from_iter([("pendingReplay".into(), json!({}))]))
                 .await;
         }
+        // COMPAT(2027-03-11): Check whether a predecessor Codex holder may be reused. Goes once no supported old holder can remain or be resumed.
         let outdated = legacy_holder
             || crate::program_updates::store::is_outdated_executable(
                 self.program.home.root(),

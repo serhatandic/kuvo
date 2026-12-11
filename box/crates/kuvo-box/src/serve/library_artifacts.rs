@@ -363,6 +363,7 @@ impl PeerAdapter {
         next.map(|at| Duration::from_millis(at.saturating_sub(now).max(1) as u64))
     }
 
+    // COMPAT(2027-03-11): Query peers that have no replicated Library inventory. Goes when no supported peer, client or rollback release uses the earlier protocol.
     fn legacy_recipients(&self) -> std::collections::BTreeSet<String> {
         let view = self.peers.view();
         if !view.relay_connected { return Default::default(); }

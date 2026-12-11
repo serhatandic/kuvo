@@ -317,6 +317,7 @@ impl Vault {
         self.unlock_legacy(key).unwrap_or(false)
     }
 
+    // COMPAT(2027-03-11): Adopt the old encrypted vault key format. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub(super) fn unlock_legacy(&mut self, key: &str) -> Result<bool> {
         let _writer = Writer::acquire(&self.home)?;
         match &mut self.backend {

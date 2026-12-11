@@ -312,8 +312,9 @@ fn resume_using(
     .execute_using(items, |_| {}))
 }
 
-/// The standalone move keeps its predecessor where it was. A legacy move
+/// COMPAT(2027-03-11): The standalone move keeps its predecessor where it was. A legacy move
 /// that relocated the predecessor needs its own rollback protocol.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn back(home: &Home) -> Result<Outcome, Error> {
     let disk = Disk(home.root().into());
     let status = crate::rehome_status(home);
@@ -466,8 +467,9 @@ fn is_account_home(home: &Home, account: &Path) -> io::Result<bool> {
 }
 
 impl Run<'_> {
-    /// The layout lock excludes startup until the marker commits. Hold the
+    /// COMPAT(2027-03-11): The layout lock excludes startup until the marker commits. Hold the
     /// rehome lock as well for the signed key tool and any legacy caller.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn execute(&self, complete: impl FnMut(CutoverStep)) -> Outcome {
         match ClaudeKeychain::for_move(self.home, self.system_account) {
             Ok(items) => self.execute_using(items.as_ref().map(|items| items as _), complete),
@@ -552,8 +554,9 @@ impl Run<'_> {
         let _layout = layout::lock_for_move(self.home, Duration::from_secs(3))?;
         let _handover = take_rehome(&disk, Duration::from_secs(3))?;
         let progress = Progress(disk.path("updates/rehome/run.phase")?);
-        // A legacy record is a startup fence in its own right, even when
+        // COMPAT(2027-03-11): A legacy record is a startup fence in its own right, even when
         // there is no Rust publication record beside it.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         if metadata(&pending)?.is_none() {
             let mut layout = layout::inspect(self.home)?;
             if legacy::previous(&disk, self.account)?.is_some() {

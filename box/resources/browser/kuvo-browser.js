@@ -85,7 +85,7 @@ const TAB_IDLE = Number(process.env.KUVO_BROWSER_TAB_IDLE || 3600) * 1000;
 // that's running (its pages close, its sign-ins stay); a process whose file has been replaced since
 // it started never replaces one (`replacesKeeper`).
 const KEEPER = "0.0.0-keeper-from-its-sources";
-// COMPAT(0.7 keeper-number): what a keeper says it is to processes from before KEEPER was a hash. Goes 3 months after 0.8.0.
+// COMPAT(0.7 keeper-number): [review 2027-03-11] what a keeper says it is to processes from before KEEPER was a hash. Goes 3 months after 0.8.0.
 // Those compare numbers, raised by hand to 50, and replace a keeper whose number is lower than
 // theirs: every keeper since says 51, so none of them replaces it.
 const KEEPER_NUMBER = 51;
@@ -749,7 +749,7 @@ async function host() {
   let reopen = [];
   try {
     reopen = JSON.parse(fs.readFileSync(PAGESFILE, "utf8"))
-      // COMPAT(0.7 pages-addresses): a keeper from before kept addresses alone. Goes 3 months after 0.8.0.
+      // COMPAT(0.7 pages-addresses): [review 2027-03-11] a keeper from before kept addresses alone. Goes 3 months after 0.8.0.
       .map((page) => (typeof page === "string" ? { url: page } : page))
       .filter((page) => typeof page?.url === "string" && /^(https?|file):/.test(page.url))
       .map((page) => ({ url: page.url, session: typeof page.session === "string" ? page.session : null }))

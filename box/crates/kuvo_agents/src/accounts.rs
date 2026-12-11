@@ -121,8 +121,9 @@ impl Provider {
         Self::of_model(provider).map(|provider| provider.kind.name())
     }
 
-    /// Older records' names for the coding agents' providers (before `claude-code`, `codex-cli`
+    /// COMPAT(2027-03-11): Older records' names for the coding agents' providers (before `claude-code`, `codex-cli`
     /// and `grok-cli`), with their account: never OpenCode's.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     fn legacy(provider: &str) -> Option<Self> {
         let (base, account) = provider.split_once('@').unwrap_or((provider, "default"));
         let kind = match base {
@@ -137,9 +138,10 @@ impl Provider {
         })
     }
 
-    /// Where a model's conversation keeps its agent's state: a coding agent's provider as it is
+    /// COMPAT(2027-03-11): Where a model's conversation keeps its agent's state: a coding agent's provider as it is
     /// (an older record's name too, as its state was kept under it), OpenCode's account for each
     /// of OpenCode's providers.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub fn slot(provider: &str) -> String {
         match Self::parse(provider) {
             None => Self::of_model(provider)
@@ -503,8 +505,9 @@ impl Accounts {
             let account = records.remove(index);
             let home = accounts.home(&account).expect("valid stored account");
             accounts.check_containment(&home)?;
-            // A legacy folder can be shared by index entries. Keep it until
+            // COMPAT(2027-03-11): A legacy folder can be shared by index entries. Keep it until
             // the last account pointing at it is removed.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             let shared = records
                 .iter()
                 .any(|row| accounts.home(row).as_ref() == Some(&home));

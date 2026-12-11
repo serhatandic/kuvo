@@ -102,8 +102,9 @@ pub fn view(home: &Home) -> Option<View> {
     Some(view)
 }
 
-/// An app from before it said so itself told the box that it's open: said for it. Whether it's the app
+/// COMPAT(2027-03-11): An app from before it said so itself told the box that it's open: said for it. Whether it's the app
 /// that's installed here.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn opened(home: &Home, version: &str, id: u32) -> io::Result<bool> {
     let Some(app) = app_of(home)? else { return Ok(false) };
     let ours = process_of(&app, id, version)?.is_some();

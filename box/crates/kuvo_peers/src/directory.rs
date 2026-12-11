@@ -319,7 +319,8 @@ pub struct ComputerFacts {
     pub addresses: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<kuvo_os::ssh_address::WslFacts>,
-    // Compatibility fields for consumers of the retained announcement, including older boxes.
+    // COMPAT(2027-03-11): Compatibility fields for consumers of the retained announcement, including older boxes.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -435,7 +436,7 @@ impl CannotUpdate {
     }
 }
 
-/// The last TypeScript beta deployed before the Rust box. A computer
+/// COMPAT(2027-03-11): The last TypeScript beta deployed before the Rust box. A computer
 /// still on it reaches Rust only through the signed TypeScript bridge release, so while it says no
 /// `releaseTarget` it is already in that hand-off, as a computer on the bridge itself is
 /// (docs/architecture/updates-unstoppable.md). Goes once no computer can

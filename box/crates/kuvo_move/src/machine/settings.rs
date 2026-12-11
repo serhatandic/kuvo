@@ -181,7 +181,8 @@ fn valid_key(name: &str) -> bool {
     })
 }
 
-/// The released Mac can seed settings once, even after the machine layout has opened.
+/// COMPAT(2027-03-11): The released Mac can seed settings once, even after the machine layout has opened.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn adopt_legacy_settings(home: &Path, shown: &str, seed: &Value) -> Result<Value, Error> {
     let disk = Disk(home.to_owned());
     #[cfg(unix)]
@@ -213,8 +214,9 @@ pub fn adopt_legacy_settings(home: &Path, shown: &str, seed: &Value) -> Result<V
         })?;
         return Ok(json!({"status":"own","settings":settings}));
     }
-    // A legacy sender may adopt before the first resident start. Preserve
+    // COMPAT(2027-03-11): A legacy sender may adopt before the first resident start. Preserve
     // its own existing settings rather than asking it to seed again.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     if home.join("box/opencode.json").is_file()
         && !home.join(kuvo_store::settings::MIGRATED).is_file()
         && let Some(settings) = kuvo_store::settings::load(home, false)?

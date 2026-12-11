@@ -1,3 +1,4 @@
+// COMPAT(2027-03-11): The bridge used by older SSH callers; goes when no supported installation, repair or rollback invokes it.
 // Released beta.1 Macs run `kuvo-link.js box <verb>` over SSH with the pinned engine's Bun (their
 // MachineBox). This only hands those verbs to the Rust box, and goes with the TypeScript box,
 // 4 weeks after the last switch.

@@ -863,8 +863,9 @@ impl MarketplaceService {
         }
     }
 
-    /// An older skill in this computer's own skill folder, taken into the signed installation
+    /// COMPAT(2027-03-11): An older skill in this computer's own skill folder, taken into the signed installation
     /// library (`adopt_legacy`); refused with why it stays on this computer alone.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub(super) async fn adopt_legacy_skill(&self, name: &str) -> Checked<()> {
         match self.adopt_legacy(name).await {
             Adoption::Shared => Ok(()),
@@ -873,11 +874,12 @@ impl MarketplaceService {
         }
     }
 
-    /// Every older skill in this computer's own skill folder (from before the shared library,
+    /// COMPAT(2027-03-11): Every older skill in this computer's own skill folder (from before the shared library,
     /// one from GitHub too), taken into the setup's library once, so it reaches every computer.
     /// A shared one by the same name, or a removed one, is left as it is. True while one waits
     /// for a computer (one away too: a different copy there would later share the name, and a
     /// removal by name would take it too) or the main computer, to be tried again.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn share_legacy_skills(&self) -> bool {
         let _ = self.refresh_installations().await;
         let Ok(state) = self.read_state() else { return true };
@@ -971,8 +973,9 @@ impl MarketplaceService {
         };
         let saved = self.save("adopt-skill", json!({"skill":skill}), &[]).await;
         if saved.0 != 200 {
-            // A different one by this name got there first: this computer keeps its own. Else
+            // COMPAT(2027-03-11): A different one by this name got there first: this computer keeps its own. Else
             // tried again (a main computer on an older version takes only skills made in Kuvo).
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             return match self.read_state() {
                 Ok(state) if state.skills.iter().any(|s| s.name == name) => {
                     Adoption::Different(Vec::new())

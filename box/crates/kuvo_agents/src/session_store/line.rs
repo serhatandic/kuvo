@@ -54,8 +54,9 @@ struct QueueAdmission {
 }
 
 impl SessionStore {
-    /// The resident's committed queue index decides which messages may start.
+    /// COMPAT(2027-03-11): The resident's committed queue index decides which messages may start.
     /// The older per-agent fields remain only a projection for older readers.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
         let index = self.root.ends_with("agents/sessions")
             .then(|| self.root.parent().unwrap().parent().unwrap().join("run/queues.json"));

@@ -1,9 +1,10 @@
-//! `kuvo/approval` and `kuvo/sessions/<id>/approval`: a client reads a conversation's approval
+//! COMPAT(2027-03-11): `kuvo/approval` and `kuvo/sessions/<id>/approval`: a client reads a conversation's approval
 //! (what it is, what it comes to here now, and which it can pick) and sets it; and this computer's
 //! Full Access switch. The box keeps each conversation's rules to what it comes to as the switch
 //! and Settings › Permissions change (`keep`), adopts conversations a client made without an
 //! approval, and a bot's conversation from before there were approvals starts with this
 //! computer's default.
+//! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 //!
 //! Auto needs the sandbox, which this box doesn't run yet: it's kept, and asks first (on Windows it
 //! isn't offered at all).
@@ -195,8 +196,9 @@ impl ApprovalService {
         kept(self, at).is_none() || self.write(engine, id_of(&at.data), kept).await
     }
 
-    /// A conversation's rules made for what its approval comes to now, where they aren't (a bot's
+    /// COMPAT(2027-03-11): A conversation's rules made for what its approval comes to now, where they aren't (a bot's
     /// from before there were approvals: this computer's default). Whether it's so.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn settle_session(&self, engine: &BotEngine, id: &str) -> bool {
         // (A bot's, which may be the coding agents'.)
         let data = engine.session_data(id).await.ok();
@@ -284,7 +286,8 @@ impl ApprovalService {
                 continue;
             }
             let at = self.found(data.clone());
-            // (A bot's from before there were approvals is the bots' to adopt, in its turn.)
+            // COMPAT(2027-03-11): (A bot's from before there were approvals is the bots' to adopt, in its turn.)
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             if at.bot && kept.is_null() {
                 continue;
             }

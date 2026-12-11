@@ -27,7 +27,8 @@ fn check_socket(endpoint: &Endpoint) -> io::Result<Metadata> {
     let info = fs::symlink_metadata(&endpoint.path)?;
     let permitted = match endpoint.channel {
         Channel::Ssh | Channel::Keeper => private(&info),
-        // Legacy holders had the default umask, inside a mode-0700 directory.
+        // COMPAT(2027-03-11): Legacy holders had the default umask, inside a mode-0700 directory.
+        // Goes when no supported predecessor holder can remain running or be resumed.
         Channel::Holder(_) => info.uid() == rustix::process::getuid().as_raw(),
     };
     if !info.file_type().is_socket() || !permitted {

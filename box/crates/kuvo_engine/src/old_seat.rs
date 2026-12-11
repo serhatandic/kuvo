@@ -1,4 +1,4 @@
-//! COMPAT (2026-11-30): seats. Before bots answered group chats in their own conversations
+//! COMPAT(2027-03-11): (since 2026-11-30) seats. Before bots answered group chats in their own conversations
 //! (#5242), a group gave each bot a seat there: a conversation of its own, marked `kuvo.seat`
 //! with the group and bot it was made for. A box makes none now and retires each on its bot's
 //! next turn in that group. Until then this is the one place that knows a conversation is one,

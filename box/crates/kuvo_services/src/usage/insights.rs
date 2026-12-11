@@ -75,8 +75,9 @@ CREATE INDEX IF NOT EXISTS event_supersedes ON event(supersedes) WHERE supersede
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The index's schema steps; its format version is how many there are.
 const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 1] = [|db| db.execute_batch(SQL)];
-/// The index from before #5574, its records' bodies whole: an older box reads it. This one moves
+/// COMPAT(2027-03-11): The index from before #5574, its records' bodies whole: an older box reads it. This one moves
 /// it to `INDEX` once, at a quiet time (`keep`), and doesn't write it again.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) const OLDER_INDEX: &str = "insights.sqlite";
 /// The index, its records' bodies kept without what their columns hold (#5574, `slim`): a new
 /// path, so going back a version finds the older one as it was.

@@ -243,7 +243,7 @@ pub enum Mail {
         chat: String,
         text: String,
     },
-    /// A seat an older owner made for its group's bot, from before bots spoke in their own
+    /// COMPAT(2027-03-11): A seat an older owner made for its group's bot, from before bots spoke in their own
     /// conversations: retired. Goes with the releases that made seats.
     Drop {
         seat: String,
@@ -262,7 +262,7 @@ pub struct WorkGiven {
     pub bot: String,
     pub text: String,
     pub started: String,
-    /// The group's name, which its message to the bot is from. COMPAT (2026-12-05): a host from
+    /// The group's name, which its message to the bot is from. COMPAT(2027-03-11): (since 2026-12-05) a host from
     /// before it was sent leaves it out; the message is then from "Group chat", never the id.
     /// Goes, with the fallback, once no computer runs a release from before the one this ships in.
     #[serde(default, skip_serializing_if = "Option::is_none")]

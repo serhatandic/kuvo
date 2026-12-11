@@ -497,7 +497,8 @@ impl Registry {
         );
     }
 
-    /// A legacy route whose path is recognized only for its declared method.
+    /// COMPAT(2027-03-11): A legacy route whose path is recognized only for its declared method.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn register_method_only<R, H, F>(&mut self, access: Access, handler: H)
     where
         R: RouteSpec,
@@ -508,8 +509,9 @@ impl Registry {
         self.entries.last_mut().expect("route just registered").method_only = true;
     }
 
-    /// Use a route's compatibility decoder when it accepts a legacy body
+    /// COMPAT(2027-03-11): Use a route's compatibility decoder when it accepts a legacy body
     /// alongside its generated current form.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn register_decoded<R, D, H, F>(&mut self, access: Access, decode: D, handler: H)
     where
         R: RouteSpec,

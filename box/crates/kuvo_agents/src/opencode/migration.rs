@@ -123,8 +123,9 @@ fn snapshot(source: &Path, dest: &Path) -> io::Result<()> {
     files::sync_parent(dest)
 }
 
-/// Read every legacy session from the snapshot rather than rely on the paged
+/// COMPAT(2027-03-11): Read every legacy session from the snapshot rather than rely on the paged
 /// project list endpoint (which omits children and archived projects).
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn sessions(path: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let db = readonly(path)?;
     let bad = |_| failed("OpenCode's old conversation inventory could not be read.");
@@ -525,9 +526,10 @@ fn legacy_records_quiet(home: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// A legacy program is a native binary from npm, never a database, script
+/// COMPAT(2027-03-11): A legacy program is a native binary from npm, never a database, script
 /// or text file. Preserve repurposed paths even if the journal predates a
 /// change to the user's native database override.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn distribution_file(path: &Path) -> io::Result<bool> {
     let mut magic = [0; 4];
     let mut file = fs::File::open(path)?;
@@ -667,8 +669,9 @@ fn retire_after_cutover(home: &Path, journal: &Journal, computer_program: &Path)
     }
 }
 
-/// Also sweep completed cutovers at resident startup, without starting OpenCode
+/// COMPAT(2027-03-11): Also sweep completed cutovers at resident startup, without starting OpenCode
 /// or installing anything. A trial or live legacy worker can delay the sweep.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn retire_completed(home: &Path, computer_program: &Path) -> io::Result<bool> {
     if !home.join(MARKER).try_exists()? {
         // Wait only on computers with something to reclaim. A first cutover
@@ -744,9 +747,10 @@ pub async fn migrate(
             }
             if let Some(data) = env_value(Platform::current(), private_env, "XDG_DATA_HOME") {
                 let old_auth = PathBuf::from(data).join("opencode/auth.json");
-                // auth.json by itself is not a supported credential store in
+                // COMPAT(2027-03-11): auth.json by itself is not a supported credential store in
                 // either tested v2 release; leave any nonempty historical
                 // file intact rather than revive stale legacy sign-ins.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 journal.legacy_auth_retained = match files::read_json::<Value>(&old_auth) {
                     Ok(None) => false,
                     Ok(Some(raw)) => raw.as_object().is_none_or(|rows| !rows.is_empty()),

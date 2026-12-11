@@ -64,7 +64,8 @@ pub fn inspect(home: &Home) -> Result<Layout, Error> {
     })
 }
 
-/// Report the committed version to a backup reader, including legacy layouts.
+/// COMPAT(2027-03-11): Report the committed version to a backup reader, including legacy layouts.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn backup_version(home: &Home) -> Result<u32, Error> {
     match inspect(home)? {
         Layout::Current => Ok(VERSION),

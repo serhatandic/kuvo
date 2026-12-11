@@ -133,7 +133,7 @@ take_lock 2400 || exit 0
 # Off (the machine removed): it starts nothing until a Mac starts it there. From a Mac, an
 # `off` since it began means it was removed meanwhile.
 [ -f "$R/off" ] && exit 0
-# COMPAT(0.7 engine-stop): an engine an older Mac stopped stays down until Start. Goes 3 months after 0.8.0.
+# COMPAT(0.7 engine-stop): [review 2027-03-11] an engine an older Mac stopped stays down until Start. Goes 3 months after 0.8.0.
 # Stopped on purpose (Stop, from the Mac or a phone): it stays stopped, unless this is Start.
 if [ -f "$R/stopped" ]; then
   exit 0
@@ -168,7 +168,7 @@ for f in "$R"/engines/*; do
   rm -f "$f"
 done
 unset KUVO_BOOT
-# COMPAT(0.7 settings): the settings an older Mac still sends, left out. Goes 3 months after 0.8.0.
+# COMPAT(0.7 settings): [review 2027-03-11] the settings an older Mac still sends, left out. Goes 3 months after 0.8.0.
 # A box of its own (KuvoLink's PROTOCOL.md, "Settings per box"): its own settings and keys,
 # in `box`, never a Mac's, which an older Mac may still send. What's below them goes as
 # this start begins, the engine that read it gone: the Mac's copy, and the global file once

@@ -1,4 +1,5 @@
-//! Read archives retained by pre-schedule installations for legacy repair.
+//! COMPAT(2027-03-11): Read archives retained by pre-schedule installations for legacy repair.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 use std::{
     io,

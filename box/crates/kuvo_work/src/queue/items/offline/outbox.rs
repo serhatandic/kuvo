@@ -64,6 +64,7 @@ impl Outbox {
         let _guard = self.lock()?;
         let nonce = edit.operation.clone();
         let preferred = op(setup, &nonce);
+        // COMPAT(2027-03-11): Recognize pending queue edits with their earlier operation ID. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = legacy_op(setup, here, &nonce);
         let previous = self.read(&preferred)?.or(self.read(&legacy)?);
         let operation = previous

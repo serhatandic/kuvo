@@ -422,8 +422,9 @@ impl Work {
                 let id = percent_encoding::percent_decode_str(call.param("id").unwrap_or_default())
                     .decode_utf8_lossy()
                     .into_owned();
-                // Old clients still have the work route, but spending a reset is consent,
+                // COMPAT(2027-03-11): Old clients still have the work route, but spending a reset is consent,
                 // just like answering the conversation's permission card.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 if reset_asks::reset_id(&id) {
                     if !Access::DesktopOrPaired.admits(&call.request.caller)
                         || call.request.caller.pairing().is_some_and(|pair| !pair.is_current())

@@ -3,6 +3,7 @@
 #
 #   scripts/heavy.sh <mac|mac-build|box|rust|rust-box|pc|lokum> <command> [arguments…]
 #
+# COMPAT(2027-03-11): Keep the old mac lane until no supported checkout calls it.
 #   mac        the legacy single-slot lane for older callers
 #   mac-build  desktop bundles and Swift helper builds or tests. Two slots.
 #   box        the box's conformance scenarios (node --test) and runs on a test machine. Two slots,
@@ -34,6 +35,7 @@
 # kuvo-code-heavy-mac-build-2-<uid>.lock, and a job takes whichever is free first. It finds out which
 # in KUVO_HEAVY_SLOT (1 or 2) and KUVO_HEAVY_BUILD_SUFFIX ("-1" or "-2"): build in
 # KuvoShared-MacBuild$KUVO_HEAVY_BUILD_SUFFIX. Neither slot uses KuvoShared-MacBuild itself, which a
+# COMPAT(2027-03-11): Coordinate old and new build locks until no supported checkout runs an old heavy.sh.
 # legacy caller may still build in, so
 # nothing builds twice in one folder. (A package's .build and a checkout's build/ are its own to each
 # checkout.) Never start a build in a folder that isn't the slot's.
@@ -500,6 +502,7 @@ number() {
     while [ "${num#0}" != "$num" ]; do num=${num#0}; done
     num=${num:-0}
 }
+# COMPAT(2027-03-11): Read old queue entries until no old heavy.sh can run or leave queued jobs.
 # Legacy entries have no identity; retain their old expiry rule. For new
 # ones check process identity, not the heartbeat, to decide whether to skip a job.
 stale_identity() {
@@ -772,6 +775,7 @@ if [ -n "$TAKEN" ]; then
         { printf '%s %s %s %s %s\n' "$$" "$PPID" "$taken_at" "$1" "$PWD" > "$holder_file.$$" && mv -f "$holder_file.$$" "$holder_file"; } 2>/dev/null || true
     }
     say_holder 0
+    # COMPAT(2027-03-11): Coordinate the former common build lock until no old checkout uses it.
     # While jobs were still started the old way, under one lock for every kind (older checkouts'
     # test-app.sh), one of these waited for them, and held that lock too as it ran.
     if [ -z "$cargo_lane" ] && [ -z "$remote_lane" ] && [ "$(date +%Y%m%d)" -le "${KUVO_HEAVY_OLD_UNTIL:-20261026}" ]; then
@@ -846,6 +850,7 @@ else
                 slot=$LOCK
                 [ "$turn" = "slot 1" ] || slot=$LOCK2
                 # Its claim keeps every other queued job off the slot until this `lockf` holds it.
+                # COMPAT(2027-03-11): Keep old plain lockf callers serialized until no supported checkout uses them.
                 # Only a caller outside the queue (an older script's plain `lockf`) can take it
                 # meanwhile: then this one waits for it, or, told not to wait, exits 75.
                 if [ "$WAITS" = 0 ]; then

@@ -286,8 +286,9 @@ struct Departure {
     at: Millis,
     #[serde(skip_serializing_if = "Option::is_none")]
     arrived: Option<bool>,
-    /// Only on rows an older version wrote for a Work Queue item it handed
+    /// COMPAT(2027-03-11): Only on rows an older version wrote for a Work Queue item it handed
     /// on. Kept as they were and never read as a conversation's owner.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     #[serde(skip_serializing_if = "Option::is_none")]
     queue: Option<String>,
 }

@@ -71,8 +71,9 @@ impl ClaudeFactory {
     }
 }
 
-/// Older Macs ran Claude Console in Kuvo's own folder. Its native sign-in belongs to
+/// COMPAT(2027-03-11): Older Macs ran Claude Console in Kuvo's own folder. Its native sign-in belongs to
 /// that exact path, so register the folder without copying its contents.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub async fn adopt_console_folder(home: &Home) -> io::Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
@@ -656,8 +657,9 @@ impl Agent for Claude {
         })
     }
 
-    /// Its models are asked of the new Claude Code; idle holders on older versions stop right
+    /// COMPAT(2027-03-11): Its models are asked of the new Claude Code; idle holders on older versions stop right
     /// away, and busy ones finish their turn before stopping.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     fn program_updated(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             self.program.updated();

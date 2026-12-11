@@ -444,8 +444,9 @@ impl Voices {
         io::ErrorKind::Interrupted.into()
     }
 
-    /// A prompt saved by an older box may have only the group's name. The resumed
+    /// COMPAT(2027-03-11): A prompt saved by an older box may have only the group's name. The resumed
     /// turn knows which exact message it is, even when the bot answers PASS.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn grouped(&self, bot: &str, prompt: &str, group: &str) {
         self.grouped_in(bot, None, prompt, group).await
     }

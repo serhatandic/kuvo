@@ -514,8 +514,9 @@ async fn run(
     timeout: Duration,
 ) -> Option<Ran> {
     let mut environment: kuvo_os::platform::Environment = crate::login_path::environment();
-    // Older keepers use the OpenCode binary as Bun for their own scripts.
+    // COMPAT(2027-03-11): Older keepers use the OpenCode binary as Bun for their own scripts.
     // A computer-owned agent must run as itself, even inside that resident.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     environment.retain(|name, _| !["BUN_BE_BUN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"]
         .iter().any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key))));
     for (name, value) in env {

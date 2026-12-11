@@ -267,8 +267,9 @@ impl UpdateNotices {
         kept.versions
             .insert(now.program.clone(), Value::String(installed.clone()));
         let mine = |notice: &Notice| notice.program == now.program;
-        // Resolve the cause separately from acknowledging its news. Legacy seen IDs
+        // COMPAT(2027-03-11): Resolve the cause separately from acknowledging its news. Legacy seen IDs
         // are remembered so their old acknowledgement survives a rollback.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
             notice.retired |= match notice.kind {
                 Kind::Available => {
@@ -357,8 +358,9 @@ impl UpdateNotices {
                 notice.from = Some(installed.clone());
             }
         }
-        // Retain only the legacy seen IDs after resolution. Unseen resolved records
+        // COMPAT(2027-03-11): Retain only the legacy seen IDs after resolution. Unseen resolved records
         // can be dropped; keeping them forever would suppress a legitimate later rollback.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         kept.notices.retain(|notice| !notice.retired || notice.seen || matches!(notice.progress, Some(Progress::Updating)));
         let changed = serde_json::to_value(&kept).ok() != before;
         // (Not kept, so not told: it's decided again the next time it's read.)
@@ -371,7 +373,8 @@ impl UpdateNotices {
         }
     }
 
-    /// The legacy updater endpoint lists only unread notices.
+    /// COMPAT(2027-03-11): The legacy updater endpoint lists only unread notices.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn list(&self) -> Vec<Served> {
         self.bell_list()
             .into_iter()

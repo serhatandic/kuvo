@@ -358,9 +358,10 @@ impl Service {
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
-                // A former version may put the weekly limit in the primary
+                // COMPAT(2027-03-11): A former version may put the weekly limit in the primary
                 // slot. Distinct semantic windows must never collide in the
                 // compatibility map keyed by the maker's ID.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 group.entry.window_order.clear();
                 group.entry.trails.clear();
                 for semantic in &group.order {

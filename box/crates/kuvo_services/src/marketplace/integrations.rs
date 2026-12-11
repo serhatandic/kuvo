@@ -154,8 +154,9 @@ impl MarketplaceService {
                         ),
                     )
                     .await;
-                    // Older boxes do not answer this peer request. Keep their shared apps and the other
+                    // COMPAT(2027-03-11): Older boxes do not answer this peer request. Keep their shared apps and the other
                     // computers' results available rather than failing the Marketplace as a whole.
+                    // Goes when all supported peers, clients and rollback releases use the replacement.
                     let Ok((200, value)) = reply else {
                         return Vec::new();
                     };

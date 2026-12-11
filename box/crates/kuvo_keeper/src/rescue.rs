@@ -39,9 +39,10 @@ pub fn program(home: &Home) -> PathBuf {
     home.root().join("rescue").join(PROGRAM)
 }
 
-/// A previous keeper may already own updates during the first upgrade to rescue.
+/// COMPAT(2027-03-11): A previous keeper may already own updates during the first upgrade to rescue.
 /// The resident's compatibility start must still give the new keeper a chance
 /// to register its OS job.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn installed(home: &Home) -> bool {
     home.run().join("rescue-installed").is_file()
         && program(home).is_file()

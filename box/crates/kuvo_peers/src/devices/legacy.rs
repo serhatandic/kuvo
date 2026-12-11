@@ -1,5 +1,6 @@
-//! The roster of a released beta.1 Mac: only its direct enrollment's word,
+//! COMPAT(2027-03-11): The roster of a released beta.1 Mac: only its direct enrollment's word,
 //! never a setup certificate or a document to relay to another computer.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 use std::collections::BTreeSet;
 
 use kuvo_wire::keys::{decode_exact, encode};
@@ -109,12 +110,14 @@ pub(super) fn members(fields: &Map<String, Value>, here: Option<ComputerKey>) ->
         .collect()
 }
 
-/// Who keeps this computer's machine records outside a setup: the one
+/// COMPAT(2027-03-11): Who keeps this computer's machine records outside a setup: the one
 /// released Mac that enrolled it, as that Mac's own peer list names it.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub enum Writer {
     /// In a setup: its main computer keeps them.
     Setup,
-    /// No released Mac, or more than one, enrolled it.
+    /// COMPAT(2027-03-11): No released Mac, or more than one, enrolled it.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     Unknown,
     Mac(Mac),
 }
@@ -168,8 +171,9 @@ pub(super) fn writer(fields: &Map<String, Value>, here: Option<ComputerKey>) -> 
     })
 }
 
-/// A released Mac that never updates is no dead end: you can let it go from a machine. Like it
+/// COMPAT(2027-03-11): A released Mac that never updates is no dead end: you can let it go from a machine. Like it
 /// leaving: its list goes with it (TypeScript only aged one out, after 30 days of running).
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub(super) fn leave(fields: &mut Map<String, Value>, mac: ComputerKey) -> bool {
     if !enrollers(fields).contains(&mac) {
         return false;

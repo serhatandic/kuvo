@@ -132,7 +132,8 @@ impl Acts {
         .await
     }
 
-    /// Renames one of the machines a released Mac keeps, there.
+    /// COMPAT(2027-03-11): Renames one of the machines a released Mac keeps, there.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn released_rename(
         &self,
         mac: ComputerKey,
@@ -152,7 +153,8 @@ impl Acts {
                 format!("{display} needs a newer Kuvo Code to rename your machines. It updates by itself: try again once it has."),
             ));
         }
-        // A released Mac takes no scoped grants, so a paired device's change waits for its update.
+        // COMPAT(2027-03-11): A released Mac takes no scoped grants, so a paired device's change waits for its update.
+        // Goes once no supported upgrade, repair or rollback can reach this older installation.
         if paired {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
@@ -178,8 +180,9 @@ impl Acts {
         .await
     }
 
-    /// Where an action goes: a member of the accepted setup (with that
+    /// COMPAT(2027-03-11): Where an action goes: a member of the accepted setup (with that
     /// setup's id) or, outside any setup, a released Mac.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     fn destination(
         &self,
         peer: ComputerKey,
@@ -414,7 +417,8 @@ impl Acts {
     }
 }
 
-/// Marketplace uses the same tracked, authenticated act mail as the TypeScript box.
+/// COMPAT(2027-03-11): Marketplace uses the same tracked, authenticated act mail as the TypeScript box.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 #[derive(Clone)]
 pub struct MarketplaceForward(pub(super) Acts);
 

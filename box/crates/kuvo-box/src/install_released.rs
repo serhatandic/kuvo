@@ -1,4 +1,5 @@
-//! Signed installer handoff for an identified released machine.
+//! COMPAT(2027-03-11): Signed installer handoff for an identified released machine.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 #[cfg(target_os = "linux")]
 mod legacy;
@@ -28,9 +29,10 @@ use crate::install_checks::check_stopped;
 use crate::install_checks::{check_processes_stopped, installation_busy, regular, wait_for_resident};
 
 const JOURNAL: &str = "released-machine.json";
-/// The released TypeScript machine versions this move takes a machine from (PROTOCOL.md, "For
+/// COMPAT(2027-03-11): The released TypeScript machine versions this move takes a machine from (PROTOCOL.md, "For
 /// released Macs"). A machine whose `box-version` names another isn't a released one, so the
 /// move refuses it rather than guess at its layout.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 const RELEASED_MACHINE_VERSIONS: [&str; 2] = ["0.7.2", "0.8.0-beta.1"];
 
 /// `hold`: stop before the new keeper starts and say who this computer is, for its Mac to bring

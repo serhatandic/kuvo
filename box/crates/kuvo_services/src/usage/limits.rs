@@ -337,8 +337,9 @@ impl Entry {
         self.facts.no_allowance == Some(true)
             || match self.account.service {
                 Provider::Cursor => super::plan_facts::free_plan(self.facts.plan.as_deref()),
-                // Older readers invented a zero weekly percentage from absent billing data.
+                // COMPAT(2027-03-11): Older readers invented a zero weekly percentage from absent billing data.
                 // An unlabeled zero reading does not establish an allowance.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 Provider::Grok => {
                     super::plan_facts::free_plan(self.facts.plan.as_deref())
                         || self.facts.no_allowance.is_none()
@@ -585,9 +586,10 @@ impl Service {
         name: String,
         key: String,
     ) -> Self {
-        // Keep the additional acceptance evidence separately from the legacy cache, which
+        // COMPAT(2027-03-11): Keep the additional acceptance evidence separately from the legacy cache, which
         // lacks corroboration and current-window pace state. A bad cache must never stop
         // the resident or be overwritten with an empty reading.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let file = home.join("agents/usage/accepted-limits.json");
         let read = || -> Result<Saved, Box<dyn std::error::Error>> {
             let kept = match kuvo_store::files::read(&file)? {

@@ -10,6 +10,8 @@ pub fn display_zone(home: &Path) -> TimeZone {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value["zone"].as_str().map(str::to_owned));
+    // COMPAT(2027-03-11): Read the launch environment as a fallback until all supported
+    // installations have the accepted zone.
     let given = std::env::var("KUVO_TZ").ok();
     [accepted, local, given]
         .into_iter()

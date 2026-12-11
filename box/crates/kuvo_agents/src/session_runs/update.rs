@@ -379,9 +379,10 @@ impl Service {
         {
             return None;
         }
-        // Its maker and model are the ones that accepted this prompt, not the selected model for
+        // COMPAT(2027-03-11): Its maker and model are the ones that accepted this prompt, not the selected model for
         // the next turn. Older holder records can use the actual step they already reported.
         // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
+        // Goes when no supported predecessor holder can remain running or be resumed.
         let fits = |model: &Value| {
             model["providerID"]
                 .as_str()
@@ -412,8 +413,9 @@ impl Service {
         {
             saved.replay_from
         } else if selected_legacy || handed.is_some_and(|handed| handed.legacy_checkpoint) {
-            // An unclean exit needn't have written a handover, but the old selected model
+            // COMPAT(2027-03-11): An unclean exit needn't have written a handover, but the old selected model
             // also identifies a legacy turn. Never infer this boundary on ordinary turns.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             legacy_replay_boundary(&turn, provider, &open.rows)
         } else { 0 };
         Some((folder, fields, turn, replay_from))
@@ -717,9 +719,10 @@ mod notice_requests_tests {
     }
 }
 
-/// A legacy automatic turn may have had several native attempts. Its switch notice
+/// COMPAT(2027-03-11): A legacy automatic turn may have had several native attempts. Its switch notice
 /// and earlier makers' rows were written before the held attempt began. Only the held
 /// attempt replays; the previous transcript is already complete.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn legacy_replay_boundary(turn: &str, provider: &Provider, rows: &[Value]) -> u64 {
     let prefix = format!("msg_{turn}_");
     rows.iter().filter_map(|row| {

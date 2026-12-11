@@ -784,8 +784,9 @@ mod tests {
         assert_eq!(store.undo(&mut kept, "gm_b").unwrap().as_deref(), Some("Undo me"));
         assert_eq!(kept.messages.len(), 2);
         assert_eq!(kept.messages[1].text, "New");
-        // An older release can have written a transcript that still contains
+        // COMPAT(2027-03-11): An older release can have written a transcript that still contains
         // the target but omitted the pending marker. Never acknowledge that cut.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         store.save_messages("grp_undo", &changed).unwrap();
         let mut kept = store.read("grp_undo").unwrap().unwrap();
         assert!(store.undo(&mut kept, "gm_b").is_err());

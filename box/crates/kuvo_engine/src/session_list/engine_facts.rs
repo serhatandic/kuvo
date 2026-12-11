@@ -13,6 +13,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 use crate::sessions::Session;
 
 const BUSY: Duration = Duration::from_secs(2);
+// COMPAT(2027-03-11): Read the older OpenCode message-table schema. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 const LEGACY: &str = "SELECT id, coalesce((SELECT time_created FROM message WHERE session_id = session.id ORDER BY time_created DESC LIMIT 1), time_created) FROM session";
 const CURRENT: &str = "SELECT id, coalesce((SELECT time_created FROM session_message WHERE session_id = session_v2.id ORDER BY seq DESC LIMIT 1), time_created) FROM session_v2";
 const WORKTREES: &str = "SELECT worktree.directory, project.worktree FROM worktree JOIN project ON project.id = worktree.project_id WHERE project.vcs = 'git'";

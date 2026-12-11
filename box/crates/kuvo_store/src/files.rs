@@ -605,8 +605,9 @@ pub fn opened_file_stamp(file: &fs::File) -> io::Result<FileStamp> {
     platform::opened_file_stamp(file)
 }
 
-/// Copy a legacy Mac entry into private staging, preserving modes and links.
+/// COMPAT(2027-03-11): Copy a legacy Mac entry into private staging, preserving modes and links.
 /// The source is left in place. The caller owns the unpublished staging tree.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[cfg(target_os = "macos")]
 pub fn clone_mac_entry(from: &Path, to: &Path, allow_copy: bool) -> io::Result<()> {
     use std::process::{Command, Stdio};

@@ -48,8 +48,9 @@ const CHECK_NOW: &str = "keeper-check-now";
 const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
 
-/// True only for a native keeper that implements this local interface.
+/// COMPAT(2027-03-11): True only for a native keeper that implements this local interface.
 /// Older keepers must continue to work with a new resident during migration.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn owns_updates(home: &Home) -> bool {
     use kuvo_os::process::{ProcessIdentity, ProcessState};
     files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))
@@ -817,8 +818,9 @@ impl Updater {
             .archive(&self.home, &self.keys, &self.fetcher)
             .await
             .map_err(PreparationError::Archive)?;
-        // The embedded bridge remains signed for legacy admission and repair;
+        // COMPAT(2027-03-11): The embedded bridge remains signed for legacy admission and repair;
         // ordinary updates no longer fetch a second archive to offer peers.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         candidate
             .bridge(&self.keys)
             .map_err(PreparationError::Stage)?;

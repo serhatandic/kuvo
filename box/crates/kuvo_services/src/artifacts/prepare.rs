@@ -41,9 +41,10 @@ pub(crate) fn read_saved_session_headers(sessions_dir: &Path) -> Vec<SavedSessio
     }).collect()
 }
 
-/// Fold the rows into the caller's small result, never hold an entire conversation
+/// COMPAT(2027-03-11): Fold the rows into the caller's small result, never hold an entire conversation
 /// in memory. A malformed legacy array contributes nothing (as before); the
 /// caller's accumulator is not published until the whole file has been read.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) fn fold_saved_messages<A: Default>(
     folder: &Path,
     mut each: impl FnMut(&mut A, Value),
@@ -83,8 +84,9 @@ pub(crate) fn fold_saved_messages<A: Default>(
     }
 }
 
-/// Legacy files were read with from_utf8_lossy. Keep that behavior without
+/// COMPAT(2027-03-11): Legacy files were read with from_utf8_lossy. Keep that behavior without
 /// buffering the whole file, including a code point split at a read boundary.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 struct LossyUtf8<R> {
     source: R,
     tail: Vec<u8>,
@@ -179,9 +181,10 @@ fn revision_key(stamps: &[Option<(u64, i128)>]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// A legacy conversation with none of these markers cannot contribute to a
+/// COMPAT(2027-03-11): A legacy conversation with none of these markers cannot contribute to a
 /// citation or handover. Match escaped JSON conservatively as well; only a
 /// bounded buffer and a small overlap are needed, even for very long files.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn may_have(file: &Path, markers: &[&[u8]]) -> bool {
     let Ok(mut f) = File::open(file) else { return false };
     let finders: Vec<_> = markers.iter().map(|marker| memchr::memmem::Finder::new(marker)).collect();

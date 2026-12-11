@@ -236,10 +236,11 @@ pub enum OnBusy {
     Refuse,
 }
 
-/// A folder kept as a lock (`mkdir`), the protocol the TypeScript box and `kuvo-wake` share: one
+/// COMPAT(2027-03-11): A folder kept as a lock (`mkdir`), the protocol the TypeScript box and `kuvo-wake` share: one
 /// left by a holder killed outright is taken over once it's `stale`. Dropping the guard removes
 /// only the folder it made: one another process took over since (this one held past the stale
 /// limit) stays theirs.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 #[derive(Debug)]
 pub struct StaleLock {
     path: PathBuf,
@@ -390,8 +391,9 @@ impl Drop for LaunchLock {
     }
 }
 
-/// A released machine's launcher only removes an empty, five-minute-old
+/// COMPAT(2027-03-11): A released machine's launcher only removes an empty, five-minute-old
 /// directory. Keep a recorded owner inside it while its data is moved.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub struct ReleasedLaunch {
     path: PathBuf,
     owner: ProcessIdentity,
@@ -413,8 +415,9 @@ impl ReleasedLaunch {
             &pending.path().join(Self::MARKER),
             &serde_json::to_vec(&owner)?,
         )?;
-        // Do not replace an empty legacy launch lock, or leave an unowned one
+        // COMPAT(2027-03-11): Do not replace an empty legacy launch lock, or leave an unowned one
         // if the installer dies between creating the directory and its marker.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         if let Err(error) = platform::place_exclusive(pending.path(), &path) {
             if error.kind() != io::ErrorKind::AlreadyExists {
                 return Err(error);

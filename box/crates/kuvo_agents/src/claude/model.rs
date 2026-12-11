@@ -348,6 +348,7 @@ fn ask_native<T>(
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
         return Err(cancelled());
     }
+    // COMPAT(2027-03-11): Use the older Console environment when probing its sign-in. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let mut env = program.environment(legacy);
     if !legacy {
         env.insert("DISABLE_AUTOUPDATER".into(), "1".into());

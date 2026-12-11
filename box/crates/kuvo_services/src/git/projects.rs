@@ -20,8 +20,9 @@ pub(super) const WORKTREE_RECORDS: ObjectFormat = ObjectFormat::additive("Worktr
 /// A record this box cannot read or was written by a newer box.
 pub type Unsupported = format::Error;
 
-/// The projects as shown to clients, with the legacy normalization of individual records.
+/// COMPAT(2027-03-11): The projects as shown to clients, with the legacy normalization of individual records.
 /// An unreadable list is never treated as an empty one.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn read_projects(box_home: &Path) -> Result<Vec<Map<String, Value>>, Unsupported> {
     read_list(box_home, false)
 }

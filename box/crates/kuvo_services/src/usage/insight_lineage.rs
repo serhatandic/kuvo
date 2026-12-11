@@ -107,6 +107,7 @@ impl Node {
                 }
             }
         }
+        // COMPAT(2027-03-11): Attribute usage kept under the retired group seat. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let seat = kuvo_engine::old_seat::note(metadata).and_then(|note| word(&note["bot"]));
         let by = word(&kuvo["by"]["bot"]);
         Self {

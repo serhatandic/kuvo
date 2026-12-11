@@ -172,6 +172,7 @@ impl SendState {
 
     /// Old peers get the original whole-copy spelling. Both formats share
     /// one sequence, including attempts that fail halfway through.
+    // COMPAT(2027-03-11): Keep the complete list publisher for peers without delta support. Goes when no supported peer, client or rollback release uses the earlier protocol.
     pub async fn publish_legacy(
         &mut self,
         relay: &relay::Sender,

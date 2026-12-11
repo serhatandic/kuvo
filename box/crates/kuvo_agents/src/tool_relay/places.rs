@@ -31,7 +31,8 @@ impl ToolPlaces {
     /// (`OPENCODE_CONFIG_CONTENT`), if they do.
     pub fn set_program_settings(&self, settings: Option<&str>) {
         let settings = settings.and_then(|settings| serde_json::from_str::<Value>(settings).ok());
-        // (Settings an older box wrote name it as it was.)
+        // COMPAT(2027-03-11): (Settings an older box wrote name it as it was.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let servers = settings.as_ref().map(|settings| &settings["mcp"]["servers"]);
         let entry = servers.map(|servers| match &servers[TOOL_SERVER_NAME] {
             Value::Null => &servers[kuvo_store::own_tools::OLD_SERVER],

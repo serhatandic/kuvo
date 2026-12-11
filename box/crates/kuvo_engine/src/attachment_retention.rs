@@ -73,6 +73,7 @@ pub(crate) async fn sweep(
         if !source.protected(session) {
             remove(&attachments, session).await?;
             if deleted == Some(session.as_str())
+                // COMPAT(2027-03-11): Include attachments saved under the former Mac app home. Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 && let Some(root) = &engine.legacy_attachments
             {
                 remove(root, session).await?;

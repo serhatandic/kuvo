@@ -300,6 +300,7 @@ process.stdout.write(version);
             die "$prepared has only one of programs/ and bridge/: a Rust release takes both. Nothing was built."
         fi
     fi
+    # COMPAT(2027-03-11): Require the signed transition pack until all supported returning releases can read native packs.
     if [ -z "${RUST_PROGRAMS:-}" ] || [ -z "${TYPESCRIPT_BRIDGE:-}" ]; then
         die "$VERSION needs staged Rust programs and a stored signed bridge. Put both in $RUST_RELEASES/$VERSION/{programs,bridge} or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
     fi

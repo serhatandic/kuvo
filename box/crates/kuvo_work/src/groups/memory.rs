@@ -86,7 +86,7 @@ fn name(names: &HashMap<String, String>, author: Option<&str>) -> String {
     )
 }
 
-/// The recap a bot on another computer is sent with a chat: only for a computer from before bots
+/// COMPAT(2027-03-11): The recap a bot on another computer is sent with a chat: only for a computer from before bots
 /// answered groups in their own conversations (#5242), whose bot answers from a seat and so
 /// hasn't them; one whose bots have `own_turns` has what was said in its conversation. Goes with
 /// the releases that made seats.

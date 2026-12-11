@@ -31,7 +31,7 @@ pub const MAX_PACK: u64 = 100_000_000;
 const MAX_EXPANDED: u64 = 500_000_000;
 const DAMAGED: &str = "The release's files aren't what it says.";
 
-/// COMPAT(0.7 files): a Kuvo Code 0.7 Mac whose phone link is on copies its own bridge over
+/// COMPAT(0.7 files): [review 2027-03-11] a Kuvo Code 0.7 Mac whose phone link is on copies its own bridge over
 /// `bin/kuvo-link.js` (`cat >"$f.new" && mv -f "$f.new" "$f"`) and runs its `setup`, which points
 /// the computer's link at that Mac's relay and name and starts a bridge as this computer. With a
 /// folder in the copy's place, the copy fails before anything is written and the Mac goes no
@@ -59,14 +59,15 @@ pub(crate) fn keep_bridge_place(_: &Path) -> io::Result<()> {
 struct Contents {
     kuvo: String,
     version: String,
-    // COMPAT: old release receipts and pack readers. Remove when those readers retire.
+    // COMPAT(2027-03-11): old release receipts and pack readers. Remove when those readers retire.
     #[serde(default)]
     engine: String,
     launch: String,
     files: BTreeMap<String, String>,
     #[serde(default)]
     bundles: BTreeMap<String, BTreeMap<String, String>>,
-    // COMPAT: retained for old rollback readers, not consulted when staging a Rust release.
+    // COMPAT(2027-03-11): retained for old rollback readers, not consulted when staging a Rust release.
+    // Remove these metadata fields once no supported rollback reader requires them.
     #[serde(default)]
     engines: Vec<String>,
     #[serde(default)]

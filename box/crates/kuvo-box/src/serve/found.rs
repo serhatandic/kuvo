@@ -1,4 +1,4 @@
-//! 0.7's first launch: what this computer already has that Kuvo Code can use (`kuvo/accounts/found`),
+//! COMPAT(2027-03-11): 0.7's first launch: what this computer already has that Kuvo Code can use (`kuvo/accounts/found`),
 //! and a found key copied into the engine (`kuvo/accounts/found/use`). Names only: no key leaves
 //! the box. Goes on the user's word, once no Mac from before 1.0 connects.
 

@@ -183,6 +183,7 @@ fn directory(engine: &Engine) -> PathBuf {
     engine.home.join("run/owned-data/submissions")
 }
 
+// COMPAT(2027-03-11): Recognize a draft receipt under its earlier fingerprint. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) async fn guard_legacy_draft(
     engine: &Engine,
     session: &str,
@@ -771,6 +772,7 @@ async fn query_report(
             complete = false;
             continue;
         };
+        // COMPAT(2027-03-11): Read paged replies before the complete flag was sent. Goes when no supported peer, client or rollback release uses the earlier protocol.
         let legacy = reply.body.get("complete").is_none();
         complete &= legacy || reply.body["complete"] == true;
         more |= reply.body["next"].is_string() || legacy && rows.len() == PAGE;

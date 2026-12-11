@@ -587,6 +587,7 @@ impl Adding {
         let tries = self.views.borrow().clone();
         let ssh_connections = saved_connections(&self.files).unwrap_or_default();
         let roster = self.setup.rosters().borrow().clone();
+        // COMPAT(2027-03-11): Use the older directly enrolled roster until the signed setup roster exists. Goes when no supported peer, client or rollback release uses the earlier protocol.
         let legacy = if roster.is_none() {
             self.files.read::<crate::model::Link>("run/link.json").ok().flatten()
                 .filter(|link| link.setup.is_none())

@@ -12,6 +12,7 @@ use crate::session::{TurnSink, VendorState};
 use super::server::{Use, encode};
 
 pub(super) const SESSION: &str = "opencodeSession";
+// COMPAT(2027-03-11): Read the old ACP session name from portable OpenCode state. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) const LEGACY_SESSION: &str = "acpSession";
 const REWIND: &str = "opencodeRewind";
 const ATTEMPTS: &str = "opencodePromptAttempts";

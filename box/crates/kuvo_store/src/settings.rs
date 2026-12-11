@@ -24,7 +24,8 @@ pub struct Rule {
     pub extra: Map<String, Value>,
 }
 
-/// Legacy blocks may be named policies without tool/action fields.
+/// COMPAT(2027-03-11): Legacy blocks may be named policies without tool/action fields.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Policy {
     #[serde(default)]
@@ -160,9 +161,10 @@ pub fn legacy_exists(home: &Path) -> bool {
     .any(|path| path.symlink_metadata().is_ok())
 }
 
-/// Read the one durable record or migrate it, under a separate lock because
+/// COMPAT(2027-03-11): Read the one durable record or migrate it, under a separate lock because
 /// callers may already hold the config mutation lock. On a machine with no
 /// settings yet, leave it absent so legacy SSH adoption can still supply them.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
     let path = home.join(FILE);
     if let Some(kept) = read(&path, false)? {
@@ -344,9 +346,10 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
         "subagent_model",
         "consent",
     ];
-    // Legacy machine files may have included OpenCode-native configuration
+    // COMPAT(2027-03-11): Legacy machine files may have included OpenCode-native configuration
     // not found in its global file. Seed those once but do not overwrite an
     // independent edit to OpenCode's configuration on subsequent launches.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     const NATIVE: &[&str] = &[
         "$schema",
         "model",

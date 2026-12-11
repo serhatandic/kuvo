@@ -37,9 +37,10 @@ pub struct Bundle {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Payloads {
     pub sessions: Vec<SessionFile>,
-    /// Work Queue files no longer move with a conversation. The TypeScript
+    /// COMPAT(2027-03-11): Work Queue files no longer move with a conversation. The TypeScript
     /// resident reads this list from the same records, so it's written empty;
     /// what an older record listed is ignored.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     #[serde(default, skip_deserializing)]
     queue: [(); 0],
 }

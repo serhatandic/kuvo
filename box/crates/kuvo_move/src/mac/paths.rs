@@ -175,7 +175,8 @@ pub(super) fn repoint_links(stage: &Path, map: &PathMap) -> Result<(), Error> {
     Ok(())
 }
 
-/// Keep the legacy JSON writer's indentation and terminating newline.
+/// COMPAT(2027-03-11): Keep the legacy JSON writer's indentation and terminating newline.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(super) fn serialize_json(value: &Value, before: &[u8]) -> serde_json::Result<Vec<u8>> {
     use serde::Serialize;
 

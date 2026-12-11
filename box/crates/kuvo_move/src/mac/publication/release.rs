@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Handle the retired runtime programs during the staged Mac move. Goes when no supported upgrade or recovery starts from those installations.
 use super::Run;
 use crate::{Error, metadata};
 use kuvo_store::format;

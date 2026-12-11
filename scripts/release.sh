@@ -33,6 +33,7 @@
 #                                                          would serve it after publish
 #
 #   BUILD_HOME     absolute path to developer files (default ~/.kuvo-code-build)
+# COMPAT(2027-03-11): Use the stored signed transition pack until no supported returning release needs it.
 #   BRIDGE         the stored signed TypeScript bridge (default: the newest in BUILD_HOME/rust-release/*/bridge)
 #   KUVO_WIN_HOST, KUVO_WIN_KEY   the PC the Windows and Linux apps are built on (scripts/build-desktop-pc.sh)
 #   SIGN_IDENTITY  the Developer ID's SHA-1 (default: the one "Developer ID Application" in the Keychain)

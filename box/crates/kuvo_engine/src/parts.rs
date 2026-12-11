@@ -470,6 +470,7 @@ pub(crate) fn compose(
     has_files: bool,
     attachments: &crate::attachments::Attachments,
     phone: bool,
+    // COMPAT(2027-03-11): Decode inline parts in the older queue envelope. Goes when no supported peer, client or rollback release uses the earlier protocol.
     legacy_queue: bool,
     naming: &crate::naming::Naming,
     session: &str,

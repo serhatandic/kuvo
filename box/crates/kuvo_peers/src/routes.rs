@@ -47,8 +47,9 @@ pub const FEATURES: &[&str] = &[
     // (`kuvo/sessions/:session/open`: where it is, its newest page, whether it runs and its parts
     // in one answer, #5300.)
     crate::open::FEATURE,
-    // (Heard from a computer still on an older version: what's shown of its items until it has
+    // COMPAT(2027-03-11): (Heard from a computer still on an older version: what's shown of its items until it has
     // sent them to the main, #5340.)
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     crate::WORK_QUEUE_SNAPSHOTS,
     crate::WORK_QUEUE_MAIN,
     crate::WORK_QUEUE_MOVE,
@@ -788,7 +789,8 @@ fn computers(
     active.truncate(100);
     local.at_work = Some(active);
     let mut rows = vec![local];
-    // Away released beta.1 Macs: let go from here, as they never update to leave by themselves.
+    // COMPAT(2027-03-11): Away released beta.1 Macs: let go from here, as they never update to leave by themselves.
+    // Goes once no supported upgrade, repair or rollback can reach this older installation.
     let mut released = std::collections::BTreeSet::new();
     let mut reaching = std::collections::BTreeSet::new();
     for peer in view.roster.members_by_name() {
@@ -1090,8 +1092,9 @@ fn working_title(count: u64) -> String {
     format!("{count} {noun} at work")
 }
 
-/// Removing a released beta.1 Mac that's away: it never updates to leave by itself (a difference
+/// COMPAT(2027-03-11): Removing a released beta.1 Mac that's away: it never updates to leave by itself (a difference
 /// from TypeScript, which refused and aged it out after 30 days).
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 fn legacy_removal(name: &str) -> GetKuvoComputersStatus200ComputersItemActionsItem {
     let name = if name.is_empty() { "this Mac" } else { name };
     serde_json::from_value(json!({

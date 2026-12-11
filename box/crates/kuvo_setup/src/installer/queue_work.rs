@@ -167,6 +167,7 @@ fn unanswered_asks(files: &Files) -> Result<bool, Error> {
     }))
 }
 
+// COMPAT(2027-03-11): Read queues from before the per-item format while bringing in work. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn legacy_version(record: &Value) -> bool {
     matches!(record.get("formatVersion"), None | Some(Value::Null))
         || record["formatVersion"] == 0

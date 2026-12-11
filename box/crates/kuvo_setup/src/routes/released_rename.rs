@@ -1,5 +1,6 @@
-//! Renaming a machine outside any setup: the released Mac that enrolled this
+//! COMPAT(2027-03-11): Renaming a machine outside any setup: the released Mac that enrolled this
 //! computer keeps the machines' records, so the change is made there.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 use super::*;
 use crate::{actor::LINK, model::Link};
@@ -28,8 +29,9 @@ fn conflict(message: String) -> Refusal {
 }
 
 impl SetupHandle {
-    /// The rename answered through a released Mac, or `None` where this
+    /// COMPAT(2027-03-11): The rename answered through a released Mac, or `None` where this
     /// computer's setup keeps the names.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(super) async fn released_rename(
         &self,
         key: &str,

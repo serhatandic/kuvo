@@ -69,10 +69,11 @@ fn is_none(lines: &usize) -> bool {
     *lines == 0
 }
 
-/// What a starter was told of one session: its last reply, the asks told, when its finish was told,
+/// COMPAT(2027-03-11): What a starter was told of one session: its last reply, the asks told, when its finish was told,
 /// its newest message as a failed turn was told, why its last failed turn failed, and the request
 /// of the starter's that was answered (`turns::Request`, its message's id). (Older boxes kept what
 /// a reply said, whether it was told early and how far it had been read: no longer read.)
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionTold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,10 +115,11 @@ impl SessionTold {
         ask.is_some_and(|ask| self.asks.iter().any(|each| each == ask))
     }
 
-    /// Whether the starter's request (its message's id, and when it was written) was answered:
+    /// COMPAT(2027-03-11): Whether the starter's request (its message's id, and when it was written) was answered:
     /// its finish, or its failure, told. `held`: a finish of it waits on what the session left
     /// running. As an older box kept it (no request noted), a finish or failure told since the
     /// request was written answered it, unless one waits now.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn answered(&self, request: &str, asked: Option<u64>, held: bool) -> bool {
         match &self.request {
             Some(told) => told == request,
@@ -241,8 +243,9 @@ impl Hearing {
     }
 }
 
-/// Until where in the turns' order `told` has heard of every end: none before a look back set it,
+/// COMPAT(2027-03-11): Until where in the turns' order `told` has heard of every end: none before a look back set it,
 /// or once another box (an older release) moved `since` on without it.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn heard_of(told: &Value) -> Option<u64> {
     told["heard"].as_u64().filter(|_| told["heardSince"] == told["since"])
 }

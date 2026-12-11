@@ -352,6 +352,7 @@ pub(super) fn accept(folder: &Path, build: &Path, previous: &Path) -> io::Result
         .and_then(|n| n.to_str())
         .ok_or_else(|| io::Error::other("Invalid build name."))?;
     let current = folder.join("current");
+    // COMPAT(2027-03-11): Replace the installed browser directory with the new versioned selection without losing it. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let legacy = fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir());
     let saved = legacy.then(|| folder.join(format!("legacy-{}", now())));
     let previous = saved.as_deref().unwrap_or(previous);

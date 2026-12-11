@@ -156,6 +156,7 @@ impl SkillLibrary {
         about
     }
 
+    // COMPAT(2027-03-11): Retain the older GitHub skill importer limits for callers using them. Goes when no supported peer, client or rollback release uses the earlier protocol.
     pub async fn github_skill(&self, given: &Value, legacy: bool) -> Result<SkillPackage, SkillFailure> {
         let mut repo = given.get("repository").and_then(Value::as_str).map(str::to_owned);
         let mut folder = given.get("path").and_then(Value::as_str).map(str::to_owned).or_else(|| given.get("path").is_none().then(String::new));

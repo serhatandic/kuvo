@@ -1,4 +1,5 @@
-//! Serialize engine note changes with legacy writers on the same computer.
+//! COMPAT(2027-03-11): Serialize engine note changes with legacy writers on the same computer.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 use std::{
     collections::BTreeMap,

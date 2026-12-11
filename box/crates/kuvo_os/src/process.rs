@@ -105,9 +105,10 @@ impl ProcessIdentity {
     }
 }
 
-/// Recognize legacy PID-only records kept by the TypeScript box. Never signal
+/// COMPAT(2027-03-11): Recognize legacy PID-only records kept by the TypeScript box. Never signal
 /// the process and never infer a match from a PID alone where it can be reused.
 /// A program's exit code as a shell says it: 128 and the signal that stopped it, -1 for neither.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {

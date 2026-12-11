@@ -61,9 +61,10 @@ impl Writer {
                 }
                 let origin = call.extension::<QueueToolOrigin>();
                 let caller = engine.queue_active_tool(session, name, args, origin, &call.cancel).await;
-                // A native relay call has its approval here; a legacy direct
+                // COMPAT(2027-03-11): A native relay call has its approval here; a legacy direct
                 // call naming the child must also use its parent's approval.
                 // A legacy direct root call retains its existing vendor approval path.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 let needs_approval = |caller: &ActiveTool| origin.is_some() || caller.root != session;
                 let approved = if let Some(caller) = caller.as_ref().filter(|caller| needs_approval(caller)) {
                     // Another retry of the same operation may already be

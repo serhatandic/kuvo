@@ -186,7 +186,8 @@ async fn expire(file: &Path, before: SystemTime) {
     }
 }
 
-/// Keep inline payloads on legacy prompt and command routes, using the caller's model folder.
+/// COMPAT(2027-03-11): Keep inline payloads on legacy prompt and command routes, using the caller's model folder.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Vec<u8>> {
     if request.method != Method::POST {
         return None;

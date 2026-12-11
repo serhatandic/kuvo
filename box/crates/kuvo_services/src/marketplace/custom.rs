@@ -221,8 +221,9 @@ impl MarketplaceService {
         let installed_taken = installed.is_some();
         let same = installed.filter(|a| duplicates::same_endpoint(&a.url,&app.url));
         let (mut duplicates, unchecked) = self.endpoint_duplicates(&app, &state).await;
-        // Legacy callers can repeat their original add; new Add Integration
+        // COMPAT(2027-03-11): Legacy callers can repeat their original add; new Add Integration
         // calls must explicitly use the existing app when its suggested ID matches.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         if (new_flow || body["duplicateAction"].is_string()) && let Some(existing) = same {
             duplicates.push(json!({"id":existing.id,"title":existing.title,"kind":"web","revision":duplicates::app_revision(existing)}));
             duplicates.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -289,8 +290,9 @@ impl MarketplaceService {
                 if let Err(e) = self.connections.enable_here(&kept).await { return conn_pair(e); }
             }
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
-                // Older clients expect a local OAuth attempt whose callback and status they
+                // COMPAT(2027-03-11): Older clients expect a local OAuth attempt whose callback and status they
                 // send back here. Never silently start here for another selected computer.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 if let Some(key) = opt(body, "computer") {
                     let selected = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == key);
                     if !selected.as_ref().is_some_and(|c| c.here) {

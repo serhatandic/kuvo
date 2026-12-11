@@ -469,8 +469,9 @@ fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error>
     recover_transition(store)
 }
 
-/// Called under the writer lock, before the caller reads or changes either
+/// COMPAT(2027-03-11): Called under the writer lock, before the caller reads or changes either
 /// authority. Both legacy owner journals and per-item journals can be replayed.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn recover_transition(store: &Store) -> Result<(), Error> {
     let path = transition_path(store);
     let Some(bytes) = disk::read(&path)? else { return Ok(()) };

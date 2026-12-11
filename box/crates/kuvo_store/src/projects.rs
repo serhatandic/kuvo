@@ -1,4 +1,5 @@
-//! The project list envelope; legacy project fields are preserved for editing.
+//! COMPAT(2027-03-11): The project list envelope; legacy project fields are preserved for editing.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{io, path::Path};

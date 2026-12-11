@@ -1,8 +1,9 @@
-//! A released Mac's own machine, brought into that Mac's new setup by the signed released-machine
+//! COMPAT(2027-03-11): A released Mac's own machine, brought into that Mac's new setup by the signed released-machine
 //! update. The Mac reached it over SSH at the address it saved and proved the identity it saved
 //! there; the machine checks whom it already trusts: no Mac (a 0.7.2 machine never kept a Mac's key)
 //! or, from beta.1, its Mac's key, which the moved Mac's setup is led by. A machine already in a
 //! setup, or trusting another Mac, is never brought along.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 use std::path::Path;
 
@@ -108,7 +109,8 @@ pub fn adopt(home: &Path, envelope: Envelope, relay: &str) -> Result<(), Error> 
     write_link(&files, &link, ComputerKind::Machine)
 }
 
-/// The Macs a released machine's link trusts: beta.1's `mac` and `macs`.
+/// COMPAT(2027-03-11): The Macs a released machine's link trusts: beta.1's `mac` and `macs`.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 fn trusted_macs(link: &Link) -> Vec<String> {
     let mut trusts: Vec<String> = link
         .extra

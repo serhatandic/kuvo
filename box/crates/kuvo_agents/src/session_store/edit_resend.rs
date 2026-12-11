@@ -14,8 +14,9 @@ use std::{
 
 pub(super) const JOURNAL: &str = "edit-resend-v1.json";
 
-// A settled record has no rollback payload, so an older reader refuses it
+// COMPAT(2027-03-11): A settled record has no rollback payload, so an older reader refuses it
 // rather than undoing an edit it does not understand.
+// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Journal {

@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Import the retired Mac app’s bots and work records. Goes when no supported upgrade or recovery starts from those installations.
 //! Import the app's local bots and group chats into the bridge's storage.
 use crate::{Disk, Error, metadata};
 use kuvo_store::{files, format::Fields};

@@ -484,6 +484,7 @@ impl Conversation {
                 )
             });
 
+        // COMPAT(2027-03-11): Take up shell tasks saved before the per-task state. Goes once no supported old holder can remain or be resumed.
         let mut legacy_task_ids = tasks.live_ids();
         legacy_task_ids.extend(child_tasks.keys().cloned());
         let handling = recovery

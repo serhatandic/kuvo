@@ -96,8 +96,9 @@ pub async fn importable_skill(home: &Path, account_home: &Path, folder: &Path) -
 pub use kuvo_store::skills::plain_store_root;
 use kuvo_store::skills::real_directory;
 
-/// Archive records from older versions may refer to an external tool's skill.
+/// COMPAT(2027-03-11): Archive records from older versions may refer to an external tool's skill.
 /// Only paths under the store, with real directories in between, are mutable.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn owned_skill_path(home: &Path, skills: &Path, folder: &Path) -> bool {
     if !plain_store_root(home, skills) { return false; }
     let root = fs::canonicalize(skills).unwrap_or_else(|_| skills.to_owned());

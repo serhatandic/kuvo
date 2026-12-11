@@ -1045,7 +1045,8 @@ impl Handle {
         Ok((self.reader.view(), setup, host))
     }
 
-    /// A released Mac outside any setup, as this computer lists it.
+    /// COMPAT(2027-03-11): A released Mac outside any setup, as this computer lists it.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub fn released_destination(
         &self,
         peer: ComputerKey,

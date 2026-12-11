@@ -27,7 +27,7 @@ const UNREAD_STARTS: u64 = 3;
 // How often answers given late that couldn't be told yet are tried again.
 const LATE_AGAIN: Duration = Duration::from_secs(300);
 
-/// How much earlier than when it last heard every event a look back by time starts: a session is
+/// COMPAT(2027-03-11): How much earlier than when it last heard every event a look back by time starts: a session is
 /// written before its event reaches the feed, and the feed can run late under the very load that
 /// makes a listener miss events, so a session written just before that time may be among those
 /// missed. Only while `told.json` keeps no place in the turns' order (`kuvo_agents::sequence`):
@@ -36,6 +36,7 @@ const LATE_AGAIN: Duration = Duration::from_secs(300);
 /// longer reaches back to it, or isn't kept at all. Every look back after the first that keeps it
 /// goes by the order, exactly. (It can go only once all of those can: no released box lacks the
 /// order, a held session always has a number, and every box keeps the order.)
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 const LOOK_BACK_MARGIN: u64 = 10_000;
 
 /// What's been told, to look back from once events went unheard: from `heard` at the latest (the
@@ -558,11 +559,12 @@ mod tests {
         assert_eq!(heard_after(Some(40), Some(50), &[None]), None, "held by time, not its header");
     }
 
-    // Upgraded from a box that kept no turns' order: the first look back goes by time (with the
+    // COMPAT(2027-03-11): Upgraded from a box that kept no turns' order: the first look back goes by time (with the
     // margin after a gap); the look then keeps where it got to in the order, and every look back
     // after goes by that, unless one it holds ended no turn noted here, an older release ran
     // meanwhile and moved its time on without it, or the ends noted here no longer reach back to
     // it (the list lost, or far more ends since than it keeps).
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     #[test]
     fn an_upgraded_box_looks_back_by_time_once() {
         let noted = ends(1, &[("ses_a", 21)]);

@@ -9,7 +9,7 @@
 // target archives beside the primary native pack.
 // During the switch add --bridge <signed TypeScript boxes.json> for returning betas.
 // The primary pack is the Apple silicon target pack; returning betas use the separately signed bridge.
-// COMPAT: engine and its signed builds are only for older readers; remove them once
+// COMPAT(2027-03-11): engine and its signed builds are only for older readers; remove them once
 // updates from TypeScript and pre-independent-agent Rust releases are no longer supported.
 //   KUVO_BOX_SPREADS=1   the user's private feed:
 //                        marked `spreads`, so a computer holding it hands it to the user's other
@@ -148,6 +148,7 @@ let bridge;
 if (targets.length) {
   for (let i = 0; i < targets.length;) {
     const [flag, target, file, address] = targets.slice(i, i + 4);
+    // COMPAT(2027-03-11): Sign the bridge for older readers; goes when all supported updates can read native targets.
     if (flag === "--bridge" && target && bridge === undefined) {
       bridge = fs.readFileSync(target, "utf8").trim();
       const signed = JSON.parse(bridge);

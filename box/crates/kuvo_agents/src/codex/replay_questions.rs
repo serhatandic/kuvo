@@ -1,6 +1,7 @@
-//! Legacy async cards were answered by an untagged turn/steer. Unlike a
+//! COMPAT(2027-03-11): Legacy async cards were answered by an untagged turn/steer. Unlike a
 //! blocking native request, the card's agentMessage stays in the journal even
 //! after its answer. Recover positive evidence before replay can publish it.
+//! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};

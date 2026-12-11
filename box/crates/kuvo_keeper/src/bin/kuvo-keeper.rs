@@ -30,8 +30,9 @@ fn run() -> io::Result<()> {
         .get(std::ffi::OsStr::new("KUVO_HOME"))
         .map_or_else(|| profile.join(".kuvo-code"), std::path::PathBuf::from);
     let home = Home::new(root)?;
-    // Unix legacy installations still delegate the release trial to the shell
+    // COMPAT(2027-03-11): Unix legacy installations still delegate the release trial to the shell
     // supervisor. Scheduled rescue additionally respects deliberate stops.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     let args: Vec<_> = env::args().skip(1).collect();
     let command = if args == ["keep", "rescue"] {
         Command::Rescue

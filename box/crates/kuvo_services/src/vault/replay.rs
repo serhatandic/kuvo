@@ -38,6 +38,7 @@ struct Claim {
     at: Option<u64>,
 }
 
+// COMPAT(2027-03-11): Recognize old vault replay envelopes. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn is_legacy(version: &u32) -> bool {
     *version == 0
 }

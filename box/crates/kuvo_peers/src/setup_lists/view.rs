@@ -48,7 +48,8 @@ pub struct View {
     pub(crate) endpoint: Option<Arc<relay::Endpoint>>,
     pub(crate) system: Option<Arc<str>>,
     pub(crate) versions: LocalVersions,
-    /// The released beta.1 Macs that enrolled this machine (none in a setup).
+    /// COMPAT(2027-03-11): The released beta.1 Macs that enrolled this machine (none in a setup).
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(crate) legacy_macs: Arc<Vec<ComputerKey>>,
     /// Computers a client asked to reach again (Connect), by key, and when.
     pub(crate) reaching: Arc<BTreeMap<ComputerKey, Millis>>,

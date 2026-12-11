@@ -1,4 +1,5 @@
-//! Backup points and recovery in the TypeScript box's stored format.
+//! COMPAT(2027-03-11): Backup points and recovery in the TypeScript box's stored format.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 mod archive;
 mod artifacts;
 mod attachments;

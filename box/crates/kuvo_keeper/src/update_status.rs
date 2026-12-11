@@ -274,6 +274,7 @@ fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64) -> Value {
 /// A released updater can leave its old process marker in a migrated home.
 /// Only a live updater (or the just-created lock before it records its PID)
 /// is active; a stale phase is not an update in progress.
+// COMPAT(2027-03-11): Recognize the old TypeScript installer worker while it repairs an installation. Goes when no supported upgrade or recovery starts from those installations.
 pub fn legacy_updating(home: &Home) -> bool {
     let lock = home.run().join(".updating");
     if let Some(pid) = files::text_of(&lock.join("pid"))
