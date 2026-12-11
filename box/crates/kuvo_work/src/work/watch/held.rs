@@ -1,6 +1,4 @@
-//! A finish held until what its session left running is over (a build, a subagent; not a service
-//! it left up): told nothing meanwhile, and looked at again as that ends, as it stops counting at
-//! its limit, or every little while, in case its end wasn't heard.
+//! A report waiting on an unread turn or a wake-up scheduled as part of the request.
 
 use std::{path::Path, time::Duration};
 
@@ -8,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     Watcher,
-    background::{AT_WORK_LIMIT, Running, WorkOrder},
+    background::{AT_WORK_LIMIT, WorkOrder},
     is_archived, started_by,
     told::{ENGINE, Waited},
 };
@@ -19,37 +17,10 @@ use crate::wakes::{
 
 /// How often a finish that waits looks whether that's over, in case its end wasn't heard.
 pub const WAITING_LOOK: Duration = Duration::from_secs(10 * 60);
-/// The first of those looks, sooner: a server just started may not listen yet.
+/// The first of those looks, sooner: the turn may have just become readable.
 pub const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// How soon one that couldn't be looked at is looked at again.
 pub const AGAIN: Duration = Duration::from_secs(60);
-
-/// Whether what a session left running holds its finish: any of it but its services, or, for a turn
-/// that answered a question, only what began since that was asked.
-pub fn holds(still: Option<&Running>, asked: Option<u64>, order: Option<&WorkOrder>) -> bool {
-    let Some(work) = still.and_then(Running::awaited) else {
-        return false;
-    };
-    asked.is_none_or(|asked| work.started_since(asked, order))
-}
-
-/// Whether what a session left running holds the finish of a request it was given before another
-/// (`turns::Request::earlier`), asked at `asked` and followed by the next at `before`: only what
-/// began between them does (what began since is the next one's).
-pub fn holds_before(
-    still: Option<&Running>,
-    asked: Option<u64>,
-    order: Option<&WorkOrder>,
-    before: Option<&(u64, Option<WorkOrder>)>,
-) -> bool {
-    let Some(work) = still.and_then(Running::awaited) else {
-        return false;
-    };
-    let Some((before, before_order)) = before else {
-        return holds(Some(&work), asked, order);
-    };
-    work.started_between(asked, order, *before, before_order.as_ref())
-}
 
 /// How far a file's time may fall short of a request's (a file system that keeps whole seconds).
 const FILE_TIME_SLACK: u64 = 1_000;
@@ -126,7 +97,7 @@ pub fn wakes_sent(folder: Option<&Path>, asked: Option<u64>, now: u64, session: 
 }
 
 impl Watcher {
-    /// Held: told nothing until what it left running is over, however long that takes.
+    /// Keep a pending request across restarts until its turn can be reported.
     pub(super) fn wait_for(
         &self,
         session: &str,
@@ -156,25 +127,6 @@ impl Watcher {
                 FIRST_LOOK
             },
         );
-    }
-
-    /// Every finish that waits, looked at again as what any session left running changes: one
-    /// whose work is done is told at once (the timed looks stay, in case a change isn't heard).
-    pub(super) fn follow_left_running(&self) {
-        let engine = self.work().list.engine().work_engine();
-        let Some(mut changes) = engine.left_running_changes() else {
-            return;
-        };
-        let watcher = self.clone();
-        tokio::spawn(async move {
-            while changes.changed().await.is_ok() && !watcher.inner.over() {
-                for (session, waited) in watcher.kept().all_waited() {
-                    if waited.from == ENGINE {
-                        let _ = watcher.settle(&session).await;
-                    }
-                }
-            }
-        });
     }
 
     pub(super) fn look_while_waiting(&self, session: &str, after: Duration) {
@@ -271,24 +223,6 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::background::Command;
-
-    fn command(started: u64, ports: Vec<u16>) -> Command {
-        Command { id: format!("cmd{started}"), command: "npm run dev".into(), started, order: None, folder: None, ports }
-    }
-
-    // A session that leaves a dev server up is finished at once; a build it started for the
-    // request holds its finish; one from before the request doesn't.
-    #[test]
-    fn a_service_or_work_from_before_the_request_does_not_hold_its_finish() {
-        let serving = Running { commands: vec![command(20, vec![5173])], ..Running::default() };
-        assert!(!holds(Some(&serving), Some(10), None));
-        assert!(!holds(Some(&serving), None, None));
-        let building = Running { commands: vec![command(20, vec![])], ..Running::default() };
-        assert!(holds(Some(&building), Some(10), None));
-        assert!(!holds(Some(&building), Some(30), None), "begun before the request");
-        assert!(!holds(None, Some(10), None));
-    }
 
     // #5584: a session that schedules its own wake-up within the request ("I'll check CI in ten
     // minutes") is held until it comes; a repeating one, one due past the limit, one from before

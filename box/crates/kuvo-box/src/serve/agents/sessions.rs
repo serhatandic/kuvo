@@ -1090,7 +1090,7 @@ impl AgentSessionSource for Inventory {
 
     fn left_running<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Value>> {
         Box::pin(async move {
-            let work = self.store.background().work(false).remove(id);
+            let work = self.store.background().left_running(id);
             work.map(serde_json::to_value).transpose().map_err(io::Error::other)
         })
     }

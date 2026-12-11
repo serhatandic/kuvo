@@ -49,7 +49,7 @@ struct Known {
     tasks: HashMap<String, Task>,
     /// Those Claude Code says it has going now.
     live: HashSet<String>,
-    /// Each Bash call's command, by its call.
+    /// Each Bash or Monitor call's command, by its call.
     commands: HashMap<String, String>,
     /// A completed task still holds its conversation until the next turn ends.
     #[serde(default)]
@@ -58,6 +58,29 @@ struct Known {
     /// their work hold until the inbox handles them; older readers won't replay them.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     routed: HashMap<String, RoutedCompletion>,
+}
+
+/// Claude's Monitor can follow a task's output long after the task has ended. Count
+/// the task itself, whose end comes through task_notification or the live list. Match
+/// only a plain follow of Claude's task file, optionally filtered as in Monitor.
+fn output_watch(command: &str) -> bool {
+    static WATCH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let file = r#"["']?/[^;'"`$&|<>\s]*/claude(?:-\d+)?/[^;'"`$&|<>\s]+/tasks/[\w-]+\.output["']?"#;
+        let tail = r"tail\s+(?:-n\s+\+1\s+)?-f\s+";
+        regex::Regex::new(&format!(
+            r#"^(?:{tail}{file}|f={file};\s*{tail}"?\$f"?)(?:\s*\|\s*grep\s+(?:[^;"'`$&|<>\n]|"[^"`$\n]*"|'[^'\n]*')+)?$"#
+        )).expect("Claude output watch")
+    });
+    command.contains("/tasks/") && WATCH.is_match(command.trim())
+}
+
+impl Known {
+    fn watches_output(&self, id: &str) -> bool {
+        self.tasks.get(id)
+            .and_then(|task| task.tool_use.as_ref())
+            .and_then(|call| self.commands.get(call))
+            .is_some_and(|command| output_watch(command))
+    }
 }
 
 /// Kept until a turn has acted on the completion; the holder also keeps these facts across
@@ -199,9 +222,10 @@ impl Tasks {
     }
 
     pub fn restore(&self, saved: Value) {
-        let Ok(known) = serde_json::from_value::<Known>(saved) else {
+        let Ok(mut known) = serde_json::from_value::<Known>(saved) else {
             return;
         };
+        known.live = known.live.iter().filter(|id| !known.watches_output(id)).cloned().collect();
         *self.known() = known;
         let jobs: Vec<_> = {
             let known = self.known();
@@ -301,7 +325,7 @@ impl Tasks {
         metadata.insert("task_type".into(), json!(task.kind));
     }
 
-    /// Each Bash call's command, for the bar to name it by.
+    /// Each Bash or Monitor call's command, for the bar to name it by.
     fn calls_in(&self, message: &Value) {
         let Some(content) = message["message"]["content"].as_array() else {
             return;
@@ -309,7 +333,7 @@ impl Tasks {
         let mut known = self.known();
         for part in content {
             if part["type"] == "tool_use"
-                && part["name"] == "Bash"
+                && matches!(part["name"].as_str(), Some("Bash" | "Monitor"))
                 && let (Some(id), Some(command)) =
                     (part["id"].as_str(), part["input"]["command"].as_str())
             {
@@ -445,7 +469,8 @@ impl Tasks {
         {
             let mut known = self.known();
             let task = known.tasks.get(id)?;
-            if task.notified
+            if known.watches_output(id)
+                || task.notified
                 || known.routed.contains_key(id)
                 || task.stopping
                 || !(task.backgrounded
@@ -599,7 +624,7 @@ impl Tasks {
         let ids: Vec<String> = listed.iter().map(|task| string(&task["task_id"])).collect();
         let gone: Vec<String> = {
             let mut known = self.known();
-            known.live = ids.iter().cloned().collect();
+            known.live = ids.iter().filter(|id| !known.watches_output(id)).cloned().collect();
             for task in &listed {
                 let id = string(&task["task_id"]);
                 let was = known.tasks.get(&id).cloned().unwrap_or_default();
@@ -641,7 +666,7 @@ impl Tasks {
             let Some(task) = known.tasks.get(id) else {
                 return;
             };
-            if task.shell.is_some() || task.kind != "local_bash" {
+            if task.shell.is_some() || task.kind != "local_bash" || known.watches_output(id) {
                 return;
             }
             let command = task
@@ -697,25 +722,14 @@ impl Tasks {
     }
 
     fn tell_tasks(&self) {
-        let mut helpers = self.helpers();
-        helpers.extend(
-            self.known()
-                .completing
-                .values()
-                .map(|completion| completion.helper.clone()),
-        );
-        helpers.extend(
-            self.known()
-                .routed
-                .values()
-                .map(|completion| completion.helper.clone()),
-        );
-        helpers.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| a.id.cmp(&b.id)));
-        helpers.dedup_by(|a, b| a.id == b.id);
+        let helpers = self.helpers();
         let known = self.known();
-        self.background.set_completions(&self.session, !known.completing.is_empty(), !known.routed.is_empty());
-        drop(known);
-        self.background.set_tasks(&self.session, helpers);
+        self.background.set_tasks_with_completions(
+            &self.session,
+            helpers,
+            known.completing.values().map(|result| result.helper.clone()).collect(),
+            known.routed.values().map(|result| result.helper.clone()).collect(),
+        );
     }
 
     /// Claude Code stopped (or crashed): what it left running went with it.
@@ -734,7 +748,6 @@ impl Tasks {
         for shell in shells {
             self.background.end(&shell, None);
         }
-        self.background.set_completions(&self.session, false, false);
         self.background.set_tasks(&self.session, Vec::new());
     }
 }
@@ -903,6 +916,35 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[test]
+    fn claude_output_watches_do_not_outlive_the_build_in_processes() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        for (id, name, command) in [
+            ("build", "Bash", "cargo build"),
+            ("watch", "Monitor", "f=/tmp/claude-501/project/session/tasks/build.output; tail -n +1 -f $f | grep --line-buffered error"),
+            ("direct", "Bash", "tail -f /tmp/claude-501/project/session/tasks/build.output"),
+            ("logs", "Bash", "tail -f /work/service.log"),
+        ] {
+            tasks.frame(&json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","id":id,"name":name,"input":{"command":command}}
+            ]}}));
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":id,
+                "task_type":"local_bash","tool_use_id":id,"is_backgrounded":true}));
+        }
+        let live = |ids: &[&str]| json!({"type":"system","subtype":"background_tasks_changed",
+            "tasks":ids.iter().map(|id| json!({"task_id":id,"task_type":"local_bash"})).collect::<Vec<_>>()});
+        tasks.frame(&live(&["build", "watch", "direct", "logs"]));
+        assert!(background.running("ses_a", false).iter().any(|job| job.command == "cargo build"));
+        tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":"build","status":"completed"}));
+        tasks.frame(&live(&["watch", "direct", "logs"]));
+        let jobs = background.running("ses_a", false);
+        assert_eq!(jobs.iter().map(|job| job.command.as_str()).collect::<Vec<_>>(), ["tail -f /work/service.log"]);
+        tasks.frame(&live(&["watch", "direct"]));
+        assert!(!tasks.keeps_working());
+        assert!(tasks.snapshot().is_null());
     }
 
     #[tokio::test]

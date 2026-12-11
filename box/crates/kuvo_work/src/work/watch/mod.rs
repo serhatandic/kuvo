@@ -249,7 +249,6 @@ impl Watcher {
             self.kept().change_told(heard, Some(ENGINE), now());
         }
         let look_again = self.catch_up(before);
-        self.follow_left_running();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
             loop {
@@ -849,10 +848,7 @@ impl Watcher {
     }
 
     /// A turn of a session someone started ended well. Its starter hears once for each request of
-    /// theirs (`turns::Request`): when the session is done with it and nothing it left running
-    /// holds it (held meanwhile, and looked at again as that ends, however long it takes), with
-    /// the request's report. Turns it begins by itself after that, or before, are told nothing of
-    /// their own. `known`: its last reply, if it's read. One look at a session at a time.
+    /// theirs (`turns::Request`), with the report and what still runs when the turn ends.
     async fn finish(
         &self,
         engine: &BotEngine,
@@ -932,7 +928,7 @@ impl Watcher {
 
     /// A request of the starter's that it followed with another, written after that one's turn had
     /// ended (`turns::Request::earlier`): told on its own, with its own report, where its finish
-    /// isn't waiting already and nothing it left running before the next was written holds it.
+    /// isn't waiting already on a scheduled wake-up.
     /// (Held, they stay one request, told as the last of them ends, as they always were.) Whether
     /// it was told.
     async fn finish_earlier(
@@ -961,26 +957,21 @@ impl Watcher {
         if was.answered(&earlier.id, earlier.at, false) {
             return false;
         }
-        // Its finish waited on what it left running: the next was written after that was over
-        // only where the turn its end began came before it.
+        // A finish already waiting on a continuation belongs to the earlier request.
         let held_then = self.kept().waited(id).is_some()
             && !earlier.turns.first().is_some_and(|turn| turn.left);
         if held_then {
             return false;
         }
-        let still = background::Running::left_by(engine, id).await;
-        let order = earlier.order.as_ref();
-        if held::holds_before(still.as_ref(), earlier.at, order, earlier.before.as_ref())
-            || self.own_wake_holds(id, earlier.at).await
-        {
+        if self.own_wake_holds(id, earlier.at).await {
             return false;
         }
         self.kept().let_go_of(id);
-        let serving = still
-            .as_ref()
-            .map(background::Running::services_words)
+        let running = background::Running::left_by(engine, id)
+            .await
+            .map(|work| work.words())
             .unwrap_or_default();
-        let line = self.work().finished_line(session, earlier.report(), &serving);
+        let line = self.work().finished_line(session, earlier.report(), &running);
         self.tell(starter, line, false);
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");
@@ -1046,7 +1037,7 @@ impl Watcher {
             return;
         }
         // A request not answered yet; or, with none of the starter's to be found, a finish that
-        // waited on what it left running (it isn't left unsaid). Anything else is told nothing.
+        // was already waiting (it isn't left unsaid). Anything else is told nothing.
         let request = request.filter(|request| {
             request.reopened.is_some() || !was.answered(&request.id, request.at, waited.is_some())
         });
@@ -1054,35 +1045,28 @@ impl Watcher {
             return self.note_told(id, only(reply));
         }
         // A turn the user had with it is theirs: nothing to tell, unless a finish of the request
-        // waits on what it left running. That waits on as it did, and is then told with its report.
+        // is still pending. That one keeps its own report.
         let yours = last
             .as_ref()
             .is_some_and(|last| last.began.kind == BeganBy::You);
         if yours && waited.is_none() {
             return self.note_told(id, only(reply));
         }
-        // What it left running, as its coding agent says (`kuvo_agents::background`), since the
-        // first of the requests it answers was written, or since the finish began waiting for an
-        // earlier one: a message of the lead's meanwhile doesn't let go of what that waits on.
-        // (What was running before doesn't hold it up: a dev server.)
-        let still = background::Running::left_by(engine, id).await;
         let (asked, order) = match (&waited, &request) {
             (Some(waited), _) => (waited.asked, waited.asked_order.clone()),
             (None, Some(request)) => (request.at, request.order.clone()),
             (None, None) => (None, None),
         };
-        // A wake-up it scheduled for itself within the request holds it too, as its turn is
-        // part of the request: until it's sent, and while it waits for its turn once it is.
-        let holds = held::holds(still.as_ref(), asked, order.as_ref())
-            || self.own_wake_holds(id, asked).await;
-        if !unread_long && holds {
+        // A scheduled continuation is part of the request. Commands and helpers are
+        // reported alongside the reply, even if they never end.
+        if !unread_long && self.own_wake_holds(id, asked).await {
             let since = waited.as_ref().map_or(now(), |waited| waited.at);
             return self.wait_for(id, since, asked, order);
         }
         self.kept().let_go_of(id);
-        let serving = still
-            .as_ref()
-            .map(background::Running::services_words)
+        let running = background::Running::left_by(engine, id)
+            .await
+            .map(|work| work.words())
             .unwrap_or_default();
         let report = match &request {
             Some(request) => request.report(),
@@ -1090,7 +1074,7 @@ impl Watcher {
                 .as_ref()
                 .and_then(|last| turns::final_message(turns::latest_turn(&last.whole))),
         };
-        let line = self.work().finished_line(session, report, &serving);
+        let line = self.work().finished_line(session, report, &running);
         // (Its starter hears of it only this way: send_message doesn't reach it.)
         self.tell(starter, line, false);
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
