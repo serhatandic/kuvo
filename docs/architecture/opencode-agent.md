@@ -55,6 +55,13 @@ conflict or an unreadable response does not prove refusal, so it stays unconfirm
 is never sent again automatically. `agents-opencode-rewind.test.mjs` cuts the handoff before the
 reply with the input in the inbox, in history, or absent.
 
+The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
+does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on
+the computer's OpenCode server, including a tool finishing while a turn is still running.
+The captured beta inventory and paused queue are checked through today's session list and
+queue routes by `engine-golden.test.mjs`, without starting OpenCode. Raw engine session paging
+is no longer the app's list interface; project paging is covered in `engine-sessions.test.mjs`.
+
 ## 2. The app's `api/…` routes
 
 The app picks a conversation's prefix from the box's answer to `kuvo/sessions/:id/location`, and a

@@ -191,6 +191,53 @@ impl Engine {
         }
     }
 
+    /// Bring a legacy auth.json key into the computer's own OpenCode. This explicit
+    /// action may start its server, but never installs OpenCode. Hold one lease and
+    /// serialize the check and write with other provider credential operations.
+    pub async fn import_found_key(&self, provider: &str, key: &Value) -> Result<(), Refusal> {
+        if !self.opencode_installed() {
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "OpenCode isn’t installed on this computer. Install it first.",
+            ));
+        }
+        // Answer before an older client's ten-second request deadline. A slow
+        // compatibility check or startup can finish in the background for a retry.
+        let wait = Duration::from_secs(8);
+        tokio::time::timeout(wait, async {
+            let _mutation = self.turn("provider-credentials").await;
+            let engine = self.clone();
+            let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
+            let lease = start.await.ok().flatten().ok_or_else(|| {
+                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Try again.")
+            })?;
+            let unread = || Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "OpenCode’s sign-ins couldn’t be read. Try again.",
+            );
+            let credentials = self.call_raw(&lease, Method::GET, "api/credential", None, wait)
+                .await.map_err(|_| unread())?;
+            let credentials = credentials["data"].as_array().ok_or_else(unread)?;
+            // A second tap (or a key already active in Terminal) needs no write.
+            if credentials.iter().any(|row| row["integrationID"] == provider && row["active"] == true) {
+                return Ok(());
+            }
+            // OpenCode activates its first credential even with activate=false.
+            // Never replace a credential the terminal activated concurrently.
+            let body = serde_json::json!({
+                "integrationID": provider, "label": "API key", "value": key, "activate": false,
+            });
+            self.call_raw(&lease, Method::POST, "api/credential", Some(&body), wait)
+                .await.map_err(|_| {
+                    Refusal::new(StatusCode::BAD_GATEWAY, "OpenCode didn’t take the key. Try again.")
+                })?;
+            Ok(())
+        }).await.map_err(|_| Refusal::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "OpenCode didn’t answer in time. Try again in a moment.",
+        ))?
+    }
+
     /// The engine's JSON answer, started for it where it isn't running: a sign-in to one of its
     /// providers. A refusal keeps its status and words.
     pub async fn call_started(
@@ -316,3 +363,67 @@ impl Engine {
     }
 }
 
+#[cfg(test)]
+mod found_key_tests {
+    use super::*;
+    use crate::{OpenCodeServer, ServerUse};
+    use futures_util::future::BoxFuture;
+    use std::sync::Arc;
+    use tokio::sync::{Notify, mpsc};
+
+    /// The computer has an executable, but its first server launch is still
+    /// preparing it. The engine must answer before the client's deadline.
+    #[derive(Default)]
+    struct Starting {
+        entered: Notify,
+        release: Notify,
+        finished: Notify,
+    }
+
+    impl OpenCodeServer for Starting {
+        fn installed(&self) -> bool { true }
+
+        fn running(&self) -> BoxFuture<'_, Option<ServerUse>> {
+            Box::pin(async { None })
+        }
+
+        fn observe(&self) -> BoxFuture<'_, Option<ServerUse>> {
+            self.running()
+        }
+
+        fn start(&self) -> BoxFuture<'_, io::Result<ServerUse>> {
+            Box::pin(async {
+                self.entered.notify_one();
+                self.release.notified().await;
+                self.finished.notify_one();
+                Err(io::Error::new(io::ErrorKind::NotFound, "fixture"))
+            })
+        }
+
+        fn events(&self) -> mpsc::UnboundedReceiver<(String, Value)> {
+            mpsc::unbounded_channel().1
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_found_key_waiting_for_startup_gets_a_reply_before_the_client_times_out() {
+        let home = tempfile::tempdir().unwrap();
+        let server = Arc::new(Starting::default());
+        let env = ["HOME", "USERPROFILE"].into_iter()
+            .map(|key| (key.into(), home.path().as_os_str().to_owned())).collect();
+        let engine = Engine::new(home.path().to_owned(), env).unwrap()
+            .with_opencode_server(server.clone());
+        let result = tokio::spawn(async move {
+            engine.import_found_key("fixture", &serde_json::json!({"type":"key", "key":"fixture"})).await
+        });
+        tokio::time::timeout(Duration::from_secs(1), server.entered.notified()).await.unwrap();
+        let refusal = tokio::time::timeout(Duration::from_secs(9), result).await
+            .expect("The older client would have timed out")
+            .unwrap().unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::GATEWAY_TIMEOUT);
+        // A slow startup is not cancelled halfway through; a retry can use it.
+        server.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), server.finished.notified()).await
+            .expect("Startup was cancelled");
+    }
+}

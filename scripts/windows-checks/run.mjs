@@ -14,7 +14,6 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
   const index = fs.readFileSync(path.join(runner, "index.js"), "utf8");
   const registered = new Map([...index.matchAll(/^\s*\["([a-z0-9-]+)", "\.\/([^"]+\.test\.mjs)"\],/gm)]
     .map(match => match.slice(1)));
-  registered.set("engine-golden", "engine-golden.test.mjs");
   const files = new Map(registered);
   // Include cases not yet named in the directory's index; aliases run only once.
   const indexed = new Set(registered.values());

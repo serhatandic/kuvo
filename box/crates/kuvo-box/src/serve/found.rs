@@ -9,8 +9,6 @@ use kuvo_agents::account_rows::AccountRows;
 use kuvo_os::platform::{Account, Platform};
 use kuvo_protocol::routes::{get_kuvo_accounts_found as found, post_kuvo_accounts_found_use as use_found};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_services::integrations::routes::EngineClient;
-use http::Method;
 use serde_json::{Map, Value, json};
 
 /// A sign-in an opencode used apart from Kuvo Code keeps: a key can be copied in; a sign-in
@@ -138,33 +136,19 @@ async fn list(rows: Option<&AccountRows>, engine: &kuvo_engine::Engine) -> Value
 }
 
 /// Copies a found key into the engine as its provider's active sign-in. Only keys.
-async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'static str)> {
+async fn copy(id: &str, engine: &kuvo_engine::Engine) -> Result<(), Refusal> {
     let entry = id
         .strip_prefix("opencode:")
         .and_then(|name| kept(auth_file().as_deref()).into_iter().find(|each| each.integration == name))
-        .ok_or((StatusCode::NOT_FOUND, "That key isn’t in opencode’s sign-ins any more."))?;
-    let key = entry.key.ok_or((StatusCode::CONFLICT, "This is a sign-in, not a key: sign in to it here instead."))?;
-    // (Brought over as you asked: OpenCode starts for it where it isn't running.)
-    let target = engine.for_sign_in().ok_or((StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn’t set up on this computer yet."))?;
-    // Brought over already (a second tap, the phone too): once is enough.
-    let listed = engine.call(&target, Method::GET, "/api/integration", None).await;
-    let known = listed.as_ref().and_then(Value::as_array).and_then(|all| all.iter().find(|each| each["id"] == entry.integration.as_str()));
-    if known.and_then(|each| each["connections"].as_array()).is_some_and(|all| all.iter().any(|connection| connection["type"] == "credential")) {
-        return Ok(());
-    }
-    let body = json!({"integrationID": entry.integration, "label": "API key", "value": key, "activate": true});
-    engine
-        .post(&target, "/api/credential", &body)
-        .await
-        .ok_or((StatusCode::BAD_GATEWAY, "The engine didn’t take the key. Try again in a moment."))
-        .map(drop)
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That key isn’t in opencode’s sign-ins any more."))?;
+    let key = entry.key.ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "This is a sign-in, not a key: sign in to it here instead."))?;
+    engine.import_found_key(&entry.integration, &key).await
 }
 
 pub const FEATURE: &str = "accounts.found";
 
 pub fn register(rows: Option<AccountRows>, engine: kuvo_engine::Engine, routes: &mut Registry) {
     let reading = engine.clone();
-    let engine = EngineClient::new(Some(engine));
     routes.register::<found::Spec, _, _>(Access::Any, move |_| {
         let (rows, engine) = (rows.clone(), reading.clone());
         async move {
@@ -177,7 +161,7 @@ pub fn register(rows: Option<AccountRows>, engine: kuvo_engine::Engine, routes: 
         async move {
             let given: Value = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
             let id = given["id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which one to use."))?;
-            copy(id, &engine).await.map_err(|(status, message)| Refusal::new(status, message))?;
+            copy(id, &engine).await?;
             Ok(RouteReply::json::<200>(use_found::Status200 {}))
         }
     });

@@ -61,11 +61,11 @@ const areas = new Map([
   ["compat-repair", "./compat-repair.test.mjs"],
   ["compat-shim", "./compat-shim.test.mjs"],
   ["compat-stays", "./compat-stays.test.mjs"],
+  ["engine-golden", "./engine-golden.test.mjs"],
   ["clock", "./clock.test.mjs"],
   ["browser", "./browser.test.mjs"],
   ["settings", "./settings.test.mjs"],
   ["handover", "./handover.test.mjs"],
-  ["engine-steering", "./engine-steering.test.mjs"],
   ["engine-sessions", "./engine-sessions.test.mjs"],
   ["session-prs", "./session-prs.test.mjs"],
   ["terminals", "./terminals.test.mjs"],
@@ -121,6 +121,5 @@ const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {
   for (const file of areas.values()) await import(file);
 }
-if (area === "engine-golden") await import("./engine-golden.test.mjs");
-else if (!areas.has(area)) await import("./routes.test.mjs");
+if (!areas.has(area)) await import("./routes.test.mjs");
 else await import(areas.get(area));

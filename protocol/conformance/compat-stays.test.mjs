@@ -4,26 +4,38 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { firstTold, readJSON, until, write } from "./adapter.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { firstTold, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
-import { opencodePid } from "./opencode-model.mjs";
+import { installOpenCode, openCodeDatabase, openCodeEnv, opencodePid } from "./opencode-model.mjs";
 
-// (The Rust box has no engine: OpenCode's accounts are read as it said them last, without
-// starting it, and a key brought over goes to the pinned OpenCode, started for it.)
+// Never find OpenCode (or another coding agent) on this computer's real PATH.
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-function installOpenCode(home) {
-  const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url));
-  const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-  else fs.symlinkSync(fs.realpathSync(pinned), program);
+function ownEnv(folder) {
+  const system = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32") : "/usr/bin:/bin";
+  return { ...openCodeEnv(folder, { PATH: system }), KUVO_DEMO_OPENCODE_AUTH: path.join(folder, "opencode-auth.json"),
+    OPENCODE_DISABLE_MODELS_FETCH: "1" };
 }
 
-// box/test/found.test.ts's scenarios at the route.
-test("0.7's first launch finds an opencode's keys and sign-ins and brings a key into the engine", { timeout: 60000 }, async t => {
+test("Use on a found key says when OpenCode is not installed", { timeout: 30000 }, async t => {
   const { computer } = await bench(t);
-  const here = await computer("Studio", undefined, folder => ({ KUVO_DEMO_OPENCODE_AUTH: path.join(folder, "opencode-auth.json"), OPENCODE_DISABLE_MODELS_FETCH: "1" }));
+  const here = await computer("NoOpenCode", undefined, ownEnv);
+  write(here.env.KUVO_DEMO_OPENCODE_AUTH, JSON.stringify({ openai: { type: "api", key: "sk-fixture" } }));
+  const ask = here.connect(await here.start().ready());
+  const found = await ask("GET", "kuvo/accounts/found");
+  assert.equal(found.status, 200, found.text);
+  assert.ok(found.json.opencode.some(row => row.id === "opencode:openai"));
+  const used = await ask("POST", "kuvo/accounts/found/use", { id: "opencode:openai" });
+  assert.equal(used.status, 503, used.text);
+  assert.match(used.json.message, /OpenCode isn.t installed on this computer/);
+  assert.equal(opencodePid(here.home), undefined);
+});
+
+// box/test/found.test.ts's scenarios at the route.
+test("0.7's first launch finds OpenCode keys and sign-ins and uses a key in native OpenCode", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t);
+  const here = await computer("Studio", undefined, ownEnv);
   write(here.env.KUVO_DEMO_OPENCODE_AUTH, JSON.stringify({
     openai: { type: "api", key: "sk-fixture", metadata: { org: "fixture" } },
     anthropic: { type: "oauth", refresh: "refresh-fixture", access: "a" },
@@ -35,38 +47,51 @@ test("0.7's first launch finds an opencode's keys and sign-ins and brings a key 
     { id: "openai", name: "OpenAI", connections: [{ type: "env", name: "OPENAI_API_KEY" }] },
     { id: "google", name: "Google", connections: [{ type: "credential", status: { status: "needs_auth" } }] },
   ];
-  if (pinned) installOpenCode(here.home);
+  const root = path.dirname(here.env.HOME);
+  if (pinned) installOpenCode(root, here.home, pinned);
   const started = here.start();
   const ask = here.connect(await started.ready());
-  assert.ok((await ask("GET", "kuvo/info")).json.features.includes("accounts.found"));
-  const found = await ask("GET", "kuvo/accounts/found");
-  assert.equal(found.status, 200, found.text);
-  const { agents, opencode, shell, connected, unread = [] } = found.json;
-  assert.deepEqual(opencode, [
-    { id: "opencode:anthropic", integrationID: "anthropic", name: "Anthropic", kind: "signIn", connected: true },
-    { id: "opencode:openai", integrationID: "openai", name: "OpenAI", kind: "key", connected: false },
-  ]);
-  assert.deepEqual(shell, [{ integrationID: "openai", name: "OpenAI", variable: "OPENAI_API_KEY" }]);
-  assert.deepEqual(connected, ["anthropic"]);
-  assert.equal(unread.includes("engine"), false);
-  // The coding agents are read where they run; none read is said, never taken for none signed in.
-  assert.ok(Array.isArray(agents) && (!unread.includes("agents") || agents.length === 0), JSON.stringify(found.json));
-  for (const agent of agents) assert.deepEqual(Object.keys(agent).filter(key => key !== "label").sort(), ["id", "installed", "name", "signedIn"]);
-
-  const use = id => ask("POST", "kuvo/accounts/found/use", id === undefined ? {} : { id });
-  assert.equal((await use()).status, 400);
-  assert.deepEqual([(await use("opencode:gone")).status, (await use("opencode:anthropic")).status], [404, 409]);
-  assert.equal((await use("opencode:anthropic")).json.message, "This is a sign-in, not a key: sign in to it here instead.");
-  if (!pinned) return t.diagnostic("Set KUVO_CONFORMANCE_OPENCODE to bring a key into the pinned OpenCode.");
   try {
+    assert.ok((await ask("GET", "kuvo/info")).json.features.includes("accounts.found"));
+    const found = await ask("GET", "kuvo/accounts/found");
+    assert.equal(found.status, 200, found.text);
+    const { agents, opencode, shell, connected, unread = [] } = found.json;
+    assert.deepEqual(opencode, [
+      { id: "opencode:anthropic", integrationID: "anthropic", name: "Anthropic", kind: "signIn", connected: true },
+      { id: "opencode:openai", integrationID: "openai", name: "OpenAI", kind: "key", connected: false },
+    ]);
+    assert.deepEqual(shell, [{ integrationID: "openai", name: "OpenAI", variable: "OPENAI_API_KEY" }]);
+    assert.deepEqual(connected, ["anthropic"]);
+    assert.equal(unread.includes("engine"), false);
+    // The coding agents are read where they run; none read is said, never taken for none signed in.
+    assert.ok(Array.isArray(agents) && (!unread.includes("agents") || agents.length === 0), JSON.stringify(found.json));
+    for (const agent of agents) assert.deepEqual(Object.keys(agent).filter(key => key !== "label").sort(), ["id", "installed", "name", "signedIn"]);
+
+    const use = id => ask("POST", "kuvo/accounts/found/use", id === undefined ? {} : { id });
+    assert.equal((await use()).status, 400);
+    assert.deepEqual([(await use("opencode:gone")).status, (await use("opencode:anthropic")).status], [404, 409]);
+    assert.equal((await use("opencode:anthropic")).json.message, "This is a sign-in, not a key: sign in to it here instead.");
+    if (!pinned) return t.diagnostic("Set KUVO_CONFORMANCE_OPENCODE to bring a key into the computer’s own OpenCode.");
     // Brought over as you asked: OpenCode starts for it, and says it's signed in.
     const used = await use("opencode:openai");
     assert.equal(used.status, 200, used.text);
+    assert.ok(!used.text.includes("sk-fixture"), "Use must not return the key.");
     let now;
     await until(async () => (now = (await ask("GET", "kuvo/accounts/found")).json).opencode?.find(each => each.id === "opencode:openai")?.connected,
       () => `OpenAI never showed as connected: ${JSON.stringify(now)}`, 30000, 250);
-    // Brought over already (a second tap): once is enough. No key leaves the box.
+    // Brought over already (a second tap): once is enough. Never replace a
+    // current native sign-in with a legacy key, even if the old file changes.
     assert.equal((await use("opencode:openai")).status, 200);
+    write(here.env.KUVO_DEMO_OPENCODE_AUTH, JSON.stringify({ openai: { type: "api", key: "sk-other-fixture" } }));
+    assert.equal((await use("opencode:openai")).status, 200);
+    // Both Terminal and Kuvo use this database, not the retired private engine.
+    const db = new DatabaseSync(openCodeDatabase(root, here.home), { readOnly: true });
+    try {
+      const rows = db.prepare("SELECT value, active FROM credential WHERE integration_id = ?").all("openai");
+      assert.equal(rows.length, 1, "Repeated Use must not add another credential.");
+      assert.equal(rows[0].active, 1);
+      assert.deepEqual(JSON.parse(rows[0].value), { type: "key", key: "sk-fixture", metadata: { org: "fixture" } });
+    } finally { db.close(); }
     assert.equal(JSON.stringify((await ask("GET", "kuvo/accounts/found")).json).includes("sk-fixture"), false);
     fs.rmSync(here.env.KUVO_DEMO_OPENCODE_AUTH);
     assert.deepEqual((await ask("GET", "kuvo/accounts/found")).json.opencode, []);
