@@ -3016,8 +3016,7 @@ fn remove993_removed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     settings(w, "Accounts", window, cx);
 }
 
-/// Mira woken twice by a session still working (#5532): each turn a reply of its own, after the
-/// line of what woke it.
+/// Mira woken twice by a session still working. Each turn has its own reply without a note between them.
 fn wake5532_replies(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);

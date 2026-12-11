@@ -893,10 +893,11 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   chat's computer keeps them with the message (the words trimmed, so moved the same), lists them as
   `pasted` on it in `GET kuvo/groups/<id>` and its events, and a move of the chat carries them. A
   box before drops them and its messages fold as words; an older app sends none.
-- **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
-  client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
-  Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards
-  (`metadata.kuvo.wake`) are drawn as given. OpenCode and agent notes (`synthetic`) show nothing.
+- **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`.
+  Clients leave the `line` out of the conversation, Find, copy, export and history. Sessions' news
+  (`metadata.kuvo.news`) and wake-up cards (`metadata.kuvo.wake`) are drawn as given. OpenCode and
+  agent notes (`synthetic`) show nothing. Each `idle` ends the reply and its group of steps even
+  when the next turn starts with an empty note.
 - **Subagents.** A subagent's session is a session: read it, `steer` it, `…/interrupt` it. Never
   interrupt one to change its model. A coding agent's subagent says how it takes messages in
   `metadata.kuvo.messages.via`: `direct`, `parent` (relayed through its parent), or `none`.

@@ -261,6 +261,37 @@ fn a_reply_has_one_time_copy_and_quote_at_its_end_for_all_of_it(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn each_woken_reply_copies_separately_with_its_own_progress(cx: &mut TestAppContext) {
+    let stand_in = with_turn(json!([text("I started the checks.")]));
+    let says = |id: &str, at: f64, words: &str| {
+        stand_in.add_message(SESSION, json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 500. }, "finish": "stop", "content": [text(words)] }));
+    };
+    // The empty marker an agent sends when it resumes on its own.
+    stand_in.add_message(SESSION, json!({ "type": "synthetic", "id": "msg_wake", "time": { "created": NOW - 19_000. }, "text": "", "metadata": { "source": "agent" } }));
+    says("msg_progress", NOW - 18_000., "The first check finished.");
+    says("msg_first", NOW - 16_000., "One is still running.");
+    stand_in.add_message(SESSION, json!({ "type": "idle", "id": "msg_idle", "time": { "created": NOW - 15_000. }, "outcome": "succeeded" }));
+    // Older conversations can still carry words on the marker.
+    stand_in.add_message(SESSION, json!({ "type": "synthetic", "id": "msg_again", "time": { "created": NOW - 10_000. }, "text": "Claude Code carried on by itself.", "metadata": { "source": "agent" } }));
+    says("msg_second", NOW - 9_000., "Both checks passed.");
+    stand_in.add_message(SESSION, json!({ "type": "idle", "id": "msg_finished", "time": { "created": NOW - 8_000. }, "outcome": "succeeded" }));
+
+    let (_, _, cx) = open(cx, stand_in);
+    for (key, expected) in [
+        ("msg_turn", "I started the checks."),
+        ("msg_first", "The first check finished.\n\nOne is still running."),
+        ("msg_second", "Both checks passed."),
+    ] {
+        hover(cx, &format!("entry-{key}"));
+        click(cx, &format!("message-copy-{key}"));
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(expected));
+    }
+    for marker in ["msg_wake", "msg_again"] {
+        assert!(bounds(cx, &format!("entry-{marker}")).is_none(), "no row for {marker}");
+    }
+}
+
+#[gpui::test]
 fn a_finished_turn_says_nothing_after_the_reply(cx: &mut TestAppContext) {
     let (_workspace, _view, cx) = open(cx, with_turn(json!([text("Done.")])));
     assert!(bounds(cx, "entry-msg_turn").is_some(), "the reply is drawn");
