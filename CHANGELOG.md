@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Lists, conversations and wide content scroll again without bars along their edges.
+- A command's output no longer opens by itself while an agent works: each command stays a closed row showing whether it's running or failed, and its group's line says what's running. Open one to see its output; it stays open as it prints, and no other opens.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 - Codex usage now follows the reset time set when you start using your plan. Agents report when current usage is unknown instead of quoting an old percentage.

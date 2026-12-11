@@ -652,11 +652,11 @@ const SCREENS: &[Screen] = &[
     // strip, then PDF & Markdown cards, missing tombstones, and a still-loading call.
     Screen { slug: "show-file-pictures", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "show-file-cards", width: 1280., height: 1040., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // A command's output as it prints (#5566): early, busy, just finished, and busy in a folded
-    // group of steps.
-    Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
+    // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
+    Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-group", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Inline tool-call details in the real conversation view: command, edit, Work Queue update,
     // scheduled & canceled wake-ups, failed call, and an unknown MCP tool.

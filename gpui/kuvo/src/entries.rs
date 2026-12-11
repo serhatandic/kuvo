@@ -118,7 +118,7 @@ impl Entry {
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
             (Entry::Steps { key, .. }, Fold::Group(group)) => key == group,
-            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _) | Fold::Tail(step, n)) => items.iter().any(|(each, at)| each.id == *step && at == n),
+            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
             // (A bot's answer posted to a group chat is a message line, opened by its row.)
             (Entry::Words { key, .. }, Fold::Card(row, _)) => key == row,
             (Entry::Steps { .. } | Entry::Words { .. }, _) => false,
@@ -385,8 +385,6 @@ pub enum Fold {
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
     Said(String, usize),
-    /// A command seen printing as it ran, so opened for it once: closed again, it stays closed.
-    Tail(String, usize),
 }
 
 /// What a command under way has printed so far, as its box streams it (`metadata.output`): none
@@ -409,7 +407,7 @@ impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::Tail(step, _) => step,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
             Fold::Group(row) => row,
         }
     }
@@ -1547,23 +1545,9 @@ fn shown_in_group(folded: bool, key: &str, items: &[(Rc<Step>, usize)], at: usiz
     let (step, n) = &items[at];
     match &step.content[*n] {
         // (A message refused before anything was sent didn't fail: it's no warning, folded.)
-        content @ Content::Tool { state, .. } => {
-            step_failed(content) || (waiting && waiting_at(items) == Some(at)) || (watched(step, *n, open) && (call_status(state).0 || last_watched(items, open) == Some(at)))
-        }
+        content @ Content::Tool { .. } => step_failed(content) || (waiting && waiting_at(items) == Some(at)),
         _ => false,
     }
-}
-
-/// The group's last command opened as it printed: done, it stays under the group's folded line
-/// (no jump as it finishes) until another one prints after it.
-fn last_watched(items: &[(Rc<Step>, usize)], open: &HashSet<Fold>) -> Option<usize> {
-    items.iter().rposition(|(step, n)| watched(step, *n, open))
-}
-
-/// Whether step `n` is a command opened as it printed: it shows under its group's folded line
-/// while it runs (and, the last of them, once it's done).
-fn watched(step: &Step, n: usize, open: &HashSet<Fold>) -> bool {
-    open.contains(&Fold::Tail(step.id.clone(), n)) && open.contains(&Fold::Step(step.id.clone(), n))
 }
 
 /// The step of a group the conversation waits on you for, while it does: its last one under way.
@@ -1658,20 +1642,8 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         .filter_map(|(_, (step, n))| call(&step.content[*n]))
         .collect();
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
-    // (And so while a command opened as it printed shows under it.)
-    let live_under: Vec<&Value> = if opened {
-        Vec::new()
-    } else {
-        items
-            .iter()
-            .filter_map(|(step, n)| match &step.content[*n] {
-                Content::Tool { state, .. } if call_status(state).0 && watched(step, *n, open) => Some(state),
-                _ => None,
-            })
-            .collect()
-    };
-    let shown_under = |call: &Call<'_>| live_under.iter().any(|state| std::ptr::eq(*state, call.state));
-    let under_way = calls.iter().rev().find(|call| call_status(call.state).0 && !shown_under(call)).filter(|_| waits_at.is_none());
+    // (A command printing stays in the line, which says it runs: its output shows once it's opened.)
+    let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
     let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));
     let id = SharedString::from(format!("group-{key}"));
     let leading: AnyElement = if under_way.is_some() || thinking {
@@ -1693,20 +1665,14 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             };
             (pres.label, pres.target, pres.target_mono, rest)
         }
-        // Its line, as its box counts it: while a command you watch runs under it, what it did
-        // before (its finished steps).
+        // Its line, as its box counts it.
         None if told.as_ref().is_some_and(|told| told.line.is_some()) => {
-            let told = told.as_ref().expect("told, above");
-            let line = if live_under.is_empty() { told.line.clone() } else { told.done.clone().or_else(|| told.line.clone()) };
+            let line = told.as_ref().and_then(|told| told.line.clone());
             (SharedString::from(line.unwrap_or_default()), None, false, None)
         }
-        // Where the box doesn't count it, what it did before the command under it, or everything
-        // once it's done: COMPAT: a box before #5615; left to move (#5636): a step heard as it
-        // goes, not read yet, and a group cut by its page.
-        None => {
-            let done: Vec<Call> = calls.iter().filter(|each| !shown_under(each)).cloned().collect();
-            (SharedString::from(summary(if done.is_empty() { &calls } else { &done })), None, false, None)
-        }
+        // Where the box doesn't count it, everything: COMPAT: a box before #5615; left to move
+        // (#5636): a step heard as it goes, not read yet, and a group cut by its page.
+        None => (SharedString::from(summary(&calls)), None, false, None),
     };
     let selector = id.to_string();
     let toggle_group = toggle.clone();
