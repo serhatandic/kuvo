@@ -1,4 +1,4 @@
-//! Integration tests for row 5.5b: Marketplace, skill removal/restore, MCP catalog & setup,
+//! Integration tests for row 5.5b: Marketplace, skill removal/restore, MCP setup,
 //! integrations upgrade, and `kuvo/programs`.
 
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
@@ -10,7 +10,6 @@ use kuvo_services::{
     config::{ConfigPaths, SERVERS, SettingsRead},
     integrations::{
         keys::KeyStore,
-        mcp_catalog::{add_from_catalog, mcp_catalog},
         mcp_setup::{command_line, command_words, server_setup, server_setups, web_address},
         upgrade::{upgrade_before_engine, upgrade_integrations},
     },
@@ -358,28 +357,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
 }
 
 #[test]
-fn mcp_catalog_filters_unknown_access_and_mcp_setup_parses_all_readme_formats() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cat_file = tmp.path().join("mcp-catalog.json");
-    fs::write(&cat_file, serde_json::to_string(&json!({ "servers": [
-        { "id": "context7", "title": "Context7", "summary": "Docs", "access": "open", "settings": { "type": "remote", "url": "https://c7.example" } },
-        { "id": "linear", "title": "Linear", "summary": "Issues", "access": "signIn" },
-        { "id": "plain", "title": "Plain", "summary": "Default open" },
-        { "id": "later", "title": "Later", "summary": "Future", "access": "pairing" },
-        { "id": "mac-app", "title": "Mac Only", "summary": "Mac", "access": "local", "macOnly": true },
-    ] })).unwrap()).unwrap();
-    let listed = mcp_catalog(&Map::new(), &cat_file, false);
-    let pairs: Vec<(&str, &str)> = listed.servers.iter().map(|s| (s.id.as_str(), s.access.as_str())).collect();
-    assert_eq!(pairs, vec![("context7", "open"), ("linear", "signIn"), ("plain", "open")]);
-    let mac_listed = mcp_catalog(&Map::new(), &cat_file, true);
-    assert!(mac_listed.servers.iter().any(|s| s.id == "mac-app" && s.mac_only));
-
-    let cfg_file = tmp.path().join("opencode.json");
-    let lock_file = tmp.path().join(".config.lock");
-    let _ = add_from_catalog("context7", &cfg_file, &cat_file, &lock_file, "~/.kuvo-code/box/keys", false);
-    let added: Value = serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
-    assert_eq!(added["mcp"]["servers"]["context7"]["codemode"], false);
-
+fn mcp_setup_parses_all_readme_formats() {
     // A server's setup pasted as its documentation gives it.
     let gh = server_setup(r#"{ "mcpServers": { "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>" } } } }"#).unwrap();
     assert_eq!(gh.name.as_deref(), Some("github"));

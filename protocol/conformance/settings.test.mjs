@@ -2996,7 +2996,7 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
   }
 });
 
-test("Models describes the choices and keeps a default through its own Settings row", async t => {
+test("Models describes the choices, keeps a default and supplies the complete model and thinking label", async t => {
   const { computer } = await bench(t);
   const box = await computer("Model Defaults");
   write(path.join(box.home, settingsFile), "{}\n");
@@ -3010,11 +3010,43 @@ test("Models describes the choices and keeps a default through its own Settings 
   assert.ok(model, tab.text);
   assert.equal(model.kind, "choice", tab.text);
   assert.equal(model.words, "The engine’s choice");
+  const readThinking = async () => {
+    const answer = await ask("GET", "kuvo/settings/new-sessions");
+    assert.equal(answer.status, 200, answer.text);
+    return row(answer.json, "thinking");
+  };
+  const thinking = await readThinking();
+  const level = await ask("PATCH", "kuvo/settings/new-sessions", {
+    row: thinking.id, was: thinking.revision, value: "high"
+  });
+  assert.equal(level.status, 200, level.text);
+  const readModels = async () => {
+    const answer = await ask("GET", "kuvo/settings/models");
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  assert.equal(row(await readModels(), model.id).words, "The engine’s choice");
   const choice = model.choices.find(c => c.id === "openai/example");
   assert.deepEqual(choice?.model, {providerID: "openai", id: "example"}, tab.text);
   assert.equal(choice.title, "Example Model");
   const changed = await ask("PATCH", "kuvo/settings/models", { row: model.id, was: model.revision, value: choice.id });
   assert.equal(changed.status, 200, changed.text);
-  assert.equal(row(changed.json, model.id).words, "Example Model");
+  assert.equal(row(changed.json, model.id).words, "Example Model · High");
+  assert.equal(row(changed.json, model.id).value, "openai/example");
+  assert.equal(row(changed.json, "title-model").words, "The session’s model");
+  assert.equal(row(changed.json, "subagent-model").words, "Same as the conversation");
   assert.equal((await ask("GET", "kuvo/config")).json.model, "openai/example");
+  const after = await ask("GET", "kuvo/settings/tabs/agents");
+  assert.equal(after.status, 200, after.text);
+  assert.equal(row(after.json.sections.find(s => s.id === "models"), model.id).words, "Example Model · High");
+  const automatic = await ask("PATCH", "kuvo/settings/new-sessions", {
+    row: thinking.id, was: (await readThinking()).revision, value: "automatic"
+  });
+  assert.equal(automatic.status, 200, automatic.text);
+  assert.equal(row(await readModels(), model.id).words, "Example Model");
+  const cleared = await ask("PATCH", "kuvo/settings/models", {
+    row: model.id, was: row(changed.json, model.id).revision, value: "automatic"
+  });
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(row(cleared.json, model.id).words, "The engine’s choice");
 });

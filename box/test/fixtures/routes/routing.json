@@ -39,7 +39,6 @@
         { "send": "GET kuvo/asks?from=phone", "expect": { "status": 200, "json": { "asks": [] } } },
         { "send": "GET kuvo/personalities?from=phone", "expect": { "status": 200, "json": { "personalities": [] } } },
         { "send": "GET kuvo/config?from=phone", "expect": { "status": 200, "json": "<object>" } },
-        { "send": "GET kuvo/mcp/catalog?from=phone", "expect": { "status": 200, "json": { "servers": "<array>" } } },
         { "send": "GET kuvo/keys?from=phone", "expect": { "status": 200, "json": { "keys": "<array>" } } },
         { "send": "GET kuvo/skills?from=phone", "expect": { "status": 200, "json": { "folder": "{{skills}}" } } },
         { "send": "GET kuvo/skill-library?from=phone", "expect": { "status": 200, "json": { "repositories": "<array>" } } },
@@ -63,7 +62,6 @@
         { "send": "put kuvo/keys/KUVO_KEY_TODOIST_TODOIST_API_KEY", "body": { "value": "tok" }, "expect": { "status": 200, "json": {} } },
         { "send": "delete kuvo/keys/KUVO_KEY_TODOIST_TODOIST_API_KEY", "expect": { "status": 200, "json": {} } },
         { "send": "post kuvo/wakes/ses_plan/cancel", "body": { "wake": "Wk1" }, "expect": { "status": 200, "json": {} } },
-        { "send": "post kuvo/mcp/catalog/context7", "expect": { "status": 200, "json": { "mcp": { "servers": { "context7": "<object>" } } } } },
         { "send": "get kuvo/skills", "expect": { "status": 200, "json": { "folder": "{{skills}}" } } },
         { "send": "post kuvo/sign-in/return", "body": { "url": "https://example.invalid/" }, "expect": { "status": 400, "json": { "message": "<string>" } } }
       ]
@@ -77,7 +75,6 @@
         { "send": "DELETE kuvo/bots/templates", "expect": { "status": 405, "whole": true, "json": {} } },
         { "send": "DELETE kuvo/wakes", "expect": { "status": 405 } },
         { "send": "POST kuvo/asks", "body": {}, "expect": { "status": 405 } },
-        { "send": "POST kuvo/mcp/catalog", "expect": { "status": 405 } },
         { "send": "POST kuvo/personalities/custom.nothing", "body": {}, "expect": { "status": 405 } },
         { "send": "HEAD kuvo/bots", "expect": { "status": 200 } }
       ]

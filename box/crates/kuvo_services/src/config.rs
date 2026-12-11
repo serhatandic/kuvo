@@ -364,7 +364,7 @@ pub fn register(routes: &mut Registry, paths: ConfigPaths, setup: kuvo_setup::Se
             let (res,receipts) = tokio::task::spawn_blocking(move || {
                 let mut receipts=Vec::new();
                 let mut result=change_settings_recorded(&changes,&p.config_file,&p.lock_file,&p.keys_named,|before,after,changes|{
-                    if receipt && let Some(scope)=setup.config_receipt_scope() && let Ok(Some(id))=crate::config_receipts::record(&p.home,scope,before,after,changes,None) {receipts.push(id);}
+                    if receipt && let Some(scope)=setup.config_receipt_scope() && let Ok(Some(id))=crate::config_receipts::record(&p.home,scope,before,after,changes) {receipts.push(id);}
                 });
                 if let SettingsChanged::Ok(settings) = &mut result {
                     if let Err(e) = shared_agents(&p.home, settings) {

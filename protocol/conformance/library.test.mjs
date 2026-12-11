@@ -629,12 +629,14 @@ test("Marketplace migrations remove old owned MCP projections, not independent s
   assert.match(index["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
 });
 
-test("marketplace, programs and mcp catalog routes list what the computer's catalogs hold", async t => {
+test("marketplace and programs list what the computer holds; the old MCP catalogue routes are retired", async t => {
   const { computer } = await bench(t);
   const box = await computer("MarketBox");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
-  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
+  // A server added before Marketplace took over remains a local server.
+  const saved = { mcp: { servers: { context7: { type: "remote", url: "https://c7.example/mcp", codemode: false } } } };
+  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), JSON.stringify(saved));
   writeFileSync(path.join(box.home, "bin", "mcp-catalog.json"), JSON.stringify({
     servers: [
       { id: "context7", title: "Context7", summary: "Docs", access: "open", settings: { type: "remote", url: "https://c7.example/mcp" } },
@@ -658,17 +660,15 @@ test("marketplace, programs and mcp catalog routes list what the computer's cata
     assert.deepEqual(unk.json, { name: "./server", path: null, unknown: true });
   });
 
-  await t.test("kuvo/mcp/catalog lists known access words and adds a server with codemode false", async () => {
-    const cat = await ask("GET", "kuvo/mcp/catalog");
-    assert.equal(cat.status, 200);
-    assert.deepEqual(cat.json.servers.map(s => [s.id, s.access, s.added]), [
-      ["context7", "open", false],
-      ["linear", "signIn", false],
-    ]);
-    const added = await ask("POST", "kuvo/mcp/catalog/context7", {});
-    assert.equal(added.status, 200);
-    assert.equal(added.json.mcp.servers.context7.codemode, false);
-    assert.equal((await ask("POST", "kuvo/mcp/catalog/later", {})).status, 404);
+  await t.test("the old catalogue cannot list or add servers, even with its carried file", async () => {
+    assert.equal((await ask("GET", "kuvo/mcp/catalog")).status, 404);
+    assert.equal((await ask("POST", "kuvo/mcp/catalog/linear", {})).status, 404);
+    const info = await ask("GET", "kuvo/info");
+    assert.equal(info.status, 200, info.text);
+    assert.ok(!info.json.features.includes("mcp.catalog"));
+    const config = await ask("GET", "kuvo/config");
+    assert.equal(config.status, 200, config.text);
+    assert.deepEqual(config.json.mcp.servers, saved.mcp.servers);
   });
 
   await t.test("kuvo/marketplace serves bundled catalog, PNG logo, custom app projection, and skill lifecycle", async () => {
@@ -678,7 +678,7 @@ test("marketplace, programs and mcp catalog routes list what the computer's cata
     const catalog = JSON.parse(readFileSync(new URL("../../catalog/index.json", import.meta.url), "utf8"));
     const offered = catalog.apps.filter(a => a.auth !== "broker");
     const offeredAgents = catalog.agents.filter(a => a.apps.every(id => offered.some(app => app.id === id)));
-    // The Rust Marketplace also lists local MCP servers, including context7 added above.
+    // The Rust Marketplace also lists local MCP servers, including the existing context7 server.
     const localCount = 1;
     assert.deepEqual([apps.count, agents.count, skills.count], [
       offered.length + localCount, offeredAgents.length, catalog.skills.length,

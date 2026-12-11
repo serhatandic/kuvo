@@ -9,6 +9,8 @@ struct SavedChange {
     path: Vec<String>,
     before: Value,
     after: Value,
+    // COMPAT(2027-03-11): Keep the old catalogue metadata when rewriting existing receipts.
+    // Goes when supported rollback releases can no longer use the retired catalogue.
     #[serde(skip_serializing_if = "Option::is_none")]
     catalog: Option<String>,
 }
@@ -35,7 +37,6 @@ fn changed(
     path: Vec<String>,
     before: &Value,
     after: &Value,
-    catalog: Option<&str>,
     out: &mut Vec<SavedChange>,
 ) {
     if sorted_json(before) == sorted_json(after) {
@@ -63,14 +64,14 @@ fn changed(
         for key in keys {
             let mut next = path.clone();
             next.push(key.clone());
-            changed(next, &before[key], &after[key], None, out);
+            changed(next, &before[key], &after[key], out);
         }
     } else {
         out.push(SavedChange {
             path,
             before: before.clone(),
             after: after.clone(),
-            catalog: catalog.map(str::to_owned),
+            catalog: None,
         });
     }
 }
@@ -80,7 +81,6 @@ pub fn record(
     before: &Map<String, Value>,
     after: &Map<String, Value>,
     changes: &[SettingChange],
-    catalog: Option<&str>,
 ) -> io::Result<Option<String>> {
     let mut paths = changes
         .iter()
@@ -99,7 +99,7 @@ pub fn record(
         let refs = path.iter().map(String::as_str).collect::<Vec<_>>();
         let before = map_value_at(before, &refs).unwrap_or(&Value::Null);
         let after = map_value_at(after, &refs).unwrap_or(&Value::Null);
-        changed(path, before, after, catalog, &mut selected);
+        changed(path, before, after, &mut selected);
     }
     if selected.is_empty()
         || selected.len() > 100
