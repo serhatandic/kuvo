@@ -19,10 +19,8 @@ fn main() {
         "box/crates/kuvo_services/src/marketplace",
         "box/crates/kuvo_agents/src/account_rows.rs",
         "box/crates/kuvo_work/src/accounts/account_facts.rs",
-        "box/crates/kuvo_engine/src/sessions.rs",
+        "box/crates/kuvo_protocol/src/session_menu.rs",
         "box/crates/kuvo_peers/src/manage.rs",
-        "box/crates/kuvo_setup/src/preferences.rs",
-        "box/crates/kuvo_setup/src/actor/instructions.rs",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }

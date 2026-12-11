@@ -48,30 +48,9 @@ fn checked(text: &str) -> Result<String, &'static str> {
 
 /// The settings page: the one field, its revision the text it shows.
 pub fn page(text: &str, setup_wide: bool) -> Value {
-    let line = if setup_wide {
-        "Given to every coding agent as a session starts."
-    } else {
-        "Given to every coding agent as a session starts on this computer."
-    };
-    json!({
-        "id": "instructions",
-        "title": "Instructions for Every Session",
-        "groups": [{
-            "id": "instructions",
-            "title": "Instructions for Every Session",
-            "note": line,
-            "rows": [{
-                "id": "instructions",
-                "title": "",
-                "kind": "text",
-                "value": text,
-                "lines": {"min": 4, "max": 16},
-                "placeholder": "Answer in Turkish. Use pnpm, never npm.",
-                "can": true,
-                "revision": revision(text),
-            }],
-        }],
-    })
+    let mut page = kuvo_protocol::settings_pages::instructions::page(text, setup_wide);
+    page["groups"][0]["rows"][0]["revision"] = json!(revision(text));
+    page
 }
 
 /// A short revision for the text read, so one changed meanwhile is refused.

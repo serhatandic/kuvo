@@ -8,6 +8,7 @@ pub mod gate;
 pub mod json;
 pub mod notices;
 pub mod shape;
+pub mod session_menu;
 pub mod session_unread;
 pub mod settings_pages;
 pub mod sign_in_return;

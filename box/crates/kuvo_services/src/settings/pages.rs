@@ -1,7 +1,7 @@
 //! Section descriptions and settings kept by the computer.
 use super::*;
 use kuvo_agents::session_view::Compaction;
-use kuvo_protocol::settings_pages::{git, sections};
+use kuvo_protocol::settings_pages::{browser, git, sections};
 #[cfg(test)]
 use kuvo_protocol::settings_pages::sections::Described;
 
@@ -85,12 +85,6 @@ async fn git(ctx: &Context) -> Value {
     }
 }
 
-/// A group with its heading.
-fn titled(mut group: Value, title: &str) -> Value {
-    group["title"] = json!(title);
-    group
-}
-
 async fn browser(ctx: &Context) -> Value {
     let settings = match ctx.ask(Method::GET, "kuvo/browser/settings", None).await {
         Ok(value) => value,
@@ -105,33 +99,7 @@ async fn browser(ctx: &Context) -> Value {
             );
         }
     };
-    let engines = settings["searchEngines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|e| json!({"id":e["id"],"title":e["title"]}))
-        .collect::<Vec<_>>();
-    let never = settings["never"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|host| json!({"id":format!("never-{host}"),"title":host,"kind":"actions","actions":[{"id":"offer-again","title":"Offer Again"}]})).collect::<Vec<_>>();
-    page(
-        "browser",
-        "Browser",
-        vec![
-            titled(group(
-                "browser",
-                vec![
-                    json!({"id":"search-engine","title":"Search engine","line":"For anything typed in the address field that isn't an address.","kind":"choice","value":settings["searchEngine"],"choices":engines,"can":true}),
-                    json!({"id":"tidies","title":"Close agents' tabs you haven't looked at","line":"An hour after an agent last used one, so tabs don't pile up.","kind":"switch","value":settings["tidiesAgentTabs"] == true,"can":true}),
-                    json!({"id":"offers","title":"Offer to save sign-ins","line":"When you sign in to a site in the browser.","kind":"switch","value":settings["offersToSave"] == true,"can":true}),
-                ],
-            ), "Browsing"),
-            group(
-                "never",
-                vec![
-                    json!({"id":"never","title":"Never Offered","line":"Sites you said Never to when it offered to save a sign-in.","kind":"list","empty":"None yet.","items":never}),
-                ],
-            ),
-        ],
-    )
+    stamped(browser::page(&settings))
 }
 
 pub async fn read(ctx: &Context, section: Section) -> Value {

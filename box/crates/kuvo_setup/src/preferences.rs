@@ -2,6 +2,7 @@ use std::{cmp::Ordering, collections::HashMap, fs, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jiff::{Timestamp, tz::TimeZone};
+use kuvo_protocol::settings_pages::clock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,7 +21,6 @@ const MAX_COUNT: u64 = 1 << 52;
 const LOCAL_REMOVALS: usize = 500;
 const SYMBOL: &str = "person.crop.circle";
 // The reference box offers Bun's Intl catalog. Jiff still supplies the rules.
-const CLOCK_ZONES: &str = include_str!("../data/time-zones.txt");
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Personality {
@@ -655,10 +655,6 @@ pub(crate) fn zone(files: &Files, link: &Link) -> Result<Option<Zone>, Error> {
     Ok(kept)
 }
 
-fn title(name: &str) -> String {
-    name.replace('_', " ").replace('/', " › ")
-}
-
 pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value, Error> {
     let kept = zone(files, link)?;
     let system = TimeZone::system();
@@ -684,53 +680,21 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
             format!("GMT{sign}{hours}:{minutes:02}")
         }
     };
-    let name = if computer.is_empty() {
-        "this computer"
-    } else {
-        computer
-    };
-    let mut choices: Vec<_> = CLOCK_ZONES
-        .lines()
-        .map(|id| json!({"id": id, "title": title(id)}))
-        .collect();
-    if kept.is_none() {
-        choices.insert(
-            0,
-            json!({"id": "own-clock", "title": format!("{name}'s clock ({})", title(selected))}),
-        );
-    } else if !choices.iter().any(|choice| choice["id"] == selected) {
-        choices.insert(0, json!({"id": selected, "title": title(selected)}));
-    }
+    let name = if computer.is_empty() { "this computer" } else { computer };
     let missing_rules = kept.as_ref().is_some_and(|zone| {
-        zone.zone != "UTC"
-            && decode_rules(zone.zoneinfo.as_deref()).is_none()
-            && rules(&zone.zone).is_none()
+        zone.zone != "UTC" && decode_rules(zone.zoneinfo.as_deref()).is_none() && rules(&zone.zone).is_none()
     });
-    let line = match kept.as_ref() {
-        Some(_) if missing_rules => format!(
-            "{name} has no rules for this time zone, so its wake-ups go by UTC. Install its time zone data (tzdata) to fix it."
-        ),
-        None => format!("None set yet: {name} goes by its own clock."),
-        Some(zone) if zone.carried => "Bots' wake-ups and times of day go by it.".to_owned(),
-        Some(_) => format!("Bots' wake-ups and times of day go by it. It's {offset} now."),
-    };
-    let value = if kept.is_some() {
-        selected
-    } else {
-        "own-clock"
-    };
-    let choice_ids: Vec<_> = choices.iter().map(|choice| &choice["id"]).collect();
-    let revision =
-        fingerprint(&json!({"kind": "choice", "value": value, "can": true, "choices": choice_ids}));
-    let mut page = json!({
-        "id": "clock", "title": "Clock",
-        "groups": [{"id": "clock", "title": "Clock", "rows": [{
-            "id": "time-zone", "title": "Time zone", "line": line, "kind": "choice", "value": value, "choices": choices,
-            "can": true, "revision": &revision[..16],
-        }]}],
+    let mut page = clock::page(&clock::Clock {
+        name,
+        zone: selected,
+        set: kept.is_some(),
+        offset: known_offset.then_some(offset.as_str()),
+        carried: kept.as_ref().is_some_and(|zone| zone.carried),
+        missing_rules,
     });
-    if missing_rules {
-        page["groups"][0]["rows"][0]["tone"] = json!("warning");
-    }
+    let row = &mut page["groups"][0]["rows"][0];
+    let choice_ids: Vec<_> = row["choices"].as_array().into_iter().flatten().map(|choice| choice["id"].clone()).collect();
+    let revision = fingerprint(&json!({"kind": "choice", "value": row["value"], "can": true, "choices": choice_ids}));
+    row["revision"] = json!(&revision[..16]);
     Ok(page)
 }

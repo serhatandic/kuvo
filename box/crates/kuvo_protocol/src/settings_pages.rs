@@ -1,13 +1,20 @@
 //! What a box's settings are (PROTOCOL.md, "A box's settings") where the words and shape are the
-//! box's alone: the sections it lists; the pages Git, Worktrees, Storage and Archived Sessions,
-//! and the Activity Card's switches; and how a size is said.
+//! box's alone: the sections it lists; the pages This Computer, Clock, Instructions, New Sessions,
+//! Git, Worktrees, Storage, Archived Sessions, Browser and Advanced, and the Activity Card's
+//! switches; and how a size is said.
 //! One definition: the box describes these pages from what it reads, and the app's stand-in plays
 //! the box from the same with made-up values, so the app's tests and pictures can't show a row the
 //! box doesn't send. A page comes without its rows' revisions: whoever answers adds them.
 
 pub mod activity;
+pub mod advanced;
 pub mod archived;
+pub mod browser;
+pub mod clock;
+pub mod computer;
 pub mod git;
+pub mod instructions;
+pub mod new_sessions;
 pub mod sections;
 pub mod storage;
 pub mod worktrees;
@@ -22,6 +29,11 @@ pub fn page(id: &str, title: &str, groups: Vec<Value>) -> Value {
 /// A group with its heading.
 fn titled(id: &str, title: impl Into<Value>, rows: Vec<Value>) -> Value {
     json!({ "id": id, "title": title.into(), "rows": rows })
+}
+
+/// A group with no heading of its own (drawn under the one before it).
+fn untitled(id: &str, rows: Vec<Value>) -> Value {
+    json!({ "id": id, "rows": rows })
 }
 
 /// Each row of a page's groups, to give it its revision.
