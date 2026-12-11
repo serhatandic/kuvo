@@ -4158,14 +4158,22 @@ test("a signed label removal while a member is offline strips live and deleted r
   await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  const items = "kuvo/work-queue/items";
+  // Rows Lab kept from before the Work Queue moved to the main, one of them deleted.
+  // Seed them before opening Lab, then let the migration finish. The offline
+  // removal concerns the member's live read copy, not its set-aside rollback files.
+  const [live, removed] = keepOlder(lab, { title: "Live with labels", number: 1, labels: [defect.id, mine.id] },
+    { title: "Deleted with labels", number: 2, labels: [defect.id, mine.id], removed: { at: Date.now(), by: { user: true } } });
   let resident = lab.start();
   let member = await connectQueue(lab, await resident.ready());
   await until(async () => (await member("GET", labels)).json?.labels?.some(label => label.id === mine.id), "The signed label library did not reach the member.", 30000);
-  const items = "kuvo/work-queue/items";
-  // Rows Lab kept from before the Work Queue moved to the main (#5340), one of them deleted.
-  const [live, removed] = keepOlder(lab, { title: "Live with labels", number: 1, labels: [defect.id, mine.id] },
-    { title: "Deleted with labels", number: 2, labels: [defect.id, mine.id], removed: { at: Date.now(), by: { user: true } } });
-  await until(async () => (await member("GET", items + "/" + live)).json?.item?.labels?.length === 2, "Lab did not read its kept rows.", 15000);
+  const copied = () => queueRows(copyQueues(lab));
+  await until(() => existsSync(path.join(queueRoot(lab), "moved.json"))
+    && [live, removed].every(id => copied().some(row => row.id === id && row.labels?.length === 2)),
+    "Lab did not take the main's copy of its live and deleted items.", 30000);
+  assert.deepEqual((await member("GET", items + "/" + live)).json?.item?.labels, [defect.id, mine.id]);
+  assert.deepEqual(copied().find(row => row.id === removed).labels, [defect.id, mine.id]);
+  assert.ok(copied().find(row => row.id === removed).removed);
   await resident.stop();
   const changed = await keep({ change: mine.id, name: "Docs", color: "violet" });
   assert.deepEqual(changed.label, { id: mine.id, name: "Docs", color: "violet" });
@@ -4179,9 +4187,14 @@ test("a signed label removal while a member is offline strips live and deleted r
     return answer.json?.labels?.some(label => label.id === again.label.id) && answer.json.labels;
   }, "The new signed library did not reach the returning member.", 45000);
   assert.deepEqual(library, [changed.label, again.label]);
-  const file = path.join(lab.home, "run", "work-queue", "queues", "usr_you.json");
-  await until(() => savedRows(path.dirname(file), "usr_you").every(row => !row.labels.includes(defect.id)),
-    "The retired label was not stripped from the saved rows.", 30000);
+  await until(() => {
+    const rows = copied();
+    return [live, removed].every(id => rows.some(row => row.id === id && row.labels?.length === 1 && row.labels[0] === mine.id));
+  }, "The retired label was not stripped from both saved rows in Lab's read copy.", 30000);
+  for (const rows of [queueRows(ownQueues(studio)), copied()]) {
+    assert.deepEqual(rows.filter(row => [live, removed].includes(row.id)).map(row => row.labels), [[mine.id], [mine.id]]);
+    assert.ok(rows.find(row => row.id === removed).removed);
+  }
   assert.deepEqual((await member("GET", items + "/" + live)).json.item.labels, [mine.id]);
   const restored = await member("POST", items + "/" + removed + "/restore", {}, app);
   assert.equal(restored.status, 200, restored.text);
