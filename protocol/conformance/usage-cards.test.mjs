@@ -88,14 +88,15 @@ test('usage cards: names and staleness follow accounts across two computers, not
     const plus = rows.find(r => r.plan === 'Plus'), work = rows.find(r => r.label === 'Work');
     const mini = rows.find(r => r.boxes.some(b => b.name === 'CardMini'));
     await t.test(`account names from ${call === local ? 'the holder' : 'the peer'}`, () => {
-      assert.equal(plus.card.name,'Plus');
-      assert.equal(work.card.name,'Work');
-      assert.match(mini.card.name,/^Codex \d+$/);
+      // Names include a currently checked plan (or explicit unknown) and sign-in (116d670d3a).
+      assert.equal(plus.card.name,'Plus · Terminal account');
+      assert.equal(work.card.name,'Plan not checked · Work');
+      assert.equal(mini.card.name,'Plan not checked · Terminal account');
       if (miniName) assert.equal(mini.card.name,miniName);
       miniName = mini.card.name;
       const emailAccount = rows.find(r => r.provider === 'codex-cli@a2');
-      if (call === local) assert.equal(emailAccount.card.name,'fixture@example.test');
-      else assert.match(emailAccount.card.name,/^Codex \d+$/);
+      if (call === local) assert.equal(emailAccount.card.name,'Plan not checked · fixture@example.test');
+      else assert.equal(emailAccount.card.name,'Plan not checked · Account a2');
       assert.ok(!rows.some(r => /CardStudio|CardMini/.test(r.card.name)));
       assert.ok(!rows.some(r => /CardStudio|CardMini/.test(r.card.title)));
       const rail = data.rail.filter(item => item.key === 'codex');

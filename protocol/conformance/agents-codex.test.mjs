@@ -45,7 +45,7 @@ describe("Codex's account and models", () => {
       const accounts = await request(codex.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
       assert.equal(accounts.status, 200, accounts.text);
       const row = accounts.json.data.find(row => row.id === provider);
-      assert.equal(row.metadata.account, "you@example.test · ChatGPT Pro");
+      assert.equal(row.metadata.account, "Codex · Plan not checked · you@example.test");
       assert.equal(codex.heard().filter(line => line.argv).length, 0, "Reading the catalog started the app-server");
       assert.deepEqual(answer.json.models.filter(model => model.providerID === provider).map(model => model.id), ["gpt-test"]);
       // A picker asks to look again each time it opens: that starts nothing either, and Codex's cache stays.
@@ -261,14 +261,14 @@ describe("Codex's account and models", () => {
       assert.equal(await account(codex.listener), undefined);
       assert.deepEqual(ids(await listed(codex.listener, passive)), []);
       seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "you@example.test", planType: "pro" });
-      await seen(async () => await account(codex.listener) === "you@example.test · ChatGPT Pro", "The sign-in made outside Kuvo wasn't seen.");
+      await seen(async () => await account(codex.listener) === "Codex · Plan not checked · you@example.test", "The sign-in made outside Kuvo wasn't seen.");
       await seen(async () => ids(await listed(codex.listener, passive)).includes("gpt-test"), "Its models weren't offered after the sign-in made outside Kuvo.");
     });
   });
 
   test("signed out outside Kuvo: it's seen as signed out, and offers no models", { timeout: 60000 }, async () => {
     await withCodex({}, async (codex) => {
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      assert.equal(await account(codex.listener), "Codex · Plan not checked · you@example.test");
       for (const file of ["auth.json", "fixture-auth.json"]) fs.rmSync(path.join(codex.root, ".codex", file));
       await seen(async () => await account(codex.listener) === undefined, "The sign-out made outside Kuvo wasn't seen.");
       await seen(async () => ids(await listed(codex.listener, passive)).length === 0, "It still offered models once signed out.");
@@ -281,9 +281,9 @@ describe("Codex's account and models", () => {
       codex.script("hold on", [{ until: "codex-turn-go" }, item("item/completed", { type: "agentMessage", id: "a1", text: "Done on the first." })]);
       await codex.prompt(id, "hold on");
       const first = (await until(() => codex.heard().find((line) => line.message?.method === "turn/start"), "The turn never started.")).pid;
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      assert.equal(await account(codex.listener), "Codex · Plan not checked · you@example.test");
       seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
-      await seen(async () => await account(codex.listener) === "other@example.test · ChatGPT Plus", "The new sign-in wasn't seen.");
+      await seen(async () => await account(codex.listener) === "Codex · Plan not checked · other@example.test", "The new sign-in wasn't seen.");
       assert.equal((await codex.rows(id)).filter((row) => row.type === "idle").length, 0, "The turn ended when the sign-in changed.");
       process.kill(first, 0);
       codex.go("codex-turn-go");

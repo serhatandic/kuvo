@@ -247,7 +247,7 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
     const row = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
     assert.equal(row.status, 200, row.text);
     assert.equal(row.json.data.connections.length, 1);
-    assert.equal(row.json.data.metadata.account, "browser@cursor.test");
+    assert.equal(row.json.data.metadata.account, "Cursor · Plan not checked · browser@cursor.test");
 
     const offered = await request(cur.listener, "GET", "kuvo/models/offered", undefined, headers, 30000);
     assert.equal(offered.status, 200, offered.text);
@@ -269,7 +269,7 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
     const afterKey = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
     assert.equal(afterKey.status, 200, afterKey.text);
     assert.equal(afterKey.json.data.connections.length, 1);
-    assert.equal(afterKey.json.data.metadata.account, "fixture@cursor.test");
+    assert.equal(afterKey.json.data.metadata.account, "Cursor · Plan not checked · fixture@cursor.test");
   });
 
   test("Accounts disconnect withdraws Cursor's live usage limits rows", {

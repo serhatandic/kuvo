@@ -901,8 +901,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const heard=fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(heard.map(m=>m.method),['initialize','_x.ai/billing','authenticate','_x.ai/billing']);
   assert.equal(requests.find(r=>r.url==='/cursor/exchange').auth,'Bearer fixture-cursor');
-  // Waking/focusing the app reads both main endpoints without launching
-  // Grok's CLI or asking Cursor's optional endpoints again.
+  // Waking/focusing the app checks usage without launching Grok's CLI or
+  // asking Cursor's optional spend endpoints (325ec30242), but does read the
+  // current plan name with the meter (116d670d3a).
   const callsBefore=requests.length;
   const attention=await call('POST','kuvo/agents/api/kuvo/limits/attention',{});
   assert.equal(attention.status,200,attention.text);
@@ -912,7 +913,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   },'Passive attention read did not settle');
   assert.equal(current.rows.find(r=>r.provider==='cursor').rings.long.state,'fresh');
   assert.equal(fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').length,heard.length);
-  assert.deepEqual(requests.slice(callsBefore).map(r=>r.url).sort(),['/cursor/GetCurrentPeriodUsage','/grok'].sort());
+  assert.deepEqual(requests.slice(callsBefore).map(r=>r.url).sort(),['/cursor/GetCurrentPeriodUsage','/cursor/GetPlanInfo','/grok'].sort());
   // A changed external sign-in is admitted while the existing feed is open.
   const {openLine}=await import('./adapter.mjs');const listener=await resident.ready();
   const line=await openLine(listener,'','kuvo/agents/api/kuvo/limits/events',{},15000);t.after(()=>line.close());
@@ -4438,7 +4439,7 @@ test('a secondary Claude account uses its own configured card, not the family ca
     const sample=async used=>{const text='secondary '+ ++turns;claude.script(text,[{type:'rate_limit_event',rate_limit_info:{status:'allowed',rateLimitType:'seven_day',utilization:used,resetsAt:reset}},result(['$UUID'])]);await claude.prompt(id,text);await claude.idles(id,turns);return until(async()=>{const r=await request(listener,'GET',base);return r.json.data.rows.find(r=>r.provider==='claude-code@secondary')?.rings.long?.used===used&&r.json.data;},'The secondary Claude reading did not reach the limits route');};
     await sample(.5);const data=await sample(.95);const facts=data.notices.filter(n=>n.window==='seven_day');
     assert.equal(facts.length,visible?1:0,JSON.stringify(facts));
-    if(visible)assert.equal(facts[0].accountName,'Claude · Work');
+    if(visible)assert.equal(facts[0].accountName,'Claude Code · Plan not checked · Work');
     await claude.stop();
   }
 });
