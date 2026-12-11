@@ -6,6 +6,7 @@
 //! In a new conversation (the landing view) Send starts it on the box, in the project picked, then
 //! sends the same way.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -2662,10 +2663,10 @@ impl Composer {
         }
         let c = cx.theme().colors.clone();
         let chips = self.quotes.iter().enumerate().map(|(at, quote)| {
-            quote_chip(("quote", at), &quote.text, !quote.response.trim().is_empty(), cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            kuvo_ui::QuoteChip::new("quote", at, &quote.text).with_reply(!quote.response.trim().is_empty()).on_remove(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.unquote(at, cx);
-            }), cx)
+            }))
         });
         let header = (self.quotes.len() > 1).then(|| {
             div()
@@ -2685,7 +2686,7 @@ impl Composer {
                 .gap(space::S1)
                 .mr(space::S1)
                 .children(header)
-                .child(div().id("quote-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(space::S1_5).children(chips))
+                .child(div().id("quote-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(space::S1_5).children(chips).with_scrollbar())
                 .into_any_element(),
         )
     }
@@ -2907,75 +2908,50 @@ impl Composer {
     }
 
     fn offers_list(&self, offers: &[Offer], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
         let rows = offers.iter().enumerate().map(|(ix, offer)| {
-            let selected = ix == self.list_at;
-            let row_bg = selected.then(|| c.elevated.blend(c.selected));
-            let hover_bg = c.elevated.blend(c.hover);
-            let name_color = row_bg.map_or(c.text, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text, bg, kuvo_ui::theme::APCA_BODY));
-            let muted_color = row_bg.map_or(c.text_muted, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, bg, kuvo_ui::theme::APCA_MUTED));
-            let hover_name = kuvo_ui::theme::ensure_minimum_contrast(c.text, hover_bg, kuvo_ui::theme::APCA_BODY);
-            let hover_muted = kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, hover_bg, kuvo_ui::theme::APCA_MUTED);
-            let row_group: SharedString = format!("mention-row-{ix}").into();
-            div()
-                .id(("mention", ix))
-                .group(row_group.clone())
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .h(px(30.))
-                .px(space::S2)
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .when(selected, |d| d.bg(c.selected))
-                .hover(|s| s.bg(c.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.list_pick(ix, window, cx)))
-                .children(offer.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(muted_color)))
-                .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(name_color).when(!selected && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(offer.name.clone()))
-                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(muted_color).when(!selected && hover_muted != muted_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_muted))).child(offer.summary.clone()))
+            let item = kuvo_ui::PickerItem::new(SharedString::from(format!("mention-{ix}")), offer.name.clone())
+                .detail(offer.summary.clone())
+                .highlighted(ix == self.list_at)
+                .on_click(cx.listener(move |this, _, window, cx| this.list_pick(ix, window, cx)));
+            match offer.icon {
+                Some(icon) => item.leading_icon(icon),
+                None => item,
+            }
         });
-        div()
+        let list = div()
             .id("mention-list")
+            .debug_selector(|| "mention-list".into())
             .track_scroll(&self.list_scroll)
             .overflow_y_scroll()
             .max_h(px(30. * LIST_MOST as f32 + 8.))
+            .p(space::S1)
+            .children(rows);
+        div()
             .absolute()
             .bottom_full()
             .left_0()
             .right_0()
             .mb(space::S2)
-            .p(space::S1)
             .popover_surface(cx)
-            .children(rows)
+            .child(list)
+            .child(kuvo_ui::Scrollbar::vertical("mention-list-scrollbar", self.list_scroll.clone()))
             .into_any_element()
     }
 
     /// A group chat's bots, each a still face that asks it by name.
     fn member_faces(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
         let held = self.client.gate().is_held();
         self.members
             .iter()
             .map(|member| {
                 let name = member.name.clone();
-                let selector = format!("ask-{}", member.id);
                 let face = crate::groups::chat::face(&member.id, member.look.as_ref(), px(20.));
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(30.))
-                    .h(px(28.))
-                    .rounded(radius::PILL)
-                    .when(!held, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, window, cx| this.ask(&name, window, cx))))
-                    .tooltip({
-                        let tip = format!("Ask {}", member.name);
-                        move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx)
-                    })
-                    .child(face)
+                Button::mark_only(SharedString::from(format!("ask-{}", member.id)), face, format!("Ask {}", member.name))
+                    .pill()
+                    .size(ButtonSize::Row)
+                    // (Held: the face as it is, asking nothing.)
+                    .when(held, |face| face.said())
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask(&name, window, cx)))
                     .into_any_element()
             })
             .collect()
@@ -3114,22 +3090,13 @@ impl Composer {
 
     /// A chip that says what's so and offers no choice (a subagent's model, or its conversation's
     /// approval): as the others look, with why on hover.
-    fn said_chip(&self, id: &'static str, label: String, icon: Option<IconName>, tip: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex()
-            .items_center()
-            .gap(space::S1)
-            .px(space::S2)
-            .h(px(24.))
-            .text_ui(TypeSize::Small)
-            .text_color(c.text_muted)
-            .children(icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_faint)))
-            .child(label)
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip).build(cx))
-            .into_any_element()
+    fn said_chip(&self, id: &'static str, label: String, icon: Option<IconName>, tip: &'static str, _cx: &mut Context<Self>) -> AnyElement {
+        let chip = row_chip(id, label).quiet().said().tooltip(tip);
+        match icon {
+            Some(icon) => chip.icon(icon),
+            None => chip,
+        }
+        .into_any_element()
     }
 
     /// "✲ Opus 5.5 High": the model's provider, name and effort, opening the picker, where its
@@ -3287,30 +3254,10 @@ enum Writing {
     Reply(u64),
 }
 
-/// A quote over a composer's field: a reply mark, its words on one line, "With reply" where it
-/// has one, and × (`remove`). The conversation's composer and a side chat's draw theirs so.
-pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply: bool, remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, cx: &Context<V>) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let (name, at) = id;
-    let words: SharedString = format!("“{}”", text.split_whitespace().collect::<Vec<_>>().join(" ")).into();
-    div()
-        .id(id)
-        .debug_selector(move || format!("{name}-{at}"))
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .h(px(32.))
-        .pl(space::S2)
-        .pr(space::S1)
-        .rounded(radius::NAV)
-        .bg(c.sunken)
-        .child(Icon::new(IconName::Quote).size(IconSize::Nav).color(c.text_faint))
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
-        .when(with_reply, |d| {
-            d.child(div().debug_selector(move || format!("{name}-with-reply-{at}")).flex_none().px(space::S1_5).py(px(1.)).rounded(radius::SMALL).bg(c.hover).text_ui(TypeSize::Caption).text_color(c.text_muted).child("With reply"))
-        })
-        .child(div().debug_selector(move || format!("un{name}-{at}")).child(Button::icon_only(("un-quote", at), IconName::Close, "Remove Quote").ghost().size(ButtonSize::Small).on_click(remove)))
-        .into_any_element()
+/// A chip on the composer's row (the mode, a subagent's model): a small ghost button, its words
+/// at the row's size and weight.
+fn row_chip(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).ghost().size(ButtonSize::Small).label_size(TypeSize::Small).regular()
 }
 
 /// The +: the system's file picker, for files to attach (on the row under the box).
@@ -3805,28 +3752,14 @@ impl Composer {
         let held = self.client.gate().is_held();
         let title = shown.title_of(&shown.approval).to_owned();
         let holding = shown.holding().map(|why| format!("{title} asks first for now. {}", why.why));
-        let tip: SharedString = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval))).into();
-        let selector = format!("mode-chip-{title}");
-        let trigger = div()
-            .id("mode-chip")
-            .debug_selector(|| "mode-chip".into())
-            .relative()
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(space::S1)
-            .h(px(24.))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .text_ui(TypeSize::Small)
-            .text_color(c.text)
-            .when(held, |d| d.opacity(0.5))
-            .when(!held, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
-            .child(div().flex_none().child(Icon::new(approval_icon(&shown.approval)).size(IconSize::Nav).color(c.icon)))
-            .child(div().debug_selector(move || selector).min_w_0().truncate().child(title))
-            .children(holding.is_some().then(|| div().debug_selector(|| "mode-chip-holding".into()).absolute().top(px(3.)).left(px(16.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))));
+        let tip = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval)));
+        let trigger = row_chip("mode-chip", title.clone())
+            .label_selector(format!("mode-chip-{title}"))
+            .icon(approval_icon(&shown.approval))
+            .shrinks()
+            .disabled(held)
+            .tooltip(tip)
+            .when(holding.is_some(), |chip| chip.dot(c.warning));
         if held {
             return Some(trigger.into_any_element());
         }

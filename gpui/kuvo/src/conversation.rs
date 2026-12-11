@@ -1,6 +1,7 @@
 //! A conversation: its messages in the chat list, newest at the bottom, following a run live and
 //! reading earlier messages as you scroll back to them, with the composer under it.
 
+use kuvo_ui::WithScrollbar as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -2655,7 +2656,8 @@ impl ConversationView {
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                         if this.queue_dragging.is_some() { this.cancel_queue_drag(cx); }
                     }))
-                    .children(rows))
+                    .children(rows)
+                    .with_scrollbar_of(&self.queue_scroll))
                 .into_any_element(),
         )
     }

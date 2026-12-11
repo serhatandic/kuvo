@@ -14,6 +14,8 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Every style in every state", states(cx), cx),
             section("Sizes, icons and shortcuts", sizes(cx), cx),
             section("Icon-only", icon_only(cx), cx),
+            section("On a row: a choice that opens (its mark, words and detail), held, a dot that wants you, words only; a face", row_chips(cx), cx),
+            section("Over a picture, on the viewer’s chrome (dark in every theme)", over_picture(cx), cx),
             section("In a dialog", dialog(cx), cx),
         ],
         cx,
@@ -152,6 +154,81 @@ fn icon_only(cx: &App) -> impl IntoElement {
                 .child(Button::icon_only("io-send", IconName::ArrowUp, "Send").accent().pill())
                 .child(Button::icon_only("io-stop", IconName::Stop, "Stop").primary().pill())
                 .child(Button::icon_only("io-send-off", IconName::ArrowUp, "Send").accent().pill().disabled(true)),
+        )
+}
+
+fn row_chips(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let chip = |id: &'static str, label: &'static str| Button::new(id, label).ghost().size(ButtonSize::Small).label_size(TypeSize::Small).regular();
+    let mark = kuvo_ui::icon::provider_mark("anthropic").map(|(_, path)| kuvo_ui::icon::Mark::new(path).icon_size(kuvo_ui::IconSize::Nav).color(kuvo_ui::icon::provider_mark_color("anthropic").unwrap_or(c.icon)));
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S4)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .children(mark.map(|mark| chip("rc-model", "Opus 5.5").leading(mark).detail("High").into_any_element()))
+                .child(chip("rc-mode", "Ask First").icon(IconName::Hand))
+                .child(chip("rc-mode-held", "Full Access").icon(IconName::Bolt).dot(c.warning))
+                .child(chip("rc-hover", "Opus 5.5").detail("High").shown(ShownState::Hovered))
+                .child(chip("rc-held", "Sonnet 5.5").disabled(true))
+                .child(chip("rc-said", "Opus 5.5").quiet().said().tooltip("This subagent’s agent picks its model.")),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S3)
+                .child(div().w(px(150.)).flex().child(chip("rc-narrow", "Claude Opus 5.5 with a long name").detail("High").shrinks()))
+                .child(Button::mark_only("rc-update", kuvo_ui::Icon::new(IconName::ArrowDown).size(kuvo_ui::IconSize::Large).color(c.icon), "Update ready").dot(c.accent))
+                .child(Button::mark_only("rc-update-open", kuvo_ui::Icon::new(IconName::Warning).size(kuvo_ui::IconSize::Large).color(c.warning), "Couldn’t update").selected(true))
+                .child(Button::mark_only("rc-face", kuvo_ui::Avatar::new("Mira").size(px(20.)), "Ask Mira").pill())
+                .child(Button::new("rc-pick", "Mira").outlined().pill().leading(kuvo_ui::Avatar::new("Mira").size(px(20.))).selected(true).icon_after(IconName::Check))
+                .child(Button::new("rc-past", "Due Dec 2").ghost().label_color(c.danger).icon(IconName::Clock)),
+        )
+}
+
+fn over_picture(cx: &App) -> impl IntoElement {
+    let v = &cx.theme().colors.viewer;
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S3)
+        .p(space::S5)
+        .rounded(radius::CARD)
+        .bg(v.scrim)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S3)
+                .child(Button::icon_only("op-prev", IconName::ChevronLeft, "Previous image").style(ButtonStyle::Overlay).pill().size(ButtonSize::Large))
+                .child(
+                    kuvo_ui::ViewerPill::bar("op-name")
+                        .child(kuvo_ui::ViewerPill::tag("op-tag", "Shown"))
+                        .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(v.text).child("screenshot.png"))
+                        .child(div().flex_none().text_ui(TypeSize::Caption).text_color(v.text_faint).child("1440 × 900")),
+                )
+                .child(
+                    kuvo_ui::ViewerPill::bar("op-actions")
+                        .gap(px(2.))
+                        .px(space::S1_5)
+                        .child(Button::icon_only("op-copy", IconName::Copy, "Copy image").style(ButtonStyle::OverlayGhost).pill())
+                        .child(Button::icon_only("op-save", IconName::ArrowDown, "Save copy…").style(ButtonStyle::OverlayGhost).pill().shown(ShownState::Hovered)),
+                )
+                .child(Button::icon_only("op-close", IconName::Close, "Close (Esc)").style(ButtonStyle::Overlay).pill())
+                .child(Button::icon_only("op-next", IconName::ChevronRight, "Next image").style(ButtonStyle::Overlay).pill().size(ButtonSize::Large).disabled(true)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S3)
+                .child(kuvo_ui::ViewerPill::caption("op-caption", "The settings page, after the change"))
+                .child(kuvo_ui::ViewerPill::said("op-said", "Couldn’t save the copy.", Some(cx.theme().colors.danger))),
         )
 }
 

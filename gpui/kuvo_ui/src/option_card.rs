@@ -11,6 +11,10 @@
 //!
 //! Two sizes: the title at the body's size, or a size smaller side by side ([`OptionCard::compact`]).
 //!
+//! A page whose whole point is the choice (the plans) raises its cards ([`OptionCard::raised`]):
+//! more room, a card's corners and shadow, the title larger, and the picked one's accent edge
+//! thicker with a glow under it, so it reads from across the page.
+//!
 //! Its states: as it is, pointed at (its edge stronger), picked (the edge and a wash in the accent,
 //! or the danger colour for a choice that destroys something: [`OptionCard::danger`]), off
 //! (faded, no pointer; say why with [`OptionCard::below`]), and a keyboard focus (the accent
@@ -50,6 +54,7 @@ pub struct OptionCard {
     id: SharedString,
     title: SharedString,
     description: Option<SharedString>,
+    description_lines: usize,
     title_end: Option<AnyElement>,
     leading: Option<AnyElement>,
     below: Vec<AnyElement>,
@@ -58,8 +63,11 @@ pub struct OptionCard {
     danger: bool,
     disabled: bool,
     compact: bool,
+    raised: bool,
     row: Option<bool>,
+    selector: Option<SharedString>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
 }
 
 impl OptionCard {
@@ -69,6 +77,7 @@ impl OptionCard {
             id: id.into(),
             title: title.into(),
             description: None,
+            description_lines: 0,
             title_end: None,
             leading: None,
             below: Vec::new(),
@@ -77,8 +86,11 @@ impl OptionCard {
             danger: false,
             disabled: false,
             compact: false,
+            raised: false,
             row: None,
+            selector: None,
             on_click: None,
+            on_hover: None,
         }
     }
 
@@ -93,6 +105,13 @@ impl OptionCard {
     pub fn description(mut self, words: impl Into<SharedString>) -> Self {
         let words: SharedString = words.into();
         self.description = (!words.is_empty()).then_some(words);
+        self
+    }
+
+    /// Room for at least this many lines of its words, so cards side by side line up under them
+    /// (shown even with no words).
+    pub fn description_lines(mut self, lines: usize) -> Self {
+        self.description_lines = lines;
         self
     }
 
@@ -142,8 +161,28 @@ impl OptionCard {
         self
     }
 
+    /// Raised on a page whose whole point is the choice: 20 px inside, a card's corners and
+    /// shadow, the title larger and the gap between its parts wider; picked, a 2 px accent edge
+    /// with a glow under it.
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
+        self
+    }
+
+    /// The debug selector tests find it by, when it isn't its id (one that says it's picked).
+    pub fn selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.selector = Some(selector.into());
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Told as the pointer comes onto it and leaves it (a page that previews what's pointed at).
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(handler));
         self
     }
 }
@@ -176,7 +215,8 @@ impl RenderOnce for OptionCard {
         let tint = if self.danger { c.danger } else { c.accent };
         let selected = self.selected;
         let clickable = !self.disabled && self.on_click.is_some();
-        let selector = self.id.clone();
+        let selector = self.selector.clone().unwrap_or_else(|| self.id.clone());
+        let raised = self.raised && self.row.is_none();
         let mark: Option<AnyElement> = match self.mark {
             OptionMark::Radio => Some(radio(selected, tint, cx).into_any_element()),
             OptionMark::Check => Some(
@@ -196,17 +236,29 @@ impl RenderOnce for OptionCard {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::S0_5)
+            .gap(if raised { space::S1_5 } else { space::S0_5 })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(div().flex_1().min_w_0().truncate().text_ui(if self.compact { TypeSize::Small } else { TypeSize::Body }).medium().text_color(c.text).child(self.title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            // (Raised, the title between the body's size and a page title's: 18 px.)
+                            .map(|d| if raised { d.text_size(crate::theme::scaled(px(18.))).line_height(crate::theme::scaled(px(24.))).font_weight(gpui::FontWeight::SEMIBOLD) } else { d.text_ui(if self.compact { TypeSize::Small } else { TypeSize::Body }).medium() })
+                            .text_color(c.text)
+                            .child(self.title),
+                    )
                     .children(self.title_end.map(|end| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(end))),
             )
-            .children(self.description.map(|words| div().text_ui(if self.compact { TypeSize::Caption } else { TypeSize::Small }).text_color(c.text_muted).child(words)))
-            .children(self.below);
+            .when(self.description.is_some() || self.description_lines > 0, |d| {
+                let size = if self.compact { TypeSize::Caption } else { TypeSize::Small };
+                d.child(div().min_h(size.line_height() * self.description_lines as f32).text_ui(size).text_color(c.text_muted).children(self.description))
+            })
+            .children(self.below.into_iter().map(|below| if raised { div().pt(space::S1_5 + space::S1).child(below).into_any_element() } else { below }));
         let base = div()
             .id(ElementId::Name(self.id))
             .debug_selector(move || selector.to_string())
@@ -215,7 +267,24 @@ impl RenderOnce for OptionCard {
             .items_start()
             .gap(space::S3)
             .when(self.disabled, |d| d.opacity(0.6));
+        let glow = |color: Hsla| {
+            let mut shadows = cx.theme().card_shadow();
+            shadows.push(gpui::BoxShadow { color, offset: gpui::point(px(0.), px(10.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false });
+            shadows
+        };
         let base = match self.row {
+            // Raised on a page of choices.
+            None if raised => base
+                // (The picked one's edge is a pixel wider: its room a pixel less, so nothing moves.)
+                .p(if selected { space::S5 - px(1.) } else { space::S5 })
+                .rounded(radius::CARD)
+                .bg(c.card)
+                .border_1()
+                .border_color(if selected { tint } else { c.border })
+                .when(selected, |d| d.border_2().shadow(glow(tint.opacity(0.30))))
+                .when(!selected, |d| d.shadow(cx.theme().card_shadow()))
+                .when(clickable && !selected, |d| d.hover(|s| s.border_color(c.border_strong)))
+                .when(clickable, |d| d.focus_visible(|s| s.border_color(c.accent))),
             // A card of its own.
             None => base
                 .p(space::S3)
@@ -235,6 +304,7 @@ impl RenderOnce for OptionCard {
                 .when(clickable, |d| d.focus_visible(|s| s.bg(c.hover))),
         };
         base.when_some(self.on_click.filter(|_| clickable), |d, on_click| d.cursor_pointer().tab_index(0).on_click(move |event, window, cx| on_click(event, window, cx)))
+            .when_some(self.on_hover, |d, on_hover| d.on_hover(move |hovered, window, cx| on_hover(hovered, window, cx)))
             .children(mark.map(|mark| div().pt(px(2.)).flex_none().child(mark)))
             .children(self.leading.map(|leading| div().flex_none().child(leading)))
             .child(words)

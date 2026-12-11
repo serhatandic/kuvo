@@ -42,6 +42,12 @@ pub enum ButtonStyle {
     Accent,
     /// Filled with the danger colour, for what can't be taken back (Discard, Delete).
     Destructive,
+    /// On the picture viewer's chrome, which is dark in every theme: the chrome's pill fill and
+    /// faint edge, its lighter steps under the pointer (Close, Previous and Next).
+    Overlay,
+    /// A quiet action inside one of the viewer's pills: no fill until the pointer is over it, the
+    /// chrome's muted words (Copy, Save).
+    OverlayGhost,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,6 +154,24 @@ pub struct Button {
     tooltip: Option<SharedString>,
     /// The keys that do the same, shown in its tooltip.
     tooltip_keys: Option<SharedString>,
+    /// A mark of the screen's in the icon's place (a provider's mark, a face, a spinner that
+    /// doesn't stop presses).
+    leading: Option<gpui::AnyElement>,
+    /// Quieter words after its label (a model's effort), the last to give up room.
+    detail: Option<SharedString>,
+    /// A small dot at its top corner: something here wants you.
+    dot: Option<Hsla>,
+    label_size: Option<TypeSize>,
+    label_color: Option<Hsla>,
+    regular: bool,
+    said: bool,
+    /// A press leaves the keyboard where it was (see `keeps_focus`).
+    keeps_focus: bool,
+    shrinks: bool,
+    label_max_w: Option<Pixels>,
+    /// What tests find its label and detail by, where they read the words (`model-chip-name-…`).
+    label_selector: Option<String>,
+    detail_selector: Option<String>,
     on_click: Option<ClickHandler>,
 }
 
@@ -177,8 +201,32 @@ impl Button {
             shown: None,
             tooltip: None,
             tooltip_keys: None,
+            leading: None,
+            detail: None,
+            dot: None,
+            label_size: None,
+            label_color: None,
+            regular: false,
+            said: false,
+            keeps_focus: false,
+            shrinks: false,
+            label_max_w: None,
+            label_selector: None,
+            detail_selector: None,
             on_click: None,
         }
+    }
+
+    /// A square button with only a mark of the screen's (a face, a coloured icon, a spinner it
+    /// can still be pressed during). Give it a tooltip: it's the button's only words.
+    pub fn mark_only(id: impl Into<ElementId>, mark: impl IntoElement, label: impl Into<SharedString>) -> Self {
+        let mut button = Self::new(id, "");
+        button.label = None;
+        button.leading = Some(mark.into_any_element());
+        button.square = true;
+        button.style = ButtonStyle::Ghost;
+        button.tooltip = Some(label.into());
+        button
     }
 
     /// A square button with only an icon. Give it a tooltip: it's the button's only words.
@@ -340,6 +388,86 @@ impl Button {
         self
     }
 
+    /// A mark of the screen's in the icon's place: a provider's mark, a face, a coloured icon, a
+    /// spinner the button can still be pressed during (unlike [`Self::loading`]).
+    pub fn leading(mut self, mark: impl IntoElement) -> Self {
+        self.leading = Some(mark.into_any_element());
+        self
+    }
+
+    /// Quieter words after its label ("Opus 5.5 High": the effort). In a row that's short of
+    /// room the label gives way first ([`Self::shrinks`]).
+    pub fn detail(mut self, words: impl Into<SharedString>) -> Self {
+        let words: SharedString = words.into();
+        self.detail = (!words.is_empty()).then_some(words);
+        self
+    }
+
+    /// A small dot at its top corner, in `color`: something here wants you (an update offered,
+    /// a mode held back for now).
+    pub fn dot(mut self, color: Hsla) -> Self {
+        self.dot = Some(color);
+        self
+    }
+
+    /// Its words' size, where the place sets one (a composer row's chips are at the small size
+    /// in a small button).
+    pub fn label_size(mut self, size: TypeSize) -> Self {
+        self.label_size = Some(size);
+        self
+    }
+
+    /// Its words' colour, where they say something (a date that's past, in the danger colour).
+    pub fn label_color(mut self, color: Hsla) -> Self {
+        self.label_color = Some(color);
+        self
+    }
+
+    /// Its words at the regular weight: a choice on a row that reads as words (the model, the
+    /// mode), rather than an action.
+    pub fn regular(mut self) -> Self {
+        self.regular = true;
+        self
+    }
+
+    /// It only says what's so, in the button's shape so it lines up with its neighbours: no wash,
+    /// no pointer, not a tab stop (its tooltip still says why).
+    pub fn said(mut self) -> Self {
+        self.said = true;
+        self
+    }
+
+    /// A press leaves the keyboard where it was: a tool over something being written (a
+    /// picture's actions in a description) that mustn't take the typing away. Tab still reaches it.
+    pub fn keeps_focus(mut self) -> Self {
+        self.keeps_focus = true;
+        self
+    }
+
+    /// It gives up room in a tight row: its label cut off with an ellipsis, then its detail.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
+        self
+    }
+
+    /// The widest its label gets before it's cut off.
+    pub fn label_max_w(mut self, width: Pixels) -> Self {
+        self.label_max_w = Some(width);
+        self
+    }
+
+    /// The debug selector tests find its label by, where they read its words.
+    pub fn label_selector(mut self, selector: impl Into<String>) -> Self {
+        self.label_selector = Some(selector.into());
+        self
+    }
+
+    /// The debug selector tests find its detail by.
+    pub fn detail_selector(mut self, selector: impl Into<String>) -> Self {
+        self.detail_selector = Some(selector.into());
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -402,6 +530,24 @@ impl RenderOnce for Button {
                 text: if self.quiet { c.text_muted } else if self.selected || self.label.is_some() { c.text } else { c.icon },
                 border: None,
             },
+            ButtonStyle::Overlay => Look {
+                fill: Some(c.viewer.pill),
+                hover: c.viewer.pill_hover,
+                pressed: c.viewer.pill_pressed,
+                text: c.viewer.text,
+                border: Some(c.viewer.ink.opacity(0.16)),
+            },
+            ButtonStyle::OverlayGhost => Look {
+                fill: None,
+                hover: c.viewer.ink.opacity(0.14),
+                pressed: c.viewer.ink.opacity(0.22),
+                text: c.viewer.text_muted,
+                border: None,
+            },
+        };
+        let look = match self.label_color {
+            Some(text) => Look { text, ..look },
+            None => look,
         };
         let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Ghost);
         // (An outlined one that's off fades only its words and edge, never the whole of it.)
@@ -412,19 +558,22 @@ impl RenderOnce for Button {
         let ring = c.focus_ring;
         let accent = c.accent;
         let gap = c.surface;
-        let faint = c.text_faint;
-        let keycap_border = if matches!(self.style, ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive) {
-            look.text.opacity(0.35)
-        } else {
-            c.border_strong
-        };
+        let on_fill = matches!(self.style, ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive).then_some(look.text);
         // A ghost button's icons are drawn as the rail's and the rows' are: the icon grey at rest,
         // a step up when it's on (its wash says so), never the text's near-black.
         let icon_color = self.icon_color.unwrap_or(match self.style {
             ButtonStyle::Ghost if self.selected => c.icon_on,
             ButtonStyle::Ghost => c.icon,
+            ButtonStyle::Overlay | ButtonStyle::OverlayGhost => look.text,
             _ => look.text,
         });
+        let detail_color = match self.style {
+            ButtonStyle::Overlay | ButtonStyle::OverlayGhost => c.viewer.text_muted,
+            ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive => look.text.opacity(0.75),
+            _ => c.text_muted,
+        };
+        let said = self.said;
+        let shrinks = self.shrinks;
         // Where it leads, quieter than its words (a removal's and an off one's in their colour).
         let mark_color = match self.style {
             ButtonStyle::Outlined | ButtonStyle::Removal | ButtonStyle::Secondary | ButtonStyle::Ghost if !soft_off => c.text_muted,
@@ -437,8 +586,9 @@ impl RenderOnce for Button {
         };
         let disabled = self.disabled;
 
-        // Found by its id in tests (`debug_bounds`).
+        // Found by its id in tests (`debug_bounds`), its dot as `{id}-dot`.
         let selector = self.id.to_string();
+        let dot_selector = format!("{selector}-dot");
         let mut button = div()
             .id(self.id)
             .debug_selector(move || selector)
@@ -450,10 +600,12 @@ impl RenderOnce for Button {
             .gap(self.size.gap())
             .h(height)
             .rounded(rounding)
-            .text_ui(self.size.type_size())
-            .font_weight(if self.quiet { crate::theme::REGULAR } else { crate::theme::MEDIUM })
+            .text_ui(self.label_size.unwrap_or(self.size.type_size()))
+            .font_weight(if self.quiet || self.regular { crate::theme::REGULAR } else { crate::theme::MEDIUM })
             .text_color(look.text)
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            .when(self.dot.is_some(), |d| d.relative())
+            .when(shrinks, |d| d.flex_shrink_1().min_w_0());
 
         if self.square {
             button = button.w(height);
@@ -481,7 +633,9 @@ impl RenderOnce for Button {
         let hover_fill = if washes { look.fill.map_or(look.hover, |f| blend(f, look.hover)) } else { look.hover };
 
         let filled = look.fill.is_some();
-        if soft_off {
+        if said {
+            // (Only words: nothing to press, no wash, not a stop for Tab.)
+        } else if soft_off {
             button = button.cursor_default();
         } else if disabled {
             button = button.opacity(0.4).cursor_default();
@@ -502,11 +656,16 @@ impl RenderOnce for Button {
                 .hover(move |s| s.bg(hover_fill))
                 .active(move |s| s.bg(pressed_fill))
                 .focus_visible(move |s| focus_style(s, accent, ring, gap, filled, hover_fill));
+            if self.keeps_focus {
+                // (Its own press listener runs before the one that would focus it.)
+                button = button.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default());
+            }
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| handler(event, window, cx));
             }
         }
-        if let Some(text) = self.tooltip {
+        // (Empty words are no tooltip: one that's open says nothing over itself.)
+        if let Some(text) = self.tooltip.filter(|text| !text.is_empty()) {
             let keys = self.tooltip_keys.clone();
             button = button.tooltip(move |_window, cx| {
                 let tip = crate::menu::Tooltip::new(text.clone());
@@ -521,22 +680,53 @@ impl RenderOnce for Button {
         let size = self.icon_size;
         let leading = if self.loading {
             Some(crate::small::spinner("loading", size, icon_color).into_any_element())
+        } else if let Some(mark) = self.leading {
+            Some(div().flex().flex_none().items_center().child(mark).into_any_element())
         } else {
             self.icon.map(|i| Icon::new(i).size(size).color(icon_color).into_any_element())
         };
+        let cut = self.truncate_at.is_some() || shrinks || self.label_max_w.is_some();
+        let label_max_w = self.label_max_w;
+        let dot = self.dot.map(|color| {
+            // (Over an icon-only button's mark, at its corner; on one with words, at its own.)
+            let inset = if self.square { px(4.) } else { px(3.) };
+            div().debug_selector(move || dot_selector).absolute().top(inset).right(inset).child(crate::marks::StatusDot::new(color).size(if self.square { crate::marks::DotSize::Medium } else { crate::marks::DotSize::Small }))
+        });
+        let (label_selector, detail_selector) = (self.label_selector, self.detail_selector);
         button
             .when_some(self.truncate_at, |button, width| button.max_w(width))
             .children(leading)
             .children(self.label.map(|label| {
-                if self.truncate_at.is_some() {
-                    div().min_w_0().truncate().child(label).into_any_element()
+                if cut || label_selector.is_some() {
+                    div()
+                        .when_some(label_selector, |d, selector| d.debug_selector(move || selector))
+                        .when(cut, |d| d.min_w_0().flex_shrink_1().truncate())
+                        .when_some(label_max_w, |d, w| d.max_w(w))
+                        .child(label)
+                        .into_any_element()
                 } else {
                     label.into_any_element()
                 }
             }))
+            .children(self.detail.map(|detail| {
+                div()
+                    .when_some(detail_selector, |d, selector| d.debug_selector(move || selector))
+                    .min_w_0()
+                    .when(cut, |d| d.flex_shrink(0.001).truncate())
+                    .font_weight(crate::theme::REGULAR)
+                    .text_color(detail_color)
+                    .child(detail)
+            }))
             .children(self.icon_after.map(|i| Icon::new(i).size(size).color(icon_color)))
             .children(mark.map(|i| Icon::new(i).size(IconSize::Nav).color(mark_color)))
-            .children(self.shortcut.map(|keys| keycap(keys, keycap_border, if disabled { faint } else { icon_color }).into_any_element()))
+            .children(self.shortcut.map(|keys| {
+                let cap = crate::keys::KeyCap::new(keys).faint(disabled);
+                match on_fill {
+                    Some(text) => cap.on_fill(text),
+                    None => cap,
+                }
+            }))
+            .children(dot)
     }
 }
 
@@ -596,26 +786,6 @@ pub fn keys_off_the_mac(text: &str) -> String {
     }
     said.push_str(rest);
     said
-}
-
-/// A small keycap, like the Return hint on a dialog's main button.
-pub fn keycap(keys: SharedString, border: Hsla, color: Hsla) -> gpui::Div {
-    let keys = keys_said(keys);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .min_w(crate::theme::scaled(px(18.)))
-        .h(crate::theme::scaled(px(18.)))
-        .px(space::S1)
-        .rounded(radius::SMALL)
-        .border_1()
-        .border_color(border)
-        .text_ui(TypeSize::Caption)
-        .regular()
-        .text_color(color)
-        .child(keys)
 }
 
 /// The keyboard focus ring: a 2 px halo outside the edge, so it never moves the layout.

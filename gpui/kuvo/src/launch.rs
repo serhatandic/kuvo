@@ -17,6 +17,7 @@
 //!   doesn't allow Kuvo Helper something yet, the first run's step for it. They land in their
 //!   sessions (the box counts a moved Mac as welcomed).
 
+use kuvo_ui::WithScrollbar as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focus
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::Boxes;
 use kuvo_box::install::{End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Step, Verb};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::space};
 
 use crate::first_run::{card_alone, card_frame, heading, icon_tile, list, two_lines};
 use crate::permissions::HeadsUp;
@@ -652,28 +653,17 @@ impl Launch {
     fn row(&self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let (line, working) = self.line();
-        let color = if working { c.text_muted } else { c.danger };
         let trailing: AnyElement = if working { spinner("launch-working", IconSize::Nav, c.text_muted).into_any_element() } else { Icon::new(IconName::Warning).color(c.danger).into_any_element() };
-        let row = div()
-            .debug_selector(|| "launch-computer".into())
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .child(icon_tile(IconName::Computer, cx))
-            .child(two_lines(HERE, line, color, cx))
-            .child(trailing)
-            .into_any_element();
-        // A move's steps as a thin bar under the row: how far it is, by the box's count.
-        let Some((index, of)) = self.at().filter(|(_, of)| *of > 0) else { return row };
-        let done = (index.min(of) as f32 / of as f32).clamp(0., 1.);
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(div().mx(space::S4).mb(space::S3).child(kuvo_ui::Meter::new(done).selector("launch-steps").thin().color(c.text_muted)))
-            .into_any_element()
+        let row = kuvo_ui::ListRow::new("launch-computer", HERE).spacing(kuvo_ui::RowSpacing::Dense).in_card(true, true).start_slot(icon_tile(IconName::Computer, cx)).end_slot(trailing);
+        let row = if working { row.description(line) } else { row.description_element(div().text_ui(TypeSize::Small).text_color(c.danger).child(line)) };
+        // A move's steps as a thin bar under its line: how far it is, by the box's count.
+        match self.at().filter(|(_, of)| *of > 0) {
+            Some((index, of)) => {
+                let done = (index.min(of) as f32 / of as f32).clamp(0., 1.);
+                row.below(div().pt(space::S1).child(kuvo_ui::Meter::new(done).selector("launch-steps").thin().color(c.text_muted))).into_any_element()
+            }
+            None => row.into_any_element(),
+        }
     }
 
     fn try_again(&self, cx: &mut Context<Self>) -> Button {
@@ -683,7 +673,7 @@ impl Launch {
     /// The first run's card, its row for this computer saying how setting up goes.
     fn in_card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
-        let mut card = vec![heading("Welcome to Kuvo", None, cx), list(vec![self.row(cx)], cx)];
+        let mut card = vec![heading("Welcome to Kuvo", None, cx), div().flex_none().child(self.row(cx)).into_any_element()];
         let stopped = matches!(self.stage, Stage::Stopped { .. });
         if let Stage::Stopped { message, note, .. } = &self.stage {
             card.push(
@@ -792,7 +782,7 @@ impl Launch {
                 .children(starting.clone().map(|_| spinner("launch-starting", IconSize::Nav, c.text_muted)))
                 .child(div().debug_selector(|| "launch-note".into()).child(starting.unwrap_or_else(|| "This takes a few minutes.".into()))),
         };
-        card.push(div().id("launch-body").min_h_0().flex().flex_col().overflow_y_scroll().child(self.steps(moving, cx)).into_any_element());
+        card.push(div().id("launch-body").min_h_0().flex().flex_col().overflow_y_scroll().child(self.steps(moving, cx)).with_scrollbar().into_any_element());
         card.push(foot.into_any_element());
         card_alone(card, cx)
     }
@@ -857,7 +847,7 @@ impl Launch {
         }
         let way_on = Button::new("launch-next", next).primary().shortcut("↵").size(ButtonSize::Medium).on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx)));
         card_alone(
-            vec![head, div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().children(body).into_any_element(), div().flex().flex_none().items_center().pt(space::S1).child(div().flex_1()).child(way_on).into_any_element()],
+            vec![head, div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().children(body).with_scrollbar().into_any_element(), div().flex().flex_none().items_center().pt(space::S1).child(div().flex_1()).child(way_on).into_any_element()],
             cx,
         )
     }
@@ -877,7 +867,7 @@ impl Launch {
             .when(asks, |d| d.child(Button::new("launch-not-now", "Not Now").ghost().on_click(cx.listener(|this, _, window, cx| this.not_now(window, cx)))))
             .child(Button::new("launch-next", "Open Kuvo").primary().shortcut("↵").size(ButtonSize::Medium).disabled(asks).on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))))
             .into_any_element();
-        card_alone(vec![heading(&title, Some(&line), cx), div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().child(allow).into_any_element(), foot], cx)
+        card_alone(vec![heading(&title, Some(&line), cx), div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().child(allow).with_scrollbar().into_any_element(), foot], cx)
     }
 
     /// The window's quiet middle, as it waits for a box that's here: "Starting…", or why not.
@@ -885,29 +875,11 @@ impl Launch {
     fn reinstall_card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
         // (The window's only thing: one card, its room its own.)
-        let inside = div()
-            .p(space::S6)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(space::S4)
-            .child(div().size(px(52.)).rounded(radius::CARD).bg(c.sunken).border_1().border_color(c.border).flex().items_center().justify_center().child(Icon::new(IconName::Computer).size(IconSize::Rail).color(c.icon_on)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Kuvo was wiped from this computer"))
-                    .child(div().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child("Your last computer was removed and its Kuvo data was erased. Reinstall Kuvo on this computer to start a fresh setup.")),
-            )
-            .child(
-                div().pt(space::S2).flex().items_center().gap(space::S3).child(
-                    div().debug_selector(|| "launch-reinstall-go".into()).child(
-                        Button::new("launch-reinstall-go", "Reinstall Kuvo on This Computer").primary().pill().size(ButtonSize::Large).on_click(cx.listener(|this, _, window, cx| this.reinstall(window, cx))),
-                    ),
-                ),
-            );
+        let inside = kuvo_ui::Empty::new("launch-reinstall-view", "Kuvo Was Wiped from This Computer")
+            .then("Your last computer was removed and its Kuvo data was erased. Reinstall Kuvo on this computer to start a fresh setup.")
+            .icon(IconName::Computer)
+            .action(Button::new("launch-reinstall-go", "Reinstall Kuvo on This Computer").primary().pill().size(ButtonSize::Large).on_click(cx.listener(|this, _, window, cx| this.reinstall(window, cx))))
+            .whole();
         let card = kuvo_ui::Card::new().selector("launch-reinstall").flush().w(px(480.)).child(inside);
         div()
             .size_full()
@@ -921,17 +893,14 @@ impl Launch {
     fn quiet(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
         let words: AnyElement = match &self.stage {
-            Stage::Stopped { message, note, .. } => div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::S2)
-                .max_w(px(460.))
-                .child(div().debug_selector(|| "launch-message".into()).text_ui(TypeSize::Body).text_color(c.text).child(message.clone()))
-                .children(note.clone().map(|note| div().debug_selector(|| "launch-note".into()).text_color(c.text_muted).child(note)))
-                .child(div().pt(space::S2).child(self.try_again(cx)))
+            Stage::Stopped { message, note, .. } => kuvo_ui::Empty::new("launch-stopped", message.clone())
+                .selector("launch-message")
+                .then(note.clone().unwrap_or_default())
+                .then_selector("launch-note")
+                .action(self.try_again(cx))
+                .quiet()
                 .into_any_element(),
-            _ => div().flex().items_center().gap(space::S2).text_color(c.text_muted).child(spinner("launch-starting", IconSize::Nav, c.text_muted)).child(self.waiting_words()).into_any_element(),
+            _ => kuvo_ui::LoadingLabel::new("launch-starting", self.waiting_words()).into_any_element(),
         };
         div()
             .size_full()
@@ -940,7 +909,7 @@ impl Launch {
             .bg(c.background)
             .text_ui(TypeSize::Small)
             .child(crate::chrome::plain_bar("launch-title-bar", title_bar::HEIGHT))
-            .child(div().flex_1().flex().items_center().justify_center().px(space::S6).pb(px(96.)).child(words))
+            .child(div().flex_1().flex().items_center().justify_center().px(space::S6).pb(px(96.)).child(div().max_w(px(460.)).child(words)))
     }
 }
 

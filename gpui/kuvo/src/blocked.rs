@@ -5,12 +5,11 @@
 //! fact is the box's or the gate's: this only draws it (the words of an older computer's update are
 //! the box's that brings it up, `Workspace::held_update`).
 
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use kuvo_ui::{
-    ActiveTheme, Empty, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Empty, IconName, StyledType, TypeSize,
     button::Button,
-    small::spinner,
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::workspace::Workspace;
@@ -45,38 +44,26 @@ pub struct Blocked {
 
 /// The view, in the main area's middle.
 pub fn render(blocked: &Blocked, cx: &mut Context<Workspace>) -> AnyElement {
-    let c = cx.theme().colors.clone();
     let kind = blocked.kind;
-    let mark: AnyElement = if blocked.busy {
-        spinner("blocked-spin", IconSize::Card, c.text_muted).into_any_element()
-    } else {
-        Icon::new(if blocked.attention || kind == "held" { IconName::Warning } else { IconName::Info }).size(IconSize::Card).color(if blocked.attention { c.warning } else { c.icon }).into_any_element()
-    };
-    let action = blocked.action.clone().filter(|_| !blocked.busy).map(|(label, does)| {
-        div().debug_selector(|| "blocked-action".into()).child(Button::new("blocked-action", label).primary().on_click(cx.listener(move |this, _, window, cx| match does {
+    let mut view = Empty::new(SharedString::from(format!("blocked-{kind}")), blocked.title.clone())
+        .then(blocked.detail.clone())
+        .icon(if blocked.attention || kind == "held" { IconName::Warning } else { IconName::Info })
+        .busy(blocked.busy)
+        .warning(blocked.attention)
+        .whole();
+    if let Some(error) = blocked.error.clone() {
+        view = view.note(kuvo_ui::Notice::said("blocked-error", kuvo_ui::Tone::Warning, error));
+    }
+    if let Some((key, name)) = blocked.switch_to.clone() {
+        view = view.action(Button::new("blocked-switch", format!("Switch to {name}")).on_click(cx.listener(move |this, _, _, cx| this.switch_to(&key, cx))));
+    }
+    if let Some((label, does)) = blocked.action.clone() {
+        view = view.action(Button::new("blocked-action", label).primary().on_click(cx.listener(move |this, _, window, cx| match does {
             BlockedDo::Update => this.blocked_update(cx),
             BlockedDo::TryAgain => this.reach_again(window, cx),
-        })))
-    });
-    let switch = blocked.switch_to.clone().map(|(key, name)| {
-        div().debug_selector(|| "blocked-switch".into()).child(Button::new("blocked-switch", format!("Switch to {name}")).on_click(cx.listener(move |this, _, _, cx| this.switch_to(&key, cx))))
-    });
-    div()
-        .debug_selector(move || format!("blocked-{kind}"))
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(space::S3)
-        .px(space::S8)
-        .pb(px(64.))
-        .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(mark))
-        .child(div().debug_selector(|| "blocked-title".into()).max_w(px(480.)).text_center().text_ui(TypeSize::Title).medium().text_color(c.text).child(blocked.title.clone()))
-        .when(!blocked.detail.is_empty(), |d| d.child(div().debug_selector(|| "blocked-detail".into()).max_w(px(440.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(blocked.detail.clone())))
-        .children(blocked.error.clone().map(|error| div().max_w(px(440.)).child(kuvo_ui::Notice::said("blocked-error", kuvo_ui::Tone::Warning, error))))
-        .when(action.is_some() || switch.is_some(), |d| d.child(div().pt(space::S2).flex().items_center().gap(space::S3).children(switch).children(action)))
-        .into_any_element()
+        })));
+    }
+    view.into_any_element()
 }
 
 /// The words for a computer that can't be reached, where the box says nothing more: what to do.

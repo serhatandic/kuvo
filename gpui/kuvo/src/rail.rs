@@ -4,6 +4,7 @@
 //!
 //! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -1217,9 +1218,9 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
 /// widths and the height grow with the text size, `scaled`).
 const LEDGER_WIDTH: Pixels = px(340.);
 const LEDGER_INSET: Pixels = px(6.);
-const LEDGER_PAD: Pixels = px(10.);
-const ROW_HEIGHT: Pixels = px(32.);
-const COLUMN_GAP: Pixels = px(10.);
+const LEDGER_PAD: Pixels = space::S3;
+const ROW_HEIGHT: Pixels = kuvo_ui::row::COLUMN_ROW;
+const COLUMN_GAP: Pixels = space::S2;
 const BAR_WIDTH: Pixels = px(56.);
 const PERCENT_WIDTH: Pixels = px(40.);
 const WHEN_WIDTH: Pixels = px(72.);
@@ -1263,9 +1264,9 @@ fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
     div().w(sized(LEDGER_WIDTH)).p(LEDGER_INSET).popover_surface(cx).child(content)
 }
 
-/// A row of the Ledger: one line, at the one height and padding.
+/// A row of the Ledger: kuvo_ui's row with columns.
 fn ledger_row() -> gpui::Div {
-    div().h(sized(ROW_HEIGHT)).px(LEDGER_PAD).flex().flex_none().items_center().gap(COLUMN_GAP).rounded(radius::NAV).text_ui(TypeSize::Small).whitespace_nowrap()
+    kuvo_ui::column_row()
 }
 
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
@@ -1347,10 +1348,10 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     };
     let percent_selector = format!("{prefix}-percent-{how}");
     let bar = kuvo_ui::Meter::new(left).selector(bar_selector).width(sized(BAR_WIDTH)).thin().used_up(used_up).color(fill);
-    let percent = div().debug_selector(move || percent_selector).w(sized(PERCENT_WIDTH)).flex_none().truncate().text_right().text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
+    let percent = kuvo_ui::column(PERCENT_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || percent_selector).text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
     let when_selector = format!("{prefix}-when");
     // (Named for tests with its words too: "…-when-2h 10m".)
-    let when = div().debug_selector(move || when_selector).w(sized(WHEN_WIDTH)).flex_none().truncate().text_right().text_color(if line.stale { c.text_faint } else { c.text_muted }).children(resets_of(line, now).map(|words| {
+    let when = kuvo_ui::column(WHEN_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || when_selector).text_color(if line.stale { c.text_faint } else { c.text_muted }).children(resets_of(line, now).map(|words| {
         let selector = format!("{prefix}-when-{words}");
         div().debug_selector(move || selector).truncate().child(words)
     }));
@@ -1448,16 +1449,16 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, open: bool, n
     let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
     let note_selector = format!("{prefix}-note");
     let note = note.map(|note| div().debug_selector(move || note_selector).w(numbers_width()).flex_none().truncate().text_right().text_color(c.text_faint).child(note));
-    let hover = c.hover;
-    ledger_row()
-        .id(SharedString::from(format!("ledger-row-{row}")))
+    let id = SharedString::from(format!("ledger-row-{row}"));
+    let base = if offers { ledger_row().id(id) } else { kuvo_ui::pressable_column_row(id, cx) };
+    base
         .debug_selector(move || selector)
         .child(name)
         .children(columns)
         .children(note)
         .children(action)
         .when_some(tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
-        .when(!offers, |d| d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, _, cx| this.toggle_account(row.clone(), cx))))
+        .when(!offers, |d| d.on_click(cx.listener(move |this, _, _, cx| this.toggle_account(row.clone(), cx))))
         .into_any_element()
 }
 
@@ -1536,7 +1537,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .flex()
         .flex_col()
         .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.refreshing, cx))
-        .child(div().id(SharedString::from(scroll)).debug_selector(|| "ledger-rows".into()).max_h(state.room).overflow_y_scroll().flex().flex_col().children(rows))
+        .child(div().id(SharedString::from(scroll)).debug_selector(|| "ledger-rows".into()).max_h(state.room).overflow_y_scroll().flex().flex_col().children(rows).with_scrollbar())
         .children(ledger_foot(&item.insights, &accounts, now, cx))
         .children(updating_line(updating, cx))
         .into_any_element()

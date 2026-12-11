@@ -2,6 +2,7 @@
 //! header button, holding one floating card of the sections chosen (Customize, kept by this
 //! computer's box). The chat narrows to make room for it, and it stays open while you read,
 //! scroll, type and click in the chat. The activity feeds stay live while it's closed.
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -883,6 +884,8 @@ enum Preview {
 
 /// A conversation's Activity, drawn in its column beside the conversation.
 pub struct ActivityCard {
+    /// Where a section's own list of all its rows is scrolled.
+    all_scroll: gpui::UniformListScrollHandle,
     /// Its conversation's box, the conversation, and whether it follows the box (else it reads
     /// at once: tests and shots).
     client: BoxClient,
@@ -1087,6 +1090,7 @@ impl ActivityCard {
             live,
             activity: activity.downgrade(),
             focus: cx.focus_handle(),
+            all_scroll: gpui::UniformListScrollHandle::new(),
             drilldown: None,
             finished_filter: FinishedFilter::All,
             finished_limit: FINISHED_PAGE_SIZE,
@@ -1221,7 +1225,7 @@ impl ActivityCard {
             .text_ui(TypeSize::Small)
             .text_color(c.text_faint)
             .child(format!("Show all {count}"))
-            .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::OpensMark::new().small())
             .on_click(cx.listener(move |this, _, window, cx| this.show_all(listed, window, cx)))
             .into_any_element())
     }
@@ -1308,7 +1312,7 @@ impl ActivityCard {
                 div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text)
                     .child(kuvo_ui::small::status_words(label, attention, cx))
             })
-            .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::OpensMark::new().small())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
@@ -2442,7 +2446,7 @@ impl ActivityCard {
                         .when(failed > 0, |d| {
                             d.child(div().text_ui(TypeSize::Caption).text_color(c.danger).child(format!("{failed} failed")))
                         })
-                        .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)),
+                        .child(kuvo_ui::OpensMark::new().small()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.show_finished_sessions(window, cx)))
                 .into_any_element()
@@ -2515,6 +2519,7 @@ impl ActivityCard {
                 }
             }
         }))
+            .track_scroll(&self.all_scroll)
             .debug_selector(|| "activity-all-list".into())
             .w_full()
             .min_h_0()
@@ -2551,7 +2556,8 @@ impl ActivityCard {
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(listed.title()))
                     .child(div().debug_selector(move || format!("activity-all-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())),
             )
-            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5)).child(rows))
+            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5))
+                .child(div().relative().flex().flex_col().min_h_0().flex_shrink(1.).child(rows).child(kuvo_ui::Scrollbar::vertical("activity-all-scrollbar", self.all_scroll.clone()))))
             .into_any_element()
     }
 
@@ -2824,6 +2830,7 @@ impl Render for ActivityCard {
                 |_, _, _, _| {},
             ).absolute().size_full())
             .child(content)
+            .with_scrollbar()
             .into_any_element()
     }
 }

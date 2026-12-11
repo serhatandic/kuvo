@@ -4,6 +4,7 @@
 //! commit takes what's staged, or everything when nothing is, as the box says. The branch it's on
 //! opens Branches in a tab of its own.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -628,15 +629,15 @@ impl ChangesView {
             let said = if files.more == 1 { "and 1 more new file".to_owned() } else { format!("and {} more new files", files.more) };
             rows.push(div().flex().items_center().h(px(30.)).px(space::S4).text_ui(TypeSize::Caption).text_color(c.text_faint).child(said).into_any_element());
         }
-        div()
+        let list = div()
             .id("changes-list")
             .debug_selector(|| "changes-list".into())
             .track_scroll(&self.scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
+            .children(rows);
+        div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(kuvo_ui::Scrollbar::vertical("changes-scrollbar", self.scroll.clone())).into_any_element()
     }
 
     /// The branch it's on, opening Branches.
@@ -680,6 +681,7 @@ impl ChangesView {
                 .when(push, |d| {
                     d.child(div().child(Button::new("push-again", "Push").size(ButtonSize::Small).loading(self.committing).on_click(cx.listener(|this, _, _, cx| this.push(cx)))))
                 })
+                .with_scrollbar()
         });
         let push = self.push;
         let has_files = !files.files.is_empty();

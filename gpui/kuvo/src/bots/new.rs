@@ -4,6 +4,7 @@
 //! always gets a folder of its own: where it works is changed later, not chosen here.
 //! Everything offered is the box's (`kuvo/bots/templates`, the models offered, Runs on).
 
+use kuvo_ui::WithScrollbar as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px,
@@ -76,6 +77,7 @@ impl BotsView {
                     .children(self.new_suggestions(templates, cx))
                     .children(self.new_import(cx)),
             )
+            .with_scrollbar_of(&self.new_scroll)
             .into_any_element()
     }
 
@@ -108,7 +110,7 @@ impl BotsView {
                         .text_color(c.text)
                         .hover(|s| s.underline())
                         .child("Bring your bots over")
-                        .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                        .child(kuvo_ui::OpensMark::new().small())
                         .on_click(cx.listener(|this, _, _, cx| this.act(Act::ImportBots, cx))),
                 )
                 .into_any_element(),
@@ -328,7 +330,7 @@ impl BotsView {
         let more = (total > FIRST_SUGGESTIONS).then(|| {
             if self.form.all_suggestions { link("new-show-all", "Show Fewer".into(), Act::AllSuggestions(false)) } else { link("new-show-all", format!("Show All ({total})"), Act::AllSuggestions(true)) }
         });
-        let market = marketplace.then(|| link("new-marketplace", "Browse Marketplace".into(), Act::Marketplace).child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)));
+        let market = marketplace.then(|| link("new-marketplace", "Browse Marketplace".into(), Act::Marketplace).child(kuvo_ui::OpensMark::new().small()));
         let measured = self.suggestions_width.clone();
         Some(
             div()

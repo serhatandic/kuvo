@@ -3,6 +3,7 @@
 //! after them; then the main view's title, and the side panel's button.
 //! Dragging it moves the window.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _};
 use gpui::{
@@ -322,7 +323,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             )
             .children(empty)
             .children(rows);
-        title_anchored_popover(card.into_any_element())
+        title_anchored_popover(card.with_scrollbar().into_any_element())
     });
     div().relative().flex_none().child(trigger.around(buttons(bell))).children(dot).children(card).into_any_element()
 }
@@ -371,27 +372,16 @@ fn buttons(child: impl IntoElement) -> impl IntoElement {
 /// The title bar's update button (H1, #5283): an icon button like its neighbours, with nothing to
 /// read in the bar: a lone spinner while an update runs, a mark only where it wants you; the box's
 /// title as its tooltip, the rest in the menu it opens.
-fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: bool, open: bool, title: String, cx: &Context<Workspace>) -> gpui::Stateful<gpui::Div> {
+fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: bool, open: bool, title: String, cx: &Context<Workspace>) -> Button {
     let c = cx.theme().colors.clone();
-    let selected = c.selected;
-    let hover = c.hover;
     let how = format!("{id}-{how}");
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(32.))
-        .rounded(radius::NAV)
-        .cursor_pointer()
-        .when(open, |d| d.bg(selected))
-        .hover(move |s| s.bg(if open { selected } else { hover }))
-        .child(div().debug_selector(move || how).flex().items_center().justify_center().child(mark))
-        .when(wants_you, |d| d.child(div().debug_selector(move || format!("{id}-dot")).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent))))
-        .when(!open && !title.is_empty(), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(title.clone()).build(cx)))
+    // (Its mark found as `{id}-{how}`; no tooltip while its menu is open.)
+    let mark = div().debug_selector(move || how).flex().items_center().justify_center().child(mark);
+    Button::mark_only(id, mark, if open { String::new() } else { title })
+        .ghost()
+        .size(ButtonSize::Medium)
+        .selected(open)
+        .when(wants_you, |button| button.dot(c.accent))
 }
 
 /// While the box this window shows waits for its update: the update button at the title bar's
@@ -636,7 +626,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                 .children(summary.note.as_ref().or_else(|| summary.detail.as_ref().filter(|_| summary.warning != Some(true))).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),
         )
         // (Many computers: the list scrolls, the sentence and the foot stay.)
-        .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist)))
+        .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist).with_scrollbar()))
         .children(workspace.fleet_error().map(|error| div().px(px(10.)).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .when(news.is_none(), |d| d.child(kuvo_ui::Divider::horizontal().strong().mx(px(10.)).my(space::S1_5)))
         .children(news)

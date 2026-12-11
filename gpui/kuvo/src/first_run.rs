@@ -16,6 +16,7 @@
 //! #5629), one row each ([`crate::agent_rows`]): Sign In and Install there run the same sign-in
 //! and install as the agents' step, the row changing in place.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -30,7 +31,7 @@ use kuvo_box::follow::{Follow, Followed};
 use kuvo_box::folders::{Folder, SuggestedFolders, Unreadable};
 use kuvo_box::models::{Offered, OfferedModel, StartIn};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, PickerItem, PickerList, StyledType, TypeSize,
     backdrop::backdrop,
     small::{Switch, spinner},
     theme::{radius, space},
@@ -1240,7 +1241,7 @@ impl FirstRun {
 
     /// The scrolling middle of a card: what a step lists, however long.
     fn body(&self, children: Vec<AnyElement>) -> AnyElement {
-        div().id("first-run-body").debug_selector(|| "first-run-body".into()).min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().track_scroll(&self.scroll).children(children).into_any_element()
+        div().id("first-run-body").debug_selector(|| "first-run-body".into()).min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().track_scroll(&self.scroll).children(children).with_scrollbar_of(&self.scroll).into_any_element()
     }
 
     // MARK: In-card bot import (drafts 09b–09d)
@@ -1261,7 +1262,7 @@ impl FirstRun {
                         let key = bot.key.clone();
                         let selector = format!("first-run-import-run-{}", bot.key);
                         let status: AnyElement = match bot.state {
-                            RunBotState::Imported | RunBotState::Updated => crate::bot_import::status_check(cx),
+                            RunBotState::Imported | RunBotState::Updated => kuvo_ui::StatusMark::done().into_any_element(),
                             RunBotState::Working => div()
                                 .flex()
                                 .items_center()
@@ -1276,7 +1277,7 @@ impl FirstRun {
                                     .flex()
                                     .items_center()
                                     .gap(space::S2)
-                                    .child(crate::bot_import::status_error(cx))
+                                    .child(kuvo_ui::StatusMark::failed())
                                     .when(!running, |d| {
                                         d.child(
                                             Button::new(SharedString::from(format!("fr-retry-{}", retry_key)), "Try Again")
@@ -1758,29 +1759,13 @@ impl FirstRun {
     }
 
     /// A place to start in, to pick: a folder, or no project at all.
-    fn place_row(&self, id: String, icon: IconName, title: String, detail: String, place: StartIn, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
+    fn place_row(&self, id: String, icon: IconName, title: String, detail: String, place: StartIn, cx: &mut Context<Self>) -> PickerItem {
         let selected = self.place.as_ref() == Some(&place);
-        let row_bg = selected.then(|| c.card.blend(c.selected));
-        let icon_color = row_bg.map_or(c.icon, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.icon, bg, kuvo_ui::theme::APCA_FAINT));
-        let detail_color = row_bg.map_or(c.text_muted, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, bg, kuvo_ui::theme::APCA_MUTED));
-        let selector = id.clone();
-        div()
-            .id(SharedString::from(id))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(px(10.))
-            .when(selected, |d| d.bg(c.selected))
-            .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
-            .cursor_pointer()
-            .child(Icon::new(icon).color(icon_color))
-            .child(two_lines(title, detail, detail_color, cx))
-            .when(selected, |d| d.child(Icon::new(IconName::Check).color(c.text)))
+        PickerItem::new(id, title)
+            .leading_icon(icon)
+            .line(detail)
+            .checked(selected)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_place(place.clone(), cx)))
-            .into_any_element()
     }
 
     fn where_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1836,7 +1821,7 @@ impl FirstRun {
                 body.push(kuvo_ui::Empty::new("first-run-no-folders", "No projects found here yet.").then("Choose a folder to work in, or start with no project.").line().into_any_element());
             }
             rows.push(self.place_row("first-run-no-project".into(), IconName::Message, "No project".into(), "Just chat, in no folder".into(), StartIn::Chat, cx));
-            body.push(list(rows, cx));
+            body.push(PickerList::new("first-run-places").inline().max_height(px(f32::MAX)).items(rows).into_any_element());
             body.push(div().flex().flex_none().ml(-space::S2).child(Button::new("first-run-choose", "Choose a Folder…").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.browse(None, cx)))).into_any_element());
         }
         vec![heading("Where to work", None, cx), self.body(body), self.foot(true, "Continue", cx)]
@@ -1873,47 +1858,30 @@ impl FirstRun {
                 .child(div().debug_selector(|| "first-run-browse-path".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(from_home(&path, &home)))
                 .into_any_element(),
         ];
+        // The folders in it, a pick list in the card: each opens the next folder down. (The list
+        // is "first-run-browse", so its empty line is "first-run-browse-empty".)
+        let folders = PickerList::new("first-run-browse").inline().max_height(px(f32::MAX));
         match listed {
-            Listed::Reading => body.push(waiting("first-run-browse-reading", "Reading this folder…", cx)),
-            Listed::Failed(why) => body.push(kuvo_ui::Notice::said("first-run-browse-failed", kuvo_ui::Tone::Error, why).into_any_element()),
+            Listed::Reading => body.push(folders.loading("Reading this folder…").into_any_element()),
+            Listed::Failed(why) => body.push(folders.failed(why).into_any_element()),
             Listed::Unreadable(unreadable) => body.push(
-                div()
-                    .debug_selector(|| "first-run-browse-unreadable".into())
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text).child(unreadable.message))
-                    .children(unreadable.reason.map(|reason| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(reason)))
+                kuvo_ui::CouldntLoad::new("first-run-browse-unreadable", unreadable.message)
+                    .then(unreadable.reason.unwrap_or_default())
+                    .line()
                     .into_any_element(),
             ),
-            Listed::Ready(folder) if folder.folders.is_empty() => body.push(div().debug_selector(|| "first-run-browse-empty".into()).px(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).child("No folders in here.").into_any_element()),
-            Listed::Ready(folder) => {
-                let rows = folder
-                    .folders
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, named)| {
+            Listed::Ready(folder) => body.push(
+                folders
+                    .items(folder.folders.iter().map(|named| {
                         let inside = named.path.clone();
-                        let selector = format!("first-run-browse-{}", named.name);
-                        div()
-                            .id(("first-run-browse", ix))
-                            .debug_selector(move || selector)
-                            .flex()
-                            .items_center()
-                            .gap(space::S3)
-                            .px(space::S4)
-                            .py(space::S2)
-                            .hover(|s| s.bg(c.hover))
-                            .cursor_pointer()
-                            .child(Icon::new(if named.repository { IconName::Branch } else { IconName::Folder }).color(c.icon))
-                            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(named.name.clone()))
-                            .child(Icon::new(IconName::ChevronRight).color(c.text_faint))
+                        PickerItem::new(format!("first-run-browse-{}", named.name), named.name.clone())
+                            .leading_icon(if named.repository { IconName::Branch } else { IconName::Folder })
+                            .trailing(kuvo_ui::OpensMark::new())
                             .on_click(cx.listener(move |this, _, _, cx| this.browse(Some(inside.clone()), cx)))
-                            .into_any_element()
-                    })
-                    .collect();
-                body.push(list(rows, cx));
-            }
+                    }))
+                    .empty("No folders in here.")
+                    .into_any_element(),
+            ),
         }
         vec![heading("Choose a folder", Some(&format!("On {}.", Self::in_a_sentence(&self.computer_name()))), cx), self.body(body), self.foot(true, "Use This Folder", cx)]
     }

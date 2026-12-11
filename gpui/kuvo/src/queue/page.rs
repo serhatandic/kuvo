@@ -2,6 +2,7 @@
 //! filters as chips to take off, and a line saying what narrows it), its items as rows in raised cards under each status, an item's page with its
 //! chips, and the sheets over them (a new item, an item rewritten, a label made, changed, removed).
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
@@ -9,7 +10,7 @@ use gpui::{
     div, list, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::work_queue::{Item, ItemChange};
-use kuvo_ui::{
+use kuvo_ui::{ColumnAlign, column as cell, 
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
@@ -418,13 +419,13 @@ impl QueueView {
                 div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(words)
             }))
             // The columns: each its own width, so they line up row to row.
-            .child(div().flex_none().w(px(if narrow { 180. } else { 290. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
-            .child(div().flex_none().w(px(22.)).flex().justify_center().children(who))
-            .child(div().flex_none().w(px(72.)).flex().justify_end().children(due))
-            .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
+            .child(cell(px(if narrow { 180. } else { 290. }), ColumnAlign::End).gap(space::S1).children(chips))
+            .child(cell(px(22.), ColumnAlign::Center).children(who))
+            .child(cell(px(72.), ColumnAlign::End).children(due))
+            .child(cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
             // (Its own presses: they never open the item.)
-            .child(div().flex_none().w(px(32.)).flex().justify_end().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
+            .child(cell(px(32.), ColumnAlign::End).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
             .into_any_element()
     }
 
@@ -480,36 +481,26 @@ impl QueueView {
     #[allow(clippy::too_many_arguments)]
     fn chip(&mut self, target: &Target, field: Field, mark: AnyElement, words: String, set: bool, enabled: bool, danger: bool, why: Option<&String>, in_sheet: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let selector = format!("chip-{}", field.slug());
+        let id = SharedString::from(format!("chip-{}", field.slug()));
         let open = self.picker.as_ref().is_some_and(|picker| &picker.target == target && picker.field == field);
         let act = Act::Pick { target: target.clone(), field };
-        let chip = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(28.))
-            .max_w(px(240.))
-            .px(px(10.))
-            .rounded(if in_sheet { radius::PILL } else { radius::NAV })
-            .text_ui(TypeSize::Small)
-            // One that opens a menu is a control: a card with an edge (a stronger one on a dark
-            // sheet, where the quiet one is lost). One that can't be changed is a fact: no edge,
-            // no fill, quieter words.
-            .when(enabled && in_sheet, |d| d.border_1().border_color(if open { c.border_strong } else { c.border }).bg(c.element))
-            .when(enabled, |d| d.text_color(if danger { c.danger } else if set { c.text } else { c.text_muted }))
-            .when(!in_sheet, |d| d.px(space::S1))
-            .when(!enabled, |d| {
-                let selector = format!("chip-{}-fact", field.slug());
-                d.px(space::S1).text_color(if danger { c.danger } else { c.text_muted }).child(div().debug_selector(move || selector))
-            })
-            .when(open, |d| d.bg(c.hover))
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
-            // One that doesn't open says why, in the box's words, when rested on.
-            .when_some(why.filter(|_| !enabled).cloned(), |d, why| d.tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)))
-            .child(mark)
-            .child(div().truncate().child(words));
+        // One that opens a menu is a control (in a sheet, an outlined pill). One that can't be
+        // changed is a fact: no edge, no fill, quieter words, why in the box's words when rested on.
+        let button = Button::new(id, words)
+            .size(ButtonSize::Row)
+            .label_size(TypeSize::Small)
+            .regular()
+            .truncate_at(px(240.))
+            .leading(mark)
+            .label_color(if danger { c.danger } else if set && enabled { c.text } else { c.text_muted });
+        let chip = if enabled {
+            let button = if in_sheet { button.outlined().pill() } else { button.ghost() };
+            button.selected(open).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
+        } else {
+            let selector = format!("chip-{}-fact", field.slug());
+            let button = button.ghost().said().when_some(why.cloned(), |button, why| button.tooltip(why));
+            div().debug_selector(move || selector).flex_none().child(button).into_any_element()
+        };
         // Its menu, under it (over it where there's no room below).
         let menu = open.then(|| {
             let menu = self.picker_view(cx);
@@ -563,7 +554,7 @@ impl QueueView {
         }
         div().id("item-property-chips").debug_selector(|| "item-chips".into()).flex()
             .when(in_sheet, |d| d.w_full().overflow_x_scroll().items_center().gap(space::S2))
-            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).into_any_element()
+            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).with_sideways_scrollbar().into_any_element()
     }
 
     pub(super) fn item_description(&mut self, text: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -654,7 +645,7 @@ impl QueueView {
             self.chips_scroll.scroll_to_item(on_at);
         }
         // One row, never wrapped: sideways, with the wheel or the trackpad, when it's wider than the list.
-        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).into_any_element()
+        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).with_sideways_scrollbar_of(&self.chips_scroll).into_any_element()
     }
 
     /// The line over the list, only while something narrows it: how many it lists, as the box
@@ -809,7 +800,7 @@ impl QueueView {
             .child(div().debug_selector(|| "sheet-body-field".into()).child(self.body_composer.clone()))
             .when(!suggestions.is_empty(), |d| d.child(self.suggestions_menu(suggestions, cx)))
             .when(!extras.is_empty(), |d| d.child(div().id("edit-kept-files")
-                .max_h(px(84.)).overflow_y_scroll().flex().flex_wrap().gap(space::S2).children(extras)))
+                .max_h(px(84.)).overflow_y_scroll().flex().flex_wrap().gap(space::S2).children(extras).with_scrollbar()))
             .child(chips)
             // Why the box turned it down, in its words.
             .children(self.sheet_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))
@@ -1049,8 +1040,9 @@ impl Render for QueueView {
             div().debug_selector({ let key = key.clone(); move || key }).size_full().flex().items_center().justify_center()
                 .child(kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words)).into_any_element()
         } else {
-            div().debug_selector(|| "queue-list".into()).size_full()
-                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).into_any_element()
+            div().debug_selector(|| "queue-list".into()).relative().size_full()
+                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full())
+                .child(kuvo_ui::Scrollbar::vertical("queue-scrollbar", self.list.clone())).into_any_element()
         };
         let problem = self.problem.clone().map(|problem| {
             // (In the page's flow, above the list: it covers nothing.)

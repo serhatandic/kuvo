@@ -4,7 +4,7 @@ use std::{collections::{HashMap, HashSet}, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui::{AnyElement, App, Context, StatefulInteractiveElement, StyledImage as _, ObjectFit, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, img, px, prelude::FluentBuilder as _};
 use kuvo_box::{pictures::{Picture, Source}, work_queue::Whole};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, markdown, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, StyledType, TypeSize, ViewerPill, markdown, theme::{radius, space}};
 
 use super::QueueView;
 use crate::pictures::{self, Looks, Read};
@@ -174,19 +174,19 @@ impl Cards {
             let copied = image.clone();
             let selector = format!("picture-{key}");
             let removal_file = file.clone();
-            let viewer = cx.theme().colors.viewer.clone();
-            let tools = div().absolute().top(px(8.)).right(px(8.)).flex().items_center().p(px(2.))
-                .rounded(radius::PILL).bg(viewer.caption)
+            // (Over the picture, under the pointer: its actions in the viewer's own pill.)
+            let tools = div().absolute().top(px(8.)).right(px(8.))
                 .invisible().group_hover(group.clone(), |style| style.visible())
-                .child(image_action("copy-queue-image", &viewer, IconName::Copy, "Copy image", move |_, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::from((*copied).clone()));
-                }))
-                .child(image_action("expand-queue-image", &viewer, IconName::ExpandEditor, "Open image", move |window, cx| {
-                    expand.update(cx, |page, cx| page.open_picture(expanded_picture.clone(), window, cx)).ok();
-                }))
-                .when_some(remove, |tools, (url, editor)| tools.child(image_action("remove-queue-image", &viewer, IconName::Trash, "Remove from description", move |_, cx| {
-                    queue.update(cx, |page, cx| page.remove_picture_anchor(&removal_file, &url, editor, cx)).ok();
-                })));
+                .child(ViewerPill::bar("queue-image-tools")
+                    .child(image_action("copy-queue-image", IconName::Copy, "Copy image", move |_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::from((*copied).clone()));
+                    }))
+                    .child(image_action("expand-queue-image", IconName::ExpandEditor, "Open image", move |window, cx| {
+                        expand.update(cx, |page, cx| page.open_picture(expanded_picture.clone(), window, cx)).ok();
+                    }))
+                    .when_some(remove, |tools, (url, editor)| tools.child(image_action("remove-queue-image", IconName::Trash, "Remove from description", move |_, cx| {
+                        queue.update(cx, |page, cx| page.remove_picture_anchor(&removal_file, &url, editor, cx)).ok();
+                    }))));
             return div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
                 .group(group).relative().w_full().h(px(self.image_height(file, width, cap))).rounded(px(8.))
                 .overflow_hidden().cursor_pointer().bg(cx.theme().colors.sunken)
@@ -237,14 +237,11 @@ impl Cards {
     }
 }
 
-/// One of a picture's actions, drawn in the picture viewer's chrome (`viewer`), over the picture.
-fn image_action(id: &'static str, viewer: &kuvo_ui::theme::Viewer, icon: IconName, label: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    let (wash, ink) = (viewer.ink.opacity(0.16), viewer.text);
-    div().id(id).debug_selector(move || id.to_owned()).size(px(26.)).flex().items_center().justify_center().rounded(radius::PILL)
-        .cursor_pointer().hover(move |d| d.bg(wash))
-        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(label).build(cx))
+/// One of a picture's actions, in the picture viewer's chrome over the picture. A press leaves
+/// the keyboard in the description being written, so a paste or Cmd-Return still reaches it.
+fn image_action(id: &'static str, icon: IconName, label: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    Button::icon_only(id, icon, label).style(ButtonStyle::OverlayGhost).pill().size(ButtonSize::Small).keeps_focus()
         .on_click(move |_, window, cx| { cx.stop_propagation(); action(window, cx); })
-        .child(kuvo_ui::Icon::new(icon).color(ink))
 }
 
 impl QueueView {

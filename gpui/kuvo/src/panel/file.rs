@@ -284,7 +284,7 @@ impl FileView {
                     .overflow_hidden()
                     .text_ui(TypeSize::Small)
                     .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
-                        let sep = (at > 0).then(|| div().flex_none().text_color(c.text_faint).child("/").into_any_element());
+                        let sep = (at > 0).then(|| kuvo_ui::OpensMark::new().into_any_element());
                         let word = if at == last {
                             div().min_w_0().truncate().medium().text_color(c.text).child(crumb).into_any_element()
                         } else {
@@ -369,10 +369,10 @@ impl FileView {
                     }
                 });
                 div().id("file-markdown").debug_selector(|| "file-markdown".into()).min_w_0().p(space::S4)
-                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element()
+                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element()
             }
             Drawing::Table(blocks) if !source => div().id("file-table").debug_selector(|| "file-table".into()).min_w_0().p(space::S3)
-                .child(Markdown::from_blocks("file-table", blocks.clone()).wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
+                .child(Markdown::from_blocks("file-table", blocks.clone()).selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
             Drawing::Json(text) if !source => div().id("file-json").debug_selector(|| "file-json".into()).min_w_0()
                 .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true).selectable(Some((self.selection.clone(), UnitId::new(ROW, &[0]))))).into_any_element(),
             Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
@@ -419,6 +419,7 @@ impl FileView {
                 .px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_muted)
                 .child("This file is too large to show in full.")))
             .child(body);
+        let scrolled = kuvo_ui::Scrollbar::vertical("file-scrollbar", self.scroll.clone()).on(scrolled);
         // Selected in as a conversation is: held past its top or bottom, it scrolls on.
         let scroll = self.scroll.clone();
         div().flex().flex_col().flex_1().min_h_0().min_w_0()

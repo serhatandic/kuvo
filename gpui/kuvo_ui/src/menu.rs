@@ -18,7 +18,6 @@ use gpui::{
 use crate::{
     popover::Raised as _,
     anchor::{Placement, Popover, Side, choose_vertical_side},
-    button::keycap,
     icon::{Icon, IconName, IconSize},
     small::spinner,
     theme::{
@@ -566,9 +565,9 @@ impl Render for Menu {
             .popover_inset(crate::popover::Inset::Menu, cx)
             // A long one (every time zone) scrolls inside itself, never off the window.
             .max_h(px(MOST_HEIGHT))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .children(rows)
+            .relative()
+            .child(div().id("menu-rows").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows))
+            .child(crate::Scrollbar::vertical("menu-scrollbar", self.scroll.clone()))
     }
 }
 
@@ -1214,6 +1213,6 @@ pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &Ap
             .text_color(c.text)
             // (Keys in its words as this system writes them: "⌘⌫" is "Ctrl+Backspace" off a Mac.)
             .child(crate::button::keys_said(text))
-            .children(shortcut.map(|k| keycap(k, c.border_strong, c.text_muted))),
+            .children(shortcut.map(crate::keys::KeyCap::new)),
     )
 }

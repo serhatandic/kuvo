@@ -152,12 +152,22 @@ pub struct Meter {
     used_up: bool,
     tick: Option<(f32, Hsla)>,
     selector: Option<SharedString>,
+    steps: Option<(u32, u32)>,
 }
 
 impl Meter {
     /// A meter `share` full (clamped to 0 to 1).
     pub fn new(share: f32) -> Self {
-        Self { share, color: None, width: None, thin: false, used_up: false, tick: None, selector: None }
+        Self { share, color: None, width: None, thin: false, used_up: false, tick: None, selector: None, steps: None }
+    }
+
+    /// In whole steps rather than a bar: `filled` of `of` short blocks lit, like a signal (a
+    /// plan's power beside the others'). Its width is its blocks'.
+    pub fn steps(filled: u32, of: u32) -> Self {
+        let of = of.max(1);
+        let mut meter = Self::new(filled.min(of) as f32 / of as f32);
+        meter.steps = Some((filled.min(of), of));
+        meter
     }
 
     /// The fill's colour: the theme's accent unless the screen says what it means.
@@ -204,6 +214,15 @@ impl RenderOnce for Meter {
         let share = if self.share.is_finite() { self.share.clamp(0., 1.) } else { 0. };
         let fill = self.color.unwrap_or(c.accent);
         let track = if self.used_up { c.danger.opacity(0.24) } else { c.border };
+        if let Some((filled, of)) = self.steps {
+            return div()
+                .when_some(self.selector, |d, selector| d.debug_selector(move || selector.to_string()))
+                .flex()
+                .flex_none()
+                .gap(px(3.))
+                .children((0..of).map(|ix| div().w(px(10.)).h(px(6.)).rounded(px(2.)).bg(if ix < filled { fill } else { c.text.opacity(0.10) })))
+                .into_any_element();
+        }
         let tick_selector = self.selector.as_ref().map(|selector| format!("{selector}-tick"));
         let height = px(if self.thin { 3. } else { 4. });
         // (A tick stands 9 px tall across the track, centred on it.)
@@ -231,6 +250,7 @@ impl RenderOnce for Meter {
                     .left(relative(at))
                     .bg(color)
             }))
+            .into_any_element()
     }
 }
 
@@ -314,6 +334,92 @@ impl RenderOnce for Disclosure {
             Tint::Own(color) => color,
         };
         Icon::new(icon).size(self.size).color(color)
+    }
+}
+
+/// The "opens" mark, ›: after the words of a row, a link or a list's line that opens a page or a
+/// list under it (a folder in a folder browser, "See all", "Show all 12"), and between the parts of
+/// a breadcrumb (Insights › Claude Code › This week). Always the same mark in the same faint colour,
+/// so the eye learns it; a button that opens a page says so with [`crate::Button::opens`].
+///
+/// A mark, not a button: what's clicked is the row, the link or the crumb it follows.
+#[derive(IntoElement)]
+pub struct OpensMark {
+    size: IconSize,
+}
+
+impl Default for OpensMark {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpensMark {
+    /// 14 px: after a row's words, between a breadcrumb's parts.
+    pub fn new() -> Self {
+        Self { size: IconSize::Nav }
+    }
+
+    /// 12 px: after a link's or a caption's small words.
+    pub fn small(mut self) -> Self {
+        self.size = IconSize::XSmall;
+        self
+    }
+}
+
+impl RenderOnce for OpensMark {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().flex().flex_none().items_center().child(Icon::new(IconName::ChevronRight).size(self.size).color(cx.theme().colors.text_faint))
+    }
+}
+
+/// What a [`StatusMark`] says of the thing beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    /// It worked: a check on a green tint.
+    Done,
+    /// It failed: a cross on a red tint.
+    Failed,
+}
+
+/// A small round mark that says how one thing ended, before its words: a check on a green tint for
+/// one done, a cross on a red tint for one that failed (a bot brought in, a step of a list). 16 px.
+/// For a state that's still going, use a [`StatusDot`] or a spinner instead.
+#[derive(IntoElement)]
+pub struct StatusMark {
+    kind: StatusKind,
+}
+
+impl StatusMark {
+    pub fn new(kind: StatusKind) -> Self {
+        Self { kind }
+    }
+
+    pub fn done() -> Self {
+        Self::new(StatusKind::Done)
+    }
+
+    pub fn failed() -> Self {
+        Self::new(StatusKind::Failed)
+    }
+}
+
+impl RenderOnce for StatusMark {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let (icon, color) = match self.kind {
+            StatusKind::Done => (IconName::Check, c.success),
+            StatusKind::Failed => (IconName::Close, c.danger),
+        };
+        div()
+            .size(px(16.))
+            .flex_none()
+            .rounded_full()
+            .bg(color.opacity(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
     }
 }
 

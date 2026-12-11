@@ -8,7 +8,8 @@
 //!
 //! Two sizes: [`SegmentedSize::Default`] (26 px segments, Settings' rows and forms) and
 //! [`SegmentedSize::Small`] (24 px, in a panel's or a card's header). Both grow with the text size
-//! picked.
+//! picked. A page's one big switch (Monthly or Yearly over the plans) is [`Segmented::pill`]: round
+//! ends, 30 px segments, the chosen one raised on the card colour.
 //!
 //! For tests, each segment is found by its id (`{control}-{place}` unless given), and the chosen
 //! one's words by `{control}-on-{label}`.
@@ -72,6 +73,7 @@ pub struct Segment {
     detail: Option<SharedString>,
     icon: Option<IconName>,
     tooltip: Option<SharedString>,
+    trailing: Option<gpui::AnyElement>,
     selected: bool,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -80,12 +82,12 @@ pub struct Segment {
 impl Segment {
     /// A segment with words.
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { id: None, label: Some(label.into()), detail: None, icon: None, tooltip: None, selected: false, disabled: false, on_click: None }
+        Self { id: None, label: Some(label.into()), detail: None, icon: None, tooltip: None, trailing: None, selected: false, disabled: false, on_click: None }
     }
 
     /// A segment that's only an icon; `label` is its tooltip.
     pub fn icon_only(icon: IconName, label: impl Into<SharedString>) -> Self {
-        Self { id: None, label: None, detail: None, icon: Some(icon), tooltip: Some(label.into()), selected: false, disabled: false, on_click: None }
+        Self { id: None, label: None, detail: None, icon: Some(icon), tooltip: Some(label.into()), trailing: None, selected: false, disabled: false, on_click: None }
     }
 
     /// The id (and debug selector) tests find it by; `{control}-{place}` otherwise.
@@ -97,6 +99,12 @@ impl Segment {
     /// After its words, fainter: how many there are.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// A mark after its words (a chip saying what it saves: "2 months free").
+    pub fn trailing(mut self, element: impl gpui::IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
         self
     }
 
@@ -139,12 +147,20 @@ pub struct Segmented {
     full_width: bool,
     wraps: bool,
     disabled: bool,
+    pill: bool,
 }
 
 impl Segmented {
     /// A control found by tests as `id`.
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, segments: Vec::new(), size: SegmentedSize::Default, full_width: false, wraps: false, disabled: false }
+        Self { id: id.into(), selector: None, segments: Vec::new(), size: SegmentedSize::Default, full_width: false, wraps: false, disabled: false, pill: false }
+    }
+
+    /// A page's one big switch: round ends, 30 px segments, the chosen one raised on the card
+    /// colour (Monthly or Yearly over the plans).
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
     }
 
     /// The debug selector tests find it by, when it isn't its id.
@@ -199,15 +215,16 @@ impl RenderOnce for Segmented {
         let all_off = self.disabled;
         let selector = self.selector.unwrap_or_else(|| self.id.clone());
         let control = self.id.clone();
+        let pill = self.pill;
+        let (height, padding, text) = if pill { (px(30.), space::S4, TypeSize::Small) } else { (scaled(size.segment_height()), size.padding(), size.text()) };
         div()
             .debug_selector(move || selector.to_string())
             .flex()
             .flex_none()
             .items_center()
             .gap(space::S0_5)
-            .p(px(2.))
-            .rounded(radius::NAV)
-            .bg(c.element)
+            .when(!pill, |d| d.p(px(2.)).rounded(radius::NAV).bg(c.element))
+            .when(pill, |d| d.p(px(3.)).rounded(radius::PILL).bg(c.sunken).border_1().border_color(c.border))
             .when(self.full_width, |d| d.w_full())
             .when(self.wraps, |d| d.flex_wrap())
             .children(self.segments.into_iter().enumerate().map(|(ix, segment)| {
@@ -223,17 +240,17 @@ impl RenderOnce for Segmented {
                 div()
                     .id(ElementId::Name(id))
                     .debug_selector(move || selector.to_string())
-                    .h(scaled(size.segment_height()))
-                    .when(segment.label.is_some(), |d| d.px(size.padding()))
-                    .when(segment.label.is_none(), |d| d.w(scaled(size.segment_height() + px(4.))))
+                    .h(height)
+                    .when(segment.label.is_some(), |d| d.px(padding))
+                    .when(segment.label.is_none(), |d| d.w(height + px(4.)))
                     .when(self.full_width, |d| d.flex_1().min_w_0())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(space::S1_5)
-                    .rounded(radius::SMALL)
-                    .text_ui(size.text())
-                    .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(theme.card_shadow()))
+                    .gap(if pill { space::S2 } else { space::S1_5 })
+                    .rounded(if pill { radius::PILL } else { radius::SMALL })
+                    .text_ui(text)
+                    .when(chosen, |d| d.bg(if pill { c.card } else { c.element_raised }).text_color(c.text).medium().shadow(theme.card_shadow()))
                     .when(!chosen, |d| d.text_color(c.text_muted))
                     .when(off, |d| d.opacity(0.5))
                     .when(focusable, |d| d.tab_index(0).focus_visible(|s| s.shadow(crate::button::focus_ring(c.focus_ring))))
@@ -247,6 +264,7 @@ impl RenderOnce for Segmented {
                         div().when_some(on, |d, on| d.debug_selector(move || on)).min_w_0().truncate().child(label)
                     }))
                     .children(segment.detail.map(|detail| div().flex_none().text_color(c.text_faint).child(detail)))
+                    .children(segment.trailing)
             }))
     }
 }

@@ -794,6 +794,7 @@ impl BotsView {
             }
         }
 
+        items.push(Item::Group("Manage Bot".into()));
         items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
         items.push(Item::End);
         items

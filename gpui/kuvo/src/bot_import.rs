@@ -8,6 +8,7 @@
 //! Vault checks. Adding a key opens an inline modal sheet over the page and returns to
 //! the same place; pressing Open goes straight to the bot's chat.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -82,36 +83,6 @@ pub fn bot_face(key: &str, look: Option<&Look>, size: Pixels) -> AnyElement {
         }
     };
     crate::bot_face::still_bot_face(key, face, size)
-}
-
-/// Small green check circle used on finished bot rows, nothing-new card, and one-bot done.
-pub fn status_check(cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    div()
-        .size(px(16.))
-        .flex_none()
-        .rounded_full()
-        .bg(c.success.opacity(0.14))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success))
-        .into_any_element()
-}
-
-/// Small red error circle used on failed bot rows.
-pub fn status_error(cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    div()
-        .size(px(16.))
-        .flex_none()
-        .rounded_full()
-        .bg(c.danger.opacity(0.14))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(IconName::Close).size(IconSize::XSmall).color(c.danger))
-        .into_any_element()
 }
 
 /// Quiet small action button for a missing Vault API key ("Add OPENAI_API_KEY").
@@ -1292,7 +1263,7 @@ impl BotImport {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(status_error(cx))
+                    .child(kuvo_ui::StatusMark::failed())
                     .child(
                         div()
                             .debug_selector({
@@ -1322,7 +1293,7 @@ impl BotImport {
                     .items_center()
                     .gap(space::S2)
                     .children(bot.status.clone().map(|status| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(status)))
-                    .child(status_check(cx))
+                    .child(kuvo_ui::StatusMark::done())
                     .children(open_id.map(|bot_id| {
                         let sel = format!("import-open-{key}");
                         div()
@@ -1521,7 +1492,7 @@ impl BotImport {
                         .text_ui(TypeSize::Small)
                         .medium()
                         .text_color(if failed { c.danger } else { c.success })
-                        .child(if failed { status_error(cx) } else { status_check(cx) })
+                        .child(kuvo_ui::StatusMark::new(if failed { kuvo_ui::StatusKind::Failed } else { kuvo_ui::StatusKind::Done }))
                         .child(run.title.clone())
                         .into_any_element();
                     let mid = if failed {
@@ -1683,7 +1654,7 @@ impl BotImport {
                     body.push(
                         Card::new()
                             .selector("import-nothing-new")
-                            .child(div().flex().items_center().gap(px(10.)).text_ui(TypeSize::Body).text_color(c.text).child(status_check(cx)).child(nothing.clone()))
+                            .child(div().flex().items_center().gap(px(10.)).text_ui(TypeSize::Body).text_color(c.text).child(kuvo_ui::StatusMark::done()).child(nothing.clone()))
                             .into_any_element(),
                     );
                     if let Some(folded) = &preview.up_to_date {
@@ -1917,6 +1888,7 @@ impl Render for BotImport {
                 .justify_center()
                 .px(space::S6)
                 .child(column)
+                .with_scrollbar_of(&self.scroll)
                 .into_any_element()
         };
 

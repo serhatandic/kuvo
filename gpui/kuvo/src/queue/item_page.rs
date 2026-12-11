@@ -7,6 +7,7 @@
 //! description is saved only over the item as it was when the writing began (`ifUpdated`): changed
 //! meanwhile, it says so in one line and keeps what was written.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::HashMap;
 
 use gpui::{
@@ -604,7 +605,8 @@ impl QueueView {
                         .child(main)
                         .children(side.map(|side| div().w(px(260.)).flex_none().pt(space::S2).child(side))),
                 ),
-            );
+            )
+            .with_scrollbar_of(&self.page_scroll);
         // The bar stays where it is; only what's under it scrolls.
         div()
             .id("item-page-body")
@@ -674,7 +676,7 @@ impl QueueView {
             .bg(c.sidebar)
             .text_ui(TypeSize::Small)
             .child(back)
-            .when(here.is_some(), |d| d.child(Icon::new(IconName::ChevronRight).color(c.text_faint)))
+            .when(here.is_some(), |d| d.child(kuvo_ui::OpensMark::new()))
             .children(here)
             .children(more)
             .child(div().flex_1())

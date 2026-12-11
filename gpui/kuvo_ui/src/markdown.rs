@@ -15,6 +15,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 
 use crate::{
     code_block::CodeBlock,
+    scrollbar::WithScrollbar as _,
     selection::{ItemOverlay, Lead, Path, SelectableText, SelectionState, Unit, UnitId},
     icon::{Icon, IconName},
     theme::{ActiveTheme, Colors, MEDIUM, MONO_FONT, REGULAR, StyledType, TypeSize, UI_FONT, radius, space},
@@ -325,13 +326,15 @@ pub fn opens(url: &str) -> bool {
     url.contains(':') && matches!(scheme.as_str(), "http" | "https" | "mailto")
 }
 
+/// A table column's narrowest width: past it, the table scrolls sideways.
+const TABLE_COLUMN: f32 = 96.;
+
 /// Markdown, drawn.
 #[derive(IntoElement)]
 pub struct Markdown {
     id: ElementId,
     blocks: Arc<[Block]>,
     wrap_code: bool,
-    wide_tables: bool,
     selectable: Option<Selectable>,
     pictures: Option<Pictures>,
     on_link: Option<LinkClick>,
@@ -525,18 +528,12 @@ impl Markdown {
 
     /// Draw already parsed blocks (a file preview or a literal table).
     pub fn from_blocks(id: impl Into<ElementId>, blocks: impl Into<Arc<[Block]>>) -> Self {
-        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, wide_tables: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
     }
 
     /// Wrap long code lines in narrow document previews; chat keeps its scrolling code cards.
     pub fn wrap_code(mut self) -> Self {
         self.wrap_code = true;
-        self
-    }
-
-    /// Document tables can scroll sideways rather than squash their columns.
-    pub fn wide_tables(mut self) -> Self {
-        self.wide_tables = true;
         self
     }
 
@@ -580,7 +577,7 @@ impl RenderOnce for Markdown {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
-        let draw = Draw { id: &self.id, wrap_code: self.wrap_code, wide_tables: self.wide_tables, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
+        let draw = Draw { id: &self.id, wrap_code: self.wrap_code, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
         blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
             .text_ui(TypeSize::Body)
             .text_color(colors.text)
@@ -591,7 +588,6 @@ impl RenderOnce for Markdown {
 struct Draw<'a> {
     id: &'a ElementId,
     wrap_code: bool,
-    wide_tables: bool,
     c: &'a Colors,
     sel: Option<&'a Selectable>,
     pictures: Option<&'a Pictures>,
@@ -792,7 +788,7 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 })
                 .collect();
             let cell = |path: &mut Vec<u32>, col: usize, inline: &Inline, weight: FontWeight| {
-                let mut cell = div().min_w(if d.wide_tables { px(96.) } else { px(0.) }).px(space::S3).py(space::S1_5).child(text(d, path, inline, c.text, weight));
+                let mut cell = div().min_w(px(TABLE_COLUMN)).px(space::S3).py(space::S1_5).child(text(d, path, inline, c.text, weight));
                 let style = cell.style();
                 style.flex_grow = Some(shares.get(col).copied().unwrap_or(6.));
                 style.flex_shrink = Some(1.);
@@ -829,14 +825,12 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 path.pop();
                 table = table.child(line);
             }
-            if d.wide_tables {
-                // Equal readable minimum width, then let the existing proportional column
-                // layout distribute any extra room. The chat still fits tables to its column.
-                div().id((element_id(id, path), "scroll")).w_full().min_w_0().overflow_x_scroll()
-                    .child(table.w_full().min_w(px(columns as f32 * 96.))).into_any_element()
-            } else {
-                table.into_any_element()
-            }
+            // Each column keeps a readable width; past the room there is, the table scrolls
+            // sideways under its own scrollbar, and any room left is shared out by the columns.
+            div().id((element_id(id, path), "scroll")).w_full().min_w_0().overflow_x_scroll().restrict_scroll_to_axis()
+                .child(table.w_full().min_w(px(columns as f32 * TABLE_COLUMN)))
+                .with_sideways_scrollbar()
+                .into_any_element()
         }
     }
 }
@@ -1066,5 +1060,50 @@ mod tests {
         let blocks = parse("Here is **the fix and\n\n```ts\nconst a");
         assert_eq!(para(&blocks, 0).text, "Here is **the fix and");
         assert!(matches!(&blocks[1], Block::Code { code, .. } if code == "const a"));
+    }
+
+    struct Message {
+        selection: crate::selection::SelectionState,
+        focus: gpui::FocusHandle,
+    }
+
+    const WIDE: &str = "| Screen | Light | Dark | Width | Height | Where it's kept |\n|---|---|---|---|---|---|\n| insights | yes | yes | 1280 | 960 | gpui/shots/screens-insights-light.png |\n";
+
+    impl gpui::Render for Message {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            // (A message in a narrow chat column, as a conversation draws it.)
+            let column = div().w(px(320.)).child(Markdown::new("message", WIDE).selectable(Selectable::new(self.selection.clone(), "message", &[])));
+            crate::selection::SelectionArea::new(self.selection.clone(), self.focus.clone(), column)
+        }
+    }
+
+    /// The user's (11-28): a table in a message squeezed into the chat's column, its words cut, with
+    /// no way to scroll sideways. Its columns keep a readable width and a sideways swipe brings its
+    /// last column into view; a swipe up or down leaves it where it is.
+    #[gpui::test]
+    fn a_wide_table_in_a_message_scrolls_sideways(cx: &mut gpui::TestAppContext) {
+        use gpui::{Pixels, ScrollDelta, ScrollEvent, point};
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let selection = crate::selection::SelectionState::new();
+        let (_, cx) = cx.add_window_view(|_, cx| Message { selection: selection.clone(), focus: cx.focus_handle() });
+        cx.run_until_parked();
+        // (The fourth header cell's first word, at the chat's edge: what's past the edge isn't laid out.)
+        let width = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, _| selection.point_for(&crate::selection::UnitId::new("message".to_owned(), &[0, 0, 3]), 0).expect("drawn"))
+        };
+        let scroll = |cx: &mut gpui::VisualTestContext, over: gpui::Point<Pixels>, by: gpui::Point<Pixels>| {
+            cx.simulate_mouse_move(over, None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_event(ScrollEvent { position: over, delta: ScrollDelta::Pixels(by), touch_phase: gpui::TouchPhase::Started, ..Default::default() });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        let start = width(cx);
+        assert!(start.x >= px(3. * TABLE_COLUMN), "three readable columns before it: {start:?}");
+        scroll(cx, point(px(100.), start.y), point(px(0.), px(-200.)));
+        assert_eq!(width(cx), start, "up and down doesn't move it sideways");
+        scroll(cx, point(px(100.), start.y), point(px(-2000.), px(0.)));
+        let scrolled = width(cx);
+        assert!(scrolled.x < start.x - px(200.), "scrolled sideways, the rest in view: {scrolled:?}");
     }
 }

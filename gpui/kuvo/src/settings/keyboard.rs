@@ -2,7 +2,7 @@
 //! group, each shortcut a row with its keys as caps in a right-aligned column.
 //!
 //! The shortcuts can't be changed in the app (there is no user keymap), so nothing here offers to.
-use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, div};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, theme::space};
 
 use super::shortcuts::Shortcut;
@@ -174,65 +174,26 @@ fn caps(keys: Keys, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let between = |words: &'static str| div().px(space::S0_5).text_ui(TypeSize::Small).text_color(c.text_faint).child(words).into_any_element();
     let parts: Vec<AnyElement> = match keys {
-        Keys::One(keys) => vec![stroke(&keys, cx)],
+        Keys::One(keys) => vec![stroke(&keys)],
         Keys::Or(all) => {
             let mut parts = Vec::new();
             for (ix, keys) in all.iter().enumerate() {
                 if ix > 0 {
                     parts.push(between("or"));
                 }
-                parts.push(stroke(keys, cx));
+                parts.push(stroke(keys));
             }
             parts
         }
-        Keys::Pair(previous, next) => vec![stroke(&previous, cx), between("/"), stroke(&next, cx)],
-        Keys::Range(first, last) => vec![stroke(&first, cx), between("…"), stroke(&last, cx)],
+        Keys::Pair(previous, next) => vec![stroke(&previous), between("/"), stroke(&next)],
+        Keys::Range(first, last) => vec![stroke(&first), between("…"), stroke(&last)],
     };
     div().flex_none().flex().items_center().gap(space::S1).children(parts).into_any_element()
 }
 
-/// One shortcut's keystrokes (a chord is several, spaced): a cap for each modifier, then one for
-/// the key, in a cluster for each keystroke.
-fn stroke(keys: &str, cx: &App) -> AnyElement {
-    let clusters = keys.split(' ').map(|keystroke| {
-        let mut caps = Vec::new();
-        let mut rest = keystroke;
-        while let Some(first) = rest.chars().next().filter(|ch| matches!(ch, '⌃' | '⌥' | '⇧' | '⌘')) {
-            caps.push(first.to_string());
-            rest = &rest[first.len_utf8()..];
-        }
-        if !rest.is_empty() {
-            caps.push(rest.to_owned());
-        }
-        div().flex().items_center().gap(px(3.)).children(caps.into_iter().map(|key| cap(key, cx))).into_any_element()
-    });
-    div().flex().items_center().gap(space::S1).children(clusters).into_any_element()
-}
-
-/// A key as macOS draws one: a rounded square, filled, a firmer edge at its foot. Off a Mac, by
-/// the name the system's keyboards give it (Ctrl, Shift, Enter).
-fn cap(key: String, cx: &App) -> AnyElement {
-    // (A held key alone is "Ctrl+" said off a Mac: its cap is "Ctrl". The "+" key stays "+".)
-    let key = if cfg!(target_os = "macos") || key == "+" { key } else { kuvo_ui::button::keys_off_the_mac(&key).trim_end_matches('+').to_owned() };
-    let c = cx.theme().colors.clone();
-    let word = key.chars().count() > 2;
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(kuvo_ui::theme::scaled(px(22.)))
-        .min_w(kuvo_ui::theme::scaled(px(22.)))
-        .px(if word { space::S1_5 } else { space::S1 })
-        .rounded(px(5.))
-        .bg(c.element)
-        .border_1()
-        .border_color(c.border)
-        .shadow(vec![gpui::BoxShadow { color: c.border_strong, offset: gpui::point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: false }])
-        .text_ui(if word { TypeSize::Caption } else { TypeSize::Small })
-        .text_color(c.text)
-        .child(key)
-        .into_any_element()
+/// One shortcut's keystrokes (a chord is several, spaced), as keys.
+fn stroke(keys: &str) -> AnyElement {
+    kuvo_ui::Keystrokes::new(keys.to_owned()).into_any_element()
 }
 
 #[cfg(test)]

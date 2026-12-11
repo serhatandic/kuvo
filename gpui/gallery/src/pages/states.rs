@@ -20,6 +20,8 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("A line on a page, under what it’s about", lines(cx), cx),
             section("In a picture’s or a file’s place", tiles(cx), cx),
             section("Over a picture in the viewer, dark in every theme", viewer(cx), cx),
+            section("A whole view while it works, one that waited too long, and one with why the last try failed", whole_states(cx), cx),
+            section("A file shown in a conversation: ready, being checked, gone from the disk, couldn’t be read", files(cx), cx),
         ],
         cx,
     )
@@ -170,4 +172,37 @@ fn viewer(cx: &App) -> impl IntoElement {
         .child(div().flex().flex_col().gap(space::S2).child(label("Being read", cx)).child(stage(LoadingLabel::new("g-viewer-loading", "Loading image…").viewer().into_any_element())))
         .child(div().flex().flex_col().gap(space::S2).child(label("Not there any more", cx)).child(stage(Empty::new("g-viewer-missing", "That file isn’t there any more.").icon(IconName::Image).viewer().into_any_element())))
         .child(div().flex().flex_col().gap(space::S2).child(label("Couldn’t load, with Try Again", cx)).child(stage(CouldntLoad::new("g-viewer-failed", "Couldn’t load this image.").icon(IconName::Image).on_retry(noop).viewer().into_any_element())))
+}
+
+fn whole_states(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let framed = |piece: AnyElement| div().flex_1().min_w_0().rounded(kuvo_ui::theme::radius::CARD).border_1().border_color(c.border).child(piece).into_any_element();
+    div()
+        .flex()
+        .gap(space::S4)
+        .child(framed(Empty::new("g-whole-busy", "Updating Studio").then("It restarts by itself. This takes a minute or two.").icon(IconName::Info).busy(true).action(Button::new("g-whole-busy-go", "Update Now").primary()).whole().into_any_element()))
+        .child(framed(Empty::new("g-whole-warning", "Studio Is Older Than This App").then("Update it to use it from here.").icon(IconName::Warning).warning(true).action(Button::new("g-whole-switch", "Switch to Mini")).action(Button::new("g-whole-go", "Update Now").primary()).whole().into_any_element()))
+        .child(framed(
+            Empty::new("g-whole-note", "Can’t Reach Studio")
+                .then("Make sure it’s on and connected, then Try Again.")
+                .icon(IconName::Info)
+                .note(kuvo_ui::Notice::said("g-whole-note-error", kuvo_ui::Tone::Warning, "Couldn’t reach it: the connection timed out."))
+                .action(Button::new("g-whole-again", "Try Again").primary())
+                .whole()
+                .into_any_element(),
+        ))
+}
+
+fn files(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let w = gpui::px(380.);
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S3)
+        .child(kuvo_ui::FileCard::new("g-file-ready", "report.pdf").tag("PDF", c.danger).line("PDF · 1.2 MB").max_w(w).action(Button::new("g-file-open", "Open").icon_after(IconName::External).size(ButtonSize::Small)))
+        .child(kuvo_ui::FileCard::new("g-file-text", "notes.md").tag("MD", c.accent).line("Markdown · 4.1 KB").max_w(w).action(Button::new("g-file-preview", "Preview").icon_after(IconName::PanelRight).size(ButtonSize::Small)).action(Button::icon_only("g-file-open-2", IconName::External, "Open").style(kuvo_ui::ButtonStyle::Secondary).size(ButtonSize::Small)))
+        .child(kuvo_ui::FileCard::new("g-file-checking", "data.json").tag("JSON", c.text_muted).checking("JSON · Checking…").max_w(w))
+        .child(kuvo_ui::FileCard::new("g-file-missing", "draft.txt").icon(IconName::File).missing("No longer on disk · tmp/").max_w(w))
+        .child(kuvo_ui::FileCard::new("g-file-failed", "photo.png").icon(IconName::Image).failed("The computer is offline.").max_w(w).action(Button::new("g-file-again", "Try Again").size(ButtonSize::Small)))
 }

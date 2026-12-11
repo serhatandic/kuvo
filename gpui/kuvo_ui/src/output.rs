@@ -6,6 +6,7 @@
 //! The view that draws them owns whether each is shown whole, as it owns a thinking block's being
 //! open: these hold no state.
 
+use crate::WithScrollbar as _;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -265,6 +266,7 @@ pub fn well_units_shaped(text: &str, command: Option<&str>, whole: bool, shape: 
 
 impl RenderOnce for OutputWell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let across = window.use_keyed_state((self.id.clone(), "across"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let c = &cx.theme().colors;
         // (Wrapped: the rows drawn are folded, and the button counts the lines it has.)
         let columns = self.wrap.as_ref().map(|width| width.get()).filter(|width| *width > px(0.)).map(|width| {
@@ -315,10 +317,12 @@ impl RenderOnce for OutputWell {
                     .w_full()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
+                    .track_scroll(&across)
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
                     .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(earlier).children(body).children(empty).children(more)),
             )
+            .child(crate::Scrollbar::horizontal((self.id.clone(), "scrollbar"), across))
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
 }
@@ -565,7 +569,8 @@ pub fn diff_units(lines: &[DiffLine], whole: bool, base: &[u32]) -> Vec<Unit> {
 }
 
 impl RenderOnce for DiffView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let across = window.use_keyed_state((self.id.clone(), "across"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let c = cx.theme().colors.clone();
         // Folded by its unchanged stretches, or to its first lines.
         let (shown, button, unshown): (Vec<Shown>, Option<String>, usize) = match &self.folding {
@@ -701,7 +706,10 @@ impl RenderOnce for DiffView {
                             .min_w_0()
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
-                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
+                            .track_scroll(&across)
+                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes))
+                            // (Its scrollbar under the code, not the numbers.)
+                            .with_sideways_scrollbar_of(&across),
                     ),
             )
             .children(more)
@@ -794,6 +802,9 @@ mod tests {
         assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
         assert!(at(cx, "diff", &[1], 0).x < start.x, "its code moved");
         assert_eq!(cx.debug_bounds("diff-gutter"), Some(numbers), "its numbers stayed put");
+        // Its scrollbar runs under the code, beside the numbers, not along the whole card's foot.
+        let bar = cx.debug_bounds("diff-scrollbar").expect("its scrollbar");
+        assert!(bar.left() >= numbers.right(), "the scrollbar starts where the code does: {bar:?}, numbers {numbers:?}");
     }
 
     #[test]

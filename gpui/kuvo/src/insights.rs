@@ -12,9 +12,10 @@ use gpui::{
 };
 use kuvo_box::{BoxClient, areas::Look, paths};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, StyledType, TypeSize,
+    column,
     icon::{Mark, provider_mark as mark_asset},
-    theme::{radius, scaled, space},
+    theme::{scaled, space},
 };
 use serde::Deserialize;
 
@@ -514,7 +515,7 @@ impl InsightsView {
         let place = match self.narrowing.split_last() {
             None => title(false).child("Insights").into_any_element(),
             Some((last, before)) => {
-                let chevron = || Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint);
+                let chevron = kuvo_ui::OpensMark::new;
                 div().flex().items_center().gap(space::S2).min_w_0()
                     .child(title(true).id("insights-crumb-root").debug_selector(|| "insights-crumb-root".into()).flex_none().cursor_pointer()
                         .hover(|d| d.text_color(c.text)).on_click(cx.listener(|this, _, _, cx| this.back_to(0, cx))).child("Insights"))
@@ -684,8 +685,8 @@ impl InsightsView {
             }))
         }).collect(), TypeSize::Small, cx);
         let headings = div().flex().items_center().gap(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint)
-            .when(wide, |d| d.child(div().w(px(52.))))
-            .child(cell(76.).child("Cost")).child(cell(68.).child("Tokens")).child(cell(52.).child("Cache"));
+            .when(wide, |d| d.child(column(METER, ColumnAlign::Center)))
+            .child(column(COST, ColumnAlign::End).child("Cost")).child(column(TOKENS, ColumnAlign::End).child("Tokens")).child(column(CACHE, ColumnAlign::End).child("Cache"));
         let most = list.rows.iter().map(|row| row.measures.cost).fold(0., f64::max).max(0.01);
         let shown = if self.show_all { list.rows.len() } else { list.rows.len().min(ROWS) };
         let nested = list.rows.iter().any(|row| !row.sessions.is_empty());
@@ -701,11 +702,8 @@ impl InsightsView {
             .child(div().flex().flex_wrap().items_center().justify_between().gap(space::S3).pb(space::S3).child(tabs).child(headings))
             .child(div().flex().flex_col().child(kuvo_ui::Divider::horizontal()).children(rows))
             .when(list.rows.len() > ROWS, |d| d.child(div().pt(space::S2).flex().child(
-                div().id("insights-show-all").debug_selector(|| "insights-show-all".into()).cursor_pointer().px(space::S2).py(px(5.))
-                    .rounded(radius::NAV).text_ui(TypeSize::Caption).medium().text_color(c.text_muted)
-                    .hover(|d| d.bg(c.hover).text_color(c.text))
-                    .on_click(cx.listener(|this, _, _, cx| { this.show_all = !this.show_all; cx.notify(); }))
-                    .child(if self.show_all { "Show less" } else { "Show all" }))))
+                Button::new("insights-show-all", if self.show_all { "Show less" } else { "Show all" }).ghost().quiet().size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| { this.show_all = !this.show_all; cx.notify(); })))))
             .into_any_element()
     }
 
@@ -732,17 +730,16 @@ impl InsightsView {
         } else {
             div().into_any_element()
         };
-        div().id(("insights-row", i)).debug_selector(move || format!("insights-row-{i}").into())
-            .flex().items_center().gap(space::S2).min_h(scaled(px(40.))).px(px(6.)).mx(px(-6.)).rounded(radius::NAV)
-            .cursor_pointer().hover(|d| d.bg(c.hover))
+        kuvo_ui::pressable_column_row_of(("insights-row", i), ColumnRowHeight::Tall, cx).debug_selector(move || format!("insights-row-{i}").into())
+            .mx(-space::S3)
             .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
             .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                 .child(toggle)
                 .child(row_icon(row, &c))
                 .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
                 .children(row.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-            .when(wide, |d| d.child(kuvo_ui::Meter::new(share).width(px(52.)).thin().color(c.art.chart_bar)))
-            .child(figures(&row.measures, TypeSize::Small, true, &c))
+            .when(wide, |d| d.child(column(METER, ColumnAlign::Center).child(kuvo_ui::Meter::new(share).width(scaled(METER)).thin().color(c.art.chart_bar))))
+            .children(figures(&row.measures, TypeSize::Small, true, &c))
             .into_any_element()
     }
 
@@ -751,28 +748,24 @@ impl InsightsView {
         let all = self.expanded_all.contains(&row.id);
         let shown = if all { row.sessions.len() } else { row.sessions.len().min(SESSIONS) };
         let bot = row.id.clone();
-        div().pb(space::S2).flex()
+        div().pb(space::S2).mr(-space::S3).flex()
             .debug_selector(|| "insights-sessions".into())
             .child(div().w(px(28.)).flex_none().flex().justify_center().py(px(4.)).child(div().w(px(1.)).h_full().bg(c.border_strong)))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .children(row.sessions.iter().take(shown).map(|session| {
                     let narrow = Narrow::session(&session.id, &session.name);
                     let id = session.id.clone();
-                    div().id(SharedString::from(format!("insights-session-{id}"))).debug_selector(move || format!("insights-session-{id}").into())
-                        .flex().items_center().gap(space::S2).min_h(scaled(px(30.))).px(px(6.)).rounded(px(6.)).cursor_pointer().hover(|d| d.bg(c.hover))
+                    kuvo_ui::pressable_column_row(SharedString::from(format!("insights-session-{id}")), cx).debug_selector(move || format!("insights-session-{id}").into())
                         .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
                         .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                             .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(session.name.clone()))
                             .children(session.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-                        .when(wide, |d| d.child(div().w(px(52.)).flex_none()))
-                        .child(figures(&session.measures, TypeSize::Caption, false, &c))
+                        .when(wide, |d| d.child(column(METER, ColumnAlign::Center)))
+                        .children(figures(&session.measures, TypeSize::Caption, false, &c))
                 }))
-                .when(row.sessions.len() > shown, |d| d.child(div().id(SharedString::from(format!("insights-sessions-all-{bot}")))
-                    .debug_selector(|| "insights-sessions-all".into())
-                    .cursor_pointer().h(scaled(px(28.))).px(px(6.)).rounded(px(6.)).flex().items_center()
-                    .text_ui(TypeSize::Caption).text_color(c.text_faint).hover(|d| d.text_color(c.text_muted))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.expanded_all.insert(bot.clone()); cx.notify(); }))
-                    .child("Show all"))))
+                .when(row.sessions.len() > shown, |d| d.child(div().flex().pt(space::S1).child(
+                    Button::new("insights-sessions-all", "Show all").ghost().quiet().size(ButtonSize::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| { this.expanded_all.insert(bot.clone()); cx.notify(); }))))))
             .into_any_element()
     }
 
@@ -785,14 +778,13 @@ impl InsightsView {
                 let cold = standout.kind == "cache";
                 let measures = Measures { low_cache: standout.measures.low_cache || cold, ..standout.measures };
                 // (A hairline over each.)
-                let row = div().id(("insights-standout", i)).debug_selector(move || format!("insights-standout-{i}").into())
-                    .flex().items_center().gap(space::S2).min_h(scaled(px(36.))).px(px(6.)).mx(px(-6.)).rounded(radius::NAV)
-                    .cursor_pointer().hover(|d| d.bg(c.hover))
+                let row = kuvo_ui::pressable_column_row_of(("insights-standout", i), ColumnRowHeight::Tall, cx).debug_selector(move || format!("insights-standout-{i}").into())
+                    .mx(-space::S3)
                     .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
                     .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(standout.name.clone()))
                         .child(reason(&standout.reason, cold)))
-                    .child(figures(&measures, TypeSize::Small, true, &c));
+                    .children(figures(&measures, TypeSize::Small, true, &c));
                 [kuvo_ui::Divider::horizontal().into_any_element(), row.into_any_element()]
             })))
             .into_any_element()
@@ -836,11 +828,12 @@ impl Render for InsightsView {
                 parts
             }
         };
-        div().id("insights").debug_selector(|| "insights".into()).size_full().bg(c.surface)
+        let page = div().id("insights").debug_selector(|| "insights".into()).size_full()
             .text_ui(TypeSize::Small).text_color(c.text).overflow_y_scroll().track_scroll(&self.scroll)
             .child(div().w_full().max_w(px(860.)).mx_auto().px(px(40.)).py(px(32.)).flex().flex_col().gap(px(28.))
                 .child(self.header(cx))
-                .children(content))
+                .children(content));
+        kuvo_ui::Scrollbar::vertical("insights-scrollbar", self.scroll.clone()).on(page).bg(c.surface)
     }
 }
 
@@ -861,17 +854,20 @@ fn reason(words: &str, warn: bool) -> AnyElement {
     if warn { chip.tone(kuvo_ui::ChipTone::Warning) } else { chip.quiet() }.into_any_element()
 }
 
-fn cell(width: f32) -> gpui::Div {
-    div().w(scaled(px(width))).flex_none().text_align(gpui::TextAlign::Right)
-}
+/// The columns' widths: the share bar, cost, tokens and cache rate.
+const METER: Pixels = px(52.);
+const COST: Pixels = px(76.);
+const TOKENS: Pixels = px(68.);
+const CACHE: Pixels = px(52.);
 
 /// Cost, tokens and cache rate in their columns.
-fn figures(measures: &Measures, text: TypeSize, strong: bool, c: &kuvo_ui::theme::Colors) -> gpui::Div {
+fn figures(measures: &Measures, text: TypeSize, strong: bool, c: &kuvo_ui::theme::Colors) -> [gpui::Div; 3] {
     let quiet = if strong { c.text_muted } else { c.text_faint };
-    div().flex().flex_none().items_center().gap(space::S2).text_ui(text)
-        .child(cell(76.).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost(measures.cost)))
-        .child(cell(68.).text_color(quiet).child(tokens(measures.tokens)))
-        .child(cell(52.).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)))
+    [
+        column(COST, ColumnAlign::End).text_ui(text).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost(measures.cost)),
+        column(TOKENS, ColumnAlign::End).text_ui(text).text_color(quiet).child(tokens(measures.tokens)),
+        column(CACHE, ColumnAlign::End).text_ui(text).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)),
+    ]
 }
 
 fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {

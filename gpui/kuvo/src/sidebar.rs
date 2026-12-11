@@ -21,7 +21,7 @@ use kuvo_ui::{
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
     small::{Chip, spinner, status_dot},
     theme::{
-        APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space,
+        APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space,
     },
 };
 
@@ -413,18 +413,20 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 }),
         )
         .child(
-            div()
-                .id("sidebar-lists")
-                .key_context(CONTEXT)
-                .track_focus(workspace.list_focus())
-                .track_scroll(workspace.list_scroll())
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(space::S2)
-                .pb(space::S4)
-                .children(lists),
+            div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(
+                div()
+                    .id("sidebar-lists")
+                    .key_context(CONTEXT)
+                    .track_focus(workspace.list_focus())
+                    .track_scroll(workspace.list_scroll())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(space::S2)
+                    .pb(space::S4)
+                    .children(lists),
+            )
+            .child(kuvo_ui::Scrollbar::vertical("sidebar-scrollbar", workspace.list_scroll().clone())),
         )
         .into_any_element()
 }
@@ -976,37 +978,21 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         crate::session_card::beside(id, card)
     });
 
-    let (hover, pressed, selected_bg, accent) = (c.hover, c.pressed, c.selected, c.accent);
-    let text_color = if selected || !archived {
-        on_row(c.text, APCA_BODY)
-    } else {
-        on_row(c.text_muted, APCA_MUTED)
-    };
     let open = id.to_owned();
     let hover_key = row_key.clone();
     let menu_session = id.to_owned();
     let menu_key = row_key.clone();
     let workspace_handle = cx.entity();
 
-    let row = div()
-        .id(SharedString::from(row_key.clone()))
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .h(NAV_ROW_HEIGHT)
-        .pl(space::S2)
-        .pr(if show_actions { space::S1 } else { space::S2 })
-        .rounded(radius::NAV)
-        .border_1()
-        .border_color(if cursor { accent } else { gpui::transparent_black() })
-        .text_role(TextRole::RowLabel)
-        .text_color(text_color)
-        .when(selected, |r| r.bg(selected_bg))
-        .when(!selected && (cursor || is_hovered || menu_open || popover.is_some()), |r| r.bg(hover))
-        .cursor_pointer()
-        .tab_index(0)
-        .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-        .when(!selected, |r| r.active(move |s| s.bg(pressed)))
+    let row = NavRow::new(SharedString::from(row_key.clone()), title)
+        .leading(leading)
+        .trailing(end)
+        .selected(selected)
+        .cursor(cursor)
+        .hovered(is_hovered || menu_open || popover.is_some())
+        .muted(archived)
+        .tight_end(show_actions)
+        .inert(!opens)
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
                 this.set_hovered_row(Some(hover_key.clone()), cx);
@@ -1014,11 +1000,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
                 this.set_hovered_row(None, cx);
             }
         }))
-        .when(opens, |r| r.on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx))))
-        .when(!opens, |r| r.cursor_default())
-        .child(div().flex().flex_none().justify_center().min_w(IconSize::Nav.pixels()).child(leading))
-        .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(end);
+        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
 
     if on.is_some() {
         return div().relative().debug_selector(move || row_key_id).child(row).into_any_element();
@@ -1039,7 +1021,6 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
 
 /// A conversation the search found words in: its title, and the words around them under it.
 fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    let c = cx.theme().colors.clone();
     let facts = workspace.listing().facts(id).cloned();
     let title = facts
         .as_ref()
@@ -1060,34 +1041,12 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
     let menu_key = row_key.clone();
     let workspace_handle = cx.entity();
 
-    let (hover, selected_bg) = (c.hover, c.selected);
-    let row_bg = if selected {
-        Some(c.sidebar.blend(selected_bg))
-    } else if cursor || is_hovered || menu_open || popover.is_some() {
-        Some(c.sidebar.blend(hover))
-    } else {
-        None
-    };
-    let found_title_color = if selected || !archived {
-        row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY))
-    } else {
-        row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED))
-    };
-    let found_snippet_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
-    let row = div()
-        .id(SharedString::from(format!("found-{id}")))
-        .flex()
-        .flex_col()
-        .gap(space::S0_5)
-        .px(space::S2)
-        .py(space::S1_5)
-        .rounded(radius::NAV)
-        .border_1()
-        .border_color(if cursor { c.accent } else { gpui::transparent_black() })
-        .when(selected, |d| d.bg(selected_bg))
-        .when(!selected && (cursor || is_hovered || menu_open || popover.is_some()), |d| d.bg(hover))
-        .cursor_pointer()
-        .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
+    let row = NavRow::new(SharedString::from(format!("found-{id}")), title)
+        .detail(snippet.trim().to_owned(), 2)
+        .selected(selected)
+        .cursor(cursor)
+        .hovered(is_hovered || menu_open || popover.is_some())
+        .muted(archived)
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
                 this.set_hovered_row(Some(hover_key.clone()), cx);
@@ -1095,9 +1054,7 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
                 this.set_hovered_row(None, cx);
             }
         }))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(found_title_color).child(title))
-        .child(div().min_w_0().text_role(TextRole::RowDetail).text_color(found_snippet_color).line_clamp(2).child(snippet.trim().to_owned()));
+        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))
@@ -1169,26 +1126,20 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
         None
     };
     let when_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-    let detail_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
     let end: AnyElement = if show_actions {
         row_hover_actions(id, &row_key, &hover_buttons, cx)
     } else {
         div().flex_none().text_role(TextRole::Meta).text_color(when_color).child(when).into_any_element()
     };
 
-    let row = div()
-        .id(SharedString::from(format!("needs-{id}")))
-        .flex()
-        .gap(space::S2)
-        .px(space::S2)
-        .py(space::S1_5)
-        .rounded(radius::NAV)
-        .border_1()
-        .border_color(if cursor { c.accent } else { gpui::transparent_black() })
-        .cursor_pointer()
-        .when(selected, |r| r.bg(selected_bg))
-        .when(!selected && (cursor || is_hovered || menu_open || popover.is_some()), |r| r.bg(hover))
-        .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
+    let mark = row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx));
+    let row = NavRow::new(SharedString::from(format!("needs-{id}")), title)
+        .detail(detail, 1)
+        .leading(mark)
+        .trailing(end)
+        .selected(selected)
+        .cursor(cursor)
+        .hovered(is_hovered || menu_open || popover.is_some())
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
                 this.set_hovered_row(Some(hover_key.clone()), cx);
@@ -1196,10 +1147,7 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
                 this.set_hovered_row(None, cx);
             }
         }))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx))))
-        .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(detail), &c))
-        .child(end);
+        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))

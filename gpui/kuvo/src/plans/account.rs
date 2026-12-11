@@ -3,6 +3,7 @@
 //! Creem's portal in the browser. Signed out, it says Kuvo is free for personal use, and that you
 //! sign in only when you buy. Every fact and refusal is the box's.
 
+use kuvo_ui::WithScrollbar as _;
 use gpui::{AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use kuvo_box::accounts::said;
 use kuvo_ui::{
@@ -284,7 +285,7 @@ impl Render for AccountView {
             .relative()
             .size_full()
             .bg(c.sidebar)
-            .child(div().id("account-scroll").size_full().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).child(body))))
+            .child(div().id("account-scroll").size_full().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).child(body))).with_scrollbar())
             .children(self.asking_view(cx))
     }
 }

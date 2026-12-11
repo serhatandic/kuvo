@@ -19,6 +19,7 @@ pub mod side_chat;
 pub mod subagents;
 pub mod tabs;
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -1203,7 +1204,8 @@ impl SidePanel {
                     .items_center()
                     .gap(px(2.))
                     .overflow_x_scroll()
-                    .children(tabs),
+                    .children(tabs)
+                    .with_sideways_scrollbar_of(&self.tab_scroll),
             )
             .when(!fresh, |d| d.child(button("panel-new-tab", IconName::Plus, IconSize::Nav, "New Tab").on_click(cx.listener(|this, _, _, cx| this.open_new(cx)))))
             .child(div().flex_1())

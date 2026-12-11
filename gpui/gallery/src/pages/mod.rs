@@ -12,6 +12,7 @@ mod rows;
 mod selection;
 mod small;
 mod states;
+mod tables;
 mod text_field;
 mod theme;
 
@@ -44,18 +45,19 @@ pub(crate) fn shot_height(block: Block) -> f32 {
     match block {
         Block::Theme => 1640.,
         Block::Icons => 1690.,
-        Block::Buttons => 1100.,
+        Block::Buttons => 1400.,
         Block::TextField => 1000.,
-        Block::Inputs => 2900.,
+        Block::Inputs => 3450.,
         Block::ChatList => 840.,
         Block::Markdown => 900.,
         Block::Selection => 1000.,
         Block::CodeBlocks => 1250.,
         Block::Menus => 1180.,
         Block::Overlays => 3300.,
-        Block::Rows => 1420.,
-        Block::SmallPieces => 1900.,
-        Block::States => 4950.,
+        Block::Rows => 1560.,
+        Block::Tables => 1010.,
+        Block::SmallPieces => 2480.,
+        Block::States => 6100.,
         Block::SidebarDrafts => 1000.,
     }
 }
@@ -79,6 +81,7 @@ pub(crate) fn render(
         Block::Menus => menus::page(&demos.menus, window, cx),
         Block::Overlays => overlays::page(window, cx),
         Block::Rows => rows::page(window, cx),
+        Block::Tables => tables::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
         Block::States => states::page(window, cx),
         Block::SidebarDrafts => demos.drafts.clone().into_any_element(),

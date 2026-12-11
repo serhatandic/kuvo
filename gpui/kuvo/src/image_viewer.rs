@@ -15,15 +15,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, Global, Hsla, Image, ImageFormat,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, Global, Image, ImageFormat,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, PinchEvent, Pixels, Point, Render,
     ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage as _, Task, WeakEntity, Window,
     WindowId, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, ButtonStyle, Icon, IconName, IconSize, StyledType, TypeSize, ViewerPill,
     menu::Tooltip,
-    theme::{Viewer, radius, space},
+    theme::{radius, space},
 };
 
 use crate::pictures::{self, Read};
@@ -590,50 +590,12 @@ impl Render for ImageViewer {
             .child(div().flex_1().flex_basis(px(0.)).min_w((lights - space::S5 - space::S3).max(px(0.))))
             // The centred identity pill
             .child(
-                div()
-                    .id("picture-identity-pill")
-                    .debug_selector(|| "picture-identity-pill".into())
-                    .min_w_0()
+                ViewerPill::bar("picture-identity-pill")
                     .max_w(px(640.))
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S3)
-                    .h(px(34.))
-                    .rounded(radius::PILL)
-                    .bg(pill_bg)
-                    .border_1()
-                    .border_color(pill_edge)
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(1.))
-                            .rounded(radius::PILL)
-                            .bg(v.ink.opacity(0.10))
-                            .text_ui(TypeSize::Caption)
-                            .text_color(fg_muted)
-                            .child(item.source_tag.clone()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_ui(TypeSize::Small)
-                            .medium()
-                            .text_color(fg)
-                            .child(item.name.clone()),
-                    )
+                    .child(ViewerPill::tag("picture-source", item.source_tag.clone()))
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(fg).child(item.name.clone()))
                     .when_some(dims_meta, |d, (meta, selector)| {
-                        d.child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .flex_none()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(fg_faint)
-                                .child(meta),
-                        )
+                        d.child(div().debug_selector(move || selector.clone()).flex_none().text_ui(TypeSize::Caption).text_color(fg_faint).child(meta))
                     }),
             )
             // Right floating action pill + prominent Close pill
@@ -648,77 +610,33 @@ impl Render for ImageViewer {
                     .when(has_image, |d| {
                         let copied = session.copied;
                         let has_local = item.local_path.is_some();
+                        let copy = Button::icon_only("picture-copy", if copied { IconName::Check } else { IconName::Copy }, if copied { "Copied to clipboard" } else { "Copy image" })
+                            .style(ButtonStyle::OverlayGhost)
+                            .pill()
+                            .size(ButtonSize::Small);
+                        let copy = if copied { copy.icon_color(accent) } else { copy };
                         d.child(
-                            div()
-                                .id("picture-actions-pill")
-                                .h(px(34.))
-                                .px(space::S1_5)
-                                .rounded(radius::PILL)
-                                .bg(pill_bg)
-                                .border_1()
-                                .border_color(pill_edge)
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(stage_action_btn(
-                                    "picture-copy",
-                                    &v,
-                                    if copied { IconName::Check } else { IconName::Copy },
-                                    if copied { "Copied to clipboard" } else { "Copy image" },
-                                    if copied { accent } else { fg_muted },
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.copy_active(cx);
-                                    }),
-                                ))
-                                .child(stage_action_btn(
-                                    "picture-save",
-                                    &v,
-                                    IconName::ArrowDown,
-                                    "Save copy\u{2026}",
-                                    fg_muted,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.save_active(cx);
-                                    }),
-                                ))
+                            ViewerPill::bar("picture-actions-pill")
+                                .child(copy.on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.copy_active(cx);
+                                })))
+                                .child(Button::icon_only("picture-save", IconName::ArrowDown, "Save copy\u{2026}").style(ButtonStyle::OverlayGhost).pill().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.save_active(cx);
+                                })))
                                 .when(has_local, |d| {
-                                    d.child(stage_action_btn(
-                                        "picture-open-external",
-                                        &v,
-                                        IconName::External,
-                                        "Open in default app",
-                                        fg_muted,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.open_active_external(cx);
-                                        }),
-                                    ))
+                                    d.child(Button::icon_only("picture-open-external", IconName::External, "Open in default app").style(ButtonStyle::OverlayGhost).pill().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_active_external(cx);
+                                    })))
                                 }),
                         )
                     })
-                    .child(
-                        div()
-                            .id("picture-close")
-                            .debug_selector(|| "picture-close".into())
-                            .size(px(34.))
-                            .rounded(radius::PILL)
-                            .bg(pill_bg)
-                            .border_1()
-                            .border_color(v.ink.opacity(0.22))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(v.pill_hover))
-                            .tooltip(|_, cx| Tooltip::new("Close (Esc)").build(cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close(window, cx);
-                            }))
-                            .child(Icon::new(IconName::Close).size(IconSize::Nav).color(fg)),
-                    ),
+                    .child(Button::icon_only("picture-close", IconName::Close, "Close (Esc)").style(ButtonStyle::Overlay).pill().on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close(window, cx);
+                    }))),
             );
 
         // Center stage body
@@ -840,13 +758,11 @@ impl Render for ImageViewer {
             .justify_center()
             .gap(space::S4)
             .when(multi, |d| {
-                d.child(stage_nav_btn(
+                d.child(stage_nav(
                     "picture-prev",
-                    &v,
                     IconName::ChevronLeft,
                     "Previous image (\u{2190})",
                     can_prev,
-                    fg,
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.step(-1, window, cx);
@@ -864,44 +780,15 @@ impl Render for ImageViewer {
                     .justify_center()
                     .gap(space::S2)
                     .child(stage_body)
-                    .when_some(item.caption.clone(), |d, caption| {
-                        d.child(
-                            div()
-                                .id("picture-caption")
-                                .max_w(px(640.))
-                                .px(space::S3)
-                                .py(px(3.))
-                                .rounded(radius::PILL)
-                                .bg(v.caption)
-                                .text_ui(TypeSize::Small)
-                                .text_color(fg_muted)
-                                .text_center()
-                                .truncate()
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(caption),
-                        )
-                    })
-                    .when_some(session.save_error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .px(space::S3)
-                                .py(px(3.))
-                                .rounded(radius::PILL)
-                                .bg(pill_bg)
-                                .text_ui(TypeSize::Caption)
-                                .text_color(theme.colors.danger)
-                                .child(err),
-                        )
-                    }),
+                    .when_some(item.caption.clone(), |d, caption| d.child(ViewerPill::caption("picture-caption", caption)))
+                    .when_some(session.save_error.clone(), |d, err| d.child(ViewerPill::said("picture-save-error", err, Some(theme.colors.danger)))),
             )
             .when(multi, |d| {
-                d.child(stage_nav_btn(
+                d.child(stage_nav(
                     "picture-next",
-                    &v,
                     IconName::ChevronRight,
                     "Next image (\u{2192})",
                     can_next,
-                    fg,
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.step(1, window, cx);
@@ -1138,61 +1025,14 @@ fn filmstrip_range(active: usize, total: usize) -> std::ops::Range<usize> {
     start..(start + FILMSTRIP_WINDOW)
 }
 
-fn stage_action_btn(
-    id: &'static str,
-    v: &Viewer,
-    icon: IconName,
-    tooltip: &'static str,
-    color: Hsla,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+/// Previous or Next beside the picture. One that's off still takes its click, so it never
+/// reaches the backdrop (which closes the viewer).
+fn stage_nav(id: &'static str, icon: IconName, tooltip: &'static str, enabled: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
     div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .size(px(26.))
-        .rounded(radius::PILL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(v.ink.opacity(0.14)))
-        .tooltip(move |_, cx| Tooltip::new(tooltip).build(cx))
-        .on_click(on_click)
-        .child(Icon::new(icon).size(IconSize::Nav).color(color))
-        .into_any_element()
-}
-
-fn stage_nav_btn(
-    id: &'static str,
-    v: &Viewer,
-    icon: IconName,
-    tooltip: &'static str,
-    enabled: bool,
-    fg: Hsla,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let pill_pressed = v.pill_pressed;
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
+        .id(SharedString::from(format!("{id}-holder")))
         .flex_none()
-        .size(px(40.))
-        .rounded(radius::PILL)
-        .bg(v.pill)
-        .border_1()
-        .border_color(v.ink.opacity(if enabled { 0.16 } else { 0.08 }))
-        .opacity(if enabled { 1.0 } else { 0.35 })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(enabled, |d| {
-            d.cursor_pointer()
-                .hover(move |s| s.bg(pill_pressed))
-                .tooltip(move |_, cx| Tooltip::new(tooltip).build(cx))
-                .on_click(on_click)
-        })
-        .when(!enabled, |d| d.on_click(|_, _, cx| cx.stop_propagation()))
-        .child(Icon::new(icon).size(IconSize::Medium).color(fg))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(Button::icon_only(id, icon, tooltip).style(ButtonStyle::Overlay).pill().size(ButtonSize::Large).icon_size(IconSize::Medium).disabled(!enabled).on_click(on_click))
         .into_any_element()
 }
 

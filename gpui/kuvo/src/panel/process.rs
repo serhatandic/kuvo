@@ -2,6 +2,7 @@
 //! box where it runs (`kuvo/work/background/<session>/commands/<id>/output`, followed); Stop stops
 //! it there. Once it ends, its last output stays, said to have ended.
 
+use kuvo_ui::WithScrollbar as _;
 use std::time::Duration;
 
 use gpui::{
@@ -264,6 +265,7 @@ impl Render for ProcessView {
                     })
                     .children(note)
                     .children(self.stop_failed.clone().map(|why| kuvo_ui::Notice::inline("stop-failed", kuvo_ui::Tone::Error, "It couldn’t be stopped").detail(why)))
+                    .with_scrollbar_of(&self.scroll)
                     .into_any_element()
             }
         };

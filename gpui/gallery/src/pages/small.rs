@@ -1,7 +1,7 @@
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, ScrollHandle, StatefulInteractiveElement as _, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, IconName, IconSize, Meter, PathLine, ScrollFade,
-    StatusDot, StyledType, Tab, TypeSize, UnderlineTabs,
+    QuoteChip, Scrollbar, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs,
     bot::{Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, Switch, count_badge, spinner},
@@ -23,8 +23,9 @@ impl Default for Settings {
     }
 }
 
-pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+pub fn page(settings: &Settings, window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     let toggles = toggles(settings, cx).into_any_element();
+    let ends = ends(window, cx).into_any_element();
     frame(
         "Small pieces",
         "Switches for settings that apply at once, checkboxes for choices confirmed later, and the small marks: chips, status dots, avatars and the frames that hold faces, meters, the disclosure chevron, underline tabs, scroll fades and path lines.",
@@ -35,6 +36,8 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Avatars and faces", avatars(cx), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
+            section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
+            section("Status marks, quote chips and scrollbars", ends, cx),
         ],
         cx,
     )
@@ -271,6 +274,43 @@ fn meters(cx: &App) -> impl IntoElement {
     ])
 }
 
+fn opens(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let words = |w: &'static str, color| div().text_ui(TypeSize::Small).text_color(color).child(w);
+    lines([
+        line()
+            .child(label("Opens", cx))
+            .child(div().w(px(240.)).flex().items_center().gap(space::S3).px(space::S4).py(space::S2).rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).child(div().flex_1().child(words("projects", c.text))).child(kuvo_ui::OpensMark::new()))
+            .child(div().flex().items_center().gap(space::S0_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child("See all").child(kuvo_ui::OpensMark::new().small()))
+            .into_any_element(),
+        line()
+            .child(label("Breadcrumbs", cx))
+            .child(div().flex().items_center().gap(space::S2).child(words("Insights", c.text_muted)).child(kuvo_ui::OpensMark::new()).child(words("Claude Code", c.text_muted)).child(kuvo_ui::OpensMark::new()).child(words("This week", c.text)))
+            .into_any_element(),
+        line()
+            .child(label("Solid chips", cx))
+            .child(Chip::new("sc-rec", "Recommended").small().pill().strong().tone(ChipTone::Accent).solid())
+            .child(Chip::new("sc-now", "Current").small().pill().strong().quiet())
+            .child(Chip::new("sc-neutral", "New").small().pill().strong().solid())
+            .into_any_element(),
+        line()
+            .child(label("Key caps", cx))
+            .child(kuvo_ui::KeyCap::new("↩"))
+            .child(kuvo_ui::KeyCap::new("2"))
+            .child(kuvo_ui::KeyCap::new("⌘K").faint(true))
+            .child(kuvo_ui::Keystrokes::new("⌘⇧M"))
+            .child(kuvo_ui::Keystrokes::new("⌘K ⌘S"))
+            .child(kuvo_ui::KeyCap::key("Esc"))
+            .into_any_element(),
+        line()
+            .child(label("Steps", cx))
+            .child(Meter::steps(1, 4))
+            .child(Meter::steps(2, 4))
+            .child(Meter::steps(4, 4))
+            .into_any_element(),
+    ])
+}
+
 fn tabs(cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
     let faded = |fade: ScrollFade, bg: gpui::Hsla, vertical: bool| {
@@ -321,6 +361,46 @@ fn tabs(cx: &App) -> impl IntoElement {
                     .child(PathLine::new(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work").most(40).faint())
                     .child(PathLine::new("/Users/sam/Projects/kuvo/gpui/kuvo/src/settings").strong()),
             )
+            .into_any_element(),
+    ])
+}
+
+/// How things ended, what's quoted, and the scrollbar over a list and over code that scrolls
+/// sideways.
+fn ends(window: &mut Window, cx: &mut Context<Gallery>) -> impl IntoElement + use<> {
+    let down = window.use_keyed_state("gallery-scroll-down", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+    let across = window.use_keyed_state("gallery-scroll-across", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+    let c = cx.theme().colors.clone();
+    let list = div()
+        .id("gallery-scroll-list")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&down)
+        .children((1..=14).map(|n| div().px(space::S3).py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(format!("Session {n}"))));
+    let code = div()
+        .id("gallery-scroll-code")
+        .size_full()
+        .overflow_x_scroll()
+        .track_scroll(&across)
+        .flex()
+        .p(space::S3)
+        .child(div().flex_none().whitespace_nowrap().text_ui(TypeSize::Small).text_color(c.text_muted).child("let line = \"a line of code long enough that it runs on past the edge of its card, so it scrolls sideways\";"));
+    let frame = |inner: AnyElement| div().w(px(260.)).h(px(120.)).rounded(radius::CARD).border_1().border_color(c.border).bg(c.card).overflow_hidden().child(inner);
+    lines([
+        line()
+            .child(label("Status marks", cx))
+            .child(StatusMark::done())
+            .child(StatusMark::failed())
+            .into_any_element(),
+        line()
+            .child(label("Quote chips", cx))
+            .child(div().w(px(320.)).child(QuoteChip::new("g-quote", 0, "What's quoted, on one line").on_remove(|_, _, _| {})))
+            .child(div().w(px(320.)).child(QuoteChip::new("g-quote", 1, "A quote with a reply").with_reply(true).on_remove(|_, _, _| {})))
+            .into_any_element(),
+        line()
+            .child(label("Scrollbars", cx))
+            .child(frame(Scrollbar::vertical("g-scroll-down", down).on(list).into_any_element()))
+            .child(frame(Scrollbar::horizontal("g-scroll-across", across).on(code).into_any_element()))
             .into_any_element(),
     ])
 }

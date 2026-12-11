@@ -14,6 +14,7 @@
 //! and only the rows in sight are drawn (`uniform_list`), so it opens at once and scrolls through
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use std::{
     ops::Range,
@@ -35,7 +36,6 @@ use kuvo_box::{
 };
 use kuvo_ui::{
     Button, ButtonSize, PickerItem, PickerList,
-    button::keycap,
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
@@ -1450,7 +1450,7 @@ impl ModelPicker {
                     None => item,
                 };
                 let item = match number {
-                    Some(keys) => item.trailing(keycap(keys, c.border, faint_color)),
+                    Some(keys) => item.trailing(kuvo_ui::KeyCap::new(keys)),
                     None => item,
                 };
                 Some(item.into_any_element())
@@ -1517,6 +1517,7 @@ impl ModelPicker {
             .border_r_1()
             .border_color(c.border)
             .children(items)
+            .with_scrollbar()
             .into_any_element()
     }
 
@@ -1664,7 +1665,7 @@ impl ModelPicker {
                         .child(div().flex_1())
                         .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
                 )
-                .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows))
+                .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows).with_scrollbar())
                 .into_any_element(),
         )
     }
@@ -1865,12 +1866,11 @@ impl Render for ModelPicker {
         } else if rows == 0 {
             div().h(height).p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
-            uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
+            let list = uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
                 .track_scroll(&self.scroll)
-                .w_full()
-                .h(height)
-                .p(space::S1)
-                .into_any_element()
+                .size_full()
+                .p(space::S1);
+            div().relative().w_full().h(height).child(list).child(kuvo_ui::Scrollbar::vertical("model-rows-scrollbar", self.scroll.clone())).into_any_element()
         };
         let searching = !self.query.trim().is_empty();
         // (The line in the accent while it's searching every provider's.)
@@ -1988,8 +1988,8 @@ pub fn model_chip_said(words: ChipWords, cx: &App) -> AnyElement {
     div().flex().flex_shrink_1().min_w_0().child(chip_trigger(&words, ChipMode::Said, &c, cx)).into_any_element()
 }
 
-fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _cx: &App) -> gpui::Stateful<gpui::Div> {
-    let (disabled, said) = (mode == ChipMode::Held, mode == ChipMode::Said);
+fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _cx: &App) -> kuvo_ui::Button {
+    let (held, said) = (mode == ChipMode::Held, mode == ChipMode::Said);
     let mark = words.provider.as_deref().and_then(|provider| {
         let (_, path) = kuvo_ui::icon::provider_mark(provider)?;
         Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::provider_mark_color(provider).unwrap_or(c.icon)).into_any_element())
@@ -2002,35 +2002,21 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
     };
     // (A model that can't run here says why where its effort was: the effort's no matter then.)
     let effort = words.unavailable.as_ref().map(|(said, _)| said.clone()).or_else(|| words.effort.clone());
-    div()
-        .id("model-chip")
-        .debug_selector(|| "model-chip".into())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(space::S1_5)
-        .min_w_0()
-        .h(px(24.))
-        .px(space::S2)
-        .rounded(radius::NAV)
-        .text_ui(TypeSize::Small)
-        .when(disabled, |d| d.opacity(0.5))
-        .when(mode == ChipMode::Open, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-        .tooltip(move |_, cx| {
-            let tip = kuvo_ui::menu::Tooltip::new(tip.clone());
-            (if said { tip } else { tip.shortcut("⇧⌘M") }).build(cx)
-        })
-        .children(mark.map(|mark| div().flex_none().child(mark)))
-        // In a tight row the name gives up its room first, then the effort (#975).
-        .child(div().debug_selector({
-            let name = format!("model-chip-name-{}", words.name);
-            move || name
-        }).min_w_0().max_w(px(220.)).flex_shrink_1().truncate().text_color(c.text).child(words.name.clone()))
-        .children(effort.map(|effort| div().debug_selector({
-            let selector = format!("model-chip-effort-{effort}");
-            move || selector
-        }).min_w_0().flex_shrink(0.001).truncate().text_color(c.text_muted).child(effort)))
-        .children(words.holding.is_some().then(|| div().absolute().top(px(3.)).right(px(3.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))))
+    // In a tight row the name gives up its room first, then the effort (#975).
+    let chip = kuvo_ui::Button::new("model-chip", words.name.clone())
+        .ghost()
+        .size(kuvo_ui::ButtonSize::Small)
+        .label_size(TypeSize::Small)
+        .regular()
+        .label_max_w(px(220.))
+        .label_selector(format!("model-chip-name-{}", words.name))
+        .shrinks()
+        .disabled(held)
+        .tooltip(tip)
+        .when_some(mark, |chip, mark| chip.leading(mark))
+        .when_some(effort, |chip, effort| chip.detail_selector(format!("model-chip-effort-{effort}")).detail(effort))
+        .when(words.holding.is_some(), |chip| chip.dot(c.warning));
+    if said { chip.said() } else { chip.tooltip_keys("⇧⌘M") }
 }
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,

@@ -314,6 +314,7 @@ impl RenderOnce for CodeBlock {
         let line_count = code.split('\n').count().max(1);
 
         let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| Copied { shown: false, clicks: 0 });
+        let across = window.use_keyed_state((self.id.clone(), "across"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let is_copied = copied.read(cx).shown || self.shown_copied;
         let copy_text = code.clone();
         let copy_state = copied.clone();
@@ -390,7 +391,7 @@ impl RenderOnce for CodeBlock {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .when(!wrap, |d| d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap())
+                    .when(!wrap, |d| d.overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&across).whitespace_nowrap())
                     .text_mono(TypeSize::Body)
                     .child(
                         div()
@@ -403,6 +404,8 @@ impl RenderOnce for CodeBlock {
                             .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit))),
                     ),
             )
+            // (Over the block, along its foot: the code's sideways scroll.)
+            .when(!wrap, |d| d.child(crate::Scrollbar::horizontal((self.id.clone(), "scrollbar"), across)))
     }
 }
 

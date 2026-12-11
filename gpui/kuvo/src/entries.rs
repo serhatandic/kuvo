@@ -5,6 +5,7 @@
 //! group, folded to a line that sums it up; a turn that didn't finish, said at its end. What's only
 //! for the agent (the box's other notes, a switch of mode) shows nothing.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::motion::{MotionExt as _};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1210,7 +1211,8 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                                 .when(folded, |d| d.pb_0())
                                 .child(SelectableText::new(("pasted", ix * 1000 + part), text).selectable(Some(unit)))
                                 .when(whole && unshown > 0, |d| d.child(div().text_color(c.text_faint).child(format!("… and {unshown} more lines")))),
-                        ),
+                        )
+                        .with_sideways_scrollbar(),
                 )
                 // (Lines that go on past its edge fade into it.)
                 .child(kuvo_ui::ScrollFade::right(c.card)),
@@ -2133,7 +2135,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                     }
                 })
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))
-                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                .child(kuvo_ui::OpensMark::new().small())
         });
         let group = SharedString::from(format!("{id}-head"));
         let line = div()

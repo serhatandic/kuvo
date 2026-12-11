@@ -3,6 +3,7 @@
 //! labels, a card of rows for each group, each row's name and line on the left and its control on
 //! the right), with what the box refused over it, a confirm, or the sign-in sheet.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -108,7 +109,11 @@ impl SettingsView {
                         div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
                     ),
             )
-            .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
+            .child(
+                div().relative().flex_1().min_h_0().flex().flex_col()
+                    .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
+                    .child(kuvo_ui::Scrollbar::vertical("settings-sections-scrollbar", self.sections_scroll.clone())),
+            )
             .into_any_element()
     }
 
@@ -945,7 +950,7 @@ impl Render for SettingsView {
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
+            None => kuvo_ui::Scrollbar::vertical("settings-scrollbar", self.list.clone()).on(list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full()).into_any_element(),
         };
         let problem = self.problem.clone().map(|problem| {
             // Over the page, which starts under it: never over its title.
@@ -1004,51 +1009,23 @@ impl Render for SettingsView {
                 up_button = up_button.on_click(cx.listener(move |this, _, _, cx| this.browse_folder(parent.clone(), cx)));
             }
             let unread = picker.problem.is_some();
+            // The folders in it, a pick list in the sheet: each opens the next folder down.
+            let list = kuvo_ui::PickerList::new("settings-folder-list").inline().max_height(px(280.));
             let body: AnyElement = if let Some(problem) = picker.problem {
-                kuvo_ui::Notice::said("folder-picker-problem", kuvo_ui::Tone::Error, problem).into_any_element()
+                list.failed(problem)
             } else if let Some(folder) = &picker.folder {
-                if folder.folders.is_empty() {
-                    Empty::new("settings-folder-none", "No folders in here.").dense().into_any_element()
-                } else {
-                    let count = folder.folders.len();
-                    let rows: Vec<_> = folder
-                        .folders
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, named)| {
-                            let path = named.path.clone();
-                            let last = ix + 1 == count;
-                            let selector = format!("settings-folder-{ix}");
-                            div()
-                                .id(("settings-folder", ix))
-                                .debug_selector(move || selector)
-                                .flex()
-                                .items_center()
-                                .gap(space::S3)
-                                .px(space::S4)
-                                .py(space::S2)
-                                .when(!last, |d| d.border_b_1().border_color(c.border))
-                                .hover(|s| s.bg(c.hover))
-                                .cursor_pointer()
-                                .child(Icon::new(if named.repository { IconName::Branch } else { IconName::Folder }).size(IconSize::Nav).color(c.icon))
-                                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(named.name.clone()))
-                                .child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint))
-                                .on_click(cx.listener(move |this, _, _, cx| this.browse_folder(path.clone(), cx)))
-                                .into_any_element()
-                        })
-                        .collect();
-                    div()
-                        .rounded(radius::NAV)
-                        .border_1()
-                        .border_color(c.border)
-                        .bg(c.card)
-                        .overflow_hidden()
-                        .child(div().id("settings-folder-list").max_h(px(280.)).overflow_y_scroll().flex().flex_col().children(rows))
-                        .into_any_element()
-                }
+                list.items(folder.folders.iter().enumerate().map(|(ix, named)| {
+                    let path = named.path.clone();
+                    kuvo_ui::PickerItem::new(format!("settings-folder-{ix}"), named.name.clone())
+                        .leading_icon(if named.repository { IconName::Branch } else { IconName::Folder })
+                        .trailing(kuvo_ui::OpensMark::new())
+                        .on_click(cx.listener(move |this, _, _, cx| this.browse_folder(path.clone(), cx)))
+                }))
+                .empty("No folders in here.")
             } else {
-                kuvo_ui::small::LoadingLabel::new("settings-folder-reading", "Reading this folder…").compact().into_any_element()
-            };
+                list.loading("Reading this folder…")
+            }
+            .into_any_element();
             let ready = picker.folder.is_some();
             // New Folder…: where the computer makes one by its name, once the folder's read.
             let offers_new = ready && !unread && self.client.as_ref().is_some_and(kuvo_box::BoxClient::makes_folders);
@@ -1198,7 +1175,7 @@ impl Render for SettingsView {
                     }
                 }))
                 .title(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") })
-                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
+                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows).with_scrollbar())
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
                 .button(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
                 .into_any_element();

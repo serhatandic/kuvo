@@ -3,6 +3,7 @@
 //! Again. Above it, "Filter files…" asks the box for the files whose path has what's typed
 //! (`kuvo/files/find`), best first as it ranks them. A file picked opens in a tab of its own.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -445,6 +446,7 @@ impl FilesView {
                                 .when(!selected && hover_faint != faint_color, |line| line.group_hover(row_group, hover_faint)),
                         ))
                 }))
+                .with_scrollbar()
                 .into_any_element(),
         }
     }
@@ -490,15 +492,18 @@ impl Render for FilesView {
                 .on_retry(cx.listener(move |this, _, _, cx| this.retry(&top, cx)))
                 .quiet()
                 .into_any_element(),
-            (None, _) => uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                let rows = this.rows.clone();
-                range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()
-            }))
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
-            .px(space::S2)
-            .pb(space::S2)
+            (None, _) => div().relative().flex_1().min_h_0().flex().flex_col().child(
+                uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let rows = this.rows.clone();
+                    range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()
+                }))
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .min_h_0()
+                .px(space::S2)
+                .pb(space::S2),
+            )
+            .child(kuvo_ui::Scrollbar::vertical("files-scrollbar", self.scroll.clone()))
             .into_any_element(),
         };
         div()

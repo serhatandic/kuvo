@@ -1,0 +1,113 @@
+use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window, div, px};
+use kuvo_ui::{
+    ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, WithScrollbar as _, column, column_row,
+    pressable_column_row, pressable_column_row_of,
+    theme::{radius, space},
+};
+
+use crate::{Gallery, page as frame, section};
+
+pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+    frame(
+        "Tables",
+        "A table's rows: the first cell takes the room left, each column after it keeps its width so the figures line up from row to row. Rows that lead a group stand taller. What runs past its room scrolls under the shared scrollbar.",
+        vec![
+            section("Column rows: an account's limits", limits(cx), cx),
+            section("Tall rows that open, with a share bar, and their sessions under them", usage(cx), cx),
+            section("A list that scrolls, and a table that scrolls sideways", scrolling(cx), cx),
+        ],
+        cx,
+    )
+}
+
+const PERCENT: Pixels = px(44.);
+const WHEN: Pixels = px(96.);
+const METER: Pixels = px(52.);
+const COST: Pixels = px(76.);
+const TOKENS: Pixels = px(68.);
+const CACHE: Pixels = px(52.);
+
+fn frame_card(cx: &App) -> gpui::Div {
+    let c = &cx.theme().colors;
+    div().w(px(560.)).p(space::S2).flex().flex_col().rounded(radius::CARD).border_1().border_color(c.border).bg(c.card)
+}
+
+fn limits(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let line = |name: &'static str, left: f32, when: &'static str| {
+        column_row()
+            .child(div().flex_1().min_w_0().truncate().text_color(c.text).child(name))
+            .child(column(METER, ColumnAlign::Center).child(Meter::new(left).width(METER).thin()))
+            .child(column(PERCENT, ColumnAlign::End).text_color(c.text_muted).child(format!("{}%", (left * 100.).round() as u32)))
+            .child(column(WHEN, ColumnAlign::End).text_color(c.text_faint).child(when))
+    };
+    frame_card(cx)
+        .child(line("Five hours", 0.62, "in 2 h 10 m"))
+        .child(line("This week", 0.18, "Mon 09:00"))
+        .child(line("Opus this week", 0.04, "Mon 09:00"))
+}
+
+fn figures(cost: &'static str, tokens: &'static str, cache: &'static str, strong: bool, cx: &App) -> [gpui::Div; 3] {
+    let c = &cx.theme().colors;
+    [
+        column(COST, ColumnAlign::End).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost),
+        column(TOKENS, ColumnAlign::End).text_color(c.text_muted).child(tokens),
+        column(CACHE, ColumnAlign::End).text_color(c.text_faint).child(cache),
+    ]
+}
+
+fn usage(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let heads = div().flex().items_center().gap(space::S2).px(space::S3).h(px(24.)).text_ui(TypeSize::Caption).text_color(c.text_faint)
+        .child(div().flex_1())
+        .child(column(METER, ColumnAlign::Center))
+        .child(column(COST, ColumnAlign::End).child("Cost"))
+        .child(column(TOKENS, ColumnAlign::End).child("Tokens"))
+        .child(column(CACHE, ColumnAlign::End).child("Cache"));
+    let tall = |id: &'static str, icon: IconName, name: &'static str, share: f32, cost, tokens, cache| {
+        pressable_column_row_of(id, ColumnRowHeight::Tall, cx)
+            .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
+                .child(Icon::new(icon).size(IconSize::Nav).color(c.icon))
+                .child(div().min_w_0().truncate().medium().text_color(c.text).child(name)))
+            .child(column(METER, ColumnAlign::Center).child(Meter::new(share).width(METER).thin().color(c.art.chart_bar)))
+            .children(figures(cost, tokens, cache, true, cx))
+    };
+    let session = |id: &'static str, name: &'static str, cost, tokens, cache| {
+        pressable_column_row(id, cx)
+            .child(div().flex_1().min_w_0().pl(px(26.)).truncate().text_color(c.text_muted).child(name))
+            .child(column(METER, ColumnAlign::Center))
+            .children(figures(cost, tokens, cache, false, cx))
+    };
+    frame_card(cx)
+        .child(heads)
+        .child(tall("t-mira", IconName::Bot, "Mira", 1., "$41.20", "12.4M", "88%"))
+        .child(session("t-mira-1", "Fix the sign-up form", "$18.05", "5.1M", "91%"))
+        .child(session("t-mira-2", "Weekly report", "$9.40", "2.6M", "84%"))
+        .child(tall("t-web", IconName::Folder, "web", 0.42, "$17.31", "4.9M", "79%"))
+        .child(tall("t-box", IconName::Computer, "Studio", 0.12, "$4.88", "1.2M", "62%"))
+}
+
+fn scrolling(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let names = ["Mira", "Ada", "Sol", "Pip", "Juno", "Rhea", "Orin", "Tess", "Vale", "Wren", "Kai", "Lumi"];
+    let list = div().id("tables-scrolling-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col()
+        .children(names.iter().enumerate().map(|(ix, name)| {
+            column_row()
+                .child(div().flex_1().min_w_0().truncate().text_color(c.text).child(*name))
+                .child(column(COST, ColumnAlign::End).text_color(c.text_muted).child(format!("${}.{:02}", 40 - ix * 3, (ix * 17) % 100)))
+                .child(column(WHEN, ColumnAlign::End).text_color(c.text_faint).child(format!("{} m ago", ix * 7 + 2)))
+        }))
+        .with_scrollbar();
+    let wide = div().id("tables-wide").w_full().overflow_x_scroll().restrict_scroll_to_axis()
+        .child(div().w(px(900.)).flex().flex_col()
+            .child(column_row().text_ui(TypeSize::Caption).text_color(c.text_faint)
+                .child(div().flex_1().child("Screen"))
+                .children(["Light", "Dark", "Width", "Height", "Kept in"].map(|h| column(px(120.), ColumnAlign::End).child(h))))
+            .child(column_row().text_color(c.text)
+                .child(div().flex_1().child("insights"))
+                .children(["yes", "yes", "1280", "960", "gpui/shots"].map(|v| column(px(120.), ColumnAlign::End).child(v)))))
+        .with_sideways_scrollbar();
+    div().flex().gap(space::S6).items_start()
+        .child(frame_card(cx).w(px(300.)).child(list))
+        .child(frame_card(cx).w(px(420.)).child(wide))
+}
