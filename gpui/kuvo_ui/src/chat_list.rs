@@ -259,6 +259,7 @@ impl RenderOnce for ChatList {
             .relative()
             .size_full()
             .child(list(self.state.list.clone(), self.render).size_full().pb(inset))
+            .child(crate::Scrollbar::vertical("chat-list-scrollbar", self.state.list.clone()))
             .children(jump)
     }
 }

@@ -945,7 +945,7 @@ impl Render for SettingsView {
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
+            None => kuvo_ui::Scrollbar::vertical("settings-scrollbar", self.list.clone()).on(list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full()).into_any_element(),
         };
         let problem = self.problem.clone().map(|problem| {
             // Over the page, which starts under it: never over its title.

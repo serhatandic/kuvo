@@ -1039,8 +1039,9 @@ impl Render for QueueView {
             div().debug_selector({ let key = key.clone(); move || key }).size_full().flex().items_center().justify_center()
                 .child(kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words)).into_any_element()
         } else {
-            div().debug_selector(|| "queue-list".into()).size_full()
-                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).into_any_element()
+            div().debug_selector(|| "queue-list".into()).relative().size_full()
+                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full())
+                .child(kuvo_ui::Scrollbar::vertical("queue-scrollbar", self.list.clone())).into_any_element()
         };
         let problem = self.problem.clone().map(|problem| {
             // (In the page's flow, above the list: it covers nothing.)

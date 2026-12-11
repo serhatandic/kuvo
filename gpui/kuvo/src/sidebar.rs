@@ -413,18 +413,19 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 }),
         )
         .child(
-            div()
-                .id("sidebar-lists")
-                .key_context(CONTEXT)
-                .track_focus(workspace.list_focus())
-                .track_scroll(workspace.list_scroll())
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(space::S2)
-                .pb(space::S4)
-                .children(lists),
+            div().relative().flex_1().min_h_0().w_full().child(
+                div()
+                    .id("sidebar-lists")
+                    .key_context(CONTEXT)
+                    .track_focus(workspace.list_focus())
+                    .track_scroll(workspace.list_scroll())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px(space::S2)
+                    .pb(space::S4)
+                    .children(lists),
+            )
+            .child(kuvo_ui::Scrollbar::vertical("sidebar-scrollbar", workspace.list_scroll().clone())),
         )
         .into_any_element()
 }

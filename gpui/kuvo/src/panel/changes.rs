@@ -628,15 +628,14 @@ impl ChangesView {
             let said = if files.more == 1 { "and 1 more new file".to_owned() } else { format!("and {} more new files", files.more) };
             rows.push(div().flex().items_center().h(px(30.)).px(space::S4).text_ui(TypeSize::Caption).text_color(c.text_faint).child(said).into_any_element());
         }
-        div()
+        let list = div()
             .id("changes-list")
             .debug_selector(|| "changes-list".into())
             .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
+            .children(rows);
+        div().relative().flex_1().min_h_0().child(list).child(kuvo_ui::Scrollbar::vertical("changes-scrollbar", self.scroll.clone())).into_any_element()
     }
 
     /// The branch it's on, opening Branches.
