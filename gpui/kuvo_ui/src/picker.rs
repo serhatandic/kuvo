@@ -348,7 +348,7 @@ impl InteractiveElement for PickerList {
 impl StatefulInteractiveElement for PickerList {}
 
 impl RenderOnce for PickerList {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let id = self.id;
         // (As it was last drawn: how far it scrolls, and how far it has.)
@@ -365,6 +365,8 @@ impl RenderOnce for PickerList {
             Shown::Failed(why) => Some(CouldntLoad::new(SharedString::from(format!("{id}-failed")), why).dense().into_any_element()),
         };
         let list_id = SharedString::from(format!("{id}-rows"));
+        let scroll = self.scroll.clone().unwrap_or_else(|| window.use_keyed_state(ElementId::Name(format!("{id}-scroll").into()), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+        let scrollbar = crate::Scrollbar::vertical(ElementId::Name(format!("{id}-scrollbar").into()), scroll.clone());
         let inline = self.inline;
         self.base
             .flex()
@@ -379,7 +381,7 @@ impl RenderOnce for PickerList {
                         div()
                             .id(ElementId::Name(list_id.clone()))
                             .debug_selector(move || list_id.to_string())
-                            .when_some(self.scroll, |d, scroll| d.track_scroll(&scroll))
+                            .track_scroll(&scroll)
                             .max_h(self.max_height)
                             .overflow_y_scroll()
                             .flex()
@@ -393,7 +395,8 @@ impl RenderOnce for PickerList {
                         let selector = format!("{id}-more");
                         let fade = crate::marks::ScrollFade::bottom(c.elevated).size(px(28.)).selector(selector);
                         d.child(if inline { fade } else { fade.corners(radius::POPOVER) })
-                    }),
+                    })
+                    .child(scrollbar),
             )
             .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(space::S3).pb(space::S1)).child(footer)))
     }

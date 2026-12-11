@@ -490,13 +490,14 @@ impl Render for FilesView {
                 .on_retry(cx.listener(move |this, _, _, cx| this.retry(&top, cx)))
                 .quiet()
                 .into_any_element(),
-            (None, _) => div().relative().flex_1().min_h_0().child(
+            (None, _) => div().relative().flex_1().min_h_0().flex().flex_col().child(
                 uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                     let rows = this.rows.clone();
                     range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()
                 }))
                 .track_scroll(&self.scroll)
-                .size_full()
+                .flex_1()
+                .min_h_0()
                 .px(space::S2)
                 .pb(space::S2),
             )

@@ -632,10 +632,11 @@ impl ChangesView {
             .id("changes-list")
             .debug_selector(|| "changes-list".into())
             .track_scroll(&self.scroll)
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .children(rows);
-        div().relative().flex_1().min_h_0().child(list).child(kuvo_ui::Scrollbar::vertical("changes-scrollbar", self.scroll.clone())).into_any_element()
+        div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(kuvo_ui::Scrollbar::vertical("changes-scrollbar", self.scroll.clone())).into_any_element()
     }
 
     /// The branch it's on, opening Branches.
