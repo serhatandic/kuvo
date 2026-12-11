@@ -1,0 +1,89 @@
+# The desktop app's pieces
+
+Every screen in `gpui/kuvo` is built from the pieces in `gpui/kuvo_ui`, and every colour, size and
+spacing comes from its theme. Before drawing anything, find the piece below; if none fits, add or
+extend one in kuvo_ui, show it in the gallery (`gpui/gallery`, pictured by its `shots` binary), then
+use it. The layers: theme → basic pieces → composed pieces → screens.
+
+## Theme
+
+- `Theme`, `ActiveTheme` (`cx.theme()`): every colour, the type sizes (`TypeSize`, `TextRole`), `space::*`, `radius::*`, shadows, and the contrast floors (`ensure_minimum_contrast`, `APCA_*`).
+- `scaled`: a size that grows with the text size picked.
+
+## Buttons, fields and choices
+
+- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page.
+- `Segmented`, `Segment`: a few choices side by side, one raised.
+- `Switch`: a setting that applies at once.
+- `Checkbox`: a choice confirmed later (a form, things to include).
+- `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
+- `Dropdown`: a field that opens a list to pick one value.
+- `TextInput`: a text field in its frame; `TextField` is the editor inside it.
+- `SearchField`: a field that searches, with its glass and clear button.
+- `UnderlineTabs`, `Tab`: a page's tabs on a rule.
+
+## Rows and lists
+
+- `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
+- `SectionHeader`: a sidebar section's header, its actions under the pointer.
+- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens).
+- `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue).
+- `TextRow`: words in a row that never spill out of it (truncated or wrapped).
+- `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
+- `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list).
+- `ListHeader`: a group's heading over its card or rows.
+- `Empty`: what's there when there's nothing, or it can't be done here.
+- `Card`: a card of parts under its header.
+- `Divider`: a 1 px line between two things.
+
+## Popovers, menus and dialogs
+
+- `PopoverCard`, `Raised::popover_surface`: the one raised surface for anything floating.
+- `Popover`, `anchor::place`: where a popover opens beside its trigger.
+- `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button; `ContextMenuArea` from a right-click.
+- `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
+- `Tooltip`: a short label after the pointer rests.
+- `Modal`: a dialog's frame (title, body that scrolls, buttons).
+- `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
+
+## Marks and small pieces
+
+- `Icon`, `IconName`, `IconSize`; `Mark`: a provider's or service's logo, the one way it's drawn.
+- `StatusDot`, `status_dot`: a state that's still going (running, needs you, idle).
+- `StatusMark`: how one thing ended, a check or a cross on a tint (a bot brought in, a failed one).
+- `check_mark`: a checklist item, to do or done.
+- `spinner`, `turning`: work under way.
+- `Meter`: how full something is, as a bar (or steps).
+- `ring`: a share as a ring.
+- `Disclosure`: the chevron of something that folds.
+- `OpensMark`: › after a row, link or crumb that opens a page.
+- `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
+- `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
+- `QuoteChip`: what's quoted in a message being written, above its field.
+- `count_badge`: a count in a pill.
+- `status_words`: a status line where only what waits on you is coloured.
+- `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
+- `PathLine`, `middle_cut`: a path on one line, cut in its middle.
+- `ViewerPill`: the picture viewer's pills.
+- `FileCard`: one file as a card.
+
+## Scrolling
+
+- `Scrollbar`: the thumb along the edge of anything that scrolls (lists, the conversation, panels, dialogs, and code, output and diffs sideways); it reads the same `ScrollHandle`, `ListState` or `UniformListScrollHandle` the scroller tracks. `Scrollbar::on` wraps a scroller with one.
+- `ScrollFade`: a fade over an edge that's cut short.
+
+## States
+
+- `LoadingLabel`: quiet progress for something being read.
+- `CouldntLoad`: what couldn't be read, why, and Try Again.
+- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer.
+
+## Content
+
+- `Markdown`: a message's text, drawn.
+- `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
+- `OutputWell`: a command's output in a sunken well.
+- `DiffView`: a file's changes.
+- `ChatListState`, `chat_list`: a conversation's list of messages, following its end.
+- `SelectableText`, `SelectionArea`: text that can be selected and copied across rows.
+- `backdrop`: the dotted backdrop.

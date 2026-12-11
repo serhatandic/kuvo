@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Lists, the conversation, panels, dialogs and code that runs past its edge show a scrollbar you can drag. A bot’s Delete Bot now sits under a Manage Bot heading.
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead. If Kuvo cannot start its background keeper, the launcher reports the failure and keeps its startup log.
