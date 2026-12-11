@@ -237,9 +237,10 @@ impl Cards {
     }
 }
 
-/// One of a picture's actions, in the picture viewer's chrome over the picture.
+/// One of a picture's actions, in the picture viewer's chrome over the picture. A press leaves
+/// the keyboard in the description being written, so a paste or Cmd-Return still reaches it.
 fn image_action(id: &'static str, icon: IconName, label: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    Button::icon_only(id, icon, label).style(ButtonStyle::OverlayGhost).pill().size(ButtonSize::Small)
+    Button::icon_only(id, icon, label).style(ButtonStyle::OverlayGhost).pill().size(ButtonSize::Small).keeps_focus()
         .on_click(move |_, window, cx| { cx.stop_propagation(); action(window, cx); })
 }
 

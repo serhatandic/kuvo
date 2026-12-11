@@ -12,7 +12,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Buttons, fields and choices
 
-- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page.
+- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
 - `Checkbox`: a choice confirmed later (a form, things to include).

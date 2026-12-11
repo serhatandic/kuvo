@@ -165,6 +165,8 @@ pub struct Button {
     label_color: Option<Hsla>,
     regular: bool,
     said: bool,
+    /// A press leaves the keyboard where it was (see `keeps_focus`).
+    keeps_focus: bool,
     shrinks: bool,
     label_max_w: Option<Pixels>,
     /// What tests find its label and detail by, where they read the words (`model-chip-name-…`).
@@ -206,6 +208,7 @@ impl Button {
             label_color: None,
             regular: false,
             said: false,
+            keeps_focus: false,
             shrinks: false,
             label_max_w: None,
             label_selector: None,
@@ -434,6 +437,13 @@ impl Button {
         self
     }
 
+    /// A press leaves the keyboard where it was: a tool over something being written (a
+    /// picture's actions in a description) that mustn't take the typing away. Tab still reaches it.
+    pub fn keeps_focus(mut self) -> Self {
+        self.keeps_focus = true;
+        self
+    }
+
     /// It gives up room in a tight row: its label cut off with an ellipsis, then its detail.
     pub fn shrinks(mut self) -> Self {
         self.shrinks = true;
@@ -646,6 +656,10 @@ impl RenderOnce for Button {
                 .hover(move |s| s.bg(hover_fill))
                 .active(move |s| s.bg(pressed_fill))
                 .focus_visible(move |s| focus_style(s, accent, ring, gap, filled, hover_fill));
+            if self.keeps_focus {
+                // (Its own press listener runs before the one that would focus it.)
+                button = button.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default());
+            }
             if let Some(handler) = self.on_click {
                 button = button.on_click(move |event, window, cx| handler(event, window, cx));
             }
