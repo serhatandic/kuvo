@@ -1494,6 +1494,13 @@ describe("Claude Code's background commands", () => {
     assertMatch(bar.commands[0], { command: "npm run dev", agents: true });
     // What's at work under it besides itself, as the session lists say: nothing.
     assert.deepEqual(bar.activity, { working: 0, asking: 0, sessions: [] });
+    // The Activity dot still shows the command; the conversation's own
+    // Working row is driven by its turn, not the background feed.
+    assert.equal(bar.atWork, true);
+    await until(async () => {
+      const read = await request(box.claude.listener, "GET", `kuvo/sessions/${id}/open?limit=50`, undefined, headers);
+      return read.status === 200 && read.json.running === false;
+    }, "A background command kept the finished conversation Working");
     const output = `/${id}/commands/${bar.commands[0].id}/output`;
     assertMatch(await box.claude.work(output), { output: "ready on :3000", cut: false, state: "running" });
     // It ends: the bar lets it go, and what it printed stands.

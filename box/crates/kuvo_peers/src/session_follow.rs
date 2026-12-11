@@ -206,7 +206,7 @@ pub(crate) async fn own_conversation(
     }
     let view = reader.view();
     let with_tools = query_value(query, "tools").as_deref() == Some("1");
-    let place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now())
+    let mut place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now())
     {
         Ok(found) => match serde_json::to_value(&found) {
             Ok(value) if value.get("place").is_some() => value,
@@ -217,7 +217,19 @@ pub(crate) async fn own_conversation(
     };
     let read = |path: String| read_here(dispatcher, path, cancel.clone());
     match resource {
-        Resource::Location => Reply::json(StatusCode::OK, place),
+        Resource::Location => {
+            // The list identifies the owner and runtime, but may still say
+            // a turn runs just after that runtime sent execution.succeeded.
+            // A remote open after the end must read the live state exactly
+            // as an open on the owner does, not restore the list's old flag.
+            let prefix = if place["place"] == "agents" { "kuvo/agents/" } else { "" };
+            let active = crate::open::whole(read(format!("{prefix}api/session/active")).await).await;
+            let Some(running) = active.ok().and_then(|active| crate::open::active_session(&active, session)) else {
+                return refused(StatusCode::SERVICE_UNAVAILABLE, "Couldn’t check whether this conversation is working. Try again.");
+            };
+            place["running"] = running.into();
+            Reply::json(StatusCode::OK, place)
+        },
         Resource::Queue => read(format!("kuvo/sessions/{session}/queue?items=1")).await,
         Resource::QueueEvents | Resource::Asks | Resource::AsksEvents => {
             read(format!("kuvo/sessions/{session}/{}", resource.path())).await
@@ -1124,6 +1136,49 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The owner's list is deliberately one publication behind its live agent
+    // route, as it can be immediately after execution.succeeded. The remote
+    // conversation must not restore Working when its end triggers an open.
+    #[tokio::test]
+    async fn an_ended_conversation_on_another_computer_does_not_open_as_working() {
+        use kuvo_protocol::routes::get_kuvo_agents_api_session_active as active;
+        use kuvo_server::{Access, LineTiming, Registry, RouteReply};
+        use crate::{directory::Roster, lists::Local, setup_lists::ResidentPeers};
+        let home = tempfile::tempdir().unwrap();
+        let peers = ResidentPeers::start(home.path(), Roster {
+            here: Some([1; 32]), main: Some([1; 32]), name: "Owner".into(), members: vec![],
+        }, None, None, Arc::new(|| 1234)).await.unwrap();
+        let mut local = Local::default();
+        local.list = Some(serde_json::from_value(json!({
+            "epoch":"owner", "seq":1, "floor":0, "gone":{}, "projects":{}, "sessions":{
+                "ses_ended":{"seq":1,"place":"bridge","turn":true,"facts":{
+                    "kind":"chat","created":1,"updated":2,"directory":"/scratch","running":true
+                }},
+                "ses_started":{"seq":1,"place":"bridge","turn":false,"facts":{
+                    "kind":"chat","created":1,"updated":2,"directory":"/scratch"
+                }}
+            }
+        })).unwrap());
+        peers.local(local).await;
+        let mut registry = Registry::new();
+        // The agent runtime, unlike the kept list, already knows the first
+        // turn ended and the other began. Use the same wire shape as the
+        // resident's live active route.
+        registry.register::<active::Spec, _, _>(Access::Any, |_| async {
+            Ok(RouteReply::json::<200>(serde_json::from_value(json!({
+                "data":{"ses_started":{"type":"busy"}}
+            })).unwrap()))
+        });
+        let dispatcher = registry.build(LineTiming::default());
+        for (session, running) in [("ses_ended", false), ("ses_started", true)] {
+            let reply = own_conversation(&peers.reader(), &dispatcher, session, Resource::Location, "", CancellationToken::new()).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            let value: Value = serde_json::from_slice(&reply.body.collect().await.unwrap().to_bytes()).unwrap();
+            assert_eq!(value["place"], "agents");
+            assert_eq!(value["running"], running, "{session} must follow the owner's active runtime, not its previous list");
+        }
+    }
 
     /// A follower on another computer is told the feed is followed, as one here is (what it waits
     /// on before it sends, so nothing of the turn is missed), and that it's still there, then only

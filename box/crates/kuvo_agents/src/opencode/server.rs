@@ -22,7 +22,7 @@ use kuvo_os::process::{
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
 
@@ -292,10 +292,19 @@ enum UserKind {
 struct Running {
     record: Record,
     process: Process,
-    feed: Option<tokio::task::AbortHandle>,
+    feed: Option<Feed>,
     /// An earlier box's, of another OpenCode than this box's.
     older: bool,
     _lease: Option<crate::program_updates::store::Lease>,
+}
+
+struct Feed {
+    task: tokio::task::AbortHandle,
+    ready: watch::Receiver<bool>,
+}
+
+impl Feed {
+    fn abort(&self) { self.task.abort(); }
 }
 
 enum Process {
@@ -397,6 +406,26 @@ impl Caller {
 }
 
 impl Use {
+    /// Subscribe before handing OpenCode anything that can emit turn
+    /// events. The first connection, unlike a reconnect, emits no gap
+    /// notification; submitting before it was ready could lose the whole turn.
+    pub(super) async fn listen(&self) -> io::Result<broadcast::Receiver<Arc<Event>>> {
+        let events = self.server.events();
+        let mut ready = {
+            let state = self.server.0.state.lock().await;
+            state.running.as_ref()
+                .filter(|running| running.record == self.record)
+                .and_then(|running| running.feed.as_ref())
+                .map(|feed| feed.ready.clone())
+                .ok_or_else(|| io::Error::other("OpenCode's event stream is not available."))?
+        };
+        tokio::time::timeout(WAIT, ready.wait_for(|connected| *connected))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "OpenCode's event stream didn't start. Try again."))?
+            .map_err(|_| io::Error::other("OpenCode's event stream stopped. Try again."))?;
+        Ok(events)
+    }
+
     /// Retire an ended turn before announcing idle, so a queued turn can
     /// refresh settings without racing the asynchronous Drop bookkeeping.
     pub(super) async fn release(mut self) {
@@ -1353,8 +1382,9 @@ impl Inner {
     }
 
     /// Its events, read for as long as it runs, again after a drop.
-    fn follow(self: Arc<Self>, record: Record) -> tokio::task::AbortHandle {
-        tokio::spawn(async move {
+    fn follow(self: Arc<Self>, record: Record) -> Feed {
+        let (connected, ready) = watch::channel(false);
+        let task = tokio::spawn(async move {
             let mut first = true;
             loop {
                 let request = self
@@ -1366,6 +1396,7 @@ impl Inner {
                     if !std::mem::take(&mut first) {
                         let _ = self.events.send(Arc::new(Event::own(Kind::Reconnected)));
                     }
+                    connected.send_replace(true);
                     let mut stream = response.bytes_stream();
                     let mut buffer = Vec::new();
                     while let Ok(Some(Ok(chunk))) = tokio::time::timeout(QUIET, stream.next()).await
@@ -1379,6 +1410,7 @@ impl Inner {
                         }
                     }
                 }
+                connected.send_replace(false);
                 // A crashed server has no reconnect event. Check the owned process rather
                 // than treating a temporary feed/network drop as a stopped conversation.
                 {
@@ -1397,7 +1429,8 @@ impl Inner {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         })
-        .abort_handle()
+        .abort_handle();
+        Feed { task, ready }
     }
 }
 

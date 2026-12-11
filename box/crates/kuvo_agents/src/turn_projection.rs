@@ -91,6 +91,10 @@ impl Projection {
         self
     }
 
+    pub(crate) fn awaiting_start(&self) -> bool {
+        self.accepted_start.is_some()
+    }
+
     async fn settle_start(&mut self) {
         if let Some(accepted) = self.accepted_start.take() {
             if let Err(error) = accepted().await {
@@ -825,7 +829,8 @@ impl Projection {
             | TurnEvent::ContextCleared
             | TurnEvent::RanOn(_)
             | TurnEvent::Titled(_)
-            | TurnEvent::ReplayCaughtUp => Vec::new(),
+            | TurnEvent::ReplayCaughtUp
+            | TurnEvent::PromptStarted => Vec::new(),
             TurnEvent::Retrying(error) => {
                 self.told.push(Told::Retrying(error.clone()));
                 // (Its words going on after are said to start again: that's what ends the retry.)
@@ -961,7 +966,7 @@ impl TurnWriter for Projection {
             let finished = matches!(event.event, TurnEvent::Finished(_));
             let accepted = match &event.event {
                 TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
-                TurnEvent::Tool { .. } => true,
+                TurnEvent::Tool { .. } | TurnEvent::PromptStarted => true,
                 TurnEvent::Finished(result) => result.took_prompt,
                 _ => false,
             };

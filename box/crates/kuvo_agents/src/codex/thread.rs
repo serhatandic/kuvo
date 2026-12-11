@@ -1219,6 +1219,11 @@ impl Actor {
                             note["state"]["codexTurn"] = json!(turn);
                             server.note_turn(&native, Some(note)).await;
                         }
+                        if !compact {
+                            // The native turn ID is positive evidence of
+                            // start, unlike the display step opened earlier.
+                            active.sink.event(envelope(TurnEvent::PromptStarted)).await?;
+                        }
                     }
                 }
                 Ok(())

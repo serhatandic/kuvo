@@ -2692,13 +2692,18 @@ impl Service {
         // received the prompt, so the repository capture is still before it.
         // Settle the before mark before telling the user row's editability.
         let snapshots = self.capture_snapshot(session, input, &directory).await;
-        let immediate_start = if matches!(input.kind, TurnKind::Prompt(_)) {
-            self.store.line(session).await?.is_some_and(|line| line.iter().any(|waiting| {
-                waiting.id == input.id && waiting.start_state == Some(crate::inbox::StartState::Preparing)
+        let pending_start = if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Recover { .. }) {
+            self.store.line(session).await?.and_then(|line| line.into_iter().find(|waiting| {
+                waiting.id == input.id && match input.kind {
+                    TurnKind::Prompt(_) => waiting.start_state == Some(crate::inbox::StartState::Preparing),
+                    TurnKind::Recover { .. } => waiting.start_state == Some(crate::inbox::StartState::Handing),
+                    _ => false,
+                }
             }))
         } else {
-            false
+            None
         };
+        let immediate_start = pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
             TurnKind::Prompt(_) | TurnKind::Compact if !immediate_start => {
                 self.leave_line(session, &input.id, row.clone(), None).await?;
@@ -2760,6 +2765,11 @@ impl Service {
             if marked != Some(true) {
                 return Err(io::Error::other("Send Now intent is missing"));
             }
+        }
+        if let Some(pending) = pending_start {
+            // An adopted native turn can still be at the same unconfirmed
+            // handoff. Keep its deadline and receipt semantics as well.
+            let row = if immediate_start { row } else { pending.row() };
             let (service, session, id) = (self.clone(), session.to_owned(), id.clone());
             writer = writer.on_accepted_start(Arc::new(move || {
                 let (service, session, id, row) = (service.clone(), session.clone(), id.clone(), row.clone());

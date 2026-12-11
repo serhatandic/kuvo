@@ -141,11 +141,7 @@ pub(crate) async fn open(
             let running = whole(active)
                 .await
                 .ok()
-                .and_then(|active| match active.get("data")? {
-                    Value::Object(ids) => Some(ids.contains_key(session)),
-                    Value::Array(ids) => Some(ids.iter().any(|id| id == session)),
-                    _ => None,
-                });
+                .and_then(|active| active_session(&active, session));
             answer["place"] = place;
             answer["running"] = running.map_or_else(|| location["running"].clone(), Value::Bool);
             answer
@@ -160,11 +156,21 @@ pub(crate) async fn open(
     Reply::json(StatusCode::OK, answer)
 }
 
+/// The runtime's active conversation set, not the asynchronously published
+/// sidebar list. Absence is meaningful only in a known set.
+pub(crate) fn active_session(active: &Value, session: &str) -> Option<bool> {
+    match active.get("data")? {
+        Value::Object(ids) => Some(ids.contains_key(session)),
+        Value::Array(ids) => Some(ids.iter().any(|id| id == session)),
+        _ => None,
+    }
+}
+
 const UNREADABLE: &str = "The conversation’s page couldn’t be read.";
 
 /// A reply's whole answer, where it's one; its refusal where it isn't (in its own words, as one
 /// the route says).
-async fn whole(reply: Reply) -> Result<Value, Reply> {
+pub(crate) async fn whole(reply: Reply) -> Result<Value, Reply> {
     let status = reply.status;
     let read = http_body_util::Limited::new(reply.body, MOST_PAGE)
         .collect()
