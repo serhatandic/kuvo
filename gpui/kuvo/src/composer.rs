@@ -2662,10 +2662,10 @@ impl Composer {
         }
         let c = cx.theme().colors.clone();
         let chips = self.quotes.iter().enumerate().map(|(at, quote)| {
-            quote_chip(("quote", at), &quote.text, !quote.response.trim().is_empty(), cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            kuvo_ui::QuoteChip::new("quote", at, &quote.text).with_reply(!quote.response.trim().is_empty()).on_remove(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.unquote(at, cx);
-            }), cx)
+            }))
         });
         let header = (self.quotes.len() > 1).then(|| {
             div()
@@ -3265,32 +3265,6 @@ enum Writing {
     Message,
     /// The reply being written, by its `Reply::id`.
     Reply(u64),
-}
-
-/// A quote over a composer's field: a reply mark, its words on one line, "With reply" where it
-/// has one, and × (`remove`). The conversation's composer and a side chat's draw theirs so.
-pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply: bool, remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, cx: &Context<V>) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let (name, at) = id;
-    let words: SharedString = format!("“{}”", text.split_whitespace().collect::<Vec<_>>().join(" ")).into();
-    div()
-        .id(id)
-        .debug_selector(move || format!("{name}-{at}"))
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .h(px(32.))
-        .pl(space::S2)
-        .pr(space::S1)
-        .rounded(radius::NAV)
-        .bg(c.sunken)
-        .child(Icon::new(IconName::Quote).size(IconSize::Nav).color(c.text_faint))
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
-        .when(with_reply, |d| {
-            d.child(kuvo_ui::Chip::new(SharedString::from(format!("{name}-with-reply-{at}")), "With reply").small().quiet())
-        })
-        .child(div().debug_selector(move || format!("un{name}-{at}")).child(Button::icon_only(("un-quote", at), IconName::Close, "Remove Quote").ghost().size(ButtonSize::Small).on_click(remove)))
-        .into_any_element()
 }
 
 /// A chip on the composer's row (the mode, a subagent's model): a small ghost button, its words

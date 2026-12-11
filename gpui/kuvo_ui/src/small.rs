@@ -404,6 +404,67 @@ impl RenderOnce for Chip {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// What's quoted in a message being written, above its field: a quote mark, the words on one line
+/// (their runs of spaces closed up, in curly quotes), "With reply" where a reply goes with them, and
+/// × to take it off. Its selectors: the id, `un{id}` on ×, `{name}-with-reply-{at}` on the chip.
+#[derive(IntoElement)]
+pub struct QuoteChip {
+    name: &'static str,
+    at: usize,
+    words: SharedString,
+    with_reply: bool,
+    on_remove: Option<ClickHandler>,
+}
+
+impl QuoteChip {
+    /// The `at`th quote of a list called `name` (its selector is `{name}-{at}`).
+    pub fn new(name: &'static str, at: usize, text: &str) -> Self {
+        let words = format!("“{}”", text.split_whitespace().collect::<Vec<_>>().join(" ")).into();
+        Self { name, at, words, with_reply: false, on_remove: None }
+    }
+
+    /// Says a reply goes with the quote.
+    pub fn with_reply(mut self, with_reply: bool) -> Self {
+        self.with_reply = with_reply;
+        self
+    }
+
+    pub fn on_remove(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_remove = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for QuoteChip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let Self { name, at, words, with_reply, on_remove } = self;
+        div()
+            .id((name, at))
+            .debug_selector(move || format!("{name}-{at}"))
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .h(px(32.))
+            .pl(space::S2)
+            .pr(space::S1)
+            .rounded(radius::NAV)
+            .bg(c.sunken)
+            .child(Icon::new(IconName::Quote).size(IconSize::Nav).color(c.text_faint))
+            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
+            .when(with_reply, |d| d.child(Chip::new(SharedString::from(format!("{name}-with-reply-{at}")), "With reply").small().quiet()))
+            .children(on_remove.map(|remove| {
+                div().debug_selector(move || format!("un{name}-{at}")).child(
+                    crate::Button::icon_only(("un-quote", at), IconName::Close, "Remove Quote")
+                        .ghost()
+                        .size(crate::ButtonSize::Small)
+                        .on_click(move |event, window, cx| remove(event, window, cx)),
+                )
+            }))
+    }
+}
+
+
 /// A filter over a list, as a pill: its name, the box's count of what it lets through where one is
 /// said, filled while it's on. A row of them narrows a list (the Marketplace's categories, the Work
 /// Queue's statuses). Its selectors: the id, `{id}-on` while on, and `{id}-count-{n}`.

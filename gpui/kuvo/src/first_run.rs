@@ -1261,7 +1261,7 @@ impl FirstRun {
                         let key = bot.key.clone();
                         let selector = format!("first-run-import-run-{}", bot.key);
                         let status: AnyElement = match bot.state {
-                            RunBotState::Imported | RunBotState::Updated => crate::bot_import::status_check(cx),
+                            RunBotState::Imported | RunBotState::Updated => kuvo_ui::StatusMark::done().into_any_element(),
                             RunBotState::Working => div()
                                 .flex()
                                 .items_center()
@@ -1276,7 +1276,7 @@ impl FirstRun {
                                     .flex()
                                     .items_center()
                                     .gap(space::S2)
-                                    .child(crate::bot_import::status_error(cx))
+                                    .child(kuvo_ui::StatusMark::failed())
                                     .when(!running, |d| {
                                         d.child(
                                             Button::new(SharedString::from(format!("fr-retry-{}", retry_key)), "Try Again")

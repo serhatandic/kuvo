@@ -373,6 +373,56 @@ impl RenderOnce for OpensMark {
     }
 }
 
+/// What a [`StatusMark`] says of the thing beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    /// It worked: a check on a green tint.
+    Done,
+    /// It failed: a cross on a red tint.
+    Failed,
+}
+
+/// A small round mark that says how one thing ended, before its words: a check on a green tint for
+/// one done, a cross on a red tint for one that failed (a bot brought in, a step of a list). 16 px.
+/// For a state that's still going, use a [`StatusDot`] or a spinner instead.
+#[derive(IntoElement)]
+pub struct StatusMark {
+    kind: StatusKind,
+}
+
+impl StatusMark {
+    pub fn new(kind: StatusKind) -> Self {
+        Self { kind }
+    }
+
+    pub fn done() -> Self {
+        Self::new(StatusKind::Done)
+    }
+
+    pub fn failed() -> Self {
+        Self::new(StatusKind::Failed)
+    }
+}
+
+impl RenderOnce for StatusMark {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let (icon, color) = match self.kind {
+            StatusKind::Done => (IconName::Check, c.success),
+            StatusKind::Failed => (IconName::Close, c.danger),
+        };
+        div()
+            .size(px(16.))
+            .flex_none()
+            .rounded_full()
+            .bg(color.opacity(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+    }
+}
+
 /// Sizes a face or an avatar is drawn at. The bot faces are drawn at many sizes; each one in use
 /// is named here, so a new place picks one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
