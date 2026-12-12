@@ -227,3 +227,22 @@ async fn an_unreadable_list_of_earlier_threads_removes_none_of_them() {
     assert!(!files[1].exists());
     assert!(files[0].exists());
 }
+
+#[tokio::test]
+async fn a_thread_named_under_an_unknown_account_or_agent_stays_and_one_nobody_names_goes() {
+    for provider in ["codex-cli@", "agent-of-a-newer-release"] {
+        for (named, stays) in [(FIRST.to_ascii_uppercase(), true), (THIRD.to_owned(), false)] {
+            let (home, store) = box_home();
+            let file = rollout(home.path(), "work", FIRST);
+            for (id, native) in [(ID, FIRST), (OTHER, SECOND)] {
+                create(&store, id).await;
+                fresh(&store, id, WORK, native).await;
+            }
+            let mut other = saved(home.path(), OTHER);
+            other[KEY] = json!([{"provider":provider,"id":named}]);
+            put(&record(home.path(), OTHER), other.to_string());
+            assert!(store.delete(ID).await.unwrap());
+            assert_eq!(file.exists(), stays, "{provider} names {named}");
+        }
+    }
+}

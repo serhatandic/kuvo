@@ -66,9 +66,8 @@ pub(super) fn keep(agent: &mut Map<String, Value>, before: Vec<(String, String)>
     }
 }
 
-/// The earlier ones, each with the agent and account that held it. An unreadable list is an
-/// error, never an empty one; another release's unknown agent is none of ours to look for.
-pub(super) fn threads(agent: &Map<String, Value>) -> io::Result<Vec<(Provider, String)>> {
+/// Each entry's slot and native ID, as written. An unreadable list is an error, never an empty one.
+fn entries(agent: &Map<String, Value>) -> io::Result<Vec<(&str, &str)>> {
     let unreadable = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -78,15 +77,34 @@ pub(super) fn threads(agent: &Map<String, Value>) -> io::Result<Vec<(Provider, S
     let Some(kept) = agent.get(KEY) else {
         return Ok(Vec::new());
     };
-    let mut threads = Vec::new();
-    for entry in kept.as_array().ok_or_else(unreadable)? {
-        let provider = entry["provider"].as_str().ok_or_else(unreadable)?;
-        let id = entry["id"].as_str().ok_or_else(unreadable)?;
-        if let Some(provider) = Provider::parse(provider) {
-            threads.push((provider, id.to_owned()));
-        }
-    }
-    Ok(threads)
+    kept.as_array()
+        .ok_or_else(unreadable)?
+        .iter()
+        .map(|entry| {
+            entry["provider"]
+                .as_str()
+                .zip(entry["id"].as_str())
+                .ok_or_else(unreadable)
+        })
+        .collect()
+}
+
+/// The earlier ones, each with the agent and account that held it. One whose agent or account
+/// isn't known here is none of ours to look for.
+pub(super) fn threads(agent: &Map<String, Value>) -> io::Result<Vec<(Provider, String)>> {
+    Ok(entries(agent)?
+        .into_iter()
+        .filter_map(|(provider, id)| Some((Provider::parse(provider)?, id.to_owned())))
+        .collect())
+}
+
+/// Whether an earlier one is `kind`'s `native`. One with the same ID whose agent or account isn't
+/// known here may be, so it counts too.
+pub(super) fn claims(agent: &Map<String, Value>, kind: AgentKind, native: &str) -> io::Result<bool> {
+    Ok(entries(agent)?.into_iter().any(|(provider, id)| {
+        id.eq_ignore_ascii_case(native)
+            && Provider::parse(provider).is_none_or(|provider| provider.kind == kind)
+    }))
 }
 
 impl SessionStore {

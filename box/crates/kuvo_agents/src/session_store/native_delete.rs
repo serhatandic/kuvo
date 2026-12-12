@@ -95,10 +95,10 @@ fn shared(root: &Path, id: &str, kind: AgentKind, native: &str) -> io::Result<bo
         if let Some(header) = plain_header(&entry.path(), other)? {
             let mut agent = record(&entry.path())?;
             // (One it had before counts too: it still names it.)
-            if native_earlier::threads(&agent)?
-                .iter()
-                .chain(&lanes(&entry.path(), &header, &mut agent)?)
-                .any(|(p, n)| p.kind == kind && n.eq_ignore_ascii_case(native))
+            if native_earlier::claims(&agent, kind, native)?
+                || lanes(&entry.path(), &header, &mut agent)?
+                    .iter()
+                    .any(|(p, n)| p.kind == kind && n.eq_ignore_ascii_case(native))
             {
                 return Ok(true);
             }
