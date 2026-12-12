@@ -376,12 +376,17 @@ fn cap_words(cap: &crate::PlanCap) -> String {
 /// The cap with its bot's name, as its folder here says it (none where it isn't a bot's, or the
 /// bot isn't kept here).
 async fn named(engine: &Engine, mut cap: crate::PlanCap) -> crate::PlanCap {
-    if let Some(id) = cap.whose.as_deref().filter(|id| id.starts_with("bot_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()) && id.len() > 4) {
-        cap.name = tokio::fs::read(engine.home.join("bots").join(id).join("bot.json")).await.ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|bot| bot["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80).map(str::to_owned));
+    if let Some(id) = &cap.whose {
+        cap.name = bot_name(engine, id).await;
     }
     cap
+}
+
+pub(crate) async fn bot_name(engine: &Engine, id: &str) -> Option<String> {
+    let id = Some(id).filter(|id| id.starts_with("bot_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()) && id.len() > 4)?;
+    let bytes = tokio::fs::read(engine.home.join("bots").join(id).join("bot.json")).await.ok()?;
+    let bot = serde_json::from_slice::<Value>(&bytes).ok()?;
+    bot["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80).map(str::to_owned)
 }
 
 /// At the handoff boundary, while the conversation's turn lock is held. Keep existing manual

@@ -773,53 +773,79 @@ spec!(
 );
 /// Optional conversation editor on the existing versioned settings route. A bot ID
 /// outlives the particular session that runs it. Clients send only the changed window.
-fn conversation_query(path: &str) -> Result<Option<String>, Refusal> {
+/// `session` is the one its card is open on, whose plan the rows' meters are: a bot's caps are
+/// its own, but its plan is the session's. A session named is its own.
+fn conversation_query(path: &str) -> Result<Option<(String, Option<String>)>, Refusal> {
     let Some((_, query)) = path.split_once('?') else { return Ok(None); };
-    let Some((_, conversation)) = form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k == "conversation") else {
+    let named = |name: &str| form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k == name).map(|(_, value)| value.into_owned());
+    let Some(conversation) = named("conversation") else {
         return Ok(None);
     };
     if !id(&conversation, 200) || !conversation.starts_with("ses_") && !conversation.starts_with("bot_") {
         return Err(bad("Name a bot or session."));
     }
-    Ok(Some(conversation.into_owned()))
+    let session = if conversation.starts_with("ses_") { Some(conversation.clone()) } else { named("session") };
+    if session.as_ref().is_some_and(|session| !id(session, 200) || !session.starts_with("ses_")) {
+        return Err(bad("Name the bot’s session."));
+    }
+    Ok(Some((conversation, session)))
 }
 
-fn shown_conversation(service: &Service, answer: &mut Value, conversation: &str) {
+pub type MetersRead = std::pin::Pin<Box<dyn Future<Output = Option<Vec<kuvo_engine::PlanMeter>>> + Send>>;
+
+/// What a conversation's caps are shown with that isn't in the settings.
+#[derive(Clone)]
+pub struct CapFacts {
+    /// A session's plan as its caps meet it; none where it isn't known here.
+    pub meters: Arc<dyn Fn(String) -> MetersRead + Send + Sync>,
+    /// The main computer's name, where it's another one.
+    pub main: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
+async fn shown_conversation(service: &Service, facts: Option<&CapFacts>, answer: &mut Value, conversation: &str, session: Option<String>) {
     let caps = serde_json::from_value::<super::caps::Caps>(answer["data"]["settings"]["pauseCaps"].clone()).unwrap_or_default();
     let threshold = caps.conversations.get(conversation).cloned().unwrap_or_default();
     let can = if service.shared().is_some_and(|s| !s.primary) {
-        json!({"why":"Change your setup’s usage settings on its main computer."})
+        let why = match facts.and_then(|facts| (facts.main)()) {
+            Some(main) => format!("Change caps on {main}, your main computer."),
+            None => "Change caps on your main computer.".to_owned(),
+        };
+        json!({"why":why})
     } else { json!(true) };
-    let rows = super::caps::rows("cap-conversation-", &threshold, Some(&caps.default), &can, &answer["data"]["versions"]["pauseCaps"]);
+    let mut rows = super::caps::rows("cap-conversation-", &threshold, Some(&caps.default), &can, &answer["data"]["versions"]["pauseCaps"]);
+    let meters = match (facts, session) {
+        (Some(facts), Some(session)) => (facts.meters)(session).await,
+        _ => None,
+    };
+    super::caps::metered(&mut rows, conversation, meters.as_deref());
     let own = (threshold.session.is_some() || threshold.weekly.is_some())
         .then(|| if conversation.starts_with("bot_") { "This bot’s own" } else { "This session’s own" });
     answer["data"]["conversationCaps"] = json!({
         "id":conversation, "rows":rows, "can":can, "based":answer["data"]["versions"]["pauseCaps"],
-        "own":own, "follow":own.map(|_| "Follow Settings"),
-        "note":"An account’s cap, or the cap of the bot or session that started this one on the same plan, can pause it sooner."
+        "own":own, "follow":own.map(|_| "Follow Settings")
     });
 }
 
-pub fn register(routes: &mut Registry, service: Service) {
-    let read = service.clone();
+pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>) {
+    let read = (service.clone(), facts.clone());
     routes.register::<Get, _, _>(Access::Any, move |call| {
-        let service = read.clone();
+        let (service, facts) = read.clone();
         async move {
             let mut answer = service.route(None, false).await?;
-            if let Some(conversation) = conversation_query(&call.request.path)? {
-                shown_conversation(&service, &mut answer, &conversation);
+            if let Some((conversation, session)) = conversation_query(&call.request.path)? {
+                shown_conversation(&service, facts.as_ref(), &mut answer, &conversation, session).await;
             }
             Ok(RouteReply::json::<200>(answer))
         }
     });
-    let put = service.clone();
+    let put = (service.clone(), facts);
     routes.register::<Put, _, _>(Access::Any, move |call| {
-        let service = put.clone();
+        let (service, facts) = put.clone();
         async move {
             if call.body.get(kuvo_setup::ring_pins::UNIT).is_some() {
                 return Err(bad("Choose the account from the usage card."));
             }
-            if let Some(conversation) = conversation_query(&call.request.path)? {
+            if let Some((conversation, session)) = conversation_query(&call.request.path)? {
                 let read = service.route(None, false).await?;
                 let based = call.body.get("based").ok_or_else(|| bad("Send the cap’s version as read."))?;
                 if *based != read["data"]["versions"]["pauseCaps"] {
@@ -849,7 +875,7 @@ pub fn register(routes: &mut Registry, service: Service) {
                 if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == "pauseCaps")) {
                     return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
                 }
-                shown_conversation(&service, &mut answer, &conversation);
+                shown_conversation(&service, facts.as_ref(), &mut answer, &conversation, session).await;
                 return Ok(RouteReply::json::<200>(answer));
             }
             service.route(Some(call.body), false).await.map(RouteReply::json::<200>)

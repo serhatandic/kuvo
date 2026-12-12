@@ -19,6 +19,9 @@ pub trait AgentModelSource: Send + Sync {
     fn has_plan_caps(&self) -> bool { false }
     fn plan_caps_enabled(&self, _provider: &str, _conversations: &[String]) -> bool { self.has_plan_caps() }
     fn plan_cap(&self, _provider: &str, _model: &str, _conversations: &[String]) -> Option<PlanCap> { None }
+    /// The plan's 5-hour and weekly limits as the given conversation's caps meet them, read as
+    /// `plan_cap` reads them; none where the account isn't read here.
+    fn plan_meters(&self, _provider: &str, _model: &str, _conversations: &[String]) -> Option<Vec<PlanMeter>> { None }
     /// Positive evidence that an already held cap is over, where a reset wasn't named.
     /// Absence of usage data is not evidence of room.
     fn plan_cap_cleared(&self, _provider: &str, _model: &str, _conversations: &[String], _held: &PlanCap) -> bool { false }
@@ -70,6 +73,38 @@ pub struct PlanCap {
     pub whose: Option<String>,
     /// That bot's name, as the box that holds the turn knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One of a plan's windows (5 hours or the week) as a conversation's caps meet it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanMeter {
+    /// The account, as Usage names it.
+    pub account: String,
+    pub minutes: u32,
+    pub reading: PlanReading,
+    /// The cap its next turn is held at, with every ceiling counted; none where it's off.
+    pub cap: Option<CapInForce>,
+}
+
+/// How much of a window is used, by its accepted reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlanReading {
+    /// This share (0 to 1). Of several that count (a model's own week beside the plan's), the
+    /// fullest: the one that would hold a turn first.
+    Used(f64),
+    /// Its reset passed and nothing was read since.
+    Resetting,
+    /// No reading is current: none yet, one too old, or a plan without this window.
+    Unread,
+}
+
+/// A cap in force: its share, the setting it comes from and whose it is, as in `PlanCap`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapInForce {
+    pub percent: u8,
+    pub from: &'static str,
+    pub whose: Option<String>,
     pub name: Option<String>,
 }
 

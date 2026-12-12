@@ -243,6 +243,10 @@ impl AgentModelSource for Models {
         self.limits.as_ref()?.plan_cap(provider, model, conversations)
     }
 
+    fn plan_meters(&self, provider: &str, model: &str, conversations: &[String]) -> Option<Vec<kuvo_engine::PlanMeter>> {
+        self.limits.as_ref()?.plan_meters(provider, model, conversations)
+    }
+
     fn plan_cap_cleared(&self, provider: &str, _model: &str, conversations: &[String], held: &kuvo_engine::PlanCap) -> bool {
         self.limits.as_ref().is_some_and(|limits| limits.plan_cap_cleared(provider, conversations, held))
     }

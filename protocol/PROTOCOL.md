@@ -1511,7 +1511,12 @@ Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from 
 and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
 Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
 For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
-`data.conversationCaps` (its text rows, `own`, `follow`, `note`); PUT the same URL with
+`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
+`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
+`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
+draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
+`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
+`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
 `{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
 `inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
 answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.

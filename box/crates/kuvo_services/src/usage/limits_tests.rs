@@ -1856,7 +1856,7 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
     let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
     let mut routes = Registry::new();
-    settings::register(&mut routes, prefs.clone());
+    settings::register(&mut routes, prefs.clone(), None);
     let dispatcher = routes.build(LineTiming::default());
     let put = |value: Value| {
         let dispatcher = dispatcher.clone();
@@ -1927,8 +1927,8 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     let rows = caps["rows"].as_array().unwrap();
     // Typed, with what an empty field follows as its placeholder.
     assert_eq!((rows[1]["kind"].as_str(), rows[1]["value"].as_str(), rows[1]["unit"]["name"].as_str()), (Some("text"), Some("95"), Some("%")));
-    assert_eq!((rows[0]["value"].as_str(), rows[0]["placeholder"].as_str()), (Some(""), Some("Off · Settings")));
-    assert_eq!(rows[1]["placeholder"], "90% · Settings");
+    assert_eq!((rows[0]["value"].as_str(), rows[0]["placeholder"].as_str()), (Some(""), Some("Off")));
+    assert_eq!(rows[1]["placeholder"], "90%");
     assert_eq!((caps["own"].as_str(), caps["follow"].as_str()), (Some("This session’s own"), Some("Follow Settings")));
     let based = rows[1]["based"].clone();
     for typed in ["101", "6.5", "sixty", "-5"] {
@@ -1972,7 +1972,7 @@ async fn a_typed_cap_holds_at_exactly_its_share_and_names_where_it_comes_from() 
     let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
     let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
     let mut routes = Registry::new();
-    settings::register(&mut routes, prefs.clone());
+    settings::register(&mut routes, prefs.clone(), None);
     let dispatcher = routes.build(kuvo_server::LineTiming::default());
     let put = json!({"pauseCaps":{"default":{"session":90},"conversations":{"bot_mira":{"weekly":65}}}});
     let answer = dispatcher.dispatch(kuvo_server::DispatchRequest {
@@ -1998,4 +1998,113 @@ async fn a_typed_cap_holds_at_exactly_its_share_and_names_where_it_comes_from() 
         // (Its own session, with no bot cap, follows Settings' 5-hour 90%, not reached.)
         assert!(service.plan_cap_at(&id, "opus", &["ses_other".into()], at).is_none());
     }
+}
+
+/// What the Activity card draws of a conversation's plan, through the settings route: the window
+/// its turns are held on, the cap in force and whose it is, and never an empty meter for a reading
+/// that isn't current.
+#[tokio::test]
+async fn a_conversations_caps_show_the_plans_use_and_the_cap_in_force() {
+    use crate::usage::readings::Source;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let at = now();
+    let clock = Arc::new(AtomicU64::new(at));
+    let mut routes = Registry::new();
+    // (The engine's part: ses_mira is Mira's on Max, ses_child one she started; Opus, both.)
+    let facts = settings::CapFacts {
+        meters: {
+            let (service, clock) = (service.clone(), clock.clone());
+            Arc::new(move |session: String| -> settings::MetersRead {
+                let conversations: Vec<String> = match session.as_str() {
+                    "ses_mira" => vec!["ses_mira".into(), "bot_mira".into()],
+                    "ses_child" => vec!["ses_child".into(), "ses_mira".into(), "bot_mira".into()],
+                    _ => return Box::pin(async { None }),
+                };
+                let meters = service.plan_meters_at("claude-max", "claude-opus-5-5", &conversations, clock.load(Ordering::SeqCst));
+                Box::pin(async move { meters })
+            })
+        },
+        main: Arc::new(|| None),
+    };
+    settings::register(&mut routes, prefs.clone(), Some(facts));
+    let dispatcher = routes.build(kuvo_server::LineTiming::default());
+    let call = |method: http::Method, query: &str, body: Value| {
+        let (dispatcher, path) = (dispatcher.clone(), format!("kuvo/agents/api/kuvo/usage/settings{query}"));
+        async move {
+            let answer = dispatcher.dispatch(kuvo_server::DispatchRequest {
+                method: method.clone(), path: path.clone(), headers: http::HeaderMap::new(), body: body.to_string().into(),
+                caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+            }, tokio_util::sync::CancellationToken::new()).await;
+            let status = answer.status;
+            let bytes = answer.checked_body(method.as_str(), &path).await;
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or_default())
+        }
+    };
+    let rows = |answer: &Value| answer["data"]["conversationCaps"]["rows"].as_array().unwrap().clone();
+    let max = Account { provider: "claude-max".into(), service: Provider::Claude, account: Some("max".into()), label: Some("Max".into()),
+        identity: Some(Account::identity_of("max")), sign_in: "max".into(), login: None, notice_card: None };
+    let window = |id: &str, model: Option<&str>, used: f64, minutes: u32, read: u64, resets: u64| Window { id: id.into(), used, name: None,
+        model: model.map(Into::into), minutes: Some(minutes), resets_at: Some(resets), amount: None, read, source: Source::Usage };
+    let mira = "?conversation=bot_mira&session=ses_mira";
+    let (status, _) = call(http::Method::PUT, "", json!({"pauseCaps":{"default":{"weekly":80},"conversations":{"bot_mira":{"weekly":65}}}})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The account wasn't read yet: said, not drawn as nothing used.
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    for row in rows(&shown) {
+        assert_eq!((row["unread"].as_str(), row.get("meter"), row.get("cap")), (Some("No current reading"), None, None), "{row}");
+    }
+
+    // Read: the plan's 5 hours; and the fuller of the weeks Opus counts in, never Sonnet's.
+    let reset = at + 3_600_000;
+    service.observe(max.clone(), vec![window("five_hour", None, 0.22, 300, at, reset), window("seven_day", None, 0.5, 10080, at, reset),
+        window("seven_day_opus", Some("Opus"), 0.64, 10080, at, reset), window("seven_day_sonnet", Some("Sonnet"), 0.97, 10080, at, reset)], at).unwrap();
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    let read = rows(&shown);
+    assert_eq!((&read[0]["meter"], read[0].get("cap")), (&json!({"used":0.22,"near":false}), None));
+    assert_eq!((&read[1]["meter"], &read[1]["cap"]), (&json!({"used":0.64,"near":true}), &json!({"percent":65,"from":"bot"})));
+    assert!(read[1].get("stricter").is_none(), "its own cap is the one typed");
+
+    // One Mira started follows Settings' 80%, and is held at hers: what's said is what holds it.
+    let (_, shown) = call(http::Method::GET, "?conversation=ses_child", Value::Null).await;
+    let child = rows(&shown);
+    assert_eq!((child[1]["placeholder"].as_str(), &child[1]["cap"]), (Some("80%"), &json!({"percent":65,"from":"lead"})));
+    assert!(child[1]["stricter"].as_str().is_some_and(|words| words.ends_with("65% of the week.")), "{child:?}");
+    let family = ["ses_child".to_owned(), "ses_mira".to_owned(), "bot_mira".to_owned()];
+    assert!(service.plan_cap_at("claude-max", "claude-opus-5-5", &family, at).is_none(), "64% holds nothing at 65%");
+
+    // A change answers with what's in force now, the account's lower cap named.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, _) = call(http::Method::PUT, "", json!({"based":{"pauseCaps":based},"pauseCaps":{"default":{"weekly":80},
+        "accounts":{(max.row("fixture-local")):{"weekly":60}},"conversations":{"bot_mira":{"weekly":65}}}})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = call(http::Method::PUT, mira, json!({"window":"weekly","value":"90%","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let week = &rows(&shown)[1];
+    assert_eq!((week["value"].as_str(), &week["cap"]), (Some("90"), &json!({"percent":60,"from":"account"})));
+    assert_eq!(week["stricter"], "Claude · Max pauses every conversation at 60% of the week.");
+    let held = service.plan_cap_at("claude-max", "claude-opus-5-5", &["ses_mira".into(), "bot_mira".into()], at).unwrap();
+    assert_eq!((held.percent, held.from.as_deref()), (60, Some("account")), "the cap shown is the one that holds");
+
+    // Its reset passed with nothing read since, then a new reading: the meter is back.
+    clock.store(reset, Ordering::SeqCst);
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    assert_eq!((rows(&shown)[1]["unread"].as_str(), rows(&shown)[1].get("meter")), (Some("Checking the reset"), None));
+    service.observe(max.clone(), vec![window("seven_day", None, 0.02, 10080, reset, reset + 3_600_000),
+        window("seven_day_opus", Some("Opus"), 0.01, 10080, reset, reset + 3_600_000)], reset).unwrap();
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    assert_eq!(rows(&shown)[1]["meter"], json!({"used":0.02,"near":false}));
+
+    // A bot's card with no session named, or not one at all.
+    let (_, shown) = call(http::Method::GET, "?conversation=bot_mira", Value::Null).await;
+    assert_eq!(rows(&shown)[1]["unread"], "No current reading");
+    let (status, _) = call(http::Method::GET, "?conversation=bot_mira&session=mira", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
