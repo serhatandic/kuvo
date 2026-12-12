@@ -257,8 +257,8 @@ impl Default for Settings {
             integration("claude-agent", "Claude Agent", json!([]), json!({})),
         ];
         let agents = vec![
-            integration("claude-code", "Claude Code", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "remoteSignIn": true })),
-            integration("claude-code@w0rk1a2b", "Claude Code · Work", signed_in("sam@studio.example", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "accountID": "w0rk1a2b", "accountLabel": "Work", "remoteSignIn": true })),
+            integration("claude-code", "Claude Code", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "remoteSignIn": true, "accountName": "Claude Code · Ultra · sam@example.com", "accountShortName": "Ultra · sam@example.com", "plan": "Ultra" })),
+            integration("claude-code@w0rk1a2b", "Claude Code · Work", signed_in("sam@studio.example", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "accountID": "w0rk1a2b", "accountLabel": "Work", "remoteSignIn": true, "accountName": "Claude Code · Max · sam@studio.example · Work", "accountShortName": "Max · sam@studio.example · Work", "plan": "Max" })),
             integration("codex-cli", "Codex", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "codex", "installed": true, "version": "0.98.0", "signsOut": true, "signOutShared": true, "remoteSignIn": true })),
             integration("antigravity", "Antigravity", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "antigravity", "installed": true, "signInEnded": true, "remoteSignIn": true })),
             integration("cursor", "Cursor", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "version": "1.9.0", "remoteSignIn": true })),
@@ -1201,6 +1201,10 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         ("problem", Some(first)) => first.3.clone(),
         ("unchecked", _) => "Couldn’t check just now".into(),
         ("signedIn", Some(_)) if agents && meta["unchecked"] == true => "Couldn’t check just now".into(),
+        // (The box's whole name for a coding agent's sign-in: its plan as read now, and whose.)
+        // (Its short name where the box offers one: the row's title already says the agent.)
+        ("signedIn", Some(_)) if agents && meta["accountShortName"].is_string() => text(&meta["accountShortName"]),
+        ("signedIn", Some(_)) if agents && meta["accountName"].is_string() => text(&meta["accountName"]),
         ("signedIn", Some(first)) => {
             let line = if first.2 { format!("Signed in {} {}", if listed[0]["what"] == true { "with" } else { "as" }, first.1) } else { first.0["line"].as_str().unwrap_or_default().to_owned() };
             let line = if said.len() > 1 { format!("{line} · {} accounts", said.len()) } else { line };

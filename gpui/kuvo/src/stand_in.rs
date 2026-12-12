@@ -3524,12 +3524,19 @@ fn claude_accounts(accounts: &[(String, Option<String>)]) -> Vec<(String, Value)
         .enumerate()
         .map(|(ix, (name, plan))| {
             let (provider, id) = if ix == 0 { ("claude-code".to_owned(), "default".to_owned()) } else { (format!("claude-code@account{ix}"), format!("account{ix}")) };
-            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": name });
+            // (Named whole, as the box names them: its agent, its plan as read now, and whose: a
+            // login, or the label you gave one you added.)
+            let whole = format!("Claude Code · {} · {name}", plan.as_deref().unwrap_or("Plan not checked"));
+            let short = whole.split_once(" · ").map_or(whole.as_str(), |(_, short)| short);
+            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": whole, "shortName": short });
             if let Some(plan) = plan {
                 account["plan"] = json!(plan);
             }
-            let title = if ix == 0 { "Claude Code".to_owned() } else { format!("Claude Code · {name}") };
-            (provider.clone(), json!({ "id": provider, "name": title, "account": account }))
+            let mut said = json!({ "id": provider, "name": whole, "account": account });
+            if ix > 0 && !name.contains('@') {
+                said["label"] = json!(name);
+            }
+            (provider.clone(), said)
         })
         .collect()
 }
