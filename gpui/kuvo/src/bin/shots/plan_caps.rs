@@ -4,14 +4,12 @@
 //! (`caps-waiting-*`); and the waiting line in each of its states on one sheet
 //! (`screens-caps-waiting-states-<appearance>.png`). Every word is the box's.
 
-use std::rc::Rc;
-
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AppContext as _, Context, IntoElement, ParentElement, Pixels, Render, Styled, Window, div, px};
 use kuvo::stand_in::StandIn;
 use kuvo::stand_in::settings::Caps;
 use kuvo::{Workspace, area::Area};
 use kuvo_box::queue::{Action, LimitSaid};
-use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, Raised as _, StyledType as _, TypeSize, text_field::TextField, theme::space};
+use kuvo_ui::{ActiveTheme as _, Raised as _, StyledType as _, TypeSize, theme::space};
 use serde_json::{Value, json};
 
 const ACCOUNT: &str = "Claude Code · Max";
@@ -70,16 +68,22 @@ fn send_all() -> Action {
 // MARK: Whole windows
 
 /// The stand-in as the scene needs it: the Usage page's caps; Settings' 80% of the week with Mira's
-/// own 65% (`-card`) or 80% (`-waiting`), or following Settings (`-follows`), or read off the main computer
-/// (`-elsewhere`); and Mira held at its cap with three messages waiting (`-waiting*`).
+/// own 65% (`-card`) or 80% (`-waiting`), or following Settings (`-follows`), or the account's
+/// stricter 70% over Mira's 90% with no reading of the 5 hours (`-stricter`), or read off the main
+/// computer (`-elsewhere`); and Mira held at its cap with three messages waiting (`-waiting*`).
 pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
     stand_in.set_usage_groups(usage_groups());
     let mut caps = Caps::new((None, Some(80)));
     if !slug.ends_with("-follows") {
         caps.conversations.insert("bot_mira".into(), (None, Some(if slug.starts_with("caps-waiting") { 80 } else { 65 })));
     }
+    if slug.ends_with("-stricter") {
+        caps.conversations.insert("bot_mira".into(), (None, Some(90)));
+        caps.account = Some(70);
+        caps.used.0 = None;
+    }
     if slug.ends_with("-elsewhere") {
-        caps.why_not = Some("Change your setup’s usage settings on its main computer.".into());
+        caps.why_not = Some("Change caps on studio-mini, your main computer.".into());
     }
     stand_in.set_caps(Some(caps));
     if let Some(state) = slug.strip_prefix("caps-waiting") {
@@ -128,153 +132,6 @@ pub fn card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
     if workspace.activity().is_none() {
         workspace.toggle_activity(cx);
-    }
-}
-
-/// Mira's conversation with its Activity card open, the compact layout to approve drawn in Pause
-/// At's place, in the state `compact` names.
-pub fn card_compact(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let state = compact_states().swap_remove(1);
-    let fields = compact_fields(&state, cx);
-    cx.set_global(kuvo::plan_caps::Preview(Rc::new(move |cx| compact(&state, &fields, cx))));
-    card(workspace, window, cx);
-}
-
-/// The preview's hook put away, so the next screens draw the app's own.
-pub fn forget(cx: &mut App) {
-    if cx.has_global::<kuvo::plan_caps::Preview>() {
-        cx.remove_global::<kuvo::plan_caps::Preview>();
-    }
-}
-
-// MARK: The compact card, to approve
-
-/// One window as the compact card draws it: how much of the plan is used, its cap (its own, or
-/// Settings' where none), and a stricter one that applies instead, where one does.
-#[derive(Clone)]
-pub struct Win {
-    pub title: &'static str,
-    pub used: f32,
-    pub own: Option<u8>,
-    pub settings: Option<u8>,
-    pub stricter: Option<u8>,
-}
-
-impl Win {
-    /// Where it pauses: the stricter cap, else its own (0: off), else Settings'.
-    fn pauses_at(&self) -> Option<u8> {
-        self.stricter.or(match self.own { Some(0) => None, Some(p) => Some(p), None => self.settings })
-    }
-}
-
-#[derive(Clone)]
-pub struct Compact {
-    pub name: &'static str,
-    pub windows: [Win; 2],
-    /// The one line under the rows, where there's something to say: a stricter cap, or why it
-    /// can't be changed here.
-    pub line: Option<&'static str>,
-    pub warns: bool,
-    pub read_only: bool,
-}
-
-fn compact_states() -> Vec<Compact> {
-    let five = Win { title: "5 hours", used: 0.22, own: None, settings: None, stricter: None };
-    let week = Win { title: "Week", used: 0.64, own: None, settings: Some(80), stricter: None };
-    vec![
-        Compact { name: "Follows Settings", windows: [five.clone(), week.clone()], line: None, warns: false, read_only: false },
-        Compact { name: "Its own 65% of the week", windows: [five.clone(), Win { own: Some(65), ..week.clone() }], line: None, warns: false, read_only: false },
-        Compact { name: "A stricter cap applies", windows: [five.clone(), Win { own: Some(90), stricter: Some(70), ..week.clone() }],
-            line: Some("Claude Code · Max pauses every conversation at 70% of the week."), warns: true, read_only: false },
-        Compact { name: "Off the main computer", windows: [five, Win { own: Some(65), ..week }],
-            line: Some("Change caps on studio-mini, your main computer."), warns: false, read_only: true },
-    ]
-}
-
-fn compact_fields(state: &Compact, cx: &mut App) -> [Entity<TextField>; 2] {
-    state.windows.clone().map(|w| {
-        let text = match w.own { Some(0) => "Off".to_owned(), Some(p) => p.to_string(), None => String::new() };
-        let placeholder = match w.settings { Some(p) => format!("{p}%"), None => "Off".to_owned() };
-        cx.new(|cx| {
-            let mut field = TextField::new(cx).in_frame().placeholder(placeholder);
-            field.set_text(text, cx);
-            field
-        })
-    })
-}
-
-/// "Pause At", then one row a window: its name, the plan's meter with a mark where it pauses, and
-/// the share typed (empty shows Settings' faintly). Under them only what's needed: Follow
-/// Settings where one is its own, a stricter cap that applies, or why it can't change here.
-pub fn compact(state: &Compact, fields: &[Entity<TextField>; 2], cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let rows = state.windows.iter().zip(fields).map(|(w, field)| {
-        let at = w.pauses_at();
-        let near = at.is_some_and(|p| w.used * 100. >= f32::from(p) - 10.);
-        let tint = if w.stricter.is_some() || near { c.warning } else { c.text_muted };
-        let meter = kuvo_ui::Meter::new(w.used.max(0.015)).thin().color(tint).tick(at.map(|p| f32::from(p) / 100.), if w.stricter.is_some() || near { c.warning } else { c.border_strong });
-        let typed = w.own.is_some_and(|p| p > 0);
-        let end: AnyElement = if state.read_only {
-            div().w(px(64.)).text_ui(TypeSize::Caption).text_color(c.text_muted).child(match w.own { Some(0) => "Off".to_owned(), Some(p) => format!("{p}%"), None => w.settings.map_or("Off".into(), |p| format!("{p}%")) }).into_any_element()
-        } else {
-            div().w(px(64.)).flex_none().child(kuvo_ui::TextInput::new(field).min_height(px(26.)).when(typed, |input| input.unit("%"))).into_any_element()
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(div().w(px(52.)).flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(w.title))
-            .child(div().flex_1().min_w_0().child(meter))
-            .child(end)
-    });
-    let own = state.windows.iter().any(|w| w.own.is_some());
-    let follow = (own && !state.read_only).then(|| div().flex().justify_end().child(Button::new("caps-follow", "Follow Settings").size(ButtonSize::Small).ghost()));
-    let line = state.line.map(|words| div().text_ui(TypeSize::Caption).text_color(if state.warns { c.warning_text } else { c.text_faint }).child(words));
-    div()
-        .px(space::S2)
-        .pb(space::S1)
-        .flex()
-        .flex_col()
-        .gap(space::S1)
-        .child(div().h(px(24.)).flex().items_center().child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Pause At")))
-        .children(rows)
-        .children(line)
-        .children(follow)
-        .into_any_element()
-}
-
-pub struct CompactSheet {
-    states: Vec<(Compact, [Entity<TextField>; 2])>,
-}
-
-impl CompactSheet {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self { states: compact_states().into_iter().map(|state| { let fields = compact_fields(&state, cx); (state, fields) }).collect() }
-    }
-}
-
-impl Render for CompactSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
-        let cells = self.states.iter().map(|(state, fields)| {
-            div()
-                .w(px(364.))
-                .flex()
-                .flex_col()
-                .gap(space::S2)
-                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(state.name))
-                .child(div().w(px(340.)).p(px(6.)).popover_surface(cx).child(compact(state, fields, cx)))
-        });
-        div()
-            .size_full()
-            .bg(c.background)
-            .font_family(kuvo_ui::theme::UI_FONT)
-            .p(space::S8)
-            .flex()
-            .flex_col()
-            .gap(space::S6)
-            .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Pause At, compact: one row a window"))
-            .child(div().flex().flex_wrap().items_start().gap(space::S6).children(cells))
     }
 }
 
@@ -331,22 +188,16 @@ impl Render for Sheet {
     }
 }
 
-/// The waiting line's states and the compact card's in light and dark,
-/// `screens-caps-<waiting|card-compact>-states-<appearance>.png`.
+/// The waiting line's states in light and dark, `screens-caps-waiting-states-<appearance>.png`.
 pub fn shots(cx: &mut gpui::HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    cx.update(forget);
-    sheet(cx, only, out, "caps-waiting-states", gpui::size(px(1520.), px(720.)), Sheet::new)?;
-    sheet(cx, only, out, "caps-card-compact-states", gpui::size(px(1600.), px(420.)), CompactSheet::new)
-}
-
-fn sheet<V: Render>(cx: &mut gpui::HeadlessAppContext, only: &[String], out: &std::path::Path, slug: &str, size: gpui::Size<Pixels>, view: fn(&mut Context<V>) -> V) -> anyhow::Result<()> {
     use kuvo_ui::{Appearance, Theme};
+    let slug = "caps-waiting-states";
     if !only.is_empty() && !only.iter().any(|only| only == slug || only == "caps") {
         return Ok(());
     }
     for appearance in [Appearance::Light, Appearance::Dark] {
         cx.update(|cx| Theme::set_appearance(appearance, cx));
-        let window = cx.open_window(size, |_, cx| cx.new(view))?;
+        let window = cx.open_window(gpui::size(px(1520.), px(720.)), |_, cx| cx.new(Sheet::new))?;
         let any: gpui::AnyWindowHandle = window.into();
         cx.run_until_parked();
         cx.update_window(any, |_, window, _| window.refresh())?;

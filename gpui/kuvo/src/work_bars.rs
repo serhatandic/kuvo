@@ -201,6 +201,11 @@ impl WorkBars {
         }
     }
 
+    /// Whether it follows its box (the app), or shows what it's read once (tests and shots).
+    pub(crate) fn is_live(&self) -> bool {
+        self.live
+    }
+
     /// Its conversation's box.
     pub(crate) fn client(&self) -> &BoxClient {
         &self.client
@@ -236,10 +241,11 @@ impl WorkBars {
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
-            if shown && crate::activity_sections::shown(Section::Context, cx) {
+            let context = shown && crate::activity_sections::shown(Section::Context, cx);
+            if context {
                 self.read_context(cx);
-                crate::plan_caps::read(self, cx);
             }
+            crate::plan_caps::show(self, context, cx);
             cx.notify();
         }
     }
@@ -298,6 +304,11 @@ impl WorkBars {
         }
         self.bot = bot;
         self.rebuild_sessions();
+        // (Its caps are the bot's now, not the session's.)
+        crate::plan_caps::forget(self);
+        if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+            crate::plan_caps::show(self, true, cx);
+        }
         cx.notify();
     }
 
@@ -1111,12 +1122,12 @@ impl ActivityCard {
             // (A section shown starts what it follows, its context read; one hidden stops.)
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
-                if this.shows(Section::Context, cx) {
-                    this.activity.update(cx, |bars, cx| {
-                        if !bars.context_heard { bars.read_context(cx) }
-                        if !bars.caps.heard() { crate::plan_caps::read(bars, cx) }
-                    }).ok();
-                }
+                let context = this.shows(Section::Context, cx);
+                this.activity.update(cx, |bars, cx| {
+                    if context && !bars.context_heard { bars.read_context(cx) }
+                    let shown = bars.shown && context;
+                    if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
+                }).ok();
                 cx.notify();
             }),
             sections,

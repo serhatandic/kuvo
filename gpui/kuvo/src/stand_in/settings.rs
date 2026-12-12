@@ -856,7 +856,11 @@ impl Settings {
             }
             ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
                 let conversation = query("conversation").unwrap_or_default();
-                (200, self.caps.as_ref().map(|caps| caps.answer(&conversation)).unwrap_or_default())
+                let caps = self.caps.as_ref()?;
+                match &caps.fails {
+                    Some(words) => (503, json!({ "message": words })),
+                    None => (200, caps.answer(&conversation)),
+                }
             }
             ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
                 let conversation = query("conversation").unwrap_or_default();
@@ -1377,27 +1381,53 @@ pub struct Caps {
     pub version: u32,
     /// Why they can't be changed from here, where they can't.
     pub why_not: Option<String>,
+    /// How much of each window is used (none: no current reading).
+    pub used: (Option<f64>, Option<f64>),
+    /// The account's own cap on the week, for every conversation on it.
+    pub account: Option<u8>,
+    /// It can't read them now, in these words.
+    pub fails: Option<String>,
+    /// COMPAT(2027-03-12): it plays a box from before caps were typed, whose rows are lists to pick from.
+    /// Goes when no box that old is supported.
+    pub older: bool,
 }
 
 impl Caps {
     pub fn new(default: (Option<u8>, Option<u8>)) -> Self {
-        Caps { default, conversations: BTreeMap::new(), version: 1, why_not: None }
+        Caps { default, conversations: BTreeMap::new(), version: 1, why_not: None, used: (Some(0.22), Some(0.64)), account: None, fails: None, older: false }
     }
 
     fn answer(&self, conversation: &str) -> Value {
+        if self.older {
+            let row = |window: &str, title: &str| json!({ "id": format!("cap-conversation-{window}"), "title": title, "kind": "choice", "value": "80", "options": [{ "id": "80", "title": "80%" }], "can": true });
+            return json!({ "data": { "versions": { "pauseCaps": self.version }, "conversationCaps": { "id": conversation, "rows": [row("session", "5-hour limit"), row("weekly", "Weekly limit")], "can": true, "based": self.version } } });
+        }
         let own = self.conversations.get(conversation).copied().unwrap_or_default();
         let unit = json!({ "name": "%", "factor": 1, "decimals": 0, "rounding": "nearest" });
         let can = self.why_not.as_ref().map_or(json!(true), |why| json!({ "why": why }));
-        let rows: Vec<Value> = [("session", "5-hour limit", own.0, self.default.0), ("weekly", "Weekly limit", own.1, self.default.1)].into_iter().map(|(window, title, cap, default)| {
+        let rows: Vec<Value> = [("session", "5-hour limit", "5 hours", own.0, self.default.0, self.used.0, None), ("weekly", "Weekly limit", "Week", own.1, self.default.1, self.used.1, self.account)].into_iter().map(|(window, title, short, cap, default, used, account)| {
             let value = match cap { Some(0) => "Off".to_owned(), Some(p) => p.to_string(), None => String::new() };
-            let placeholder = match default.filter(|p| *p > 0) { Some(p) => format!("{p}% · Settings"), None => "Off · Settings".to_owned() };
-            json!({ "id": format!("cap-conversation-{window}"), "window": window, "title": title, "kind": "text", "unit": unit, "value": value, "placeholder": placeholder, "can": can, "based": self.version })
+            let placeholder = match default.filter(|p| *p > 0) { Some(p) => format!("{p}%"), None => "Off".to_owned() };
+            let mut row = json!({ "id": format!("cap-conversation-{window}"), "window": window, "title": title, "short": short, "kind": "text", "unit": unit, "value": value, "placeholder": placeholder, "can": can, "based": self.version });
+            let from = if cap.is_none() { "default" } else if conversation.starts_with("bot_") { "bot" } else { "own" };
+            let mut force = cap.or(default).filter(|p| *p > 0).map(|p| (p, from));
+            if let Some(account) = account.filter(|account| force.is_none_or(|(p, _)| *account < p)) {
+                force = Some((account, "account"));
+                row["stricter"] = json!(format!("Claude Code · Max pauses every conversation at {account}% of the week."));
+            }
+            if let Some((percent, from)) = force {
+                row["cap"] = json!({ "percent": percent, "from": from });
+            }
+            match used {
+                Some(used) => row["meter"] = json!({ "used": used, "near": force.is_some_and(|(p, _)| used * 100. >= f64::from(p) - 10.) }),
+                None => row["unread"] = json!("No current reading"),
+            }
+            row
         }).collect();
         let mine = own.0.is_some() || own.1.is_some();
         let whose = mine.then(|| if conversation.starts_with("bot_") { "This bot’s own" } else { "This session’s own" });
         json!({ "data": { "versions": { "pauseCaps": self.version }, "conversationCaps": {
             "id": conversation, "rows": rows, "can": can, "based": self.version, "own": whose, "follow": whose.map(|_| "Follow Settings"),
-            "note": "An account’s cap, or the cap of the bot or session that started this one on the same plan, can pause it sooner.",
         } } })
     }
 

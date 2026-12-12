@@ -1,6 +1,7 @@
 //! A bot's or session's own caps (PROTOCOL.md "User-set usage caps"): the share of a plan's
-//! 5-hour and weekly limits at which its box holds the next turn, typed as a percentage. Empty
-//! follows Settings › Usage; the box reads what's typed and says why where it can't.
+//! 5-hour and weekly limits at which its box holds the next turn, typed as a percentage, over how
+//! much of each is used now. Empty follows Settings › Usage; the box reads what's typed, says why
+//! where it can't, and which cap is in force where another is stricter.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,29 +26,55 @@ pub struct ConversationCaps {
     /// `true`, or why they can't be changed from here (`{why}`).
     #[serde(default)]
     pub can: Value,
-    /// Whose they are where one is its own ("This bot’s own"); none where both follow Settings.
-    #[serde(default)]
-    pub own: Option<String>,
     /// The action that makes both follow Settings again ("Follow Settings"), where one is its own.
     #[serde(default)]
     pub follow: Option<String>,
-    /// What else can pause it, under the rows.
-    #[serde(default)]
-    pub note: Option<String>,
 }
 
-/// One window's cap: its title, what's typed (empty: it follows Settings) and what an empty field
-/// follows ("80% · Settings").
+/// One window's cap: what's typed (empty: it follows Settings), what an empty field follows
+/// ("80%"), and the plan's use beside it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CapRow {
     pub id: String,
     /// `session` (5 hours) or `weekly`.
     pub window: String,
+    /// Its name in a line of its own ("5-hour limit"), and beside its meter ("5 hours").
     pub title: String,
+    #[serde(default)]
+    pub short: Option<String>,
     #[serde(default)]
     pub value: String,
     #[serde(default)]
     pub placeholder: String,
+    /// How much of the window is used; none where no reading is current, which `unread` says.
+    #[serde(default)]
+    pub meter: Option<CapMeter>,
+    /// Why there's no meter ("No current reading").
+    #[serde(default)]
+    pub unread: Option<String>,
+    /// The cap its next turn is held at, whoever set it; none where it's off.
+    #[serde(default)]
+    pub cap: Option<CapInForce>,
+    /// Whose cap that is, in words, where it isn't the one shown in the field.
+    #[serde(default)]
+    pub stricter: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct CapMeter {
+    /// The share used, 0 to 1.
+    pub used: f64,
+    /// Close to the cap, or past it.
+    #[serde(default)]
+    pub near: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CapInForce {
+    pub percent: u8,
+    /// The setting it comes from: `own`, `bot`, `default`, `account` or `lead`.
+    #[serde(default)]
+    pub from: String,
 }
 
 impl ConversationCaps {
@@ -61,35 +88,46 @@ impl ConversationCaps {
     }
 }
 
-fn route(conversation: &str) -> String {
-    format!("kuvo/agents/api/kuvo/usage/settings?conversation={conversation}")
+/// `conversation`'s caps, as `session` meets them: a bot's are its own, its plan the session's.
+fn route(conversation: &str, session: &str) -> String {
+    let session = if session == conversation { String::new() } else { format!("&session={session}") };
+    format!("kuvo/agents/api/kuvo/usage/settings?conversation={conversation}{session}")
+}
+
+fn said(answer: &Value) -> &Value {
+    &answer["data"]["conversationCaps"]
 }
 
 fn caps(answer: Value) -> Result<ConversationCaps> {
-    let caps = answer.get("data").and_then(|data| data.get("conversationCaps")).cloned().unwrap_or(Value::Null);
-    serde_json::from_value(caps).map_err(|error| crate::Error::BadAnswer(format!("conversation caps: {error}")))
+    ConversationCaps::deserialize(said(&answer)).map_err(|error| crate::Error::BadAnswer(format!("conversation caps: {error}")))
 }
 
 impl BoxClient {
-    /// `conversation`'s own caps (a bot's by its bot id, so they outlast its sessions); none from
-    /// a box that doesn't hold turns at caps.
-    pub fn conversation_caps(&self, conversation: &str) -> Result<Option<ConversationCaps>> {
+    /// `conversation`'s own caps (a bot's by its bot id, so they outlast its sessions) over the
+    /// plan of `session`; none from a box that doesn't hold turns at caps, or takes none typed.
+    pub fn conversation_caps(&self, conversation: &str, session: &str) -> Result<Option<ConversationCaps>> {
         if !self.has_feature(FEATURE)? {
             return Ok(None);
         }
-        caps(self.get(&route(conversation))?).map(Some)
+        let answer: Value = self.get(&route(conversation, session))?;
+        // COMPAT(2027-03-12): a box from before caps were typed offers a list to pick from, its rows naming no window.
+        // Goes when no box that old is supported.
+        if said(&answer)["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| !row["window"].is_string())) {
+            return Ok(None);
+        }
+        caps(answer).map(Some)
     }
 
     /// One window's cap as typed ("65", "65%", "off"; empty follows Settings), from the version
     /// read: the caps as they are now, or the box's refusal in its words.
-    pub fn type_conversation_cap(&self, conversation: &str, window: &str, typed: &str, based: &Value) -> Result<ConversationCaps> {
-        let request = Request { method: "PUT".into(), path: route(conversation), headers: Vec::new(), body: Some(json!({ "window": window, "value": typed, "based": based })) };
+    pub fn type_conversation_cap(&self, conversation: &str, session: &str, window: &str, typed: &str, based: &Value) -> Result<ConversationCaps> {
+        let request = Request { method: "PUT".into(), path: route(conversation, session), headers: Vec::new(), body: Some(json!({ "window": window, "value": typed, "based": based })) };
         caps(self.value(&request)?)
     }
 
     /// Both windows follow Settings again.
-    pub fn follow_settings_caps(&self, conversation: &str, based: &Value) -> Result<ConversationCaps> {
-        let request = Request { method: "PUT".into(), path: route(conversation), headers: Vec::new(), body: Some(json!({ "follow": true, "based": based })) };
+    pub fn follow_settings_caps(&self, conversation: &str, session: &str, based: &Value) -> Result<ConversationCaps> {
+        let request = Request { method: "PUT".into(), path: route(conversation, session), headers: Vec::new(), body: Some(json!({ "follow": true, "based": based })) };
         caps(self.value(&request)?)
     }
 }

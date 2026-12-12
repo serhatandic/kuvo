@@ -1713,12 +1713,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // Caps Kuvo holds turns at (#5768): typed in Settings › Usage, a bot's own on its Activity card
-    // (its own, following Settings, read off the main computer), and its conversation waiting at
+    // (its own, following Settings, a stricter one over it, read off the main computer), and its conversation waiting at
     // one with three messages, a reset known or not.
     Screen { slug: "caps-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
     Screen { slug: "caps-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
     Screen { slug: "caps-card-follows", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
-    Screen { slug: "caps-card-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card_compact) },
+    Screen { slug: "caps-card-stricter", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
     Screen { slug: "caps-card-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
     Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
     Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
@@ -5555,7 +5555,6 @@ fn main() -> anyhow::Result<()> {
             cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
-            cx.update(plan_caps::forget);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
             if screen.slug.starts_with("pull-") {
                 stand_in.with_every_pull_state();
