@@ -59,6 +59,11 @@ pub(crate) fn register(commands: Background, routes: &mut Registry) {
             // (A coding agent's command has no process of its own to signal: its agent stops it.)
             match commands.command(&id) {
                 Some(command) if command.running && commands.stop(&id).await => stopped("removed"),
+                // Never by stopping its conversation or a process guessed to be it.
+                _ if commands.is_agent_task(&id) => Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "Kuvo can’t stop just one of this agent’s background tasks. Ask the agent to stop it.",
+                )),
                 _ => gone(),
             }
         }

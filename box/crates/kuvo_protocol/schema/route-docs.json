@@ -542,7 +542,7 @@
     },
     "POST kuvo/shell/:id/stop": {
       "area": "box",
-      "description": "Stop a command a session left running, the engine's or a coding agent's."
+      "description": "Stop a command a session left running, the engine's or a coding agent's; 409, with why, for an agent's own task, which can't be stopped by itself."
     },
     "GET kuvo/browser/view": {
       "area": "browser",

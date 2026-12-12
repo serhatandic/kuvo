@@ -54,6 +54,9 @@ struct Work {
     subagents: Vec<Helper>,
     #[serde(default)]
     tasks: Vec<Helper>,
+    /// Those of `tasks` listed with the commands: counted once, as tasks.
+    #[serde(default)]
+    processes: Vec<Command>,
 }
 
 #[derive(Default, Deserialize)]
@@ -119,7 +122,8 @@ fn read_list(file: &Path, now: u64) -> Value {
 }
 
 /// What runs for `session`, each one, from every place it runs: the commands it left running (a
-/// coding agent's marked `agents`), however long they've run, and the subagents at work under it.
+/// coding agent's marked `agents`) and the tasks its agent lists itself, however long they've run,
+/// and the subagents at work under it.
 fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
     let mut commands = Vec::new();
     let mut subagents = Vec::new();
@@ -127,7 +131,7 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
         let Some(work) = kept.sessions.get(session) else {
             continue;
         };
-        for command in &work.commands {
+        for command in work.commands.iter().chain(&work.processes) {
             let mut row =
                 json!({ "id": command.id, "command": command.command, "started": command.started });
             if let Some(folder) = &command.folder {
@@ -329,13 +333,15 @@ async fn read_output(
     if command["agents"] != true {
         return unread("unread");
     }
-    let Some(job) = background.command(id) else {
-        return unread("ended");
+    let running = match background.command(id) {
+        Some(job) => job.running,
+        None if background.is_agent_task(id) => true,
+        None => return unread("ended"),
     };
-    let size = background
-        .output(id, 0, Some(1))
-        .await
-        .map_or(0, |read| read.size);
+    // (A task whose agent names no file it prints to, or none there yet.)
+    let Some(size) = background.output(id, 0, Some(1)).await.map(|read| read.size) else {
+        return unread("unread");
+    };
     let start = size.saturating_sub(SHOWN_OUTPUT);
     let stretch = background
         .output(id, start, Some(SHOWN_OUTPUT))
@@ -346,7 +352,7 @@ async fn read_output(
         "command": command,
         "output": end_of(&stretch, start > 0),
         "cut": start > 0,
-        "state": if job.running { "running" } else { "ended" },
+        "state": if running { "running" } else { "ended" },
     })
 }
 
@@ -528,7 +534,9 @@ pub(in crate::serve) fn register(
                     let now = read_output(&agents, &command, last.as_ref()).await;
                     let ended = now["state"] == "ended";
                     // Claude's live get_task_output has no pushed bytes/file until the result.
-                    let read_live = now["state"] == "running" && !agents.output_is_pushed(&id);
+                    // (Nor has a task its agent lists itself, whose file may not be there yet.)
+                    let read_live = now["state"] == "running" && !agents.output_is_pushed(&id)
+                        || agents.is_agent_task(&id);
                     if last.as_ref() != Some(&now) {
                         yield JsonLine::new(serde_json::from_value(now.clone())?)?;
                     }
@@ -643,5 +651,38 @@ mod tests {
             subagents,
             [json!({ "session": "ses_sub", "since": now - 2 })]
         );
+    }
+
+    /// A task its agent lists itself is a row under its own session, beside the commands, until it
+    /// ends; a task with no row of its own (Claude Code's other work) stays only counted.
+    #[test]
+    fn an_agents_own_tasks_are_listed_under_their_session_until_they_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("background.json");
+        let task = |session: &str, command: &str| json!({
+            "commands": [],
+            "tasks": [{ "id": "bg1", "since": 20 }],
+            "processes": [{ "id": format!("task:{session}:bg1"), "command": command, "started": 20 }],
+        });
+        let mut a = task("ses_a", "npm run dev");
+        a["commands"] = json!([{ "id": "shl_1", "command": "make", "started": 10 }]);
+        let b = task("ses_b", "cargo watch");
+        let c = json!({ "tasks": [{ "id": "monitor", "since": 20 }] });
+        std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": a, "ses_b": b, "ses_c": c } } }).to_string()).unwrap();
+        let rows = |session: &str| read_session(&file, session).0;
+        assert_eq!(rows("ses_a"), [
+            json!({ "id": "shl_1", "command": "make", "started": 10, "agents": true }),
+            json!({ "id": "task:ses_a:bg1", "command": "npm run dev", "started": 20, "agents": true }),
+        ]);
+        assert_eq!(rows("ses_b"), [json!({ "id": "task:ses_b:bg1", "command": "cargo watch", "started": 20, "agents": true })]);
+        assert!(rows("ses_c").is_empty());
+        // Counted once, though it's listed too.
+        assert_eq!(read_list(&file, 30)["sessions"]["ses_a"], json!({ "commands": 1, "subagents": 0, "tasks": 1, "since": 10 }));
+
+        // The first session's ends: its command and the other session's task stay.
+        let ended = json!({ "commands": [{ "id": "shl_1", "command": "make", "started": 10 }] });
+        std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": ended, "ses_b": task("ses_b", "cargo watch") } } }).to_string()).unwrap();
+        assert_eq!(rows("ses_a").len(), 1);
+        assert_eq!(rows("ses_b").len(), 1);
     }
 }

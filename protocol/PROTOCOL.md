@@ -1034,7 +1034,9 @@ and another ask names its own news. Other computers receive the same Activity fa
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output
   through command events. The terminal list supplies neither an exit code nor past output.
-  Grok reports background tasks through ACP. Antigravity tracks background timers as subagent
+  Grok reports background tasks through ACP: each is listed with its session's commands, under an
+  id of its session's own. The box knows no ACP request that ends one (`session/cancel` ends the whole
+  turn), so `POST kuvo/shell/<id>/stop` answers 409 for it, with why, and ends nothing else. Antigravity tracks background timers as subagent
   work. Cursor reports subagents within a turn. The agent's final `session.idle` clears the
   session's turn from Activity. Any remaining background work counts separately.
 
