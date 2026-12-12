@@ -1812,6 +1812,10 @@ fn info(
         "chats": chats.to_string_lossy(),
         // (Its own app's first run names it, and says how its Kuvo starts, #5629.)
         "thisComputer": this_computer::words(is_mac, kuvo_os::platform::ON_WINDOWS),
+        // (What a client draws before this box can answer: a message on its way, and an answer to
+        // an ask that never reached it, said before why.)
+        "sendingOffer": kuvo_engine::sending_offer(),
+        "answerFailed": "The answer didn’t go",
     });
     if is_mac {
         answer["app"] = json!("");

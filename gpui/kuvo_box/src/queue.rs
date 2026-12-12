@@ -132,6 +132,15 @@ impl ByState {
     }
 }
 
+/// What's offered on a message of yours on its way, before a list has it, as its box says it
+/// beforehand (`kuvo/info`'s `sendingOffer`): what its row will offer, and where it'll be drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SendingOffer {
+    pub actions: ByState,
+    #[serde(rename = "shownIn")]
+    pub shown_in: String,
+}
+
 /// One message waiting: your words (without what the box adds for the agent), its files' names, who
 /// it's from (none for yours), where it waits, and whether Stop held it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -164,7 +173,7 @@ pub struct Item {
     pub delivery_line: Option<String>,
     /// What's offered on it in each of the conversation's states, as its box words it (#5616);
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// none from a box before, or for one of yours it doesn't list yet.
+    /// none from a box before.
     #[serde(default)]
     pub actions: Option<ByState>,
     /// Where it's drawn, as its box says (`composer`: over the composer; `conversation`: in the
@@ -234,15 +243,16 @@ impl Opened {
 /// Why an edit wasn't made, as its box says.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotEdited {
-    /// It went to the agent first: the change can go as a new message. Its box's words for it.
-    Delivered(String),
-    /// It isn't waiting any more (taken back elsewhere). Its box's words for it.
-    Gone(String),
+    /// It went to the agent first: the change can go as a new message. Its box's words for it,
+    /// and for a save what to say beside the change (`note`; none from a box before).
+    Delivered(String, Option<String>),
+    /// It isn't waiting any more (taken back elsewhere). Its box's words for it, and a save's note.
+    Gone(String, Option<String>),
     /// Being handed on (to the agent, or to its conversation's computer, which hasn't answered
     /// yet): asked again later, it's settled. The box's words for why.
     Busy(String),
-    /// Changed meanwhile, now at this revision.
-    Stale(u32),
+    /// Changed meanwhile, now at this revision; and a save's note.
+    Stale(u32, Option<String>),
     /// Its box couldn't be asked, or said no for another reason.
     Failed(Error),
 }
@@ -251,11 +261,12 @@ impl NotEdited {
     /// The box's answer read: `404 {delivered}`, `409 {busy}` or `409 {revision}`.
     fn read(status: u16, body: &[u8]) -> NotEdited {
         let said: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let note = said["note"].as_str().map(str::to_owned);
         match status {
-            404 if said["delivered"] == true => NotEdited::Delivered(said["message"].as_str().unwrap_or("It already went to the agent.").to_owned()),
-            404 if said["message"].is_string() => NotEdited::Gone(said["message"].as_str().unwrap_or_default().to_owned()),
+            404 if said["delivered"] == true => NotEdited::Delivered(said["message"].as_str().unwrap_or("It already went to the agent.").to_owned(), note),
+            404 if said["message"].is_string() => NotEdited::Gone(said["message"].as_str().unwrap_or_default().to_owned(), note),
             409 if said["busy"] == true => NotEdited::Busy(said["message"].as_str().unwrap_or("It’s being handed to the agent.").to_owned()),
-            409 if said["revision"].is_u64() => NotEdited::Stale(said["revision"].as_u64().unwrap_or_default() as u32),
+            409 if said["revision"].is_u64() => NotEdited::Stale(said["revision"].as_u64().unwrap_or_default() as u32, note),
             _ => NotEdited::Failed(Error::Refused(Refusal::from_answer(status, body))),
         }
     }
@@ -263,7 +274,7 @@ impl NotEdited {
     /// Not this one's to decide: the client asks the conversation's own queue (the outbox here
     /// doesn't have it, or it reached its conversation).
     pub fn elsewhere(&self) -> bool {
-        matches!(self, NotEdited::Gone(_))
+        matches!(self, NotEdited::Gone(..))
     }
 }
 
@@ -477,5 +488,14 @@ mod tests {
         let said = br#"{"message":"Waiting for mini-local to answer before this can change.","busy":true}"#;
         assert_eq!(NotEdited::read(409, said), NotEdited::Busy("Waiting for mini-local to answer before this can change.".into()));
         assert_eq!(NotEdited::read(409, br#"{"busy":true}"#), NotEdited::Busy("It’s being handed to the agent.".into()));
+    }
+
+    // A save refused carries the box's note for the change still held; a box before has none.
+    #[test]
+    fn a_refused_save_carries_the_boxs_note() {
+        let went = r#"{"message":"It already went to the agent.","delivered":true,"note":"It went · Send it as new"}"#;
+        assert_eq!(NotEdited::read(404, went.as_bytes()), NotEdited::Delivered("It already went to the agent.".into(), Some("It went · Send it as new".into())));
+        assert_eq!(NotEdited::read(404, br#"{"message":"Gone."}"#), NotEdited::Gone("Gone.".into(), None));
+        assert_eq!(NotEdited::read(409, br#"{"message":"Changed.","revision":2,"note":"Save again."}"#), NotEdited::Stale(2, Some("Save again.".into())));
     }
 }

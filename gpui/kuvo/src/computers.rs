@@ -186,11 +186,11 @@ enum Status {
     Working(usize),
     Away,
     Connecting(String),
-    /// A sandbox being made, or one that's joining.
-    GettingReady,
+    /// Under way, in its words: a sandbox being made, or one that's joining.
+    Busy(String),
     /// Its Kuvo is older than the setup's.
     Behind,
-    /// A sandbox's words for how it stands ("Paused", "Payment failed").
+    /// The box's words for how it stands ("2 at work", "Paused").
     Said(String),
 }
 
@@ -1028,6 +1028,11 @@ impl ComputersView {
     /// away, by name. None where there's nothing to say.
     fn update_item(&self) -> Option<Item> {
         let update = self.setup_update.as_ref()?;
+        if let Some(title) = update.title.clone() {
+            return Some(Item::Update { title, words: update.words.clone().unwrap_or_default(), busy: update.state == "updating", update_all: update.state == "ready" });
+        }
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        // (A box that doesn't word it: worked out from its state and the computers it names.)
         let kuvo = update.version.as_deref().map_or_else(|| "Kuvo".to_owned(), |version| format!("Kuvo {version}"));
         let away: Vec<&NamedComputer> = update.away.iter().collect();
         let behind: Vec<&NamedComputer> = update.behind.iter().filter(|behind| !away.iter().any(|away| away.key == behind.key)).collect();
@@ -1110,12 +1115,22 @@ impl ComputersView {
     /// How a computer in the list stands, at its row's right: away first, then a sandbox's own
     /// state, then reaching it, its update, and what's at work.
     fn status(&self, computer: &Computer) -> Status {
+        if let Some(status) = &computer.status {
+            return match status.tone.as_str() {
+                "quiet" => Status::Quiet,
+                "busy" => Status::Busy(status.words.clone()),
+                "away" => Status::Away,
+                _ => Status::Said(status.words.clone()),
+            };
+        }
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        // (A box that doesn't say: worked out from its facts.)
         if computer.joining.is_some() {
-            return Status::GettingReady;
+            return Status::Busy("Getting ready…".into());
         }
         if let Some(sandbox) = &computer.sandbox {
             match sandbox.state.as_str() {
-                "starting" => return Status::GettingReady,
+                "starting" => return Status::Busy("Getting ready…".into()),
                 "failed" => return Status::Said("Couldn’t be made".into()),
                 "renewal_failed" => return Status::Said("Payment didn’t go through".into()),
                 "paused" => return Status::Said("Paused".into()),
@@ -1143,6 +1158,12 @@ impl ComputersView {
 
     /// A computer's one line under its name.
     fn head_line(&self, computer: &Computer) -> String {
+        // (The answering computer's line is for a window open on it: from another, only its kind
+        // is said, as its tag does, never "the PC you're on".)
+        if let Some(line) = computer.line.as_ref().filter(|_| !computer.here || self.this_mac) {
+            return line.clone();
+        }
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready()) {
             return "Getting ready…".into();
         }
@@ -1395,8 +1416,8 @@ impl ComputersView {
     fn quiet_actions(&self, computer: &Computer, card_row: Option<&'static str>) -> (Vec<Quiet>, Vec<String>) {
         let mut quiet: Vec<Quiet> = Vec::new();
         let busy = |row: &'static str| self.busy.get(&(computer.key.clone(), row)).map(|(words, _)| words.clone());
-        if self.can_be_main(&computer.key) {
-            quiet.push(Quiet { key: What::MakeMain.row(), label: "Make Main".into(), act: Ok(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), busy: None });
+        if let Some(label) = self.make_main(&computer.key) {
+            quiet.push(Quiet { key: What::MakeMain.row(), label, act: Ok(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), busy: None });
         }
         let mut last = Vec::new();
         for action in &computer.actions {
@@ -1609,14 +1630,14 @@ impl ComputersView {
             return Some(Item::Notice { key: "notice-update".into(), tone, title: offer.title.clone(), words: offer.detail.clone(), action });
         }
         if computer.is_older() {
-            let (title, words) = held_words(Some(name), computer.here && self.this_mac);
+            let (title, words) = older_words(computer, || held_words(Some(name), computer.here && self.this_mac));
             return Some(Item::Notice { key: "notice-older".into(), tone: Tone::Attention, title, words, action: None });
         }
         // (Only behind, and reached: used as it is, what it lacks not drawn there. Away or being
         // reached, that comes first, with its way on.)
         if computer.is_behind() && computer.reach == "connected" {
-            let (title, _) = held_words(Some(name), false);
-            return Some(Item::Notice { key: "notice-behind".into(), tone: Tone::Info, title, words: behind_words().into(), action: None });
+            let (title, words) = older_words(computer, || (held_words(Some(name), false).0, behind_words().into()));
+            return Some(Item::Notice { key: "notice-behind".into(), tone: Tone::Info, title, words, action: None });
         }
         // (Not reached: Try Again, where the box offers to reach it again.)
         let connect = computer.action("connect").map(|action| NoticeAction {
@@ -1899,12 +1920,12 @@ impl ComputersView {
         let right: Option<AnyElement> = match status {
             Status::Quiet => None,
             Status::Working(count) => Some(muted(format!("{count} at work"))),
-            Status::Away => Some(muted(away_words(computer))),
+            Status::Away => Some(muted(computer.status.as_ref().map_or_else(|| away_words(computer), |status| status.words.clone()))),
             Status::Connecting(words) => Some(muted(if words.is_empty() { "Connecting…".into() } else { words })),
             Status::Behind => Some(muted("Not up to date".into())),
             Status::Said(words) => Some(muted(words)),
-            Status::GettingReady => Some(
-                div().flex().flex_none().items_center().gap(space::S2).child(spinner(SharedString::from(format!("computers-row-spin-{id}")), IconSize::Nav, c.text_muted)).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child("Getting ready…")).into_any_element(),
+            Status::Busy(words) => Some(
+                div().flex().flex_none().items_center().gap(space::S2).child(spinner(SharedString::from(format!("computers-row-spin-{id}")), IconSize::Nav, c.text_muted)).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(words)).into_any_element(),
             ),
         };
         let status_selector = format!("computers-status-{id}");
@@ -2134,6 +2155,13 @@ pub fn system_icon(computer: &Computer) -> IconName {
         "windows" => IconName::Windows,
         _ => IconName::Computer,
     }
+}
+
+/// What's said of a computer whose Kuvo is older than this app: its title and what follows, as the
+/// box says them; `unsaid`: this app's own, for a box that doesn't.
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+fn older_words(computer: &Computer, unsaid: impl FnOnce() -> (String, String)) -> (String, String) {
+    computer.compatibility_notice.as_ref().map_or_else(unsaid, |notice| (notice.title.clone(), notice.detail.clone()))
 }
 
 /// What a computer's notice says beyond its title, in the box's words.

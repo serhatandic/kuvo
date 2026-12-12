@@ -600,6 +600,13 @@ every client, and with no client connected.
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
+- **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
+  asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
+  yours on its way, until a list has it and its row's own take their place; and `answerFailed`,
+  said before why, for an answer to an ask that didn't go. Every action goes by the message's id,
+  so the box settles one that arrived or went meanwhile. A save refused because the message went,
+  was taken back or was changed meanwhile says `note`: what to say beside the change still held.
+  A box before these says none: a client offers as above, and says it in its own words.
 
 ### Undo a coding-agent message
 
@@ -994,6 +1001,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
 - **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
   feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
+  Draw `setupUpdate.title` and `words` where given; a box that gives no row a `line` is older and
+  says neither them nor a row's `status`, `compatibilityNotice` and `makeMain`.
   Per-computer update fields remain for older clients.
 - **Never** in another folder than `~/.kuvo-code`. Never while the engine is stopped on purpose, or
   the version is unknown. Never to an older version, or to the same version unless the files

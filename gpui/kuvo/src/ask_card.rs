@@ -400,7 +400,10 @@ impl AskCard {
             Ok(()) => self.drop_ask(ask, cx),
             Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 => self.drop_ask(ask, cx),
             Err(error) => {
-                self.failed = Some(format!("The answer didn’t go: {error}"));
+                // (As its box said it beforehand: it may not be there to ask now.)
+                // COMPAT(2027-03-11): a box before `answerFailed` doesn't; goes with the app's other old-box fallbacks.
+                let said = self.client.answer_failed().unwrap_or_else(|| "The answer didn’t go".into());
+                self.failed = Some(format!("{said}: {error}"));
                 self.failed_for = Some(ask.to_owned());
             }
         }
