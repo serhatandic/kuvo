@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

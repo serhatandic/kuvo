@@ -177,6 +177,15 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     // An edit made from the revision before is refused, with the one it has now.
     let (status, stale) = request(&dispatcher, Method::POST, &path, change).await;
     assert_eq!((status, &stale["revision"]), (StatusCode::CONFLICT, &json!(1)), "{stale}");
+    // It says what to do with the change still held, as does one whose message is gone.
+    assert_eq!(stale["note"], "It was changed elsewhere meanwhile. Save again to put yours in its place.");
+    agents.line.lock().unwrap().clear();
+    let (status, gone) = request(&dispatcher, Method::POST, &path, json!({ "words": "Once more", "revision": 1 })).await;
+    assert_eq!((status, &gone["note"]), (StatusCode::NOT_FOUND, &json!("It isn’t waiting any more · Send your change as a new message")), "{gone}");
+    // (Opening one holds no change: only why.)
+    let (status, unopened) = request(&dispatcher, Method::GET, &path, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unopened}");
+    assert!(unopened["message"].is_string() && unopened["note"].is_null(), "{unopened}");
 }
 
 /// The conversation's computer, as this one knows it from what it announced.
@@ -503,6 +512,57 @@ async fn a_message_whose_answer_was_lost_is_neither_changed_nor_taken_back_here(
     assert_eq!(receipt["status"], "pending", "{receipt}");
     let (status, opened) = request(&dispatcher, Method::GET, &format!("{item}/edit?computer={}", other_key()), json!({})).await;
     assert_eq!((status, &opened["words"]), (StatusCode::OK, &json!("As first written")), "{opened}");
+}
+
+/// What's offered on a message still waiting here is done on this list's own routes, by the ids
+/// it's offered under: opened and saved in its place, sent now, and taken out, so it never goes.
+#[tokio::test]
+async fn what_the_outbox_offers_on_a_message_is_done_on_its_own_routes() {
+    let other = Answering::new(&[Answers::NotNow]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let operation = hold(&dispatcher, "msg_offered", "As first written").await;
+    until_asked(&other, 1).await;
+    let key = other_key();
+    let route = format!("kuvo/sessions/{SESSION}/delivery");
+    let listed = async || {
+        let (status, shown) = request(&dispatcher, Method::GET, &format!("{route}?computer={key}"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{shown}");
+        shown["items"].as_array().cloned().unwrap_or_default()
+    };
+    let offered = |item: &Value| -> Vec<String> {
+        item["actions"]["running"]["menu"].as_array().into_iter().flatten().filter_map(|action| action["id"].as_str().map(str::to_owned)).collect()
+    };
+    let items = listed().await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((offered(&items[0]), &items[0]["shownIn"]), (vec!["now".to_owned(), "edit".into(), "remove".into()], &json!("composer")));
+    let on = |action: &str| format!("{route}/msg_offered{action}?computer={key}");
+
+    let (status, opened) = request(&dispatcher, Method::GET, &on("/edit"), json!({})).await;
+    assert_eq!((status, &opened["words"], &opened["revision"]), (StatusCode::OK, &json!("As first written"), &json!(0)), "{opened}");
+    let change = json!({ "words": "As changed", "revision": 0 });
+    let (status, saved) = request(&dispatcher, Method::POST, &on("/edit"), change.clone()).await;
+    assert_eq!((status, &saved["edited"]["revision"]), (StatusCode::OK, &json!(1)), "{saved}");
+    let (status, stale) = request(&dispatcher, Method::POST, &on("/edit"), change).await;
+    assert_eq!((status, &stale["note"]), (StatusCode::CONFLICT, &json!("It was changed elsewhere meanwhile. Save again to put yours in its place.")), "{stale}");
+
+    let (status, now) = request(&dispatcher, Method::POST, &on("/now"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{now}");
+    let items = listed().await;
+    assert_eq!(items.len(), 1, "one message still: {items:?}");
+    assert_eq!((&items[0]["words"], &items[0]["delivery"]), (&json!("As changed"), &json!("steer")));
+
+    let (status, removed) = request(&dispatcher, Method::DELETE, &on(""), json!({})).await;
+    assert_eq!((status, &removed["removed"]["words"]), (StatusCode::OK, &json!("As changed")), "{removed}");
+    assert!(listed().await.is_empty());
+    // An offer drawn before that is refused, and its computer, back, is never given it.
+    let (status, late) = request(&dispatcher, Method::POST, &on("/now"), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{late}");
+    other.answer(Answers::Takes);
+    other.computers_changed();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(other.took.load(Ordering::SeqCst), 0, "it went though it was taken out");
+    let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+    assert_eq!(receipt["status"], "interrupted", "{receipt}");
 }
 
 /// Opening a message for Edit while its try is out reads its words at once: opening changes

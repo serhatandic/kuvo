@@ -180,6 +180,38 @@ describe("a client with no rules of its own", () => {
     assert.ok(draw.refusal(late)?.length > 0, late.text);
   });
 
+  test("offers what's done with a message on its way before its box lists it, as the box says", { timeout: 90000 }, async () => {
+    // Read before anything is sent, as a client reads it first: nothing is asked as a message goes.
+    const info = await client.info();
+    assert.equal(info.status, 200, info.text);
+    const session = await start();
+    codex.script("Hold for the offer", [words("o1", "Working on it."), { until: "thin-offer-go" }, words("o2", "Finished.")]);
+    await send(session, "msg_thinOfferHold", "Hold for the offer");
+    const { running } = await opened(session, open => open.running === true, "its turn running");
+    const sending = draw.sending(info.json, running);
+    await send(session, "msg_thinOffered", "As first written", "queue");
+    const waiting = await queued(session, queue => queue.items?.some(each => each.id === "msg_thinOffered"), "the queued message");
+    // Its row comes once, where it was drawn, and offers what was offered on its way.
+    const rows = draw.queue(waiting, running).items;
+    assert.deepEqual(rows.map(row => row.id), ["msg_thinOffered"]);
+    assert.deepEqual({ shownIn: rows[0].shownIn, offered: rows[0].offered }, sending);
+    // Edit, as offered on its way: opened, but the agent has it before the change is saved. The
+    // box says what to do with the change, and the message went once, as it was.
+    const edit = await client.queueAction(session, sending.offered.menu.find(action => action.id === "edit"), "msg_thinOffered");
+    assert.equal(edit.status, 200, edit.text);
+    const steered = await client.queueAction(session, sending.offered.go, "msg_thinOffered");
+    assert.equal(steered.status, 200, steered.text);
+    await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinOffered"), "the steered message gone");
+    const late = await client.saveEdit(session, edit.json, "As changed");
+    assert.equal(late.status, 404, late.text);
+    assert.ok(draw.unsaved(late)?.length > draw.refusal(late).length, late.text);
+    codex.go("thin-offer-go");
+    await turnEnded(session);
+    assert.equal(codex.sent("turn/steer").filter(each => JSON.stringify(each).includes("As first written")).length, 1);
+    // What's said of an answer the box never heard, for when it can't be asked.
+    assert.ok(draw.unanswered(info.json)?.length > 0, info.text);
+  });
+
   test("stops a turn: the turn ends stopped, and the queue is held as the box says", { timeout: 90000 }, async () => {
     const session = await start();
     codex.script("Keep going", [item("item/started", { type: "commandExecution", id: "c1", command: "sleep 100" }), "stop"]);
@@ -223,6 +255,78 @@ describe("a client with no rules of its own", () => {
     const end = draw.conversation(ended)[0];
     assert.deepEqual([end.type, end.line], ["idle", null]);
     assert.equal(draw.working(ended), undefined);
+  });
+
+  test("draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", { timeout: 90000 }, async () => {
+    const session = await start();
+    // Each command is thought about first, so each is on a row of its own.
+    const ran = id => [
+      item("item/completed", { type: "reasoning", id: `${id}-why`, summary: [`Thinking about ${id}.`] }),
+      item("item/started", { type: "commandExecution", id, command: `ls ${id}` }),
+      item("item/completed", { type: "commandExecution", id, command: `ls ${id}`, status: "completed", exitCode: 0, aggregatedOutput: "ok" }),
+    ];
+    codex.script("Look everywhere", [
+      ...["p1", "p2", "p3", "p4"].flatMap(ran), { until: "thin-more-steps" },
+      ...ran("p5"), { until: "thin-said" },
+      words("p6", "Looked everywhere."), ...ran("p7"), ...ran("p8"), { until: "thin-looked" },
+    ]);
+    /** The newest page of two rows once its group is `line`, and every earlier one, as drawn: the rows with steps, oldest first. */
+    const pages = async line => {
+      let page = await (async () => {
+        const deadline = Date.now() + 30000;
+        for (;;) {
+          const open = await client.open(session, 2);
+          assert.equal(open.status, 200, open.text);
+          if (draw.conversation(open.json)[0]?.groups?.at(-1)?.line === line) return open.json;
+          assert.ok(Date.now() < deadline, `The newest page never said “${line}”: ${open.text}`);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      })();
+      const read = [page];
+      while (page.cursor.next) {
+        const answer = await client.earlier(session, page, 2);
+        assert.equal(answer.status, 200, answer.text);
+        read.push(page = answer.json);
+      }
+      return read.flatMap(page => page.data.map((row, at) => ({ id: row.id, ...draw.conversation(page)[at] })))
+        .filter(row => row.groups).reverse();
+    };
+    const groupsOf = rows => rows.flatMap(row => row.groups);
+    const heard = [];
+    const stop = line.listen("agents", event => {
+      if (event?.type === "session.tool.success" && event.data.sessionID === session) heard.push(draw.liveStep(event));
+    });
+    try {
+      await send(session, "msg_thinPages", "Look everywhere");
+      // Four commands over more than one page: each page says the same group, counted whole.
+      const four = await pages("Ran 4 commands");
+      assert.equal(four.length, 4, JSON.stringify(four));
+      const key = four[0].groups[0].key;
+      assert.equal(key, four[0].id);
+      for (const group of groupsOf(four)) {
+        assert.deepEqual([group.key, group.line, group.partial], [key, "Ran 4 commands", undefined], JSON.stringify(four));
+      }
+      // One more, heard before any page with it is read: in that group already, and the page says the same.
+      codex.go("thin-more-steps");
+      const live = await until(() => heard.find(step => !four.some(row => row.id === step.row)), "The next command was never heard.");
+      assert.deepEqual(live.groups?.map(group => [group.key, group.line]), [[key, "Ran 5 commands"]], JSON.stringify(live));
+      const five = await pages("Ran 5 commands");
+      assert.equal(new Set(five.map(row => row.id)).size, 5, JSON.stringify(five));
+      assert.deepEqual([five.at(-1).id, five.at(-1).groups], [live.row, live.groups]);
+      assert.ok(groupsOf(five).every(group => group.key === key && group.line === "Ran 5 commands"), JSON.stringify(five));
+      // After its words, a group of its own; the one before them stays as it was.
+      codex.go("thin-said");
+      const both = groupsOf(await pages("Ran 2 commands"));
+      assert.deepEqual([...new Set(both.map(group => group.line))], ["Ran 5 commands", "Ran 2 commands"], JSON.stringify(both));
+      assert.equal(new Set(both.map(group => group.key)).size, 2, JSON.stringify(both));
+      assert.equal(both[0].key, key);
+    } finally {
+      stop();
+      codex.go("thin-more-steps");
+      codex.go("thin-said");
+      codex.go("thin-looked");
+    }
+    await turnEnded(session);
   });
 
   test("sees a permission ask on its card and answers it with Return, as the box marks its keys", { timeout: 90000 }, async () => {
@@ -321,6 +425,18 @@ describe("a client with no rules of its own", () => {
     const rows = page.json.groups.flatMap(group => group.rows).map(draw.settingsRow);
     assert.ok(page.json.title.length > 0);
     assert.equal(rows.find(each => each.kind === "status" && each.title === "Kuvo Code")?.line, "Only a machine's own Kuvo Code folder updates itself.");
+  });
+
+  test("says where the setup's update stands, each computer's status and who can become main, in the box's words", { timeout: 60000 }, async () => {
+    const { json } = await client.computers();
+    const row = draw.standing(json.computers.find(each => each.here));
+    assert.match(row.line, /^Connected · the (Mac|PC|computer) you’re on$/);
+    assert.ok(row.status.tone === "quiet" ? row.status.words === undefined : row.status.words?.length > 0, JSON.stringify(row.status));
+    // It has all this client draws, and it's alone: not older, and no one to hand the role to.
+    assert.deepEqual([row.older, row.makeMain], [undefined, undefined]);
+    const update = draw.setupUpdate(json);
+    if (update) assert.ok(update.title.startsWith("Kuvo") || update.title.startsWith("Updating to Kuvo"), JSON.stringify(update));
+    else assert.equal(json.setupUpdate.state, "unknown");
   });
 
   test("adds a Work Queue item with a file, updates it and lists it", { timeout: 60000 }, async () => {
@@ -492,11 +608,8 @@ describe("a client with no rules of its own", () => {
   // What a client still can't do without deciding it itself: logic still living in the app, each
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
-    ["draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", "#5636"],
-    ["offers what's done with a message on its way before its box lists it, as the box says", "#5637"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
-    ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["shows a usage card's reset times in the box's words", "#5624"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],

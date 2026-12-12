@@ -46,6 +46,9 @@ const rowWords = {
 const rowState = row => ({ can: row.can === true, why: row.can?.why });
 const actionState = action => ({ can: !action.can?.why, why: action.can?.why, confirm: action.confirm });
 
+/** The groups a row's tool steps are in, as the box marks them. */
+const stepGroups = groups => groups?.map(group => ({ key: group.key, parts: group.parts, line: group.line, done: group.done, partial: group.partial }));
+
 /**
  * What a client shows, drawn from the box's fields alone. Every word is the box's; where the box
  * sends none, nothing is drawn (never a word of the client's).
@@ -60,14 +63,16 @@ export const draw = {
    */
   conversation: open => open.data.map(row => ({
     type: row.type,
-    words: row.type === "user" ? (row.metadata?.kuvo?.parts ?? open.parts.find(each => each.id === row.id)?.parts)?.words
+    words: row.type === "user" ? (row.metadata?.kuvo?.parts ?? open.parts?.find(each => each.id === row.id)?.parts)?.words
       : row.type === "assistant" ? row.content.filter(part => part.type === "text").map(part => part.text)
         : undefined,
     outcome: row.outcome,
     line: row.line, tone: row.tone,
-    groups: row.metadata?.kuvo?.stepGroups?.map(group => ({ key: group.key, parts: group.parts, line: group.line, done: group.done, partial: group.partial })),
+    groups: stepGroups(row.metadata?.kuvo?.stepGroups),
     stopped: row.metadata?.kuvo?.stopped,
   })),
+  /** A tool step heard as it goes (an event of the agents' feed): its row, and the groups the box puts it in. */
+  liveStep: event => ({ row: event.data.assistantMessageID, groups: stepGroups(event.data.stepGroups) }),
   /** What a running turn's row says, while the box says it runs. */
   working: open => open.running ? open.workingTitle : undefined,
   /**
@@ -84,8 +89,17 @@ export const draw = {
       })),
     };
   },
+  /**
+   * A message of the user's on its way, before any list has it: where it's drawn and what's
+   * offered on it, as the box said beforehand (`kuvo/info`). Once a list has it, its row's are.
+   */
+  sending: (info, running) => ({ shownIn: info.sendingOffer?.shownIn, offered: info.sendingOffer?.actions[running ? "running" : "idle"] }),
   /** Why the box said no, in its words. */
   refusal: answer => answer.json?.message,
+  /** What to say beside a change the box didn't save, with what to do with it. */
+  unsaved: answer => answer.json?.note,
+  /** What's said, before why, of an answer to an ask that didn't reach the box. */
+  unanswered: info => info.answerFailed,
   /** An ask's card: its words, where it is among the asks, and its choices. */
   ask: card => ({ kind: card.kind, title: card.title, message: card.message, of: card.of, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
   /** The choice a key (`return`, `escape`) gives on a card, as the box marks it: none where it gives none. */
@@ -126,6 +140,10 @@ export const draw = {
     return (item.activity ?? []).map(entry => entry.words !== undefined ? { at: entry.at, words: entry.words }
       : { at: entry.at, comment: text(entry.note), replies: (entry.replies ?? []).map(text) });
   },
+  /** Where the setup's update stands, as the box says it: nothing where it has no title. */
+  setupUpdate: list => list.setupUpdate?.title && { title: list.setupUpdate.title, words: list.setupUpdate.words },
+  /** How a computer stands: at its row's right, under its name, and what's offered or said of it. */
+  standing: row => ({ status: row.status, line: row.line, older: row.compatibilityNotice, makeMain: row.makeMain?.label }),
   /** An item page's main button, as the box words it. */
   finish: item => item.finish?.title,
   /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */
@@ -172,6 +190,9 @@ export function thinClient(record, { timeout = 30000 } = {}) {
   const get = route => call("GET", route);
 
   return {
+    /** What the box is, read first: with what to draw while it can't be asked. */
+    info: () => get("kuvo/info"),
+
     // Projects and conversations.
     projects: () => get("kuvo/projects"),
     /** Starts a conversation, with the fields the user picked, on the computer Runs On offered. */
@@ -180,9 +201,34 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     send: (session, message) => call("POST", `kuvo/sessions/${segment(session)}/send`, message),
     /** The conversation as the box opens it: where it is, whether it runs, its newest page. */
     open: (session, limit = 40) => get(`kuvo/sessions/${segment(session)}/open?limit=${limit}`),
+    /** The page before one the box gave, by that page's own cursor. */
+    earlier: (session, page, limit = 40) =>
+      get(`kuvo/agents/api/session/${segment(session)}/message?limit=${limit}&cursor=${segment(page.cursor.next)}`),
     queue: session => get(`kuvo/sessions/${segment(session)}/queue?items=1`),
-    /** What waits at this box to reach the conversation, each with the box's line for it. */
-    outbox: session => get(`kuvo/sessions/${segment(session)}/delivery`),
+    /**
+     * What waits at this box to reach the conversation, each with the box's line for it
+     * (`computer`: the conversation's, where it's on another).
+     */
+    outbox: (session, computer = "here") => get(`kuvo/sessions/${segment(session)}/delivery?computer=${segment(computer)}`),
+    /** A message left with this box, for it to take to the conversation's computer. */
+    leave: (session, computer, message) => call("POST", `kuvo/sessions/${segment(session)}/delivery?computer=${segment(computer)}`, message),
+    /** Does what's offered on a message that waits here (its `id` names the route), on this list's routes. */
+    outboxAction: (session, computer, action, item) => {
+      const at = suffix => `kuvo/sessions/${segment(session)}/delivery/${segment(item)}${suffix}?computer=${segment(computer)}`;
+      return {
+        steer: () => call("POST", at("/steer"), {}),
+        now: () => call("POST", at("/now"), {}),
+        edit: () => get(at("/edit")),
+        remove: () => call("DELETE", at("")),
+      }[action.id]();
+    },
+    /** Saves what the user changed in a message that waits here, from the revision it was opened at. */
+    saveOutboxEdit: (session, computer, opened, words) =>
+      call("POST", `kuvo/sessions/${segment(session)}/delivery/${segment(opened.id)}/edit?computer=${segment(computer)}`,
+        { words, files: opened.files, revision: opened.revision }),
+    /** The same, for one in the conversation's queue. */
+    saveEdit: (session, opened, words) =>
+      call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(opened.id)}/edit`, { words, files: opened.files, revision: opened.revision }),
     /** Does what a queue's action offers (its `id` names the route), on `item` where it's one's. */
     queueAction: (session, action, item) => {
       const queue = `kuvo/sessions/${segment(session)}/queue`;
@@ -252,13 +298,15 @@ export function thinClient(record, { timeout = 30000 } = {}) {
      * Follows routes on the line, as a client does: `topics` names each route. It keeps each
      * topic's last word (a list's state, or an event) as the box sent it; `refused` holds a topic
      * the box ended, and `again` a topic it said to read again. `next(name)` is the topic's next
-     * word, for a view that reads again whenever its topic says something.
+     * word, for a view that reads again whenever its topic says something; `listen(name, hear)`
+     * gives each of its words as it comes, until what it returns is called.
      */
     async follow(topics) {
       const watch = Buffer.from(JSON.stringify(topics)).toString("base64url");
       const line = await openLine(record, `?watch=${watch}`, "kuvo/line", app, 10 * 60 * 1000);
       const seen = { hello: undefined, state: {}, refused: {}, again: {} };
       const waiting = new Set();
+      const listeners = new Set();
       const told = name => {
         for (const waiter of waiting) if (waiter.name === name) { waiting.delete(waiter); waiter.resolve(); }
       };
@@ -268,7 +316,10 @@ export function thinClient(record, { timeout = 30000 } = {}) {
             if (frame.hello) seen.hello = frame.hello;
             else if (frame.refused !== undefined) seen.refused[frame.t] = frame.refused;
             else if (frame.gap) seen.again[frame.t] = true;
-            else if (frame.t !== undefined) seen.state[frame.t] = frame.d;
+            else if (frame.t !== undefined) {
+              seen.state[frame.t] = frame.d;
+              for (const each of listeners) if (each.name === frame.t) each.hear(frame.d);
+            }
             if (frame.t !== undefined) told(frame.t);
           }
         } catch {
@@ -277,6 +328,11 @@ export function thinClient(record, { timeout = 30000 } = {}) {
       })();
       return Object.assign(seen, {
         next: name => new Promise(resolve => waiting.add({ name, resolve })),
+        listen: (name, hear) => {
+          const listener = { name, hear };
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
         close: async () => { line.close(); await reading; },
       });
     },

@@ -1060,6 +1060,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn rewrites(&self, id: &str) -> Option<u64> {
+        self.store.rewrites(id)
+    }
+
     fn transcript<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
             let page = self
@@ -1214,7 +1218,7 @@ pub(crate) fn register(
                     }
                 });
             Ok(RouteReply::json::<200>(transcript::Status200 {
-                data: engine.shown_rows(&id, page.messages).await,
+                data: engine.shown_page(&id, page.messages).await,
                 cursor: Cursor { next },
             }))
         }

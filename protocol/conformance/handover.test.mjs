@@ -33,6 +33,16 @@ test("the handover sheet reads plain words, never a raw error, when the main com
   await until(async () => (await other("GET", "kuvo/setup")).json?.epoch === epoch,
     "Workshop did not follow the setup.", 20000);
 
+  // Who can be made main, the same from the main and from a member: one that's reached, never the
+  // main itself.
+  for (const [name, ask] of [["Studio", primary], ["Workshop", other]]) {
+    let rows;
+    await until(async () => (rows = (await ask("GET", "kuvo/computers")).json?.computers)
+      ?.find(row => row.key === key("Workshop"))?.makeMain, () => `${name} never offered Workshop: ${JSON.stringify(rows)}`, 20000);
+    assert.equal(rows.find(row => row.key === key("Workshop")).makeMain.label, "Make Main");
+    assert.equal(rows.find(row => row.key === key("Studio")).makeMain, undefined);
+  }
+
   // A sheet opened before the main changed, asked of the main and of a member.
   for (const [ask, next] of [[primary, key("Workshop")], [other, key("Lab")]]) {
     const stale = await ask("POST", "kuvo/setup/handover", { primary: next, epoch: epoch + 7 }, fromMac);

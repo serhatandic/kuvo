@@ -35,6 +35,7 @@ use crate::{
 const ARRIVING_FOR: u64 = 120_000;
 
 pub(crate) mod actions;
+pub use actions::sending_offer;
 pub(crate) mod edit;
 mod handoff;
 pub(crate) mod limit;
