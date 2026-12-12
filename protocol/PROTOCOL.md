@@ -489,6 +489,10 @@ sent to the box that lists `to`.
 - `wait`: the receiver watches for ten minutes and sends the answer back as a letter with `answers`.
 - **Notes** (`note`) are the box's own word for a conversation that now lives elsewhere. A note is
   resent each minute for 30 days, and its id is remembered as long, so it's never delivered twice.
+- **Long letters** (`letters.parts`). A letter too big for one mail goes to a box announcing
+  `letters.parts` whole, as `letterPart` mails (the `seatPart` spelling, `s` the letter's id; at
+  most 18 parts and 512 KiB together); each resend sends every part again. To any other box, its
+  text and a note's words are cut to fit, and the cut is said in the text itself.
 
 ### Calls, starts and rows
 

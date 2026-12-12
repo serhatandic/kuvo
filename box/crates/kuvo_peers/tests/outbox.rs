@@ -3,7 +3,12 @@
 
 use std::{collections::HashSet, fs};
 
-use kuvo_peers::outbox::{Delivered, Delivery, Id, Letter, Outbox, Receipts, Settlement};
+use kuvo_peers::outbox::{
+    Delivered, Delivery, Id, IncomingLetter, LETTER_PART, Letter, Outbox, Outgoing, Receipts,
+    Settlement,
+};
+use kuvo_peers::PeerMailParts;
+use kuvo_wire::mail::{Envelope, MAX_PLAINTEXT};
 use serde_json::json;
 
 const NOW: u64 = 1_760_000_000_000;
@@ -15,6 +20,14 @@ fn id(value: &str) -> Id {
 
 fn letter(at: u64, text: &str) -> Letter {
     serde_json::from_value(json!({ "to": "ses_test", "text": text, "at": at })).unwrap()
+}
+
+/// The one mail a short letter goes as, to any computer.
+fn mail(outgoing: Outgoing) -> Envelope {
+    let mut older = outgoing.mails(false).unwrap();
+    assert_eq!(older, outgoing.mails(true).unwrap());
+    assert_eq!(older.len(), 1);
+    older.remove(0)
 }
 
 fn receipt(id: &Id) -> Delivered {
@@ -32,7 +45,7 @@ fn a_letter_survives_both_restarts_and_an_unheard_acknowledgment() {
     assert!(outbox.due(NOW, false).unwrap().is_empty());
     assert_eq!(outbox.due(NOW, true).unwrap()[0].id, id);
 
-    let first = outbox.attempt(&id, &DESTINATION, NOW).unwrap().unwrap();
+    let first = mail(outbox.attempt(&id, &DESTINATION, NOW).unwrap().unwrap());
     assert_eq!(first.0["letter"]["text"], letter.text);
     assert!(outbox.due(NOW + 59_999, true).unwrap().is_empty());
     assert_eq!(
@@ -50,10 +63,12 @@ fn a_letter_survives_both_restarts_and_an_unheard_acknowledgment() {
     drop(outbox);
 
     let mut outbox = Outbox::open(sender.path()).unwrap();
-    let resent = outbox
-        .attempt(&id, &DESTINATION, NOW + 60_000)
-        .unwrap()
-        .unwrap();
+    let resent = mail(
+        outbox
+            .attempt(&id, &DESTINATION, NOW + 60_000)
+            .unwrap()
+            .unwrap(),
+    );
     assert_eq!(first.0["letter"], resent.0["letter"]);
     let mut seen = Receipts::open(receiver.path()).unwrap();
     let Delivery::Submit { prompt: retried } = seen.begin(&id, false, NOW + 60_000).unwrap() else {
@@ -176,11 +191,14 @@ fn legacy_letters_are_sent_oldest_first_and_never_split_a_character() {
         .map(|pending| pending.id)
         .collect();
     assert_eq!(ids, [first_id.clone(), second_id]);
-    let wire = outbox
-        .attempt(&first_id, &DESTINATION, NOW + 1)
-        .unwrap()
-        .unwrap();
-    assert_eq!(wire.0["letter"]["text"], "x".repeat(23_999));
+    // (Under the 32,000 characters a computer from before keeps, and in one mail: whole to it too.)
+    let wire = mail(
+        outbox
+            .attempt(&first_id, &DESTINATION, NOW + 1)
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(wire.0["letter"]["text"], first.text);
     assert_eq!(
         outbox
             .settle(&DESTINATION, &receipt(&first_id), NOW + 1)
@@ -200,10 +218,12 @@ fn a_note_reseals_on_retry_and_is_remembered_longer_than_an_ordinary_letter() {
     let mut note = letter(NOW, "The conversation moved");
     note.note = Some(json!({ "words": note.text }).as_object().unwrap().clone());
     assert!(outbox.enqueue(&id, &note).unwrap());
-    let sent = outbox
-        .attempt(&id, &DESTINATION, NOW + 3 * 86_400_000)
-        .unwrap()
-        .unwrap();
+    let sent = mail(
+        outbox
+            .attempt(&id, &DESTINATION, NOW + 3 * 86_400_000)
+            .unwrap()
+            .unwrap(),
+    );
     assert_eq!(sent.0["letter"]["made"], NOW);
     assert_eq!(sent.0["letter"]["at"], NOW + 3 * 86_400_000);
 
@@ -297,4 +317,157 @@ fn failed_relay_send_does_not_block_immediate_retry() {
             .unwrap()
             .is_some()
     );
+}
+
+/// A letter left in a fresh outbox, as it goes on its first try.
+fn outgoing(id: &Id, text: &str) -> (tempfile::TempDir, Outbox, Outgoing) {
+    let run = tempfile::tempdir().unwrap();
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    let mut sent = letter(NOW, text);
+    sent.from = Some("ses_sender".into());
+    sent.other.insert("delivery".into(), "now".into());
+    outbox.enqueue(id, &sent).unwrap();
+    let outgoing = outbox.attempt(id, &DESTINATION, NOW).unwrap().unwrap();
+    (run, outbox, outgoing)
+}
+
+/// What the receiving computer does with each `letterPart`: the letter once every part is in.
+fn put_together(parts: &mut PeerMailParts, mails: &[Envelope]) -> Option<IncomingLetter> {
+    let mut whole = None;
+    for mail in mails {
+        assert!(mail.encode().len() <= MAX_PLAINTEXT);
+        assert!(!mail.0.contains_key("letter"));
+        if let Some((value, id)) = parts.take_part("peer_sender", &mail.0[LETTER_PART]) {
+            let letter: IncomingLetter = serde_json::from_value(value).unwrap();
+            assert_eq!(id.as_deref(), Some(letter.id.as_str()));
+            assert!(whole.replace(letter).is_none());
+        }
+    }
+    whole
+}
+
+/// Where a letter stops fitting in one mail: one more character and it goes in parts, whole, to a
+/// computer that puts them together. Past 32,000 characters, one from before that is told of the
+/// cut in the text it gets, never handed less as if it were all.
+#[test]
+fn a_letter_one_character_past_a_mail_goes_whole_in_parts() {
+    let id = id("ltr_boundary");
+    let one_mail = |n: usize| outgoing(&id, &"a".repeat(n)).2.mails(true).unwrap().len() == 1;
+    let (mut fits, mut over) = (1, 80_000);
+    assert!(one_mail(fits) && !one_mail(over));
+    while over - fits > 1 {
+        let middle = (fits + over) / 2;
+        if one_mail(middle) { fits = middle } else { over = middle }
+    }
+    let longest = "a".repeat(fits);
+    let (_run, _, at_most) = outgoing(&id, &longest);
+    let mails = at_most.mails(true).unwrap();
+    assert_eq!(mails[0].0["letter"]["text"], longest);
+    assert!(mails[0].encode().len() <= MAX_PLAINTEXT);
+
+    let past = "a".repeat(fits + 1);
+    let (_run, _, past_one) = outgoing(&id, &past);
+    let mails = past_one.mails(true).unwrap();
+    assert!(mails.len() > 1);
+    let letter = put_together(&mut PeerMailParts::default(), &mails).expect("every part came");
+    assert_eq!(letter.letter.text, past);
+    assert_eq!((letter.id, letter.letter.from.as_deref(), letter.letter.to.as_str()), (id.clone(), Some("ses_sender"), "ses_test"));
+    assert_eq!(letter.letter.other["delivery"], "now");
+    assert!(kuvo_peers::outbox::goes_whole(&past, true));
+
+    // A computer from before keeps 32,000 characters of a letter: those it gets whole, one more is cut and said.
+    for (n, whole) in [(32_000, true), (32_001, false)] {
+        let text = "a".repeat(n);
+        let (_run, _, to_older) = outgoing(&id, &text);
+        let mails = to_older.mails(false).unwrap();
+        assert_eq!(mails.len(), 1);
+        let got = mails[0].0["letter"]["text"].as_str().unwrap();
+        assert_eq!(got == text, whole, "{n}");
+        assert_eq!(kuvo_peers::outbox::goes_whole(&text, false), whole);
+        if !whole {
+            assert!(got.ends_with("[Cut short here: 8001 more characters didn't fit in a message to this computer. Ask its sender for the rest.]"));
+            assert!(text.starts_with(got.split("\n\n[Cut short here").next().unwrap()));
+        }
+    }
+}
+
+/// Text of many bytes to the character, far past one mail: whole and in order at a computer that
+/// takes parts, never a character split, and to an older one a cut at a character with the cut said.
+#[test]
+fn a_long_multibyte_letter_arrives_whole_and_never_splits_a_character() {
+    let id = id("ltr_multibyte");
+    let text: String = (0..100_000).map(|i| ["ğ", "😀", "中", "a", "\n"][i % 5]).collect();
+    assert!(text.len() > 2 * MAX_PLAINTEXT);
+    let (_run, _, outgoing) = outgoing(&id, &text);
+    let mails = outgoing.mails(true).unwrap();
+    assert!(mails.len() > 2);
+    // (Parts may come in any order.)
+    let mut shuffled = mails.clone();
+    shuffled.reverse();
+    let letter = put_together(&mut PeerMailParts::default(), &shuffled).unwrap();
+    assert_eq!(letter.letter.text, text);
+
+    let older = outgoing.mails(false).unwrap();
+    let got = older[0].0["letter"]["text"].as_str().unwrap();
+    let (kept, said) = got.split_once("\n\n[Cut short here: ").unwrap();
+    assert!(text.starts_with(kept) && kept.len() <= 24_000 && !kept.is_empty());
+    assert_eq!(said, format!("{} more characters didn't fit in a message to this computer. Ask its sender for the rest.]", text[kept.len()..].chars().count()));
+    assert!(got.encode_utf16().count() <= 32_000);
+    // (What the tool promises a computer from before takes: 15,000 characters of four bytes each.)
+    assert!(kuvo_peers::outbox::goes_whole(&"😀".repeat(15_000), false));
+}
+
+/// Each minute's resend sends the same parts again: one lost the first time is made up by the
+/// next, another letter of the same words never completes this one, and the letter that comes
+/// together twice is delivered once.
+#[test]
+fn a_resent_letter_in_parts_is_delivered_once() {
+    let first_id = id("ltr_resentParts");
+    let text = "word ".repeat(30_000);
+    let (_run, mut outbox, first) = outgoing(&first_id, &text);
+    let sent = first.mails(true).unwrap();
+    let resent = outbox
+        .attempt(&first_id, &DESTINATION, NOW + 60_000)
+        .unwrap()
+        .unwrap()
+        .mails(true)
+        .unwrap();
+    let parts = |mails: &[Envelope]| mails.iter().map(|mail| mail.0[LETTER_PART].clone()).collect::<Vec<_>>();
+    assert_eq!(parts(&sent), parts(&resent));
+
+    let other_id = id("ltr_sameWords");
+    let (_other_run, _, other) = outgoing(&other_id, &text);
+    let other = other.mails(true).unwrap();
+
+    let mut receiving = PeerMailParts::default();
+    // The first try's last part is lost; the other letter's parts come in between.
+    assert!(put_together(&mut receiving, &sent[..sent.len() - 1]).is_none());
+    assert!(put_together(&mut receiving, &other[1..]).is_none());
+    let letter = put_together(&mut receiving, &resent[sent.len() - 1..]).expect("the resend completes it");
+    assert_eq!((letter.id.clone(), letter.letter.text.as_str()), (first_id.clone(), text.as_str()));
+    assert_eq!(put_together(&mut receiving, &other[..1]).unwrap().id, other_id);
+
+    let receiver = tempfile::tempdir().unwrap();
+    let mut seen = Receipts::open(receiver.path()).unwrap();
+    assert!(matches!(seen.begin(&letter.id, false, NOW).unwrap(), Delivery::Submit { .. }));
+    seen.accepted(&letter.id, false, NOW).unwrap();
+    let again = put_together(&mut receiving, &resent).expect("the resend comes together too");
+    assert_eq!(seen.begin(&again.id, false, NOW + 60_000).unwrap(), Delivery::Seen);
+}
+
+/// Past what parts carry together, a letter goes cut with the cut said, and the tool knows not to
+/// leave one that long.
+#[test]
+fn past_what_parts_carry_a_letter_is_cut_and_the_cut_said() {
+    let id = id("ltr_tooLong");
+    assert!(kuvo_peers::outbox::goes_whole(&"a".repeat(400_000), true));
+    let text = "a".repeat(600_000);
+    assert!(!kuvo_peers::outbox::goes_whole(&text, true));
+    let (_run, _, outgoing) = outgoing(&id, &text);
+    let mails = outgoing.mails(true).unwrap();
+    assert_eq!(mails.len(), 1);
+    let got = mails[0].0["letter"]["text"].as_str().unwrap();
+    assert!(got.ends_with("[Cut short here: 576000 more characters didn't fit in a message to this computer. Ask its sender for the rest.]"));
+    // (This computer's own conversations get it whole.)
+    assert_eq!(outgoing.letter().unwrap().letter.text, text);
 }

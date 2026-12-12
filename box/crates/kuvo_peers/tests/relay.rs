@@ -1001,6 +1001,125 @@ async fn a_letter_to_a_conversation_newer_than_a_just_started_computers_kept_lis
     }).await.unwrap();
 }
 
+/// A message far longer than one mail, between two computers that both put letters together from
+/// parts: it reaches the conversation whole, every character, once even when its parts come again;
+/// and one this computer sends back goes in parts that come together whole.
+#[tokio::test]
+async fn a_long_letter_between_computers_arrives_whole_and_once() {
+    use kuvo_engine::{AgentCall, AgentLinePrompt, AgentPrompt, AgentSessionRead, AgentSessionSource, Engine};
+    use kuvo_peers::{
+        PeerMailParts,
+        devices::Devices,
+        directory::{Member, Roster},
+        lists::Local,
+        outbox::LETTER_PART,
+        ownership::{Handle, SetupState},
+        setup_lists::ResidentPeers,
+    };
+    use kuvo_store::files;
+    use serde_json::{Map, Value};
+    use std::sync::{Arc, Mutex};
+
+    /// Its coding agents: every message they're handed, as handed.
+    #[derive(Default)]
+    struct Agents(Mutex<Vec<(String, String)>>);
+    impl AgentSessionSource for Agents {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            Box::pin(async move {
+                Ok(json!({"id":id,"title":"A conversation","directory":"/scratch","time":{"created":1,"updated":1},"model":{"providerID":"stand-in","id":"one"}}).as_object().cloned())
+            })
+        }
+        fn prompt<'a>(&'a self, _id: &'a str, prompt: AgentPrompt) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((prompt.id, prompt.text));
+                Ok(())
+            })
+        }
+        fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((prompt.id, prompt.text));
+                Ok(())
+            })
+        }
+        fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+            Box::pin(async move { Ok(self.0.lock().unwrap().iter().any(|(each, _)| each == id)) })
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        const NOW: i64 = 1_000_000;
+        let session = "ses_longLetter";
+        let row = json!({ "facts": { "kind":"chat","directory":"/scratch","title":"Long","created":1,"updated":1 }, "place":"bridge" });
+        let list = json!({"epoch":"e","seq":2,"sessions":{ (session): row },"projects":{},"gone":{},"needsYou":[]});
+        files::write_atomic(&run.join("lists/sessions.json"), &serde_json::to_vec(&list).unwrap()).unwrap();
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let mut resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(here), name: "B".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, Arc::new(|| NOW)).await.unwrap();
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list).unwrap()))).await;
+        let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
+        let ownership = Handle::new(resident.reader(), resident.relay_handle(), devices, SetupState::default);
+        let agents = Arc::new(Agents::default());
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        resident.attach_moves(engine, ownership).await.unwrap();
+        let from_a = |fields: Value| {
+            let bytes = Envelope(fields.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+            frames::relay_send(&PEER_ADDRESS, &bytes)
+        };
+        // A says it puts letters together from parts.
+        wire.send(from_a(json!({"at":NOW,"agents":{"at":NOW,"list":[],"features":[kuvo_peers::outbox::LETTER_PARTS]}}))).await;
+
+        // Many bytes to a character, five mails' worth, sent as A's box sends it.
+        let text: String = (0..60_000).map(|i| ["ğ", "😀", "中", "a", "\n"][i % 5]).collect();
+        let letter = json!({"id":"ltr_longFromA","to":session,"text":text,"wait":false,"delivery":"queue","at":NOW});
+        let json = kuvo_wire::json::ordinary(&letter);
+        let parts: Vec<Value> = {
+            // (The parts' spelling: the seats' own, marked with the letter's id.)
+            let mails = kuvo_peers::peer_mails(serde_json::from_str(&json).unwrap(), NOW, Some("ltr_longFromA")).unwrap();
+            mails.iter().map(|mail| mail.0["seatPart"].clone()).collect()
+        };
+        assert!(parts.len() > 2);
+        for _ in 0..2 {
+            for part in &parts {
+                wire.send(from_a(json!({"at":NOW,(LETTER_PART):part}))).await;
+            }
+            let said = wire.mailed("delivered").await;
+            assert_eq!(said, json!({"id":"ltr_longFromA","ok":true}));
+        }
+        let handed = agents.0.lock().unwrap().clone();
+        assert_eq!(handed.len(), 1, "delivered once");
+        assert!(handed[0].1.ends_with(&format!("\n\n{text}")), "every character, in order");
+
+        // One back to A, as long: in parts, whole once put together.
+        let back = "word ".repeat(30_000);
+        files::write_atomic(
+            &run.join("outbox/sending/ltr_longToA.json"),
+            &serde_json::to_vec(&json!({"to":"ses_onA","peer":keys::encode(&peer),"text":back,"at":NOW})).unwrap(),
+        ).unwrap();
+        let mut received = PeerMailParts::default();
+        let whole = loop {
+            let part = wire.mailed(LETTER_PART).await;
+            if let Some((whole, id)) = received.take_part("B", &part) {
+                assert_eq!(id.as_deref(), Some("ltr_longToA"));
+                break whole;
+            }
+        };
+        assert_eq!(whole["text"], back);
+        assert_eq!(whole["to"], "ses_onA");
+    }).await.unwrap();
+}
+
 /// The sender sees a starting computer, not an authoritative list missing a new conversation.
 #[tokio::test]
 async fn a_starting_computer_does_not_announce_its_kept_conversations() {
@@ -2022,8 +2141,10 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
         .unwrap();
     assert_eq!(first["id"], id);
     assert_eq!(first["wait"], true);
-    let prefix = first["text"].as_str().unwrap();
+    // (Its recipient hasn't said it puts letters together from parts: cut, and the cut said.)
+    let (prefix, said) = first["text"].as_str().unwrap().split_once("\n\n[Cut short here: ").unwrap();
     assert!(text.starts_with(prefix) && !prefix.is_empty() && prefix.len() <= 24_000);
+    assert!(said.ends_with("Ask its sender for the rest.]"));
     tokio::time::pause();
     clock.store(1_059_000, Ordering::Relaxed);
     assert!(

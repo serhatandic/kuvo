@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A long message an agent sends to a conversation on another of your computers now arrives whole, instead of losing its end. A computer still on an older version gets a message saying where it was cut.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.

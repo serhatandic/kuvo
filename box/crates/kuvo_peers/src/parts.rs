@@ -318,14 +318,20 @@ impl PeerMailParts {
                 .map(str::to_owned);
             return value.is_object().then(|| (value.clone(), id));
         }
-        let part: Part = serde_json::from_value(envelope.0.get(PEER_MAIL_PART)?.clone()).ok()?;
-        if part.of > 18 {
+        self.take_part(sender, envelope.0.get(PEER_MAIL_PART)?)
+    }
+
+    /// One part, as `peer_parts` spelled it: the whole object and its letter's id once every
+    /// part has come.
+    pub fn take_part(&mut self, sender: &str, part: &Value) -> Option<(Value, Option<String>)> {
+        let part: Part = serde_json::from_value(part.clone()).ok()?;
+        if part.of > MOST_PEER_PARTS {
             return None;
         }
         let id = (!part.s.is_empty()).then(|| part.s.clone());
         let scope = sender.to_owned();
         let bytes = self.0.entry(scope).or_default().add(part)?;
-        if bytes.len() > 512 * 1024 {
+        if bytes.len() > MOST_PEER_MAIL {
             return None;
         }
         Some((
@@ -337,12 +343,35 @@ impl PeerMailParts {
     }
 }
 
+/// The most a whole in parts may be, and the parts it may take.
+pub const MOST_PEER_MAIL: usize = 512 * 1024;
+const MOST_PEER_PARTS: usize = 18;
+
+/// `json` (an object, compact) as parts `PeerMailParts::take_part` puts together, each marked
+/// with its letter's `id`; none if it's more than one may be.
+pub(crate) fn peer_parts(json: &str, id: &str) -> Option<Vec<Value>> {
+    if json.len() > MOST_PEER_MAIL {
+        return None;
+    }
+    let parts = split(json.as_bytes())?;
+    (parts.len() <= MOST_PEER_PARTS).then(|| {
+        parts
+            .iter()
+            .map(|part| {
+                let mut value = serde_json::to_value(part).expect("peer mail part");
+                value["s"] = id.into();
+                value
+            })
+            .collect()
+    })
+}
+
 pub fn usage_peer_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
     peer_mails(payload, at, None)
 }
 pub fn peer_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envelope>> {
     let json = ordinary(&payload);
-    if json.len() > 512 * 1024 {
+    if json.len() > MOST_PEER_MAIL {
         return None;
     }
     let mail = |key: &str, value: Value| {
