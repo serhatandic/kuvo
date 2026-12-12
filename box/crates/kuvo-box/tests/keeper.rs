@@ -120,6 +120,30 @@ impl Computer {
         ChildGuard(self.command().arg("keep").spawn().unwrap())
     }
 
+    /// `program` serves this home as a keeper starts it, with no keeper behind it.
+    #[cfg(unix)]
+    fn serve(&self, program: &std::path::Path) -> ChildGuard {
+        use std::os::unix::process::CommandExt;
+        let mut launch = Command::new(program);
+        launch.env_clear();
+        for (name, value) in self.command().get_envs() {
+            if let Some(value) = value {
+                launch.env(name, value);
+            }
+        }
+        ChildGuard(
+            launch
+                .arg("serve")
+                .current_dir(&self.home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(File::create(self.home.join("run/serve.log")).unwrap())
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        )
+    }
+
     fn wait_for_keeper(&self, keeper: &ChildGuard) {
         until(
             Duration::from_secs(20),
@@ -743,9 +767,12 @@ fn a_keeper_finishes_a_rollback_killed_at_any_step() {
 #[cfg(unix)]
 #[test]
 fn a_keeper_restarted_during_a_trial_keeps_the_resident_it_finds_and_confirms_the_release() {
-    use std::os::unix::process::CommandExt;
     for recorded in [true, false] {
-        let case = if recorded { "recorded" } else { "killed before its record" };
+        let case = if recorded {
+            "recorded"
+        } else {
+            "killed before its record"
+        };
         let computer = Computer::new();
         computer.stage(INITIAL, "0.8.0-beta.1", true);
         computer.stage(GOOD, "0.8.0-beta.2", true);
@@ -753,51 +780,51 @@ fn a_keeper_restarted_during_a_trial_keeps_the_resident_it_finds_and_confirms_th
         computer.control(&["select", GOOD]);
         let run = computer.home.join("run");
         assert_eq!(fs::read_to_string(run.join("previous")).unwrap(), INITIAL);
-        let mut launch = Command::new(computer.home.join(GOOD).join("kuvo-box"));
-        let like = computer.command();
-        launch.env_clear();
-        for (name, value) in like.get_envs() {
-            if let Some(value) = value {
-                launch.env(name, value);
-            }
-        }
-        let left = ChildGuard(
-            launch
-                .arg("serve")
-                .current_dir(&computer.home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(File::create(run.join("serve.log")).unwrap())
-                .process_group(0)
-                .spawn()
-                .unwrap(),
-        );
+        let left = computer.serve(&computer.home.join(GOOD).join("kuvo-box"));
         let resident = computer.ready(None);
         assert_eq!(resident.pid, left.0.id());
+        let published: Value =
+            serde_json::from_slice(&fs::read(run.join("serve.json")).unwrap()).unwrap();
+        assert_eq!(
+            published["startIdentity"], resident.start_identity,
+            "{case}"
+        );
         let record = run.join("keeper-resident.json");
         if recorded {
             let row = json!({"release": GOOD, "identity": resident, "job": "kuvo-resident-left"});
             fs::write(&record, row.to_string()).unwrap();
         }
-        assert!(run.join("previous").exists(), "{case}: no keeper has ended the trial yet");
+        assert!(
+            run.join("previous").exists(),
+            "{case}: no keeper has ended the trial yet"
+        );
 
         let mut keeper = computer.keeper();
         computer.wait_for_keeper(&keeper);
-        until(Duration::from_secs(30), &format!("{case}: the trial is confirmed"), || {
-            (!run.join("previous").exists()).then_some(())
-        });
+        until(
+            Duration::from_secs(30),
+            &format!("{case}: the trial is confirmed"),
+            || (!run.join("previous").exists()).then_some(()),
+        );
         assert_eq!(
             fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
             GOOD,
             "{case}"
         );
-        assert!(!run.join("update-cannot").exists(), "{case}: nothing is refused");
+        assert!(
+            !run.join("update-cannot").exists(),
+            "{case}: nothing is refused"
+        );
         let status: Value =
             serde_json::from_slice(&fs::read(run.join("update.json")).unwrap()).unwrap();
         assert_eq!(status["last"]["result"], "updated", "{case}: {status}");
         assert_eq!(status["last"]["from"], "0.8.0-beta.1", "{case}");
         assert_eq!(status["last"]["to"], "0.8.0-beta.2", "{case}");
-        assert_eq!(computer.ready(None), resident, "{case}: the same resident goes on");
+        assert_eq!(
+            computer.ready(None),
+            resident,
+            "{case}: the same resident goes on"
+        );
         let kept: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         assert_eq!(kept["release"], GOOD, "{case}");
         assert_eq!(kept["identity"], json!(resident), "{case}");
@@ -806,6 +833,169 @@ fn a_keeper_restarted_during_a_trial_keeps_the_resident_it_finds_and_confirms_th
         computer.control(&["off"]);
         Computer::wait_exit(&mut keeper);
         assert_eq!(resident.state(), ProcessState::Stale, "{case}");
+    }
+}
+
+/// After a power cut a home's discovery record and its lock can name a number that another home's
+/// resident has by now, even one that runs this home's own program. Only the start tells them
+/// apart. It's never taken for this home's, so it's never stopped, and this home serves again once
+/// that number is free.
+#[cfg(unix)]
+#[test]
+fn a_keeper_never_takes_another_homes_resident_for_its_own() {
+    for (case, names_a_start, trial) in [
+        ("another start, in a trial", true, true),
+        ("another start, with no trial", true, false),
+        ("no start, in a trial", false, true),
+    ] {
+        let computer = Computer::new();
+        computer.stage(INITIAL, "0.8.0-beta.1", true);
+        computer.stage(GOOD, "0.8.0-beta.2", true);
+        computer.control(&["select", INITIAL]);
+        if trial {
+            computer.control(&["select", GOOD]);
+        }
+        let selected = if trial { GOOD } else { INITIAL };
+        let run = computer.home.join("run");
+
+        let other = Computer::new();
+        let serving = other.serve(&computer.home.join(selected).join("kuvo-box"));
+        let foreign = other.ready(None);
+        assert_eq!(foreign.pid, serving.0.id(), "{case}");
+
+        let mut stale: Value =
+            serde_json::from_slice(&fs::read(other.home.join("run/serve.json")).unwrap()).unwrap();
+        let fields = stale.as_object_mut().unwrap();
+        if names_a_start {
+            let earlier = format!("{}0", foreign.start_identity);
+            fields.insert("startIdentity".into(), earlier.into());
+        } else {
+            fields.remove("startIdentity");
+        }
+        fs::write(run.join("serve.json"), stale.to_string()).unwrap();
+        let lock = run.join(".client-owner");
+        fs::create_dir(&lock).unwrap();
+        fs::write(
+            lock.join(format!("owner-{}-0123456789abcdef", foreign.pid)),
+            "",
+        )
+        .unwrap();
+
+        let keeper = computer.keeper();
+        computer.wait_for_keeper(&keeper);
+        let never_kept = || {
+            if let Ok(kept) = fs::read(run.join("keeper-resident.json")) {
+                let kept: Value = serde_json::from_slice(&kept).unwrap();
+                assert_ne!(
+                    kept["identity"],
+                    json!(foreign),
+                    "{case}: another home's was kept"
+                );
+            }
+        };
+        // (The lock goes by the number alone, so it turns this home's own away while that one runs:
+        // the sign that the keeper has looked, kept nothing and started its own.)
+        until(
+            Duration::from_secs(30),
+            &format!("{case}: the keeper starts its own resident"),
+            || {
+                never_kept();
+                fs::read_to_string(run.join("serve.log"))
+                    .ok()?
+                    .contains("The resident box already runs")
+                    .then_some(())
+            },
+        );
+        never_kept();
+        assert_eq!(
+            other.ready(None),
+            foreign,
+            "{case}: the other home's goes on"
+        );
+        assert_eq!(run.join("previous").exists(), trial, "{case}");
+        assert!(
+            !run.join("update-cannot").exists(),
+            "{case}: nothing is refused"
+        );
+
+        drop(serving);
+        let own = computer.ready(None);
+        assert_ne!(own, foreign, "{case}");
+        until(
+            Duration::from_secs(30),
+            &format!("{case}: no trial is left"),
+            || (!run.join("previous").exists()).then_some(()),
+        );
+        assert_eq!(
+            fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
+            selected,
+            "{case}"
+        );
+        assert!(
+            !run.join("update-cannot").exists(),
+            "{case}: nothing is refused"
+        );
+    }
+}
+
+/// What a power cut leaves of the discovery record never keeps a home from starting.
+#[cfg(unix)]
+#[test]
+fn a_damaged_or_old_discovery_record_never_prevents_a_start() {
+    let gone = {
+        let process = ChildGuard(
+            Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        ProcessIdentity::read(process.0.id()).unwrap().unwrap()
+    };
+    let whole = json!({
+        "formatVersion": 1,
+        "pid": gone.pid,
+        "port": 9,
+        "password": "of a resident that's gone",
+        "kept": false,
+        "startedAt": 1,
+        "generation": "00000000-0000-4000-8000-000000000000",
+        "startIdentity": gone.start_identity,
+    });
+    let mut mistyped = whole.clone();
+    mistyped["startIdentity"] = json!(1);
+    let whole = whole.to_string();
+    for (case, record) in [
+        ("cut off", whole[..whole.len() / 2].to_owned()),
+        ("empty", String::new()),
+        ("mistyped", mistyped.to_string()),
+        ("of a process that's gone", whole.clone()),
+    ] {
+        let computer = Computer::new();
+        computer.stage(INITIAL, "0.8.0-beta.1", true);
+        computer.control(&["select", INITIAL]);
+        let run = computer.home.join("run");
+        fs::write(run.join("serve.json"), record).unwrap();
+        let lock = run.join(".client-owner");
+        fs::create_dir(&lock).unwrap();
+        fs::write(
+            lock.join(format!("owner-{}-0123456789abcdef", gone.pid)),
+            "",
+        )
+        .unwrap();
+
+        let keeper = computer.keeper();
+        computer.wait_for_keeper(&keeper);
+        let resident = computer.ready(None);
+        let published: Value =
+            serde_json::from_slice(&fs::read(run.join("serve.json")).unwrap()).unwrap();
+        assert_eq!(published["pid"], resident.pid, "{case}");
+        assert_eq!(
+            published["startIdentity"], resident.start_identity,
+            "{case}"
+        );
+        let kept: Value =
+            serde_json::from_slice(&fs::read(run.join("keeper-resident.json")).unwrap()).unwrap();
+        assert_eq!(kept["identity"], json!(resident), "{case}");
     }
 }
 

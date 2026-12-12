@@ -58,14 +58,17 @@ impl Worker {
 
     /// The resident that holds this home without a record, as one is whose keeper died while starting
     /// it: the process is there before its record can be. It runs in a session of its own and keeps
-    /// the home's lock, so no other can start beside it. It's kept, and recorded, only where it's
-    /// certain: it published this home's discovery record, holds the resident lock, and serves
-    /// from a release of this home. (On Windows a resident ends with its keeper's job.)
+    /// the home's lock, so no other can start beside it. It's kept, and recorded, only where this
+    /// home's discovery record names that very process, by its number and its start (a number alone
+    /// may be another home's box by now), it's the one named in the resident lock, and it serves
+    /// from a release of this home. A record without a start, from an earlier release, names no process
+    /// for certain: nothing is kept by it. (On Windows a resident ends with its keeper's job.)
     #[cfg(unix)]
     pub fn adopt_unrecorded(home: &Path, record: &Path) -> io::Result<Option<Self>> {
         let run = home.join("run");
-        let Some(pid) = files::read_state::<kuvo_server::ServeRecord>(&run.join("serve.json"))?
-            .map(|serve| serve.pid)
+        let Some((pid, start)) =
+            files::read_state::<kuvo_server::ServeRecord>(&run.join("serve.json"))?
+                .and_then(|serve| Some((serve.pid, serve.start_identity?)))
         else {
             return Ok(None);
         };
@@ -84,7 +87,7 @@ impl Worker {
         let mut release = None;
         let adopted = AdoptedProcess::open(
             pid,
-            None,
+            Some(&start),
             |program| {
                 release = program
                     .canonicalize()
@@ -97,10 +100,10 @@ impl Worker {
         let (Some(process), Some(release)) = (adopted, release) else {
             return Ok(None);
         };
-        // (Its number may be another of Kuvo's own processes by now, after a power cut.)
-        let serves = process.identity().command_line()?.is_some_and(|line| {
-            line.args().get(1).is_some_and(|verb| verb == "serve")
-        });
+        let serves = process
+            .identity()
+            .command_line()?
+            .is_some_and(|line| line.args().get(1).is_some_and(|verb| verb == "serve"));
         if !serves {
             return Ok(None);
         }
