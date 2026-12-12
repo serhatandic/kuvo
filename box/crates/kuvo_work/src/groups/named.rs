@@ -183,7 +183,7 @@ impl Directory {
                 AgentKind::Session => "session",
             };
             let place = match agent.machine.as_deref() {
-                None => "on the Mac".into(),
+                None => "on this computer".into(),
                 Some(machine) if Some(machine) == self.machine.as_deref() => "here".into(),
                 Some(machine) => format!("on {machine}"),
             };

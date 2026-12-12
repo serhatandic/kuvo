@@ -953,7 +953,7 @@ test("an old seat is refused messages, sessions, wake-ups and notices at one gat
   const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
   const tool=(name,args)=>ask("POST","kuvo/agent-tools",{session:"ses_oldseat",name,arguments:args});
   const talk="Not from a group chat: talk it through here; the work is handed out after the wrap-up.";
-  const meet="Not from a group chat: a chat can meet on a schedule instead (its editor's Meets on a Schedule).";
+  const meet="Wake-ups and watches aren’t available from a group chat.";
   for (const [name,args,text] of [
     ["send_message",{to:"Ben",text:"Hi."},talk],
     ["start_session",{task:"Hi."},talk],

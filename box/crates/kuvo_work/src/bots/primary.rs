@@ -9,7 +9,8 @@ use super::{Bots, here::{self, BotHere}};
 pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
 const JOB: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
-const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const ORIGINAL_INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Cursor, Grok, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
 pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
@@ -31,6 +32,10 @@ pub(super) fn job_line(line: String, primary: bool, active: bool) -> String {
 }
 
 pub(super) fn instruction_job(mut job: super::kit::JobText, primary: bool, active: bool) -> super::kit::JobText {
+    // Refresh only the original welcome job in the prompt. Leave the saved job alone.
+    if job.section == ORIGINAL_INSTRUCTIONS {
+        job.section = INSTRUCTIONS.to_owned();
+    }
     job.line = job_line(job.line, primary, active);
     if active {
         job.section.push_str("\n\n");
@@ -330,5 +335,19 @@ mod tests {
         assert!(setup_finished(&state));
         assert!(!setup_finished(&json!({"agentSignedIn": true, "firstSessionRun": false})));
         assert!(!setup_finished(&json!({"agentSignedIn": false, "firstSessionRun": true})));
+    }
+
+    #[test]
+    fn only_an_unchanged_welcome_job_gets_current_sign_in_options() {
+        let prompt = |section: &str| {
+            let job = super::super::kit::JobText { line: JOB.into(), section: section.into() };
+            instruction_job(job, true, false).section
+        };
+        let current = prompt(ORIGINAL_INSTRUCTIONS);
+        for name in ["Claude Code", "Codex", "Cursor", "Grok", "Antigravity", "OpenCode"] {
+            assert!(current.contains(name));
+        }
+        let edited = format!("{ORIGINAL_INSTRUCTIONS} Focus on releases.");
+        assert_eq!(prompt(&edited), edited);
     }
 }

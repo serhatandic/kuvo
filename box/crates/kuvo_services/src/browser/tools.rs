@@ -226,8 +226,6 @@ impl ToolServer {
             None => None,
         };
         let mut tools = self.definitions.tools.clone();
-        // Offer show_widget again when the desktop app can draw widgets in chat.
-        tools.retain(|t| t["name"] != "show_widget");
         if bot == Some(false) {
             tools.retain(|t| !t["name"].as_str().is_some_and(|name| BOT_ONLY.contains(&name)));
         }

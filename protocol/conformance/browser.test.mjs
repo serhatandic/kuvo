@@ -110,14 +110,14 @@ test("show tools say what they showed without opening the browser", async t => {
     assert.equal(reply.status,200,reply.text);
     return reply.json;
   }
-  assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}. The user sees it there, on their Mac and their phone.`,isError:false});
+  assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}.`,isError:false});
   assert.deepEqual(await tool("show_file",{path:folder}),{text:`${folder} is a folder: show a file in it, or the folder with show_in_panel.`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:"report.txt"}),{text:`Give the full path: ${file}`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo Code's side panel, beside this conversation.`,isError:false});
   assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
   assert.deepEqual(await tool("mark_final",{path:file}),{text:`Marked final: ${file}. It's kept at the top of what you made, for the user.`,isError:false});
-  assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Shown in the conversation, live. The user sees it now; what they click in it that calls kuvo.send comes to you as their message.",isError:false});
-  assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Missing html.",isError:true});
+  assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
+  assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));
 });
 
@@ -163,7 +163,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
       assert.equal(tool.inputSchema.type,"object");
     }
   }
-  // (Not offered until the desktop app draws widgets in chat (4cf198f8c); a call to it is still answered.)
+  // Older tool lists may still name show_widget.
   assert.equal(tools.some(t=>t.name==="show_widget"),false,"show_widget offered");
   const shown = await ask("tools/call",{name:"show_in_panel",arguments:{path:"report.txt"},_meta:{"ai.opencode/sessionID":"ses_show"}});
   assert.deepEqual(shown,{content:[{type:"text",text:`Give the full path: ${file}`}],isError:true});

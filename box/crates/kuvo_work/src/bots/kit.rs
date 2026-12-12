@@ -485,6 +485,8 @@ mod tests {
         let told = kit(true, false).instructions_for("Ada", "/bots/bot_a", None, None, None);
         assert!(told.contains("You run on this Mac."), "{told}");
         assert!(told.contains("on this Mac's clock"));
+        assert!(told.contains("Bot Settings"));
+        assert!(told.contains("Kuvo's browser on this computer, with its own sign-ins"));
         let told = kit(true, true).instructions_for("Ada", "/bots/bot_a", None, None, None);
         assert!(told.contains("in the user's time zone, Asia/Tokyo"));
     }
