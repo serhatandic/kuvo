@@ -1448,19 +1448,46 @@ mod live {
         assert_eq!(stand_in.seen_at("GET", route).len(), reads);
     }
 
-    /// An update that failed says so in its row, naming the agent, its installed version kept
-    /// beside it.
+    /// An update that failed says so in its row, naming the agent and the box's reason for it
+    /// (`programUpdate.reason`), never what the program printed; its installed version kept beside it.
     #[gpui::test]
     fn a_failed_agent_update_names_the_agent_and_keeps_its_installed_version(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         outdated_agent(&stand_in);
-        program_update(&stand_in, json!({ "state": "failed", "message": "spawn npm ENOENT", "at": 2 }));
+        program_update(&stand_in, json!({ "state": "failed", "at": 2,
+            "message": "Claude Code is still 2.4.1 after “claude update”.\n\nEACCES /Users/someone/.claude\nANTHROPIC_API_KEY=sk-fixture",
+            "reason": "Claude Code is still 2.4.1 after “claude update”." }));
         let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in)));
         let view = host.read_with(cx, |host, _| host.settings.clone());
         assert!(!shown(cx, "row-account-agents-claude-code-busy-label"));
         assert!(shown(cx, "row-account-agents-claude-code-notice"));
-        assert!(view.read_with(cx, |view, _| view.page_words()).contains("Couldn’t update Claude Code"));
+        let words = view.read_with(cx, |view, _| view.page_words());
+        assert!(words.contains("Couldn’t update Claude Code\nClaude Code is still 2.4.1 after “claude update”.\n"), "{words}");
+        assert!(!words.contains("EACCES") && !words.contains("someone") && !words.contains("sk-fixture"), "{words}");
         assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-account-agents-claude-code")).as_deref(), Some("2.4.1"));
+    }
+
+    /// A failure the box gives no reason for (a box from before it did) says only that it failed:
+    /// the program's diagnostic is never the reason. A retry that updates it takes the notice away.
+    #[gpui::test]
+    fn a_failed_update_without_a_reason_is_plain_and_a_retry_clears_it(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        outdated_agent(&stand_in);
+        program_update(&stand_in, json!({ "state": "failed", "message": "spawn npm ENOENT", "at": 2 }));
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        let words = view.read_with(cx, |view, _| view.page_words());
+        assert!(words.contains("Couldn’t update Claude Code\n") && !words.contains("ENOENT"), "{words}");
+
+        click(cx, "row-account-agents-claude-code-update-to-2.4.2");
+        assert_eq!(acted(&stand_in, "account-agents-claude-code", "update").len(), 1);
+        stand_in.set_agent_metadata("claude-code", json!({
+            "outdated": false, "programUpdate": { "state": "updated", "version": "2.4.2", "at": 3 }
+        }));
+        advance(cx, 2);
+        assert!(!shown(cx, "row-account-agents-claude-code-notice"));
+        assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Couldn’t update"));
+        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-account-agents-claude-code")).as_deref(), Some("2.4.2"));
     }
 
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,

@@ -652,7 +652,7 @@ impl Settings {
                             }
                         }
                         if let Some(update) = said["programUpdate"].as_object() {
-                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
+                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message" | "reason")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
                         }
                         row["metadata"] = metadata;
                         row["section"] = json!(if agents && said["removed"] == true { "addCodingAgent" } else if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });

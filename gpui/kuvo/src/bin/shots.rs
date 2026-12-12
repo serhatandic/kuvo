@@ -1342,6 +1342,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "accounts-opencode", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts_opencode) },
     Screen { slug: "accounts-update-available", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-updating", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    // Codex's update failed as the box's offline agents-updates scenario fails it: its reason under
+    // the notice, never what the updater printed; then the retry that worked, the notice gone.
+    Screen { slug: "accounts-update-failed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-update-retried", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Accounts, Usage,
     // the rail's rings (their card open) and the line over a conversation's composer.
     Screen { slug: "agents-accounts-down", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
@@ -6055,6 +6059,16 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "queue-new-many-labels" {
                 stand_in.many_labels();
+            }
+            if screen.slug == "accounts-update-failed" {
+                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "1.0.0", "latestVersion": "2.0.0", "outdated": true, "updates": true,
+                    "programUpdate": { "state": "failed", "version": "1.0.0", "at": 2,
+                        "message": "Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex/auth.json\nOPENAI_API_KEY=sk-fixture-secret\nno network",
+                        "reason": "Codex is still 1.0.0 after “codex update”." } }));
+            }
+            if screen.slug == "accounts-update-retried" {
+                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "2.0.0", "latestVersion": "2.0.0", "outdated": false, "updates": true,
+                    "programUpdate": { "state": "updated", "version": "2.0.0", "at": 3 } }));
             }
             if matches!(screen.slug, "accounts-update-available" | "accounts-updating") {
                 let mut metadata = serde_json::json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true });

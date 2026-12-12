@@ -1,11 +1,12 @@
 //! What a box's settings are (PROTOCOL.md, "A box's settings") where the words and shape are the
 //! box's alone: the sections it lists; the pages This Computer, Clock, Instructions, New Sessions,
 //! Git, Worktrees, Storage, Archived Sessions, Browser and Advanced, and the Activity Card's
-//! switches; and how a size is said.
+//! switches; an Accounts row's update notice; and how a size is said.
 //! One definition: the box describes these pages from what it reads, and the app's stand-in plays
 //! the box from the same with made-up values, so the app's tests and pictures can't show a row the
 //! box doesn't send. A page comes without its rows' revisions: whoever answers adds them.
 
+pub mod accounts;
 pub mod activity;
 pub mod advanced;
 pub mod archived;

@@ -371,8 +371,8 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
         row["tone"] = json!("warning");
     }
-    if update["state"] == "failed" {
-        row["notice"] = json!({ "words": format!("Couldn’t update {name}"), "tone": "warning" });
+    if let Some(notice) = kuvo_protocol::settings_pages::accounts::update_failed_notice(name, update) {
+        row["notice"] = notice;
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     }

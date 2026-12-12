@@ -1,4 +1,6 @@
 //! The computer describes its accounts, model defaults, and usage notice settings.
+use kuvo_protocol::settings_pages::accounts;
+
 use super::pages::{computer_title, said};
 use super::*;
 
@@ -15,14 +17,6 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
             json!({"id":format!("{id}-unavailable"),"title":words,"kind":"status","tone":"warning"}),
         ],
     )
-}
-
-/// Why a program's update failed, as the person can be told: the reason the updater gave in Kuvo's
-/// own words (`programUpdate.reason`), never its `message`, which can hold what the program printed.
-/// A box from before it said one, or one that isn't a line of words, leaves the notice plain.
-fn failure_reason(update: &Value) -> Option<&str> {
-    let reason = update["reason"].as_str()?.trim();
-    (!reason.is_empty() && !reason.contains(['\n', '\r'])).then_some(reason)
 }
 
 fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
@@ -79,12 +73,8 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
         row["tone"] = json!("warning");
     }
-    if update["state"] == "failed" {
-        let words = match failure_reason(update) {
-            Some(reason) => format!("Couldn’t update {name}\n{reason}"),
-            None => format!("Couldn’t update {name}"),
-        };
-        row["notice"] = json!({"words":words,"tone":"warning"});
+    if let Some(notice) = accounts::update_failed_notice(name, update) {
+        row["notice"] = notice;
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     }
