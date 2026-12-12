@@ -1,9 +1,10 @@
-//! A command's output as it prints (#5566): its step opens itself once the command prints, to the
-//! command, "… N earlier lines" and its last 12 lines, plain (no colour codes), with "Show all N
-//! lines"; it stays open once the command's done, at the same height. A finished command folds to
-//! its last lines too, a search to its first. In a folded group of steps, the command printing
-//! shows under the group's line. While it prints fast, it's drawn again at most ten times a second.
-//! Against the stand-in box; clicks through the window.
+//! A command's output as it prints (#5566, #5812): a command is a closed row, running or done,
+//! failed or the last, and its group's line says what runs; nothing opens on its own (the user
+//! 12-12: "collapsed by default and that's it"). Opened by hand, it shows the command, "… N earlier
+//! lines" and its last 12 lines, plain (no colour codes), with "Show all N lines", and stays open as
+//! it prints and once it's done, at the same height, while no other command opens. A finished
+//! command folds to its last lines too, a search to its first. While it prints fast, an opened one
+//! is drawn again at most ten times a second. Against the stand-in box; clicks through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::conversation::{ConversationView, PRINTING_EVERY, read_now};
@@ -139,18 +140,21 @@ fn shown(view: &Entity<ConversationView>, start: Option<&str>, cx: &mut VisualTe
 }
 
 #[gpui::test]
-fn a_command_opens_as_it_prints_to_its_last_lines_and_stays_so_once_done(cx: &mut TestAppContext) {
+fn a_running_command_stays_closed_and_one_opened_by_hand_stays_open_as_it_prints(cx: &mut TestAppContext) {
     let stand_in = stage(false, 0);
     let (view, cx) = open(cx, stand_in.clone());
     let n = at(false);
     let (row, well) = (format!("tool-{TURN}:{n}"), format!("output-{TURN}:{n}"));
 
-    // Before it prints anything, its step is a closed row.
+    // Printing, for as long as it runs, its step is a closed row.
     assert!(bounds(cx, &row).is_some() && bounds(cx, &well).is_none(), "closed while nothing's printed");
-
-    // Its first lines: the step opens itself to them, the colour codes gone.
     prints(&view, &stand_in, turn(false, 3, false), cx);
-    assert!(bounds(cx, &well).is_some(), "opened as it prints");
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    assert!(bounds(cx, &row).is_some() && bounds(cx, &well).is_none(), "printing, long: still closed");
+
+    // Opened by hand: its lines, the colour codes gone.
+    click(cx, &row);
     assert_eq!(shown(&view, None, cx), Some((0..3).map(line).collect()), "its lines, plain");
     assert!(bounds(cx, &format!("{well}-earlier")).is_none() && bounds(cx, &format!("{well}-fold")).is_none(), "three lines: nothing folded");
 
@@ -210,24 +214,23 @@ fn a_finished_command_folds_to_its_end_and_a_search_to_its_start(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn in_a_folded_group_the_command_printing_shows_under_its_line(cx: &mut TestAppContext) {
+fn in_a_folded_group_the_command_printing_stays_in_its_line(cx: &mut TestAppContext) {
     let stand_in = stage(true, 3);
     let (view, cx) = open(cx, stand_in.clone());
     let n = at(true);
-    let well = format!("output-{TURN}:{n}");
     prints(&view, &stand_in, turn(true, 200, false), cx);
 
-    // The files read stay folded in the group's line; the command shows under it, printing.
-    assert!(bounds(cx, &format!("tool-{TURN}:1")).is_none() && bounds(cx, &format!("tool-{TURN}:2")).is_none(), "the reads stay in the line");
-    let row = format!("tool-{TURN}:{n}");
-    let printing = placed(cx, &row, &well);
-    assert!(printing.0 > px(0.), "its output under its row");
-    assert_eq!(shown(&view, None, cx), Some((188..200).map(line).collect()));
+    // The files read and the command all stay in the group's line, which says what runs.
+    for each in 1..=n {
+        assert!(bounds(cx, &format!("tool-{TURN}:{each}")).is_none(), "{each}: in the line");
+    }
+    assert!(bounds(cx, &format!("output-{TURN}:{n}")).is_none());
+    let group = groups(&view, cx).remove(0);
+    assert!(bounds(cx, &format!("group-{group}-spin")).is_some(), "the line says it runs");
 
-    // Done, it stays there.
+    // Done, the reply's last step: still in the line.
     prints(&view, &stand_in, turn(true, 200, true), cx);
-    assert!(bounds(cx, &format!("tool-{TURN}:1")).is_none());
-    assert_eq!(placed(cx, &row, &well), printing, "no jump as it finishes");
+    assert!(bounds(cx, &format!("tool-{TURN}:{n}")).is_none() && bounds(cx, &format!("output-{TURN}:{n}")).is_none(), "done: in the line");
 }
 
 #[gpui::test]
@@ -245,6 +248,7 @@ fn printing_fast_is_drawn_again_at_most_ten_times_a_second(cx: &mut TestAppConte
     };
     view.update(cx, |view, cx| view.follow_from(updates.clone(), cx));
     cx.run_until_parked();
+    click(cx, &format!("tool-{TURN}:{}", at(false)));
 
     // The first is drawn at once; what comes in the next tenth of a second waits, only its newest
     // drawn then.
@@ -272,44 +276,113 @@ fn printing_fast_is_drawn_again_at_most_ten_times_a_second(cx: &mut TestAppConte
     assert!(view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_more")), "taken at once");
 }
 
-/// A turn of a file read, a command, another file read and another command (the first `done`),
-/// as they're shown at once: the second printing `lines`, if any.
-fn two_commands(first_done: bool, lines: Option<usize>) -> Value {
-    let read = |id: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/app/{id}.rs") }, "content": [{ "type": "text", "text": "…" }] } });
-    let shell = |id: &str, command: &str, done: bool, lines: usize| {
-        if done {
-            json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": printed(lines, true) }] } })
-        } else {
-            json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "running", "input": { "command": command }, "metadata": { "output": printed(lines, false) } } })
-        }
-    };
-    let mut content = vec![json!({ "type": "text", "text": "Checking both:" }), read("one"), shell("sh1", "cargo check", first_done, 30)];
-    if let Some(lines) = lines {
-        content.push(read("two"));
-        content.push(shell("sh2", COMMAND, false, lines));
+/// A part of a reply: its words, a file read, or a command as it is.
+enum Part {
+    Say(&'static str),
+    Read(&'static str),
+    Run(&'static str, Ran),
+}
+
+/// How a command is: running, printed `n` lines so far; done; or failed.
+enum Ran {
+    Printing(usize),
+    Done,
+    Failed,
+}
+
+fn part(part: &Part) -> Value {
+    match part {
+        Part::Say(words) => json!({ "type": "text", "text": words }),
+        Part::Read(id) => json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/app/{id}.rs") }, "content": [{ "type": "text", "text": "…" }] } }),
+        Part::Run(id, Ran::Printing(lines)) => json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "running", "input": { "command": format!("cargo test {id}") }, "metadata": { "output": printed(*lines, false) } } }),
+        Part::Run(id, Ran::Done) => json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": format!("cargo test {id}") }, "content": [{ "type": "text", "text": printed(20, true) }], "metadata": { "output": printed(20, true), "exit": 0 } } }),
+        Part::Run(id, Ran::Failed) => json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "error", "input": { "command": format!("cargo test {id}") }, "error": "exit 101", "content": [{ "type": "text", "text": printed(20, false) }], "metadata": { "output": printed(20, false), "exit": 101 } } }),
     }
-    json!({ "type": "assistant", "id": TURN, "time": { "created": NOW - 30_000.0 }, "agent": "build", "content": content })
+}
+
+/// The reply `id` as it is so far: its first words, then `parts` (the first of them its part 1).
+fn reply(id: &str, parts: &[Part]) -> Value {
+    let content: Vec<Value> = std::iter::once(part(&Part::Say("On it:"))).chain(parts.iter().map(part)).collect();
+    json!({ "type": "assistant", "id": id, "time": { "created": NOW - 30_000.0 }, "agent": "build", "content": content })
+}
+
+fn staged(parts: &[Part]) -> StandIn {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(SESSION, json!({ "type": "user", "id": "msg_ask", "time": { "created": NOW - 40_000.0 }, "text": "Run the tests." }));
+    stand_in.add_message(SESSION, reply(TURN, parts));
+    stand_in.set_running(SESSION, true);
+    stand_in
+}
+
+/// Part `n` of the reply: its row, and its output's well.
+fn row(n: usize) -> String {
+    format!("tool-{TURN}:{n}")
+}
+
+fn well(n: usize) -> String {
+    format!("output-{TURN}:{n}")
+}
+
+/// The keys of the conversation's groups, in order.
+fn groups(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, _| view.entries().iter().filter(|entry| matches!(entry, kuvo::entries::Entry::Steps { .. })).map(|entry| entry.key().to_owned()).collect())
 }
 
 #[gpui::test]
-fn in_a_folded_group_only_the_last_command_that_printed_stays_under_its_line(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_message(SESSION, json!({ "type": "user", "id": "msg_ask", "time": { "created": NOW - 40_000.0 }, "text": "Check both." }));
-    stand_in.add_message(SESSION, two_commands(false, None));
-    stand_in.set_running(SESSION, true);
+fn commands_one_after_another_never_open_and_one_opened_by_hand_is_only_that_one(cx: &mut TestAppContext) {
+    use Part::*;
+    let stand_in = staged(&[Read("r1"), Run("s1", Ran::Printing(5))]);
     let (view, cx) = open(cx, stand_in.clone());
-    let (first, second) = (format!("output-{TURN}:2"), format!("output-{TURN}:4"));
-    assert!(bounds(cx, &first).is_some(), "the first, printing, under the line");
+    assert!(bounds(cx, &row(2)).is_none() && bounds(cx, &well(2)).is_none(), "printing, in the line");
 
-    // Done, it stays until the next prints; then only the next shows under the line.
-    prints(&view, &stand_in, two_commands(true, None), cx);
-    assert!(bounds(cx, &first).is_some(), "done, it stays: no jump");
-    prints(&view, &stand_in, two_commands(true, Some(20)), cx);
-    assert!(bounds(cx, &first).is_none() && bounds(cx, &format!("tool-{TURN}:2")).is_none(), "the first folds into the line");
-    assert!(bounds(cx, &second).is_some(), "the second, printing, under it");
-
-    // Opened, the group shows both, each still open.
-    let group = view.read_with(cx, |view, _| view.entries().iter().find(|entry| matches!(entry, kuvo::entries::Entry::Steps { .. })).map(|entry| entry.key().to_owned())).expect("the group");
+    // Opened by hand (its group, then it): it stays open as it prints, and once it's done.
+    let group = groups(&view, cx).remove(0);
     click(cx, &format!("group-{group}"));
-    assert!(bounds(cx, &first).is_some() && bounds(cx, &second).is_some());
+    click(cx, &row(2));
+    prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Printing(40))]), cx);
+    assert!(bounds(cx, &well(2)).is_some(), "yours: open as it prints");
+    prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Done), Read("r2"), Run("s2", Ran::Printing(5))]), cx);
+    assert!(bounds(cx, &well(2)).is_some(), "yours: open once it's done and the next runs");
+    assert!(bounds(cx, &row(4)).is_some() && bounds(cx, &well(4)).is_none(), "the next: closed");
+
+    // Closed again, the group too: the next ones stay in the line.
+    click(cx, &row(2));
+    click(cx, &format!("group-{group}"));
+    prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Done), Read("r2"), Run("s2", Ran::Done), Read("r3"), Run("s3", Ran::Printing(5))]), cx);
+    for n in [2, 4, 6] {
+        assert!(bounds(cx, &row(n)).is_none() && bounds(cx, &well(n)).is_none(), "{n}: in the line");
+    }
+    assert!(bounds(cx, &format!("group-{group}-spin")).is_some(), "the line says it runs");
+}
+
+#[gpui::test]
+fn the_replys_next_groups_and_the_next_reply_stay_closed(cx: &mut TestAppContext) {
+    use Part::*;
+    let first = [Read("r1"), Run("s1", Ran::Done), Say("Now the rest:"), Read("r2"), Run("s2", Ran::Printing(5))];
+    let stand_in = staged(&first);
+    let (view, cx) = open(cx, stand_in.clone());
+    for n in [1, 2, 4, 5] {
+        assert!(bounds(cx, &row(n)).is_none() && bounds(cx, &well(n)).is_none(), "{n}: in its group's line");
+    }
+    let later = groups(&view, cx).pop().expect("the second group");
+    assert!(bounds(cx, &format!("group-{later}-spin")).is_some(), "the second group's line says it runs");
+
+    // Your next message, and the reply to it: its command stays closed too.
+    stand_in.replace_message(SESSION, reply(TURN, &[Read("r1"), Run("s1", Ran::Done), Say("Now the rest:"), Read("r2"), Run("s2", Ran::Done)]));
+    stand_in.add_message(SESSION, json!({ "type": "user", "id": "msg_more", "time": { "created": NOW - 20_000.0 }, "text": "And the docs." }));
+    prints(&view, &stand_in, reply("msg_next", &[Run("t1", Ran::Printing(5))]), cx);
+    assert!(bounds(cx, "tool-msg_next:1").is_some() && bounds(cx, "output-msg_next:1").is_none(), "the next reply's command: a closed row");
+}
+
+#[gpui::test]
+fn a_failed_command_shows_closed_under_its_line(cx: &mut TestAppContext) {
+    use Part::*;
+    let stand_in = staged(&[Read("r1"), Run("s1", Ran::Printing(5))]);
+    let (view, cx) = open(cx, stand_in.clone());
+    prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Failed), Read("r2"), Run("s2", Ran::Printing(5))]), cx);
+    assert!(bounds(cx, &row(2)).is_some(), "failed: its row under the line");
+    assert!(bounds(cx, &well(2)).is_none(), "failed: closed");
+    click(cx, &row(2));
+    assert!(bounds(cx, &well(2)).is_some(), "opened by hand");
+    assert!(bounds(cx, &well(4)).is_none(), "the next stays closed");
 }

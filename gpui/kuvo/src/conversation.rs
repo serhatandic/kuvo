@@ -1615,7 +1615,7 @@ impl ConversationView {
                 self.show(rows, revisions);
                 self.edit_sent_read(cx);
                 self.keep_asks_open(cx);
-                self.open_printing();
+                self.note_printing();
                 self.note_sent(cx);
                 self.find_pictures();
                 self.read_pictures(cx);
@@ -2293,28 +2293,13 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// A command that starts printing is opened to what it prints, once: closed, it stays closed
-    /// (and open, it stays open once it's done, at the same height).
-    fn open_printing(&mut self) {
-        let mut changed = Vec::new();
-        self.printing = false;
-        for (ix, entry) in self.entries.iter().enumerate() {
-            let Entry::Steps { items, .. } = entry else { continue };
-            for (step, n) in items {
-                let Content::Tool { name, state, .. } = &step.content[*n] else { continue };
-                if entries::live_output(name, state).is_none() {
-                    continue;
-                }
-                self.printing = true;
-                if self.open.insert(Fold::Tail(step.id.clone(), *n)) {
-                    self.open.insert(Fold::Step(step.id.clone(), *n));
-                    changed.push(ix);
-                }
-            }
-        }
-        for ix in changed {
-            self.list.changed(ix);
-        }
+    /// Whether a command under way is printing. Nothing opens for it: its output shows only once
+    /// you open it (the user, 12-12: "collapsed by default and that's it"), and stays as you leave it.
+    fn note_printing(&mut self) {
+        self.printing = self.entries.iter().any(|entry| match entry {
+            Entry::Steps { items, .. } => items.iter().any(|(step, n)| matches!(&step.content[*n], Content::Tool { name, state, .. } if entries::live_output(name, state).is_some())),
+            _ => false,
+        });
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
