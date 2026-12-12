@@ -716,17 +716,19 @@ async function moveRetired(computer, id, logs, wait = 20000) {
       check();
     });
   } catch (error) {
-    const active = fs.existsSync(journal) ? readJSON(journal) : null;
-    let remaining = [], conversations = [];
+    // Nothing read here may hide why the wait failed: the journal can go meanwhile, or lack its list.
+    let active = null, remaining = [], conversations = [];
+    try { active = readJSON(journal); } catch {}
+    const sessions = Array.isArray(active?.sessions) ? active.sessions : [];
     if (active?.lane) {
       const source = path.join(computer.home, "agents/sessions", active.thing);
       try { remaining = fs.readdirSync(source); } catch {}
-      conversations = active.sessions.filter(session => hasAgentSession(computer, session));
+      conversations = sessions.filter(session => hasAgentSession(computer, session));
     }
     // Tells a clean-up that failed and waits to try again (`cleanupPending`) from one still under way.
     throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})`
       + `\nBackup kept: ${active?.kept === true}, clean-up failed: ${active?.cleanupPending === true}`
-      + `\nConversations still here: ${conversations.length} of ${active?.sessions?.length ?? 0}`
+      + `\nConversations still here: ${conversations.length} of ${sessions.length}`
       + `\nRemaining conversation files: ${remaining.join(", ")}\n${logs()}`, { cause: error });
   }
 }
@@ -754,6 +756,16 @@ test("a move counts as retired only once its clean-up finished, not when its rec
   save({ kept: true, cleanupPending: true });
   write(outcome, JSON.stringify({ formatVersion: 1, ok: true }));
   await assert.rejects(moveRetired(computer, id, () => "the log", 100), /clean-up failed: true\nConversations still here: 2 of 3/);
+
+  // A journal without its list, or one that can't be read, still says what the wait was for.
+  for (const unreadable of [JSON.stringify({ id, thing: sessions[0], lane: true }), "{"]) {
+    write(journal, unreadable);
+    await assert.rejects(moveRetired(computer, id, () => "the log", 100), error => {
+      assert.match(error.message, /did not settle[^]*Conversations still here: 0 of 0[^]*the log/);
+      assert.match(error.cause.message, /Timed out waiting for move retirement/);
+      return true;
+    });
+  }
 
   const retired = moveRetired(computer, id, () => "the log", 5000);
   remove("ses_first");
