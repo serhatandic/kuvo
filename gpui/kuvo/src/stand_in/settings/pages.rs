@@ -152,6 +152,9 @@ impl Settings {
                 if offered["form"].get("revision").unwrap_or(&at["revision"]) != &body["was"] {
                     return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
+                if id.starts_with("allows-") && action.starts_with("open-") && self.computer.nobody_at_screen {
+                    return Some(refused(409, &nobody_at(name)));
+                }
                 self.act(id, action);
                 (200, self.page(section, name, here)?)
             }
@@ -232,18 +235,28 @@ impl Settings {
             } else {
                 row(json!({ "id": "login-items", "title": "Login Items", "line": format!("Off, so Kuvo on {place} doesn’t start at login."), "tone": "warning", "kind": "actions", "value": "Off", "actions": [opens_here("open-login-items", "Open Login Items", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")] }))
             }];
-            for (id, title, pane, allowed, is_for, not) in [
-                ("screenRecording", "Screen Recording", "Privacy_ScreenCapture", permissions.screen_recording, "For agents that look at the screen.", "Not allowed. Agents can’t look at the screen."),
-                ("accessibility", "Accessibility", "Privacy_Accessibility", permissions.accessibility, "For agents that click and type in other apps.", "Not allowed. Agents can’t click or type in other apps."),
-                ("fullDiskAccess", "Files", "Privacy_AllFiles", permissions.full_disk_access, "For agents that work with your files anywhere on this Mac.", "Not allowed. Agents may be blocked from opening protected files."),
+            for (id, title, pane, allowed, is_for, not, where_) in [
+                ("screenRecording", "Screen Recording", "Privacy_ScreenCapture", permissions.screen_recording, "For agents that look at the screen.", "Not allowed. Agents can’t look at the screen.", "Screen Recording"),
+                ("accessibility", "Accessibility", "Privacy_Accessibility", permissions.accessibility, "For agents that click and type in other apps.", "Not allowed. Agents can’t click or type in other apps.", "Accessibility"),
+                ("fullDiskAccess", "Files", "Privacy_AllFiles", permissions.full_disk_access, "For agents that work with your files anywhere on this Mac.", "Not allowed. Agents may be blocked from opening protected files.", "Full Disk Access"),
             ] {
                 let row_id = format!("allows-{id}");
                 allows.push(if !permissions.known {
                     row(json!({ "id": row_id, "title": title, "line": format!("Kuvo Helper hasn’t said yet. {is_for}"), "kind": "status", "value": "Not known yet" }))
                 } else if allowed {
                     row(json!({ "id": row_id, "title": title, "line": is_for, "kind": "status", "value": "Allowed" }))
-                } else {
+                } else if here {
                     row(json!({ "id": row_id, "title": title, "line": not, "tone": "warning", "kind": "actions", "value": "Not allowed", "actions": [opens_here(&format!("open-{id}"), "Open System Settings", &crate::stand_in::permissions::settings_pane(pane))] }))
+                } else {
+                    // (From another computer, that Mac opens the pane on its own screen.)
+                    let line = if at.opened_panes.iter().any(|opened| opened == id) {
+                        format!("System Settings opened on {name}, at Privacy & Security › {where_}. Turn on Kuvo Helper there, on its screen or through Screen Sharing.")
+                    } else if at.nobody_at_screen {
+                        format!("{not} {}", nobody_at(name))
+                    } else {
+                        not.to_owned()
+                    };
+                    row(json!({ "id": row_id, "title": title, "line": line, "tone": "warning", "kind": "actions", "value": "Not allowed", "actions": [{ "id": format!("open-{id}"), "title": "Open System Settings", "busyWords": "Opening System Settings…" }] }))
                 });
             }
             groups.push(json!({ "id": "macos", "title": "What macOS Allows Kuvo Helper", "note": "Kuvo Helper is the program your agents run under. Only you allow these, in System Settings.", "rows": allows }));
@@ -471,6 +484,11 @@ impl Settings {
         {
             never.retain(|each| each != &json!(host));
         }
+        if let (Some(permission), Some(opened)) = (id.strip_prefix("allows-"), action.strip_prefix("open-"))
+            && permission == opened
+        {
+            self.computer.opened_panes.push(opened.into());
+        }
         match (id, action) {
             ("state", "restart") => self.computer.restarted += 1,
             // (Update Now: the newer version is what it has from then on.)
@@ -483,6 +501,11 @@ impl Settings {
             _ => {}
         }
     }
+}
+
+/// What the box says when nobody is at a Mac's screen to open System Settings on.
+fn nobody_at(name: &str) -> String {
+    format!("Nobody is signed in on {name}’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.")
 }
 
 /// A page a test added, each row given its revision.

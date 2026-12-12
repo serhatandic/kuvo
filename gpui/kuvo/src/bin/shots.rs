@@ -1456,6 +1456,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-this-mac-restart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_restart) },
     Screen { slug: "settings-this-mac-devices-off", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_devices) },
     Screen { slug: "settings-this-mac-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
+    // #5772: a Mac with no Kuvo window, seen from another computer: Open System Settings opens on its screen.
+    Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
+    Screen { slug: "settings5772-elsewhere-opened", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
+    Screen { slug: "settings5772-elsewhere-nobody", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
     Screen { slug: "settings-a-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(elsewhere) },
     Screen { slug: "settings-a-machine", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
     Screen { slug: "settings-a-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(away) },
@@ -3454,6 +3458,10 @@ fn this_mac_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Con
         None => kuvo::settings::Act::Change { at, value: serde_json::json!(false), asked: false },
     };
     view.update(cx, |view, cx| view.act(act, cx));
+}
+/// Files' Open System Settings, pressed on another computer's page.
+fn this_mac_open_files(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    this_mac_asks(w, "allows-fullDiskAccess", window, cx);
 }
 fn this_mac_restart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     this_mac_asks(w, "state", window, cx);
@@ -6181,6 +6189,14 @@ fn main() -> anyhow::Result<()> {
                     "settings-this-mac" | "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
+            }
+            if screen.slug.starts_with("settings5772-") {
+                use kuvo::stand_in::permissions::Permissions;
+                let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
+                stand_in.set_elsewhere(true);
+                stand_in.set_computer_name("mini-local");
+                stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
+                stand_in.set_computer(|computer| computer.nobody_at_screen = screen.slug.ends_with("-nobody"));
             }
             if screen.slug == "settings-a-unreached" {
                 stand_in.forget_peers();

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. If nobody is signed in on that Mac's screen, it says so instead.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 

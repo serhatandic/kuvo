@@ -2422,17 +2422,46 @@ fn a_newer_version_is_said_in_the_rows_title_and_update_now_takes_it(cx: &mut Te
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-version")).as_deref(), Some("Up to date. It updates itself when nothing’s at work."));
 }
 
-/// From another computer's app, This Mac's page reads the same under that Mac's name, and what
-/// opens only on that Mac says so instead of offering it.
+/// From another computer's app, This Mac's page reads the same under that Mac's name, and Open
+/// System Settings is asked of that Mac, which opens the pane on its own screen: nothing opens
+/// here, and the row says what's left to do there (#5772).
 #[gpui::test]
-fn another_computers_page_is_named_for_it_and_opens_nothing_of_its_own_here(cx: &mut TestAppContext) {
+fn another_macs_open_system_settings_opens_on_that_macs_own_screen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
+    stand_in.set_computer_name("mini-local");
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
-    let (workspace, cx) = open(cx, stand_in);
+    let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
     assert_ne!(title(&workspace, cx).as_deref(), Some("This Mac"));
-    assert!(view.read_with(cx, |view, _| view.row_why("row-allows-screenRecording")).is_some_and(|why| why.starts_with("Open it on ")));
+    for row in ["row-allows-screenRecording", "row-allows-accessibility", "row-allows-fullDiskAccess"] {
+        assert!(shown(cx, &format!("{row}-open-system-settings")));
+        assert_eq!(view.read_with(cx, |view, _| view.row_why(row)), None, "{row} isn't a dead end");
+    }
+    click(cx, "row-allows-fullDiskAccess-open-system-settings");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/allows-fullDiskAccess/open-fullDiskAccess").len(), 1);
+    assert_eq!(cx.opened_url(), None, "nothing opens on this computer");
+    assert_eq!(stand_in.computer().opened_panes, ["fullDiskAccess"]);
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("System Settings opened on mini-local, at Privacy & Security › Full Disk Access. Turn on Kuvo Helper there, on its screen or through Screen Sharing."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-screenRecording")).as_deref(), Some("Not allowed. Agents can’t look at the screen."));
+}
+
+/// With nobody signed in on that Mac's screen, the row says so and how to go on; pressed anyway,
+/// the box's words say why nothing opened (#5772).
+#[gpui::test]
+fn with_nobody_at_that_macs_screen_the_row_says_how_to_go_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.set_computer_name("mini-local");
+    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
+    stand_in.set_computer(|computer| computer.nobody_at_screen = true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Computer");
+    let nobody = "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.";
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")), Some(format!("Not allowed. Agents may be blocked from opening protected files. {nobody}")));
+    click(cx, "row-allows-fullDiskAccess-open-system-settings");
+    assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some(nobody));
+    assert!(stand_in.computer().opened_panes.is_empty() && cx.opened_url().is_none());
 }
 
 /// The form open over the page, read for what it shows.
