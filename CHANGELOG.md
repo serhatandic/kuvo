@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.

@@ -75,6 +75,43 @@ const TURN_START: Duration = Duration::from_secs(180);
 /// The OpenCode adapter can need two bounded native HTTP calls to take it back.
 const START_ABORT_GRACE: Duration = Duration::from_secs(70);
 
+/// How long a resident making way waits for what a gone process did to be saved.
+const RETRY_SETTLE: Duration = Duration::from_secs(1);
+
+/// Where a turn is between two native attempts.
+#[derive(Default, PartialEq)]
+enum Retry {
+    /// An attempt is under way, or the turn is over.
+    #[default]
+    No,
+    /// The process is confirmed gone, and what it did is being saved.
+    Settling,
+    /// Nothing runs: the next attempt waits its moment, after this row.
+    Waiting(String),
+    /// The next resident begins it.
+    HandedOver,
+}
+
+/// Who begins a turn's next attempt: this resident, until it makes way. Both sides change it in
+/// one step, so an attempt is either begun here or handed over, never both.
+#[derive(Default)]
+struct RetryGate {
+    retry: Retry,
+    closed: bool,
+}
+
+type Retries = Arc<watch::Sender<RetryGate>>;
+
+/// Whether the next attempt may begin here.
+fn begins_retry(retries: &Retries) -> bool {
+    retries.send_if_modified(|gate| {
+        if !gate.closed {
+            gate.retry = Retry::No;
+        }
+        !gate.closed
+    })
+}
+
 fn start_wait() -> Duration {
     if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
         && let Ok(ms) = std::env::var("KUVO_TEST_TURN_START_MS")
@@ -135,6 +172,7 @@ pub struct RunningTurn {
     /// Stop belongs to the turn, including its native startup.
     stop: CancellationToken,
     waiting_start: Arc<AtomicBool>,
+    retries: Retries,
 }
 
 impl RunningTurn {
@@ -156,6 +194,7 @@ impl RunningTurn {
         let (publish, state) = watch::channel(State::Starting(control.clone()));
         let stop = attempt.input.start_cancel.clone();
         let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
+        let retries = Retries::new(watch::channel(RetryGate::default()).0);
         tokio::spawn(run(
             attempt,
             control,
@@ -165,10 +204,43 @@ impl RunningTurn {
             publish,
             stop.clone(),
             waiting_start.clone(),
+            retries.clone(),
             boundary,
             reopen,
         ));
-        Self { state, stop, waiting_start }
+        Self { state, stop, waiting_start, retries }
+    }
+
+    /// This resident makes way: no process is started again for this turn here.
+    pub(crate) fn close_retries(&self) {
+        self.retries.send_modify(|gate| gate.closed = true);
+    }
+
+    /// The retry this turn waits for, left to the next resident: the row it goes on after. None
+    /// where none waits (an attempt is under way, or its process isn't known to be gone), or the
+    /// turn was stopped.
+    pub(crate) async fn hand_over_retry(&self) -> Option<String> {
+        self.close_retries();
+        let mut settled = self.retries.subscribe();
+        let _ = tokio::time::timeout(
+            RETRY_SETTLE,
+            settled.wait_for(|gate| gate.retry != Retry::Settling),
+        )
+        .await
+        .map(drop);
+        let mut after = None;
+        self.retries.send_if_modified(|gate| {
+            if self.stop.is_cancelled() {
+                return false;
+            }
+            let Retry::Waiting(row) = &gate.retry else {
+                return false;
+            };
+            after = Some(row.clone());
+            gate.retry = Retry::HandedOver;
+            true
+        });
+        after
     }
 
     pub(crate) fn control(&self) -> Arc<Controls> {
@@ -246,6 +318,10 @@ impl RunningTurn {
             // completion: any recorded outcome means this turn is no longer
             // running, regardless of whether Stop was what ended it.
             let between = matches!(&*self.state.borrow(), State::Between(_));
+            if between && self.retries.borrow().closed {
+                // The next resident goes by the conversation: it's stopped once that says so.
+                return self.finished().await.map(drop);
+            }
             if between
                 || self.control().replay_from != number
                 || (self.is_finishing() && self.finished().await.is_ok())
@@ -362,13 +438,14 @@ async fn run<F, Fut>(
     publish: watch::Sender<State>,
     stop: CancellationToken,
     waiting_start: Arc<AtomicBool>,
+    retries: Retries,
     boundary: F,
     reopen: Reopen,
 ) where
     F: Fn() -> Fut + Send + Sync,
     Fut: std::future::Future<Output = ()> + Send,
 {
-    let mut process_restarts = 0;
+    let mut process_restarts = writer.restarts();
     let completion = loop {
         let previous = attempt.input.clone();
         let retirement = attempt.sink.retirement();
@@ -395,6 +472,7 @@ async fn run<F, Fut>(
                 end = end.with_outcome(Outcome::Interrupted);
             } else if process_restarts < PROCESS_RESTARTS {
                 process_restarts += 1;
+                retries.send_modify(|gate| gate.retry = Retry::Settling);
                 publish.send_replace(State::Between(controls.clone()));
                 // Keep the partial steps, snapshot and logical turn alive. A new
                 // sink gets its own ask port only after the previous one retires.
@@ -404,9 +482,11 @@ async fn run<F, Fut>(
                 if let Err(error) = saved {
                     break Err(Arc::new(error));
                 }
-                if let Err(error) = writer.restart_attempt().await {
-                    break Err(Arc::new(error));
-                }
+                let after = match writer.restart_attempt().await {
+                    Ok(after) => after,
+                    Err(error) => break Err(Arc::new(error)),
+                };
+                retries.send_modify(|gate| gate.retry = Retry::Waiting(after));
                 let input = continuation(previous);
                 // Stop during the delay or a new start cancels the logical turn.
                 let next = tokio::select! {
@@ -414,6 +494,10 @@ async fn run<F, Fut>(
                     () = stop.cancelled() => None,
                     next = async {
                         tokio::time::sleep(Duration::from_millis(250 * u64::from(process_restarts))).await;
+                        if !begins_retry(&retries) {
+                            // This resident makes way: only a Stop still ends the turn here.
+                            std::future::pending::<()>().await;
+                        }
                         reopen(input?).await
                     } => Some(next),
                 };
@@ -455,6 +539,7 @@ async fn run<F, Fut>(
         let _ = retirement.end().await;
         break completion;
     };
+    retries.send_modify(|gate| gate.retry = Retry::No);
     if let Some(facts) = moments.facts.take() {
         let outcome = completion.as_ref().ok().and_then(Option::as_ref);
         facts.finish(outcome, stop.is_cancelled());

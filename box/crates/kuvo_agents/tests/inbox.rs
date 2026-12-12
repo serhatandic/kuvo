@@ -15,7 +15,7 @@ use kuvo_agents::{
         ActiveTurn, EventEnvelope, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
         Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
-    session_runs::{Cancelled, Edited, LineEdit, SessionRuns},
+    session_runs::{Cancelled, Edited, Handover, LineEdit, SessionRuns, Update},
     session_store::{MessageOrder, SessionStore},
 };
 use serde_json::{Value, json};
@@ -61,6 +61,8 @@ struct Script {
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
     runs: Vec<String>,
+    /// The turn and the model of each run.
+    turns: Vec<(String, String)>,
     continuity: bool,
     closed: Vec<String>,
     instructions: Vec<String>,
@@ -89,6 +91,7 @@ fn script() -> Shared {
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
+        turns: Vec::new(),
         continuity: false,
         closed: Vec::new(),
         instructions: Vec::new(),
@@ -209,6 +212,7 @@ impl Thread for StandThread {
             let mode = {
                 let mut script = script.lock().unwrap();
                 script.runs.push(text.clone());
+                script.turns.push((input.id.clone(), input.model.id.clone()));
                 script.instructions.push(input.instructions.clone());
                 script.release.push(release);
                 script.mode
@@ -380,6 +384,49 @@ impl Case {
         self.runs = start(&self.root, &self.store, &self.script).await;
     }
 
+    /// The resident making way: what it leaves, read back as the next one reads it.
+    async fn hands_over(&self) -> Handover {
+        let left = self.runs.hand_over(Default::default()).await.unwrap();
+        let file = self.root.join("run/agents-handover.json");
+        left.save(&file).unwrap();
+        let read = Handover::take(&file).unwrap().unwrap();
+        assert_eq!(read, left);
+        read
+    }
+
+    /// The next resident, with a store of its own. The one before it is given back, still there.
+    async fn next(&mut self, handover: Handover) -> SessionRuns {
+        self.store = SessionStore::new(self.root.join("agents/sessions"));
+        let update = Update { handover: Some(handover), ..Default::default() };
+        let next = start_after(&self.root, &self.store, &self.script, AgentKind::Codex, update).await;
+        std::mem::replace(&mut self.runs, next)
+    }
+
+    /// A turn whose process went three times, waiting to start again (the longest wait), and a
+    /// message behind it. The turn.
+    async fn waits_to_retry(&mut self, id: &str) -> String {
+        self.with(|script| script.mode = Mode::Works);
+        let turn = self.send(id, "original work", Delivery::Queue).await;
+        until("the original turn", || self.runs().len() == 1).await;
+        self.send(id, "next message", Delivery::Queue).await;
+        for exits in 1..=3 {
+            until("the next attempt", || self.runs().len() == exits).await;
+            self.release(Outcome::AgentExited(None));
+        }
+        for _ in 0..500 {
+            if self.retries(id).await == 3 {
+                return turn;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the third exit wasn't saved");
+    }
+
+    async fn retries(&self, id: &str) -> usize {
+        let rows = self.rows(id).await;
+        rows.iter().filter(|row| row["metadata"]["kuvo"]["nativeAttempt"] == true).count()
+    }
+
     fn create(&self, id: &str) -> String {
         let folder = self.root.join("agents/sessions").join(id);
         std::fs::create_dir_all(&folder).unwrap();
@@ -469,6 +516,16 @@ async fn start(root: &Path, store: &SessionStore, script: &Shared) -> SessionRun
 }
 
 async fn start_on(root: &Path, store: &SessionStore, script: &Shared, kind: AgentKind) -> SessionRuns {
+    start_after(root, store, script, kind, Update::default()).await
+}
+
+async fn start_after(
+    root: &Path,
+    store: &SessionStore,
+    script: &Shared,
+    kind: AgentKind,
+    update: Update,
+) -> SessionRuns {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
     let factories = HashMap::from([(
         kind,
@@ -477,11 +534,12 @@ async fn start_on(root: &Path, store: &SessionStore, script: &Shared, kind: Agen
     let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories)
         .await
         .unwrap();
-    SessionRuns::start(
+    SessionRuns::start_after(
         agents,
         store.clone(),
         root.to_owned(),
         ConfigLocation::Machine,
+        update,
     )
 }
 
@@ -2407,6 +2465,171 @@ async fn agent_exit_repeatedly_is_failure_not_a_user_stop() {
     }
     case.settled(&id, 1).await;
     assert_eq!(case.runs().len(), 4);
+    assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
+}
+
+/// Longer than the wait before any attempt.
+const PAST_RETRY: Duration = Duration::from_millis(1000);
+
+#[tokio::test]
+async fn agent_exit_retry_is_left_to_the_next_resident_and_goes_once() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exithandover");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    assert!(handover.sessions.is_empty());
+    assert_eq!(handover.retries[&id].turn, turn);
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs().len(), 3, "the resident making way starts nothing");
+
+    // The model picked since is for the next message.
+    let header = case.root.join("agents/sessions").join(&id).join("session.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+    saved["model"]["id"] = json!("two");
+    std::fs::write(&header, saved.to_string()).unwrap();
+
+    let _before = case.next(handover).await;
+    until("the turn goes on", || case.runs().len() == 4).await;
+    assert!(case.runs()[3].contains("interrupted"), "{:?}", case.runs());
+    assert!(case.runs()[3].contains("original work"), "{:?}", case.runs());
+    assert_eq!(case.with(|script| script.turns[3].clone()), (turn.clone(), "one".into()));
+    assert!(case.idles(&id).await.is_empty());
+    assert_eq!(case.inbox(&id).await.len(), 1);
+
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs().len(), 5, "{:?}", case.runs());
+    assert_eq!(case.runs()[4], "next message");
+    assert_eq!(case.with(|script| script.turns[4].1.clone()), "two");
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == turn.as_str()).count(), 1);
+    assert_eq!(rows.iter().filter(|row| row["type"] == "user").count(), 2);
+    let ends = case.idles(&id).await;
+    assert_eq!(ends.len(), 2);
+    assert!(ends.iter().all(|row| row["outcome"] == "succeeded"), "{ends:?}");
+}
+
+#[tokio::test]
+async fn agent_exit_retry_keeps_its_approvals_and_its_limit_under_the_next_resident() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitkeeps");
+    case.waits_to_retry(&id).await;
+    let mut handover = case.hands_over().await;
+    let allowed = vec![kuvo_agents::permissions::Allowance {
+        action: "edit".into(),
+        patterns: vec!["*".into()],
+    }];
+    handover.retries.get_mut(&id).unwrap().always = allowed.clone();
+    let _before = case.next(handover).await;
+    until("the turn goes on", || case.runs().len() == 4).await;
+    // The next update, with its agent running: the approvals are still the turn's.
+    let held = [id.clone()].into_iter().collect();
+    let left = case.runs.hand_over(held).await.unwrap();
+    assert!(left.retries.is_empty());
+    assert_eq!(left.sessions[&id].always, allowed);
+    // It was the last attempt: another exit fails the turn.
+    case.release(Outcome::AgentExited(None));
+    case.settled(&id, 1).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs().len(), 4);
+    assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn agent_exit_retry_stopped_before_the_handover_is_not_left_to_the_next_resident() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitstopped");
+    case.waits_to_retry(&id).await;
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    let handover = case.hands_over().await;
+    assert!(handover.retries.is_empty());
+    case.settled(&id, 1).await;
+    let _before = case.next(handover).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    let runs = case.runs();
+    assert!(runs.iter().skip(3).all(|text| text == "next message"), "{runs:?}");
+    assert_eq!(case.idles(&id).await[0]["outcome"], "interrupted");
+}
+
+#[tokio::test]
+async fn agent_exit_retry_stopped_during_the_handover_never_starts_again() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitstopping");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    assert_eq!(handover.retries[&id].turn, turn);
+    assert!(case.runs.interrupt_turns(id.clone(), vec![turn]).await.unwrap());
+    // Stop answers once the conversation says so: that's what the next resident goes by.
+    let ends = case.idles(&id).await;
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["outcome"], "interrupted");
+    let _before = case.next(handover).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs().len(), 3, "{:?}", case.runs());
+    assert_eq!(case.idles(&id).await.len(), 1);
+    assert_eq!(case.inbox(&id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn agent_exit_retry_is_stopped_under_the_next_resident_as_the_turn_it_is() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitnextstop");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    let _before = case.next(handover).await;
+    until("the turn goes on", || case.runs().len() == 4).await;
+    assert!(!case.runs.interrupt_turns(id.clone(), vec!["msg_another".into()]).await.unwrap());
+    assert!(case.idles(&id).await.is_empty());
+    assert!(case.runs.interrupt_turns(id.clone(), vec![turn]).await.unwrap());
+    case.settled(&id, 1).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs().len(), 4);
+    assert_eq!(case.idles(&id).await[0]["outcome"], "interrupted");
+    assert_eq!(case.inbox(&id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn agent_exit_retry_that_may_have_gone_on_since_is_closed_not_tried_again() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitwenton");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    let last = handover.retries[&id].after.rsplit('_').next().unwrap().parse::<u64>().unwrap();
+    assert!(case.store.write_messages(&id, vec![json!({
+        "type":"assistant","id":format!("msg_{turn}_{}", last + 1),"agent":"build",
+        "model":{"providerID":"codex-cli","id":"one"},"time":{"created":2},
+        "content":[{"type":"text","text":"More work."}],
+    })]).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    let _before = case.next(handover).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs().len(), 4, "{:?}", case.runs());
+    assert_eq!(case.runs()[3], "next message");
+    let ends = case.idles(&id).await;
+    assert_eq!((&ends[0]["outcome"], &ends[0]["reason"]), (&json!("interrupted"), &json!("restart")));
+}
+
+#[tokio::test]
+async fn a_lost_connection_to_an_agent_is_never_left_to_be_tried_again() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_connectionlost");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "original work", Delivery::Queue).await;
+    until("the original turn", || case.runs().len() == 1).await;
+    case.release(Outcome::Failed(TurnError {
+        kind: "agent-connection-lost".into(),
+        message: "The connection ended.".into(),
+        status: None,
+        limit: None,
+    }));
+    case.settled(&id, 1).await;
+    let handover = case.hands_over().await;
+    assert!(handover.is_empty());
+    let _before = case.next(handover).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    assert_eq!(case.runs(), vec!["original work"]);
     assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
 }
 
