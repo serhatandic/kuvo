@@ -168,7 +168,7 @@
     },
     "GET kuvo/bots": {
       "area": "bots",
-      "description": "Bots here and elsewhere carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort."
+      "description": "Bots here and elsewhere carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort. `line` is what a row says under its name (none: its job), `mark` the mark beside it, and `modelWords` the model and effort of a bot here, left out until its computer knows the model's name (PROTOCOL.md, \"Words are the box's\")."
     },
     "GET kuvo/bots/events": {
       "area": "bots"
@@ -1319,7 +1319,7 @@
     },
     "GET kuvo/sessions/page": {
       "area": "sessions",
-      "description": "A project's list as far as \"Show more\"'s cursor goes, in the order it shows."
+      "description": "A list as far as \"Show more\"'s cursor goes, in the order it shows: a project's, or Chats or Pinned (`project` is `chats` or `pinned`)."
     },
     "GET kuvo/sessions/:session/location": {
       "area": "sessions",

@@ -604,6 +604,14 @@ impl Service {
         if updated > 0 {
             data["usageUpdatedAt"] = json!(updated);
         }
+        // (Last: what's drawn is put together and ordered by its moments, never by their words.)
+        let zone = kuvo_store::time_labels::display_zone(&self.home);
+        let rail = view::word(&mut data["rail"], now, &zone);
+        let cards = data["rows"].as_array_mut().into_iter().flatten()
+            .filter_map(|row| view::word(&mut row["card"], now, &zone));
+        if let Some(at) = cards.chain(rail).min() {
+            data["wordsChangeAt"] = json!(at);
+        }
         (json!({"data":data}), own_notices)
     }
 }

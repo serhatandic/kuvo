@@ -855,3 +855,88 @@ fn the_rings_arc_is_the_boxs_meter_and_muted_once_its_old(cx: &mut TestAppContex
     assert!(shown(cx, "ring-claude-Max-arc-0-muted") && !shown(cx, "ring-claude-Max-arc-0-level"), "muted once it's old");
     assert!(shown(cx, "ring-codex-arc-0-muted"));
 }
+
+/// A window's reset is the box's words as they are, whatever this app would write; once the box
+/// said they've changed, it counts on from the moment by the same rule until it's read again.
+#[gpui::test]
+fn a_reset_is_the_boxs_words_until_they_change(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::CardsSaid);
+    stand_in.set_usage_words("2h 31m", NOW + 60_000.);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    rest_on(cx, "ring-0");
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 31m"), "the box's words");
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(NOW + 60_000., cx));
+    rings.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 29m"), "never left at words known to be old");
+}
+
+mod live {
+    use super::*;
+    use gpui::{AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+    use kuvo::rail::Rings;
+    use std::time::{Duration, Instant};
+
+    struct Host {
+        rings: Entity<Rings>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.rings.clone())
+        }
+    }
+
+    /// The limits are read again when the first of the cards' words changes, as the box says, and
+    /// only while a card is open to show them.
+    #[gpui::test]
+    fn an_open_card_is_read_again_when_its_words_change(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            kuvo::bind_keys(cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_usage_sample(UsageSample::CardsSaid);
+        stand_in.set_usage_words("2h 31m", NOW + 20_000.);
+        let client = BoxClient::new(stand_in.clone());
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            rings: cx.new(|cx| {
+                let mut rings = Rings::new(client, true, cx);
+                rings.set_now(NOW);
+                rings
+            }),
+        });
+        let rings = host.read_with(cx, |host, _| host.rings.clone());
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        let reads = || stand_in.seen_at("GET", "kuvo/agents/api/kuvo/limits").len();
+        // As it starts, and again as the box's changes are first followed.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reads() < 2 {
+            assert!(Instant::now() < deadline, "the limits are read and followed");
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        cx.run_until_parked();
+        let pass = |cx: &mut VisualTestContext, seconds: u64| {
+            cx.executor().advance_clock(Duration::from_secs(seconds));
+            cx.run_until_parked();
+        };
+        pass(cx, 30);
+        assert_eq!(reads(), 2, "no card open, nothing to read for");
+
+        rings.update(cx, |rings, cx| rings.show_card(0, cx));
+        cx.run_until_parked();
+        pass(cx, 19);
+        assert_eq!(reads(), 2, "nothing has changed yet");
+        stand_in.set_usage_words("2h 29m", NOW + 3_600_000.);
+        pass(cx, 1);
+        assert_eq!(reads(), 3, "read again as they change");
+        assert!(shown(cx, "ring-card"));
+        pass(cx, 60);
+        assert_eq!(reads(), 3, "not again before the next change");
+    }
+}

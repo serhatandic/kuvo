@@ -1272,16 +1272,20 @@ impl Workspace {
                 let was_held = matches!(self.box_state, BoxState::Held);
                 let previous_listing = std::mem::replace(&mut self.listing, listing);
                 self.lists = Lists::Ready;
-                // A list "Show more" opened, read again as far as it was as its project changes
-                // (its order, a session come or gone); gone with its project.
+                // A list "Show more" opened, read again as far as it was as its project (or Chats)
+                // changes (its order, a session come or gone); gone with its project.
                 let changed: Vec<String> = self
                     .pages
                     .keys()
-                    .filter(|project| previous_listing.projects().get(*project) != self.listing.projects().get(*project))
+                    .filter(|key| match key.as_str() {
+                        crate::sidebar::CHATS => previous_listing.chats() != self.listing.chats(),
+                        project => previous_listing.projects().get(project) != self.listing.projects().get(project),
+                    })
                     .cloned()
                     .collect();
                 for project in changed {
-                    if self.listing.projects().contains_key(&project) {
+                    let listed = if project == crate::sidebar::CHATS { self.listing.chats().is_some() } else { self.listing.projects().contains_key(&project) };
+                    if listed {
                         self.read_page(&project, cx);
                     } else {
                         self.pages.remove(&project);
@@ -1997,8 +2001,7 @@ impl Workspace {
 
     /// "Show more" under a project's list, or "Show fewer" where it's opened.
     pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
-        // (Chats aren't paged by the box: all of them are listed, the first few shown.)
-        if self.pages_lists() && project != crate::sidebar::CHATS {
+        if self.pages_list(project) {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
         if !self.showing_all.remove(project) {
@@ -2015,7 +2018,7 @@ impl Workspace {
         let facts = self.listing.facts(session);
         let refuses = facts.and_then(|facts| facts.messages.as_ref()).filter(|messages| messages.refused()).map(|messages| {
             let parent = facts.and_then(|facts| facts.parent.clone()).map(|parent| {
-                let title = self.listing.facts(&parent).and_then(|facts| facts.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
+                let title = self.listing.facts(&parent).map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
                 let short = if title.chars().count() > 32 { format!("{}…", title.chars().take(31).collect::<String>().trim_end()) } else { title };
                 (parent, format!("“{short}”"))
             });
@@ -2024,17 +2027,24 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_refuses(refuses, cx));
     }
 
-    /// Whether its box pages its projects' lists: it says each one's first sessions.
-    fn pages_lists(&self) -> bool {
+    /// COMPAT(2027-03-11): an older box pages neither, or its projects' alone.
+    /// Whether its box pages a project's list (it says each one's first sessions), or Chats.
+    fn pages_list(&self, key: &str) -> bool {
+        if key == crate::sidebar::CHATS {
+            return self.listing.chats().is_some();
+        }
         self.listing.projects().values().any(|project| project.shown.is_some())
     }
 
-    /// A project's list as it shows now, in the box's order: as far as "Show more" opened it, else
+    /// A project's list, or Chats by its key, as it shows now, in the box's order: as far as "Show more" opened it, else
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// its first sessions; none from a box before it paged them.
     pub fn project_list(&self, project: &str) -> Option<&[String]> {
         if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
             return Some(&page.sessions);
+        }
+        if project == crate::sidebar::CHATS {
+            return self.listing.chats().map(|list| list.shown.as_slice());
         }
         self.listing.projects().get(project).and_then(|listed| listed.shown.as_deref())
     }
@@ -2043,6 +2053,7 @@ impl Workspace {
     pub fn more_of(&self, project: &str) -> Option<&kuvo_box::sessions::ShowMore> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {
             Some(page) => page.more.as_ref(),
+            None if project == crate::sidebar::CHATS => self.listing.chats().and_then(|list| list.more.as_ref()),
             None => self.listing.projects().get(project).and_then(|listed| listed.more.as_ref()),
         }
     }
@@ -2052,6 +2063,7 @@ impl Workspace {
     pub fn total_of(&self, project: &str) -> Option<u64> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {
             Some(page) => Some(page.total).filter(|total| *total > 0),
+            None if project == crate::sidebar::CHATS => self.listing.chats().map(|list| list.total),
             None => self.listing.projects().get(project).and_then(|listed| listed.total),
         }
     }
@@ -3503,7 +3515,7 @@ impl Workspace {
             }
             // (Chats fold as a project does, from their header.)
             Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
-            Some(Line::More(directory)) if self.pages_lists() && directory != sidebar::CHATS => self.show_more(&directory, cx),
+            Some(Line::More(directory)) if self.pages_list(&directory) => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
@@ -4626,7 +4638,7 @@ impl Workspace {
         match self.opened() {
             Some(session) => {
                 let facts = self.listing.facts(session);
-                let title = facts.and_then(|facts| facts.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
+                let title = facts.map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
                 // (One started here, before the list has it: the project its box said.)
                 let project = facts.and_then(|facts| facts.project.clone()).or_else(|| self.started.get(session).cloned().flatten()).map(|project| self.project_name(&project));
                 (Some(title.into()), project.map(SharedString::from))

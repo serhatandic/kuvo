@@ -40,6 +40,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
+- A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
@@ -51,6 +52,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- On a usage card, reset times follow the time zone you chose for your computers, and count down while the card is open.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Deleting a skill from all your computers no longer takes a different skill of the same name that one of them keeps as its own.

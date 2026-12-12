@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, Read};
 
+use kuvo_protocol::bot_words;
 use kuvo_protocol::display_words::{Direction, TimestampUnit, at_work, size_fields, subagents_row, time_fields};
 use serde_json::{Value, json};
 

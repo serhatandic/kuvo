@@ -26,6 +26,9 @@ pub struct Areas {
     /// What Insights answers, where a test or shot chose.
     pub insights: Option<super::insights::Sample>,
     pub usage_refresh_failed: bool,
+    /// The time every moment on its cards is said with, and when that changes (`words`,
+    /// `wordsChangeAt`); none: it plays an older box, which sends the moments alone.
+    pub usage_words: Option<(String, f64)>,
     /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
     pub resets_used: u32,
     /// The accounts pinned to their agents' rings (`limits/ring-pin`), by agent, and how many
@@ -356,6 +359,10 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             if let Some(rail) = rail {
                 data["rail"] = rail;
                 data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
+            }
+            if let Some((time, changes_at)) = &areas.usage_words {
+                say_moments(&mut data, time, *changes_at);
+                data["wordsChangeAt"] = json!(changes_at);
             }
             json!({ "data": data })
         }
@@ -1112,6 +1119,21 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
             Some((202, row.clone()))
         }
         _ => Some((409, json!({ "message": "This computer has no update to retry." }))),
+    }
+}
+
+/// Says every moment on the cards whole, as `time`.
+fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
+    if let Some(text) = drawn["text"].as_str().filter(|_| drawn["at"].is_number() && drawn["as"].is_string()) {
+        let words = format!("{text}{time}");
+        drawn["words"] = json!(words);
+        drawn["wordsChangeAt"] = json!(changes_at);
+        return;
+    }
+    match drawn {
+        Value::Array(each) => each.iter_mut().for_each(|each| say_moments(each, time, changes_at)),
+        Value::Object(fields) => fields.values_mut().for_each(|each| say_moments(each, time, changes_at)),
+        _ => {}
     }
 }
 

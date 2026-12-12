@@ -1,6 +1,6 @@
 //! `kuvo/bots` and its events: this box's bots, each with what it's doing now.
 
-use kuvo_protocol::display_words::{Direction, TimestampUnit};
+use kuvo_protocol::{bot_words, display_words::{Direction, TimestampUnit}};
 use kuvo_os::timer_fires::{self, Timer};
 use std::{sync::Arc, time::Duration};
 use kuvo_services::marketplace::routes::MarketplaceService;
@@ -21,8 +21,9 @@ use super::{Bots, held};
 const SETTLES: Duration = Duration::from_millis(250);
 
 async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
-    let bots = bots.clone();
-    tokio::task::spawn_blocking(move || {
+    let read = bots.clone();
+    let (mut value, next) = tokio::task::spawn_blocking(move || {
+        let bots = read;
         let (mut value, mut next) = bots.said();
         let now = kuvo_store::now_ms() as f64;
         for key in ["bots", "elsewhere"] {
@@ -33,6 +34,7 @@ async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
                     next = next.into_iter().chain(due).min();
                 }
                 word_wake_chip(row);
+                next = next.into_iter().chain(bot_words::word(row, key == "elsewhere", now)).min();
                 if key == "elsewhere" {
                     next = next.into_iter().chain(kuvo_protocol::display_words::time_fields(row, "lastSeen", TimestampUnit::Milliseconds, now, Direction::Past)).min();
                 }
@@ -41,7 +43,11 @@ async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
         (value, next)
     })
         .await
-        .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+        .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    if let Some(rows) = value["bots"].as_array_mut() {
+        bots.word_models(rows);
+    }
+    Ok((value, next))
 }
 
 /// The chip in a bot's conversation is said by the same reading as its schedule.
@@ -68,11 +74,13 @@ fn word_wake_chip(row: &mut Value) {
     }
 }
 
+/// A refusal in its own words, saying (`reason`) where they're all there is to show for it.
 fn refused((status, message): (u16, String)) -> Refusal {
-    Refusal::new(
-        StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-        message,
-    )
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    if bot_words::explains(&message) {
+        return Refusal::json(status, serde_json::json!({ "message": message, "reason": bot_words::EXPLAINED }));
+    }
+    Refusal::new(status, message)
 }
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
@@ -177,7 +185,12 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
                 let (_, held) = hold(&bots, &id, given, &call).await?;
                 return Ok(RouteReply::json::<202>(typed(held)?));
             }
-            let changed = bots.change(&id, body_of(&call)).await.map_err(refused)?;
+            let given = body_of(&call);
+            // (Before the change is told, so no names from before it word it.)
+            if given.get("model").is_some() {
+                bots.forget_model_names();
+            }
+            let changed = bots.change(&id, given).await.map_err(refused)?;
             Ok(RouteReply::json::<200>(typed(changed)?))
         }
     });

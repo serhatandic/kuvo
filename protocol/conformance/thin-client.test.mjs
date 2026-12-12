@@ -404,17 +404,23 @@ describe("a client with no rules of its own", () => {
     // Usage: Refresh, and once Codex has been read its card says what to show.
     const refreshed = await client.refreshLimits();
     assert.equal(refreshed.status, 200, refreshed.text);
-    const card = await until(async () => {
-      const limits = (await client.limits()).json?.data;
-      const row = limits?.rows?.find(each => each.service === "codex");
-      return row?.card?.lines?.length && row.card;
+    const limits = await until(async () => {
+      const data = (await client.limits()).json?.data;
+      return data?.rows?.find(each => each.service === "codex")?.card?.lines?.length && data;
     }, async () => `Codex's card never filled in: ${JSON.stringify((await client.limits()).json?.data?.rows)}`, 45000, 250);
-    const drawn = draw.usageCard(card);
+    const drawn = draw.usageCard(limits.rows.find(each => each.service === "codex").card);
     assert.equal(drawn.title, "Codex · Plan not checked · you@example.test");
-    // (Each reset is a time the box gives, written out by no client's rule here: #5624.)
-    assert.deepEqual(drawn.lines.map(each => [each.title, each.words, each.times]),
-      [["5-hour", "60% left · resets ", [{ at: (reset - 2 * 86400) * 1000, as: "time" }]],
-        ["Weekly", "15% left · resets ", [{ at: reset * 1000, as: "time" }]]]);
+    // Each reset in the box's words, in its time zone (UTC here): the day and time, within a week.
+    const said = at => {
+      const [, day, time] = /^(\w{3}), .* (\d\d:\d\d):\d\d GMT$/.exec(new Date(at * 1000).toUTCString());
+      return `${day} ${time}`;
+    };
+    const [five, week] = [said(reset - 2 * 86400), said(reset)];
+    assert.deepEqual(drawn.lines.map(each => [each.title, each.words]),
+      [["5-hour", `60% left · resets ${five}`], ["Weekly", `15% left · resets ${week}`]]);
+    assert.equal(drawn.lines[1].resets, week);
+    // When to read them again: the box says when the first of its words changes.
+    assert.ok(limits.wordsChangeAt > Date.now() - 60000, String(limits.wordsChangeAt));
   });
 
   test("lists the computers, and reads this computer's page", { timeout: 60000 }, async () => {
@@ -505,6 +511,31 @@ describe("a client with no rules of its own", () => {
     codex.script("Check the build", [words("s1", "The build is green.")]);
     await send(bot.session, "msg_thinBot", "Check the build");
     await opened(bot.session, open => says(open, "The build is green."), "its answer");
+  });
+
+  test("says what a bot is doing, its mark, its model and why a change was refused, from the box", { timeout: 120000 }, async () => {
+    const offered = await until(async () => (await client.offeredModels()).json?.models?.find(each => each.providerID === "codex-cli"),
+      "Codex's models were never offered.", 45000, 250);
+    const made = await client.makeBot("thin-client-marks", { name: "Marks", model: { providerID: offered.providerID, id: offered.id } });
+    assert.equal(made.status, 201, made.text);
+    const { id, session } = made.json.bot;
+    await opened(session, open => open.running === false && open.data.some(row => row.type === "idle"), "its greeting");
+    let drawn;
+    const shows = (wanted, what) => until(async () => {
+      drawn = draw.bot((await client.bots()).json.bots.find(each => each.id === id));
+      return Object.entries(wanted).every(([key, value]) => drawn[key] === value);
+    }, () => `The bot never showed ${what}: ${JSON.stringify(drawn)}`, 30000, 100);
+    codex.script("Watch the build", [words("k1", "Watching."), { until: "thin-marks-go" }, words("k2", "It passed.")]);
+    await send(session, "msg_thinMarks", "Watch the build");
+    try {
+      await shows({ line: "1 at work", mark: "At work" }, "it was at work");
+    } finally {
+      codex.go("thin-marks-go");
+    }
+    await shows({ line: "Last active just now", mark: "New reply" }, "its new reply");
+    await shows({ model: offered.efforts?.length ? `${offered.name} · Default` : offered.name }, "its model");
+    const refused = await client.makeBot("thin-client-nameless", { name: " " });
+    assert.deepEqual([refused.status, refused.json], [400, { message: "A bot needs a name.", reason: "explained" }]);
   });
 
   test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
@@ -618,14 +649,7 @@ describe("a client with no rules of its own", () => {
   // What a client still can't do without deciding it itself: logic still living in the app, each
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
-    ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
-    ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
-    ["shows a usage card's reset times in the box's words", "#5624"],
-    ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
-  ]) test.todo(`${what} (${item})`);
-});
-
 test("draws a line of counts as the box words it, shorter where it's narrow, and makes up none", () => {
   const pieces = [{ text: "1 waiting for you", short: "1 waiting", attention: true }, { text: " · 3 working" }];
   assert.deepEqual(draw.counts(pieces), { line: "1 waiting for you · 3 working", attention: ["1 waiting for you"] });
@@ -633,6 +657,68 @@ test("draws a line of counts as the box words it, shorter where it's narrow, and
   assert.deepEqual(draw.counts([{ text: "24 done" }], true), { line: "24 done", attention: [] });
   // None at work, and a box from before that says nothing of it.
   for (const none of [[], undefined]) assert.deepEqual(draw.counts(none), { line: "", attention: [] });
+});
+// (Its own box: its lists hold only what this test puts there.)
+test("names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", { timeout: 120000 }, async t => {
+  const codex = await scriptedCodex({});
+  t.after(() => codex.close());
+  const folder = path.join(codex.root, "work"), notes = path.join(codex.root, "notes");
+  for (const each of [folder, notes]) fs.mkdirSync(each, { recursive: true });
+  // A project nobody named, with a pinned conversation; and six chats, one fewer than is cut.
+  write(path.join(codex.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: folder }] }));
+  const chat = n => `ses_thinChat${n}`;
+  for (let n = 1; n <= 6; n++) codex.seed(chat(n), { directory: notes, title: `Chat ${n}`, activity: n * 1000 });
+  codex.seed("ses_thinWork", { directory: folder, title: "In the project", activity: 2500, metadata: { "kuvo.pinned": true } });
+  const client = thinClient(await codex.start());
+  const line = await client.follow({ sessions: "kuvo/setup/sessions/list/events", runsOn: "kuvo/setup/runs-on/events" });
+  t.after(() => line.close());
+  /** The sidebar, drawn from the box's last word on it, once it shows what the user waits for. */
+  const sidebar = async (wanted, what) => {
+    const list = await until(() => line.state.sessions?.chats && wanted(line.state.sessions) && line.state.sessions,
+      () => `The sidebar never showed ${what}: ${JSON.stringify(line.state.sessions)}`, 45000);
+    return { list, chats: draw.list(list.chats, list.sessions), pinned: draw.list(list.pinned, list.sessions) };
+  };
+  const six = ["Chat 6", "Chat 5", "Chat 4", "Chat 3", "Chat 2", "Chat 1"];
+
+  // Just six: all of them, and nothing more to show.
+  const first = await sidebar(list => list.chats.total === 6 && list.pinned.total === 1, "what's there");
+  assert.deepEqual(first.chats, { rows: six, total: 6, more: undefined });
+  assert.deepEqual(first.pinned, { rows: ["In the project"], total: 1, more: undefined });
+  // The project is called what its folder is, wherever it's listed.
+  assert.deepEqual(draw.project(first.list.projects[folder]), { name: "work" });
+  assert.deepEqual((await client.projects()).json.projects.map(draw.project), [{ name: "work" }]);
+
+  // A seventh, started without a title: the box says what to call it, and one is left to show.
+  const here = (await until(() => line.state.runsOn?.computers?.some(each => each.here && !each.pending) && line.state.runsOn,
+    () => `Runs On never had this computer ready: ${JSON.stringify(line.state.runsOn)}`, 45000)).computers.find(each => each.here);
+  const started = await client.start({ computer: here.computer.id, chat: true });
+  assert.equal(started.status, 200, started.text);
+  const untitled = started.json.session;
+  const seven = await sidebar(list => list.chats.total === 7, "the new one");
+  assert.deepEqual(seven.chats, { rows: ["New Session", ...six.slice(0, 5)], total: 7, more: 1 });
+  assert.equal(seven.list.sessions[untitled].title, undefined, "its own title is still none, for someone or itself to give");
+  const all = await client.showMore("chats", seven.list.chats.more.cursor);
+  assert.equal(all.status, 200, all.text);
+  assert.deepEqual(draw.list({ ...all.json, shown: all.json.sessions }, seven.list.sessions),
+    { rows: ["New Session", ...six], total: 7, more: undefined });
+  // (A cursor the box never gave is refused in its words.)
+  const refused = await client.showMore("chats", "x1");
+  assert.equal(refused.status, 400);
+  assert.ok(draw.refusal(refused).length > 0);
+
+  // Pinned, the oldest comes first in Chats and is in Pinned in its place there.
+  assert.equal((await client.pin(chat(1), true)).status, 200);
+  const pinned = await sidebar(list => list.pinned.total === 2, "the pinned one");
+  assert.deepEqual(pinned.chats, { rows: ["Chat 1", "New Session", ...six.slice(0, 4)], total: 7, more: 1 });
+  assert.deepEqual(pinned.pinned.rows, ["In the project", "Chat 1"]);
+
+  // Named, it's called that; archived, it leaves, and nothing more is left to show.
+  assert.equal((await client.rename(untitled, "Holiday plans")).status, 200);
+  const named = await sidebar(list => list.sessions[untitled]?.title !== undefined, "its new name");
+  assert.equal(named.chats.rows[1], "Holiday plans");
+  assert.equal((await client.archive(untitled, true)).status, 200);
+  const last = await sidebar(list => list.chats.total === 6, "it archived");
+  assert.deepEqual(last.chats, { rows: ["Chat 1", ...six.slice(0, 5)], total: 6, more: undefined });
 });
 
 // (Its own box: what it changes stays out of the other features' way.)

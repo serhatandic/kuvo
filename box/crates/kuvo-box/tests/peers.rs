@@ -992,6 +992,106 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
     }).await.expect("two boxes share the session and reopen its kept snapshot");
 }
 
+/// Another computer's untitled conversation and unnamed project come with the words to show for
+/// them, and its chats and pinned ones are cut in the one order they show in, which "Show more"
+/// opens whole, as they change there too.
+#[tokio::test]
+async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
+    time::timeout(Duration::from_secs(25), async {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let row = |facts: Value| json!({"seq":1,"facts":facts,"place":"bridge"});
+        let chat = |updated: u64, more: Value| {
+            let mut facts = json!({"kind":"chat","directory":"/scratch","created":1,"updated":updated});
+            facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            row(facts)
+        };
+        let mut sessions = serde_json::Map::new();
+        for n in 1..=6u64 {
+            sessions.insert(format!("ses_chat{n}"), chat(n * 10, json!({"title":format!("Chat {n}")})));
+        }
+        sessions.insert("ses_chat7".into(), chat(70, json!({})));
+        sessions.insert("ses_kept".into(), chat(1, json!({"title":"Kept at hand","pinned":true})));
+        sessions.insert("ses_away".into(), chat(99, json!({"title":"Put away","archived":true})));
+        sessions.insert("ses_work".into(), row(json!({
+            "kind":"project","directory":"/work/garden","project":"/work/garden","title":"Plant","created":1,"updated":5,"pinned":true,
+        })));
+        write(&b, "run/lists/sessions.json", json!({
+            "epoch":"b","seq":1,"floor":0,"gone":{},"sessions":sessions,
+            "projects":{"/work/garden":{"asking":0,"working":0,"shown":["ses_work"],"total":1,"updated":5}},"needsYou":[]
+        }));
+        let (_a_process, record) = start(&a).await;
+        let (status, mut states) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
+        assert_eq!(status, 200);
+        let before = next_line(&mut states).await;
+        assert_eq!(before["chats"], json!({"shown":[],"total":0}));
+        let _relay = run_relay_with(listener, Destinations::default());
+        let b_process = start_peer_projection(&b, &url).await;
+        let state = loop {
+            let state = next_line(&mut states).await;
+            if state["chats"]["total"] == 8 {
+                break state;
+            }
+        };
+        assert_eq!(state["chats"], json!({
+            "shown":["ses_kept","ses_chat7","ses_chat6","ses_chat5","ses_chat4","ses_chat3"],
+            "total":8,"updated":70,"more":{"cursor":"m5000.0","count":2},
+        }));
+        assert_eq!(state["pinned"], json!({"shown":["ses_work","ses_kept"],"total":2,"updated":5}));
+        assert_eq!(state["sessions"]["ses_chat7"]["displayTitle"], "New Session");
+        assert_eq!(state["sessions"]["ses_chat7"].get("title"), None);
+        let project = format!("{}:/work/garden", encode(&public(2)));
+        assert_eq!(state["projects"][&project]["displayName"], "garden");
+        // (It tells of its own title alone: the words to show are each reader's own computer's.)
+        let mail = read(&a, &format!("run/peers/{}/lists-v1.json", encode(&public(2))));
+        assert!(mail["sessions"].as_array().unwrap().iter().all(|row| row["facts"].get("displayTitle").is_none()));
+
+        let more = |cursor: &str| format!("kuvo/sessions/page?project=chats&cursor={cursor}");
+        let (status, all) = request(&record, "GET", &more("m5000.0"), None, false).await;
+        assert_eq!(status, 200);
+        assert_eq!(all, json!({
+            "project":"chats","total":8,"more":null,
+            "sessions":["ses_kept","ses_chat7","ses_chat6","ses_chat5","ses_chat4","ses_chat3","ses_chat2","ses_chat1"],
+        }));
+        // This computer's own list has none of them.
+        let (status, own) = request(&record, "GET", &more("s5000.0"), None, false).await;
+        assert_eq!(status, 200);
+        assert_eq!(own["total"], 0);
+
+        // One given a title there and two archived: named as it is now, and nothing more to show.
+        let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
+        local.bots = Some(Default::default());
+        let list = local.list.as_mut().unwrap();
+        list.seq += 1;
+        for (id, row) in [
+            ("ses_chat7", chat(70, json!({"title":"Holiday plans"}))),
+            ("ses_chat6", chat(60, json!({"title":"Chat 6","archived":true}))),
+            ("ses_kept", chat(1, json!({"title":"Kept at hand","archived":true,"pinned":true}))),
+        ] {
+            list.sessions.insert(id.into(), Arc::new(serde_json::from_value(row).unwrap()));
+        }
+        b_process.local(local).await;
+        let state = loop {
+            let state = next_line(&mut states).await;
+            if state["chats"]["total"] == 6 {
+                break state;
+            }
+        };
+        assert_eq!(state["chats"], json!({
+            "shown":["ses_chat7","ses_chat5","ses_chat4","ses_chat3","ses_chat2","ses_chat1"],"total":6,"updated":70,
+        }));
+        assert_eq!(state["sessions"]["ses_chat7"]["displayTitle"], "Holiday plans");
+        assert_eq!(state["pinned"]["shown"], json!(["ses_work"]));
+    })
+    .await
+    .expect("two computers name and cut the chats and pinned ones");
+}
+
 #[tokio::test]
 async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements() {
     time::timeout(Duration::from_secs(20), async {
@@ -2343,6 +2443,10 @@ async fn an_away_worktree_pages_under_its_own_computers_project() {
         assert_eq!(first["projects"][&project]["shown"], json!(ids[..6]));
         assert_eq!(first["projects"][&project]["total"], 18);
         assert_eq!(first["projects"][&project]["more"]["count"], 10);
+        // (Its copy is an earlier Kuvo's, which says no words to show: this computer fills them in.)
+        assert_eq!(first["projects"][&project]["displayName"], "source");
+        assert_eq!(first["sessions"][&ids[0]]["displayTitle"], json!(ids[0]));
+        assert_eq!(first["chats"], json!({"shown":[],"total":0}));
         assert!(
             first["projects"]
                 .get(format!("{key}:/scratch/worktree"))
