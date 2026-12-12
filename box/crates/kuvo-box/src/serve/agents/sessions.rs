@@ -1077,6 +1077,12 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn use_line_gate(&self, gate: kuvo_engine::LineGate) {
+        if let Some(runs) = &self.running {
+            runs.use_line_gate(gate);
+        }
+    }
+
     fn line_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.line_changes())
     }

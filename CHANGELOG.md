@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.

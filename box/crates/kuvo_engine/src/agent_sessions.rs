@@ -51,6 +51,10 @@ pub type AgentListingRead<'a> =
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
+/// Asked by the agents' own line before it starts its next message by itself after a turn: true
+/// where the box holds what waits there instead.
+pub type LineGate = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
 /// A client's change to a conversation's header.
 #[derive(Debug, Default)]
 pub struct AgentSessionPatch {
@@ -563,6 +567,9 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
+    fn use_line_gate(&self, _gate: LineGate) {}
+
     /// Take a waiting message back.
     fn take_back<'a>(&'a self, _id: &'a str, _item: &'a str) -> AgentCall<'a, AgentTakeBack> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
@@ -699,8 +706,13 @@ impl crate::Engine {
         let events = source.events();
         let lines = source.line_changes();
         let _ = self.queues.agents.set(source.clone());
-        let _ = self.agent_sessions.0.set(source);
+        let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {
+            let engine = self.clone();
+            source.use_line_gate(Arc::new(move |session: String| {
+                let engine = engine.clone();
+                Box::pin(async move { engine.line_waits_at_cap(&session).await })
+            }));
             crate::queue::follow_agents(self.clone(), events, lines);
         }
         self

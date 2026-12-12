@@ -2382,6 +2382,7 @@ impl Service {
             return;
         }
         let conversation = state.conversation(session);
+        let after_turn = ended.is_some() || conversation.continue_after_exit;
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
             |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
@@ -2477,6 +2478,14 @@ impl Service {
             {
                 Box::pin(self.advance(state, session, ended)).await;
             }
+            return;
+        }
+        // It may have joined the line before the person set a usage cap that's reached now: the box
+        // holds it then, with the rest in order. Send Now, and one already being started, go on.
+        if after_turn && !input.is_compaction() && !input.send_now && input.start_state.is_none()
+            && let Some(gate) = self.line_gate.get()
+            && gate(session.to_owned()).await
+        {
             return;
         }
         let routine_selected = input.is_routine();

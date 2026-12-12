@@ -2725,3 +2725,42 @@ async fn continuity_replaces_an_expensive_native_thread_only_after_substantial_c
         1
     );
 }
+
+// The box is asked as a turn ends, before the next message is chosen to start: while it decides,
+// and after it says to wait, nothing starts. What you send now goes without asking.
+#[tokio::test]
+async fn the_line_asks_the_box_before_it_goes_on_after_a_turn() {
+    for waits in [true, false] {
+        let mut case = Case::new().await;
+        case.with(|script| script.mode = Mode::Works);
+        let (asked, mut asks) = mpsc::unbounded_channel::<(String, oneshot::Sender<bool>)>();
+        case.runs.use_line_gate(Arc::new(move |session: String| {
+            let asked = asked.clone();
+            Box::pin(async move {
+                let (answer, answered) = oneshot::channel();
+                asked.send((session, answer)).unwrap();
+                answered.await.unwrap()
+            })
+        }));
+        let id = case.create("ses_gate");
+        let mut events = case.runs.events();
+        case.send(&id, "first", Delivery::Steer).await;
+        until("its turn", || case.runs().len() == 1).await;
+        let second = case.send(&id, "second", Delivery::Queue).await;
+        case.send(&id, "third", Delivery::Queue).await;
+        case.release(Outcome::Succeeded);
+        let (session, answer) = answered(asks.recv()).await.unwrap();
+        assert_eq!(session, id);
+        assert_eq!(case.runs(), ["first"], "nothing starts while the box decides");
+        answer.send(waits).unwrap();
+        if waits {
+            turn_idle(&mut events, &id).await;
+            assert_eq!(case.runs(), ["first"]);
+            assert_eq!(case.inbox(&id).await.len(), 2);
+            case.runs.advance_line(id.clone(), second, true).await.unwrap();
+        }
+        until("the next turn", || case.runs().len() == 2).await;
+        assert_eq!(case.runs(), ["first", "second"]);
+        assert!(asks.try_recv().is_err(), "asked once, and not for Send Now");
+    }
+}

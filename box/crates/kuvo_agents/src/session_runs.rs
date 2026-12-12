@@ -365,6 +365,10 @@ fn idle_close() -> Duration {
 /// How long a turn asked to stop is waited for before its conversation goes without it.
 const STOP_GRACE: Duration = Duration::from_secs(8);
 
+/// Asked before a conversation's line starts its next message by itself after a turn. True: the
+/// box keeps what waits, and starts it when it may go. It must answer without this actor.
+pub type LineGate = Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct SessionRuns {
     agents: ResidentAgents,
@@ -379,6 +383,7 @@ pub struct SessionRuns {
     restoring: Arc<update::Restorings>,
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
+    line_gate: Arc<std::sync::OnceLock<LineGate>>,
 }
 
 impl SessionRuns {
@@ -511,8 +516,10 @@ impl SessionRuns {
             location,
         });
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
+        let line_gate = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             limits,
+            line_gate: line_gate.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -543,7 +550,13 @@ impl SessionRuns {
             restoring,
             said_before,
             turn_ends,
+            line_gate,
         }
+    }
+
+    /// The box's word on what a line may start by itself, attached once the box has its queues.
+    pub fn use_line_gate(&self, gate: LineGate) {
+        let _ = self.line_gate.set(gate);
     }
 
     /// Make way for the next resident: start nothing more, keep what waits
@@ -1276,6 +1289,7 @@ impl SessionRuns {
 struct Service {
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
+    line_gate: Arc<std::sync::OnceLock<LineGate>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,

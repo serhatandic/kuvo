@@ -436,6 +436,27 @@ impl Engine {
         self.queues.keep_for_turn(session, &waiting, None, None, None, force)
             .await.map_err(super::target::refusal)
     }
+
+    /// Whether a conversation is at its usage cap as the agents' own line is about to go on after
+    /// a turn. The line then starts nothing, and the queue's own drain holds what waits there.
+    /// It's asked on the agents' actor: it only reads, for a bounded time, and never takes the
+    /// conversation's turn, whose holder may be waiting for that actor.
+    pub(crate) async fn line_waits_at_cap(&self, session: &str) -> bool {
+        if !self.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
+            return false;
+        }
+        let context = tokio::time::timeout(Duration::from_secs(2), cap_for(self, session)).await;
+        if !matches!(context, Ok(Some((_, _, Some(_), _)))) {
+            return false;
+        }
+        let (engine, session) = (self.clone(), session.to_owned());
+        tokio::spawn(async move {
+            if let Err(error) = super::react(&engine, &session, super::QueueEvent::Drain, disk::now()).await {
+                eprintln!("Kuvo could not hold what waits in {session} at its usage cap: {error}");
+            }
+        });
+        true
+    }
 }
 
 /// The initial task of a new conversation (also used by recovery of a remote start).
