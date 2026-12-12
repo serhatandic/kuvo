@@ -674,6 +674,11 @@ test("Storage deletes only the archived sessions it showed, with the saved chang
     const result=await ask("POST","kuvo/sessions/"+id+"/archive",{archived});
     assert.equal(result.status,200,result.text);
   };
+  // (The session list follows a change a moment after it's made.)
+  const listed=async(id,holds)=>until(async()=>{
+    const each=(await ask("GET","kuvo/sessions/list")).json.sessions?.[id];
+    return each&&holds(each)&&each;
+  },id+" to be listed as it is now",15000);
   const here_=id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json"));
   const all=["ses_archivedOne","ses_archivedTwo","ses_archivedSaved"];
   const SAVED="The changes kept to restore";
@@ -691,9 +696,14 @@ test("Storage deletes only the archived sessions it showed, with the saved chang
 
   // One more archived since, then one restored since: each refused whole.
   await archive("ses_later",true);
+  await listed("ses_later",each=>each.archived===true);
   assert.equal((await remove(read)).status,409);
   read=await shown([...all,"ses_later"]);
+  const restored=read.value.find(each=>each.id==="ses_archivedOne");
   await archive("ses_archivedOne",false);
+  // (By itself it's refused at once, even before the list says it's restored.)
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_archivedOne",{was:restored.was})).status,409);
+  await listed("ses_archivedOne",each=>each.archived!==true);
   assert.equal((await remove(read)).status,409);
   for(const id of [...all,"ses_later"]) assert.ok(here_(id),id);
 
@@ -702,13 +712,10 @@ test("Storage deletes only the archived sessions it showed, with the saved chang
   const idle=read.value.find(each=>each.id==="ses_later");
   await here.agents.holdTurn("ses_later");
   await archive("ses_later",true);
+  const now=await listed("ses_later",each=>each.archived===true&&each.running===true);
   assert.equal((await remove(read)).status,409);
   assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:idle.was})).status,409);
   // (As it is now in every other way: at work alone keeps it.)
-  const now=await until(async()=>{
-    const each=(await ask("GET","kuvo/sessions/list")).json.sessions.ses_later;
-    return each?.archived===true&&each.running===true&&each;
-  },"the archived session to be listed at work",15000);
   assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:{...idle.was,updated:now.updated}})).status,409);
 
   // Read again: only those still archived and not at work go.
