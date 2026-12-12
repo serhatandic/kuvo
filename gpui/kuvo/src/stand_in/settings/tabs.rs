@@ -218,6 +218,12 @@ impl StandIn {
         let mut page = match id {
             "accounts" => self.accounts_page(),
             "models" => self.models_page(),
+            "new-sessions" => {
+                let mut page = self.inside(Request::get("kuvo/settings/new-sessions"));
+                let offered = self.inside(Request::get("kuvo/models/offered"));
+                page["groups"][0]["note"] = json!(kuvo_protocol::settings_pages::new_sessions::start_note(&offered));
+                page
+            }
             "usage" => self.usage_page(),
             _ => self.inside(Request::get(format!("kuvo/settings/{id}"))),
         };

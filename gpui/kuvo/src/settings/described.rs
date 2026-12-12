@@ -311,7 +311,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             Kind::Choice => {
                 // (The box's words where it gives them: a model with its thinking.)
                 let shown = described.shown.clone().or_else(|| described.chosen().map(|choice| choice.title.clone())).or_else(|| described.words().map(str::to_owned)).unwrap_or_default();
-                if can && described.choices.iter().any(|choice| choice.model.is_some()) {
+                if can && (described.id == "new-model" || described.choices.iter().any(|choice| choice.model.is_some())) {
                     Control::ModelChoice { shown, choices: described.choices.clone(), chosen: described.words().unwrap_or_default().to_owned(), at: at.clone() }
                 } else if can && segmented(described) {
                     Control::Segments(described.choices.iter().map(|choice| (choice.title.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect())

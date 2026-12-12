@@ -3024,7 +3024,7 @@ impl Composer {
         let refresh = cx.entity().downgrade();
         // Reasoning: the model's efforts, where it can be changed here (shown once the list is,
         // where where it runs is found after it opens).
-        let reasoning: Option<crate::model_picker::OnEffort> = (!self.needs_model()).then(|| {
+        let reasoning: Option<crate::model_picker::OnEffort> = Some({
             let this = cx.entity().downgrade();
             Rc::new(move |effort: Option<String>, _: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| {
@@ -3060,6 +3060,7 @@ impl Composer {
                 window,
                 cx,
             )
+            .save_together(matches!(self.target, Target::Session { .. }))
             .reasoning(reasoning, false)
             .with_speed()
             .permissions(permissions)

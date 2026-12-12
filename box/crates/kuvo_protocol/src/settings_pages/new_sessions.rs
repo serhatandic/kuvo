@@ -93,10 +93,51 @@ pub fn page(agents: Option<&[(String, String)]>, levels: Option<&[String]>, agen
         json!({ "id": "thinking", "title": "Thinking", "line": if levels.is_some() { "How hard the model for new sessions thinks." } else { "How hard its model thinks, where the model offers that level." }, "kind": "choice",
             "value": thinking.unwrap_or(AUTOMATIC), "choices": thinking_choices, "can": true }),
     ]);
-    card["note"] = json!("For a session started on this computer with nothing else picked. Its model is the one in Models.");
+    card["note"] = json!("Checking which model will start…");
     let mut page = made("new-sessions", "New Sessions", vec![card]);
     page["notes"] = json!(if agents.is_none() { vec![json!({ "words": "The agents here couldn’t be read now.", "tone": "warning" })] } else { Vec::new() });
     page
+}
+
+/// Use the same confirmed start as an unscoped composer. A model in the
+/// configured fallback menu alone says nothing about a pinned account.
+pub fn start_note(offered: &Value) -> String {
+    let pending = "Checking which model will start…";
+    if offered["known"]["agents"] != true || offered["known"]["engine"] != true || offered["note"].is_string() {
+        return pending.into();
+    }
+    let Some(start) = offered.get("starting") else { return pending.into() };
+    if start.is_null() {
+        return "Choose a model before sending your first message.".into();
+    }
+    let Some(model) = offered["models"].as_array().and_then(|models| models.iter().find(|model| {
+        model["providerID"] == start["providerID"] && model["id"] == start["id"]
+    })) else { return pending.into() };
+    let Some(name) = model["name"].as_str() else { return pending.into() };
+    let provider = offered["providers"].as_array()
+        .and_then(|providers| providers.iter().find(|provider| provider["id"] == start["providerID"]))
+        .and_then(|provider| provider["name"].as_str());
+    let mut words = name.to_owned();
+    if let Some(level) = start["variant"].as_str() {
+        words.push_str(" · ");
+        words.push_str(&thinking_title(level));
+    }
+    if let Some(provider) = provider {
+        words.push_str(" · ");
+        words.push_str(provider);
+    }
+    format!("If you don’t pick a model, new sessions start with {words}.")
+}
+
+/// The same stored choice and available modes as on Permissions.
+pub fn add_access(page: &mut Value, approval: &Value) {
+    let mut mode = crate::approval::default_mode_row(approval["fullAccess"] == true, approval["default"].as_str());
+    for choice in mode["choices"].as_array_mut().into_iter().flatten() {
+        if let Some(option) = choice["id"].as_str().and_then(crate::approval::offered) {
+            choice["line"] = json!(option.detail);
+        }
+    }
+    page["groups"][0]["rows"].as_array_mut().unwrap().push(mode);
 }
 
 #[cfg(test)]

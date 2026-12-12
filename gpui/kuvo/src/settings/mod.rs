@@ -13,6 +13,7 @@
 //! changes (the box's facts, the search, a change on its way), then a virtual list that lays out
 //! only the rows on screen. Each group of rows is one card.
 
+mod defaults;
 mod described;
 mod old_sign_ins;
 mod plan_notices;
@@ -1094,14 +1095,19 @@ impl SettingsView {
             },
             Drawn::Tab => {
                 let many = entry.sections.len() > 1;
-                entry.sections.iter().flat_map(|section| {
+                let mut blocks = entry.sections.iter().flat_map(|section| {
                     let mut blocks = self.blocks(section);
                     // (Several sections on one tab: each's first group is named for it.)
                     if many && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                         *label = section.title.clone();
                     }
                     blocks
-                }).collect()
+                }).collect();
+                if entry.id == "agents" {
+                    let saving = self.busy.iter().any(|(key, _)| matches!(key.as_str(), "row-agent" | "row-thinking" | "row-new-model"));
+                    defaults::combine(&mut blocks, saving, !self.elsewhere() || self.fresh.writes());
+                }
+                blocks
             }
         }
     }

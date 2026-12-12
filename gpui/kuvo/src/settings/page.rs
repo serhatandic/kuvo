@@ -545,6 +545,9 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
+                if at.row == "new-model" && let Some(chip) = self.session_chip(cx) {
+                    return chip;
+                }
                 let this = cx.entity().downgrade();
                 crate::model_picker::setting_button(
                     key,
