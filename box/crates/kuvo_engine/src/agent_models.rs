@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, future::Future, io, pin::Pin};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{ModelRef, ModelSpeed};
+use crate::models::{ModelRef, ModelSpeed, order};
 
 pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
@@ -294,10 +294,16 @@ impl AgentCatalog {
     }
 
     pub(crate) fn models(&self) -> impl Iterator<Item = Value> + '_ {
-        self
-            .models
-            .iter()
-            .filter(|model| self.runs(&model.provider))
+        let running = self.models.iter().filter(|model| self.runs(&model.provider));
+        order::ordered(running, |model| order::Model {
+            provider: &model.provider,
+            id: &model.id,
+            name: &model.name,
+            released: None,
+            family: None,
+            kind: None,
+        })
+            .into_iter()
             .map(|model| {
                 let mut shown = json!({
                     "providerID": model.provider, "id": model.id, "name": model.name,

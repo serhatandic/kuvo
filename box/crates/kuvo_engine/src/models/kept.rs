@@ -204,6 +204,8 @@ struct Known {
     #[serde(default, rename = "type")]
     kind: Value,
     #[serde(default)]
+    family: Value,
+    #[serde(default)]
     status: Value,
     #[serde(default)]
     tool_call: Value,
@@ -333,6 +335,12 @@ fn made(database: &Path, offered: Option<&[(String, String, String)]>) -> Option
     let row = |provider: &str, id: &str, name: &str, known: Option<&Known>| {
         let mut row = json!({"providerID": provider, "id": id, "name": name, "enabled": true});
         if let Some(known) = known {
+            if let Some(family) = known.family.as_str() {
+                row["family"] = json!(family);
+            }
+            if let Some(kind) = known.kind.as_str() {
+                row["type"] = json!(kind);
+            }
             let released = known.release_date.as_str().and_then(|day| {
                 format!("{day}T00:00:00Z").parse::<jiff::Timestamp>().ok()
             });

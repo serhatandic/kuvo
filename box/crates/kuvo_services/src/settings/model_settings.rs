@@ -211,12 +211,7 @@ pub async fn models(ctx: &Context) -> Value {
         }
     };
     let mut groups = Vec::new();
-    let choices: Vec<_> = offered.as_ref().ok().and_then(|v| v["models"].as_array()).into_iter().flatten().filter_map(|model| {
-        let provider = model["providerID"].as_str()?;
-        let id = model["id"].as_str()?;
-        let title = model["name"].as_str().unwrap_or(id);
-        Some(json!({"id":format!("{provider}/{id}"),"title":title,"model":{"providerID":provider,"id":id}}))
-    }).collect();
+    let choices = offered.as_ref().map(kuvo_protocol::settings_pages::model_choices).unwrap_or_default();
     let rows = MODELS.iter().map(|(id,path,title,line,none)| {
         let raw = at_path(&config,path);
         let current = raw.as_str().unwrap_or("automatic");

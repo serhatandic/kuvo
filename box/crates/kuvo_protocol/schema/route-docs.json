@@ -1439,7 +1439,7 @@
     },
     "GET kuvo/models/offered": {
       "area": "sessions",
-      "description": "The models a picker offers here, in order, and the one a new session starts on. A coding-agent provider offers account.name (whole name) and account.shortName (without the agent, for account switches and search rows already showing the agent). `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
+      "description": "The models a picker offers here, in order, and the one a new session starts on. Providers with the same group.id sit together under group.name, each with its own group.heading above its models. A coding-agent provider offers account.name (whole name) and account.shortName (without the agent, for account switches and search rows already showing the agent). `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
     },
     "GET kuvo/models/starred": {
       "area": "sessions",

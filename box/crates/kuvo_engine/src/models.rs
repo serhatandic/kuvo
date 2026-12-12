@@ -1,6 +1,9 @@
 //! Read the local OpenCode catalog and apply the conversation's model rules.
 
 mod cache;
+pub(crate) mod order;
+#[cfg(test)]
+mod picker_catalog;
 pub(crate) mod kept;
 pub(crate) use cache::CatalogCache;
 
@@ -64,6 +67,10 @@ struct Listed {
     #[serde(default)]
     time: Value,
     #[serde(default)]
+    family: Value,
+    #[serde(default, rename = "type")]
+    kind: Value,
+    #[serde(default)]
     cost: Value,
     status: Option<String>,
     hidden: Option<bool>,
@@ -97,6 +104,17 @@ impl Listed {
                 .name()
                 .rsplit_once(char::is_whitespace)
                 .is_some_and(|(_, end)| end.eq_ignore_ascii_case("free"))
+    }
+
+    fn picker_order<'a>(rows: &[&'a Self]) -> Vec<&'a Self> {
+        order::ordered(rows.iter().copied(), |model| order::Model {
+            provider: &model.identity.provider,
+            id: &model.identity.id,
+            name: model.name(),
+            released: model.time["released"].as_i64(),
+            family: model.family.as_str(),
+            kind: model.kind.as_str(),
+        })
     }
 
     fn picker_row(&self) -> Value {
@@ -338,6 +356,14 @@ impl Catalog {
             .iter()
             .rev()
             .find(|account| account.id == provider)
+    }
+
+    fn picker_provider(&self, provider: &str) -> Value {
+        let name = self.account(provider).map_or(provider, Account::name);
+        json!({
+            "id": provider, "name": name,
+            "group": {"id": "opencode", "name": "OpenCode", "heading": format!("{name} · through OpenCode")}
+        })
     }
 
     fn offered(&self) -> Vec<&Listed> {
@@ -667,6 +693,7 @@ pub struct OfferedModels {
 }
 
 pub struct SettingsModel {
+    pub picker_provider: Option<Value>,
     pub provider: String,
     pub id: String,
     pub name: String,
@@ -732,19 +759,28 @@ impl Engine {
         let agents = async { self.agent_models.as_ref()?.catalog(false).await.ok() };
         let (engine, agents) = tokio::join!(engine, agents);
         if engine.is_none() && agents.is_none() { return None; }
-        let mut models: Vec<_> = engine.iter().flat_map(|catalog| &catalog.models)
-            .filter(|model| model.enabled != Some(false) && engine.as_ref().is_some_and(|catalog|
-                catalog.providers.iter().any(|provider| provider.id == model.identity.provider)))
-            .map(|model| SettingsModel {
-                provider: model.identity.provider.clone(),
-                id: model.identity.id.clone(),
-                name: model.name().to_owned(),
-            }).collect();
+        let mut models = Vec::new();
+        if let Some(catalog) = engine {
+            let mut seen = BTreeSet::new();
+            for model in Listed::picker_order(&catalog.offered()) {
+                let provider = &model.identity.provider;
+                if !catalog.providers.iter().any(|ready| ready.id == *provider) {
+                    continue;
+                }
+                models.push(SettingsModel {
+                    picker_provider: seen.insert(provider).then(|| catalog.picker_provider(provider)),
+                    provider: provider.clone(),
+                    id: model.identity.id.clone(),
+                    name: model.name().to_owned(),
+                });
+            }
+        }
         if let Some(agents) = agents {
             models.extend(agents.models().filter_map(|model| {
                 let provider = model["providerID"].as_str()?;
                 if provider == "opencode-agent" || model["hidden"] == true || model["retiring"] == true { return None; }
                 Some(SettingsModel {
+                    picker_provider: None,
                     provider: provider.to_owned(),
                     id: model["id"].as_str()?.to_owned(),
                     name: model["name"].as_str()?.to_owned(),
@@ -784,8 +820,8 @@ impl Engine {
         // (OpenCode removed from this computer: none of its providers' models is offered.)
         let opencode_removed = agents.as_ref().is_some_and(crate::AgentCatalog::opencode_removed);
         let engine_models = catalog.as_deref().filter(|_| !opencode_removed).map(Catalog::offered).unwrap_or_default();
-        let mut models: Vec<Value> = engine_models
-            .iter()
+        let mut models: Vec<Value> = Listed::picker_order(&engine_models)
+            .into_iter()
             .map(|model| model.picker_row())
             .collect();
         let mut signed_out = BTreeSet::new();
@@ -921,8 +957,8 @@ async fn offer(
     let starred = starred?;
     let speeds = speeds?;
     let engine_models = catalog.as_deref().map(Catalog::offered).unwrap_or_default();
-    let mut models = engine_models
-        .iter()
+    let mut models = Listed::picker_order(&engine_models)
+        .into_iter()
         .map(|model| model.picker_row())
         .collect::<Vec<_>>();
     if let Some(agents) = &agents {
@@ -939,11 +975,7 @@ async fn offer(
             let mut row = if model["side"] == "agents" {
                 agents.as_ref()?.provider(provider)
             } else {
-                let name = catalog
-                    .as_ref()
-                    .and_then(|catalog| catalog.account(provider))
-                    .map_or(provider, Account::name);
-                json!({"id": provider, "name": name})
+                catalog.as_ref()?.picker_provider(provider)
             };
             if let Some(speed) = speeds.get(provider).and_then(Value::as_str) {
                 row["speed"] = json!(speed);

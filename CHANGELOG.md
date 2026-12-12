@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker groups OpenCode providers under its mark and shows which provider you’re using. General models come first, with speed variants directly below their base model and specialized models last.
+
 - Open Updates beside Restart to Update to see what changed and which version each computer runs. The green check waits for the open app and the computer doing your work.
 
 - In Activity, change when one conversation summarizes or reset it to follow Settings. If the number exceeds the model’s limit, the card says so.
