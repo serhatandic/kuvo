@@ -1323,11 +1323,11 @@
     },
     "GET kuvo/sessions/:session/location": {
       "area": "sessions",
-      "description": "Where a session lives, from this box's kept lists: a runtime here, or the computer it's on."
+      "description": "Where a session lives, from this box's kept lists: a runtime here, or the computer it's on. Before reporting it missing, check the setup member named by optional `computer` (its key)."
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",

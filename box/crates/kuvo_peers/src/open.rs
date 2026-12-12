@@ -47,7 +47,8 @@ pub(crate) async fn open(
     let newest = format!("limit={limit}&order=desc");
     let location = {
         let view = reader.view();
-        match crate::routes::location(&view, &reader.run, session, false, reader.now()) {
+        let computer = query_value(query, "computer");
+        match crate::routes::location(&view, &reader.run, session, false, reader.now(), computer.as_deref()) {
             Ok(found) => serde_json::to_value(&found).unwrap_or_default(),
             Err(refusal) => return refusal.reply(),
         }

@@ -1688,3 +1688,72 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     assert_eq!(template.look.as_ref().unwrap().color, fixture["look"]["color"]);
     assert_eq!(template.personality.as_deref(), fixture["personality"].as_str());
 }
+
+/// Creation goes straight to B. A's merged list and ownership announcements are still behind
+/// when the conversation opens and the first message goes through A's delivery queue.
+#[test]
+fn a_new_conversation_on_b_opens_before_a_lists_it() {
+    use kuvo_box::models::{StartHow, StartIn};
+    let two = TwoComputers::start();
+    let app = two.app();
+    let b = two.b_from_a();
+    let project = |client: &BoxClient, home: &std::path::Path| {
+        let folder = home.join("Kuvo Code");
+        std::fs::create_dir_all(&folder).unwrap();
+        let directory = folder.to_str().unwrap();
+        client.make_project(directory, None, &[]).unwrap();
+        StartIn::Project(directory.to_owned())
+    };
+    project(&app, &two.a.home);
+    let there = project(&b, &two.b.home);
+    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    two.agents("B", "agents.script", json!(["Hello", [words("Hello from B.")]]));
+    let how = StartHow { computer: Some(two.b.key.clone()), ..Default::default() };
+    let delivery = DeliveryBox::new(app.clone(), how.computer.clone()).unwrap();
+    two.pause_b_to_a(true);
+    let session = b.start_session(&there, Some(&model), &how).unwrap().session;
+    let owner = two.on_b();
+    assert!(matches!(owner.where_is(&session).unwrap(), kuvo_box::messages::Location::Here(_)));
+    assert_eq!(app.where_is(&session).unwrap_err().status(), Some(404));
+    delivery.send(&session, &Draft::new(BoxClient::new_id(), "Hello"), None).unwrap();
+    let open = || app.follow_conversation_on(&session, how.computer.as_deref(), FollowTiming::default());
+    let first = open();
+    until("the reply saved on B", Duration::from_secs(30), || {
+        let page = owner.open_conversation(&session, 100).ok()?;
+        page.page.data.iter().any(|m| matches!(m, Message::Assistant(_))).then_some(())
+    });
+    two.pause_b_to_a(false);
+    let check = |follow: kuvo_box::Follow<ConversationUpdate>| {
+        until("the completed reply on A", Duration::from_secs(30), || {
+            while let Ok(update) = follow.updates().try_recv() {
+                match update {
+                    ConversationUpdate::Gone(why) => panic!("B still has the conversation: {why:?}"),
+                    ConversationUpdate::Conversation(chat) if !chat.running && last_words(&chat).as_deref() == Some("Hello from B.") => {
+                        assert_eq!(chat.messages.iter().filter(|m| matches!(m, Message::User(_))).count(), 1);
+                        return Some(());
+                    }
+                    _ => {}
+                }
+            }
+            None
+        });
+    };
+    check(first);
+    until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&session).ok());
+    // A new reader has no recently shown page to satisfy the assertion.
+    let fresh = BoxClient::over(app.transport());
+    check(fresh.follow_conversation_on(&session, how.computer.as_deref(), FollowTiming::default()));
+    let page = owner.open_conversation(&session, 100).unwrap();
+    let sent: Vec<_> = page.page.data.iter().filter_map(|m| match m {
+        Message::User(user) => Some(user.parts().words),
+        _ => None,
+    }).collect();
+    assert_eq!(sent, ["Hello"]);
+    b.delete_session(&session).unwrap();
+    until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&session).err().filter(|e| e.status() == Some(404)));
+    let deleted = open();
+    until("the deletion on reopen", Duration::from_secs(30), || {
+        matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
+    });
+}
