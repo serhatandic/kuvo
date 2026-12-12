@@ -58,9 +58,21 @@ fn opened_now(opened: &Opened) -> Vec<String> {
     opened.keys().cloned().collect()
 }
 
+/// Opens the pane for `id` on this Mac's screen (`open_on_screen`) and keeps whether it opened:
+/// one that didn't leaves no earlier success to be said.
+fn open_and_keep(screen: &dyn Screen, opened: &Opened, permissions: &Value, id: &str, name: &str) -> Result<(), Refusal> {
+    let result = open_on_screen(screen, permissions, id, name);
+    let mut opened = opened.lock().expect("opened panes");
+    match &result {
+        Ok(()) => opened.insert(id.to_owned(), std::time::Instant::now()),
+        Err(_) => opened.remove(id),
+    };
+    result
+}
+
 /// Opens the System Settings pane where `id` is allowed on this Mac's own screen: only a pane
-/// of a permission that applies here, from its fixed address, and only for the account at the
-/// screen. Turning it on stays the person's, in macOS.
+/// of a permission that applies here, from its fixed address, and only once this account is
+/// known to be at the screen. Turning it on stays the person's, in macOS.
 fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str) -> Result<(), Refusal> {
     let applies = permissions["applies"] == true
         && permissions["list"].as_array().into_iter().flatten().any(|each| each["id"] == id);
@@ -70,7 +82,8 @@ fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str
     match screen.at_screen() {
         Some(AtScreen::Nobody) => return Err(refused(StatusCode::CONFLICT, computer::nobody_at(name))),
         Some(AtScreen::Someone) => return Err(refused(StatusCode::CONFLICT, computer::someone_at(name))),
-        Some(AtScreen::You) | None => {}
+        None => return Err(refused(StatusCode::CONFLICT, computer::screen_unknown(name, id))),
+        Some(AtScreen::You) => {}
     }
     screen.open(pane).map_err(|error| {
         eprintln!("System Settings didn't open for {id}: {error}");
@@ -145,12 +158,10 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         );
         let name = info.unwrap_or_default()["name"].as_str().unwrap_or("this Mac").to_owned();
         let permissions = permissions?;
-        let (screen, id) = (ctx.settings.screen.clone(), id.to_owned());
-        let kept = id.clone();
-        tokio::task::spawn_blocking(move || open_on_screen(&*screen, &permissions, &id, &name))
+        let (settings, id) = (ctx.settings.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || open_and_keep(&*settings.screen, &settings.opened, &permissions, &id, &name))
             .await
             .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "System Settings couldn’t be opened. Try again."))??;
-        ctx.settings.opened.lock().expect("opened panes").insert(kept, std::time::Instant::now());
         return Ok(());
     }
     match (at["id"].as_str(), action["id"].as_str()) {
@@ -171,7 +182,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests {
-    use super::{AtScreen, Computer, Devices, Screen, computer, mac_devices, mac_permissions, open_on_screen};
+    use super::{AtScreen, Computer, Devices, Opened, Screen, computer, mac_devices, mac_permissions, open_and_keep, open_on_screen, opened_now};
     use http::StatusCode;
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -198,6 +209,21 @@ mod tests {
             if self.fails {
                 return Err(std::io::Error::other("LSOpenURLsWithRole() failed with error -10810"));
             }
+            self.opened.lock().unwrap().push(address.into());
+            Ok(())
+        }
+    }
+
+    /// Who is at the screen now, as a test changes it.
+    struct ChangingScreen {
+        at: Mutex<Option<AtScreen>>,
+        opened: Mutex<Vec<String>>,
+    }
+    impl Screen for ChangingScreen {
+        fn at_screen(&self) -> Option<AtScreen> {
+            *self.at.lock().unwrap()
+        }
+        fn open(&self, address: &str) -> std::io::Result<()> {
             self.opened.lock().unwrap().push(address.into());
             Ok(())
         }
@@ -280,6 +306,14 @@ mod tests {
         assert!(row(&nobody, "fullDiskAccess")["actions"][0].get("can").is_none(), "the button stays, to try once someone signs in");
         let someone = allows(&permissions, false, Some(AtScreen::Someone), &[]);
         assert!(row(&someone, "screenRecording")["line"].as_str().unwrap().ends_with("Another account is using mini-local’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first."));
+        // Opened, then whoever was there signed out or another account took the screen: what's
+        // there now is said, not the earlier open. Not known who's there: nothing is claimed.
+        for (now, ends) in [(Some(AtScreen::Nobody), "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first."), (Some(AtScreen::Someone), "Another account is using mini-local’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first.")] {
+            let rows = allows(&permissions, false, now, &["fullDiskAccess"]);
+            assert_eq!(row(&rows, "fullDiskAccess")["line"], format!("Not allowed. Agents may be blocked from opening protected files. {ends}"));
+        }
+        let unknown = allows(&permissions, false, None, &["fullDiskAccess"]);
+        assert_eq!(row(&unknown, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
         // (This Mac's own app: the screen is its own.)
         let here = allows(&permissions, true, Some(AtScreen::Nobody), &["fullDiskAccess"]);
         assert_eq!(row(&here, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
@@ -317,8 +351,14 @@ mod tests {
         assert!(words(refused).await.1.starts_with("Another account is using mini-local’s screen"));
         assert!(nobody.opened().is_empty() && someone.opened().is_empty());
 
+        // Who's at the screen can't be told: nothing opens, and it says where to find the pane.
+        let unknown = FakeScreen::new(None);
+        let refused = open_on_screen(&unknown, &mac, "fullDiskAccess", "mini-local").err().unwrap();
+        assert_eq!(words(refused).await, (StatusCode::CONFLICT, "Kuvo couldn’t tell who is signed in on mini-local’s screen, so System Settings didn’t open there. Open it there, on its screen or through Screen Sharing, at Privacy & Security › Full Disk Access.".into()));
+        assert!(unknown.opened().is_empty());
+
         // macOS didn't open it: where to find it there, not its error.
-        let failing = FakeScreen { fails: true, ..FakeScreen::new(None) };
+        let failing = FakeScreen { fails: true, ..FakeScreen::new(Some(AtScreen::You)) };
         let refused = open_on_screen(&failing, &mac, "screenRecording", "mini-local").err().unwrap();
         assert_eq!(words(refused).await, (StatusCode::BAD_GATEWAY, "System Settings couldn’t open on mini-local. Open it there, on its screen or through Screen Sharing, at Privacy & Security › Screen Recording.".into()));
     }
@@ -335,5 +375,22 @@ mod tests {
         assert_eq!(mac_devices(home.path()), Some(true));
         std::fs::write(home.path().join("run/mac-link.json"), said(false).to_string()).unwrap();
         assert_eq!(mac_devices(home.path()), Some(false));
+    }
+
+    /// Opened, then tried again once nobody, or another account, is at the screen: the earlier
+    /// open isn't kept to be said, and nothing more opens.
+    #[test]
+    fn a_refused_retry_leaves_no_earlier_success_to_be_said() {
+        let mac = none_allowed(&["fullDiskAccess"]);
+        for then in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
+            let screen = ChangingScreen { at: Mutex::new(Some(AtScreen::You)), opened: Mutex::default() };
+            let opened = Opened::default();
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_ok());
+            assert_eq!(opened_now(&opened), ["fullDiskAccess"]);
+            *screen.at.lock().unwrap() = then;
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_err());
+            assert!(opened_now(&opened).is_empty(), "{then:?}");
+            assert_eq!(screen.opened.lock().unwrap().len(), 1, "nothing more opened");
+        }
     }
 }

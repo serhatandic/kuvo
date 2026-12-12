@@ -1462,6 +1462,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings5772-elsewhere-opened", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
     Screen { slug: "settings5772-elsewhere-nobody", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
+    Screen { slug: "settings5772-elsewhere-opened-then-nobody", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-a-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(elsewhere) },
     Screen { slug: "settings-a-machine", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
     Screen { slug: "settings-a-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(away) },
@@ -6208,7 +6209,13 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("mini-local");
                 stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
-                stand_in.set_computer(|computer| computer.nobody_at_screen = screen.slug.ends_with("-nobody"));
+                stand_in.set_computer(|computer| {
+                    computer.nobody_at_screen = screen.slug.ends_with("-nobody");
+                    // (Opened a moment ago, and nobody is signed in there now.)
+                    if screen.slug.contains("-opened-then-") {
+                        computer.opened_panes = vec!["fullDiskAccess".into()];
+                    }
+                });
             }
             if screen.slug == "settings-a-unreached" {
                 stand_in.forget_peers();

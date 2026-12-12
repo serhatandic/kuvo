@@ -152,6 +152,8 @@ impl Settings {
                     return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
                 if id.starts_with("allows-") && action.starts_with("open-") && self.computer.nobody_at_screen {
+                    // (A refused retry leaves no earlier open to be said.)
+                    self.computer.opened_panes.retain(|opened| Some(opened.as_str()) != action.strip_prefix("open-"));
                     return Some(refused(409, &computer::nobody_at(name)));
                 }
                 self.act(id, action);

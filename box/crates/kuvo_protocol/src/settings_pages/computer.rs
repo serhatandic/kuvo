@@ -165,11 +165,12 @@ fn allows(permissions: &Value, name: &str, here: bool, screen: Option<AtScreen>,
                 "fullDiskAccess" => "Not allowed. Agents may be blocked from opening protected files.",
                 _ => line,
             };
+            // (Who is at the screen now comes first: an earlier open says nothing once they've gone.)
             row["line"] = json!(match screen {
                 _ if here => not.to_owned(),
-                _ if opened.iter().any(|each| each == id) => format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id)),
                 Some(AtScreen::Nobody) => format!("{not} {}", nobody_at(name)),
                 Some(AtScreen::Someone) => format!("{not} {}", someone_at(name)),
+                Some(AtScreen::You) if opened.iter().any(|each| each == id) => format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id)),
                 Some(AtScreen::You) | None => not.to_owned(),
             });
             row["actions"] = json!([if here {
@@ -196,6 +197,12 @@ pub fn nobody_at(name: &str) -> String {
 /// Another account is at `name`'s screen, and how to go on.
 pub fn someone_at(name: &str) -> String {
     format!("Another account is using {name}’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first.")
+}
+
+/// Who is at `name`'s screen couldn't be told, so nothing was opened: where to find the pane for
+/// `id` there.
+pub fn screen_unknown(name: &str, id: &str) -> String {
+    format!("Kuvo couldn’t tell who is signed in on {name}’s screen, so System Settings didn’t open there. Open it there, on its screen or through Screen Sharing, at Privacy & Security › {}.", pane_words(id))
 }
 
 /// macOS didn't open the pane for `id` on `name`: where to find it there.

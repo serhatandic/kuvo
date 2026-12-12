@@ -1827,14 +1827,18 @@ fn with_nobody_at_that_macs_screen_the_row_says_how_to_go_on(cx: &mut TestAppCon
     stand_in.set_elsewhere(true);
     stand_in.set_computer_name("mini-local");
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
-    stand_in.set_computer(|computer| computer.nobody_at_screen = true);
+    // (Opened a moment ago; nobody is signed in there now, which is what's said.)
+    stand_in.set_computer(|computer| {
+        computer.nobody_at_screen = true;
+        computer.opened_panes = vec!["fullDiskAccess".into()];
+    });
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
     let nobody = "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.";
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")), Some(format!("Not allowed. Agents may be blocked from opening protected files. {nobody}")));
     click(cx, "row-allows-fullDiskAccess-open-system-settings");
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some(nobody));
-    assert!(stand_in.computer().opened_panes.is_empty() && cx.opened_url().is_none());
+    assert!(stand_in.computer().opened_panes.is_empty() && cx.opened_url().is_none(), "the refused retry leaves no earlier open");
 }
 
 /// The form open over the page, read for what it shows.
