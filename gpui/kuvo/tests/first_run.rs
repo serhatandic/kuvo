@@ -164,6 +164,64 @@ fn on_a_new_computer_you_install_an_agent_sign_in_choose_a_folder_and_land_on_it
     assert_eq!(started[0]["project"], json!("/Users/sam/Projects/website"));
 }
 
+/// New Folder… in the first run's chooser: the name typed in place, made by the computer in the
+/// folder shown. Refused, it says why right there; made, it's open and Return uses it.
+#[gpui::test]
+fn choosing_where_to_work_you_can_make_a_new_folder_and_start_in_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-next");
+    click(cx, "first-run-next");
+    click(cx, "first-run-choose");
+    // (None in a folder the computer won't show.)
+    click(cx, "first-run-browse-Desktop");
+    assert!(shown(cx, "first-run-browse-unreadable") && !shown(cx, "first-run-folder-new"));
+    click(cx, "first-run-up");
+    click(cx, "first-run-browse-Projects");
+
+    // Given up (Escape, or its Cancel), the folders stay; opening another folder gives it up too.
+    click(cx, "first-run-folder-new");
+    assert!(shown(cx, "first-run-new-folder-name"));
+    cx.simulate_input("never");
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-api"));
+    click(cx, "first-run-folder-new");
+    click(cx, "first-run-new-folder-cancel");
+    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-api"));
+    click(cx, "first-run-folder-new");
+    click(cx, "first-run-browse-api");
+    assert!(!shown(cx, "first-run-new-folder"));
+    click(cx, "first-run-up");
+    assert!(stand_in.seen_at("POST", "kuvo/folders").is_empty(), "nothing made");
+
+    click(cx, "first-run-folder-new");
+    cx.simulate_input("a/b");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "first-run-new-folder-problem"), "why, in place");
+    assert_eq!(step(&workspace, cx), Step::Browse, "Return in the name isn't the way on");
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert!(!shown(cx, "first-run-new-folder-problem"), "gone as the name changes");
+    cx.simulate_input("api");
+    click(cx, "first-run-new-folder-make");
+    assert!(shown(cx, "first-run-new-folder-problem"), "one already there");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("garden");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let asked: Vec<_> = stand_in.seen_at("POST", "kuvo/folders").into_iter().filter_map(|seen| seen.body).collect();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[2], json!({ "in": "/Users/sam/Projects", "name": "garden" }));
+    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-empty"), "the new folder, empty, is open");
+
+    // The keyboard is back on the card: Return uses the folder.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(step(&workspace, cx), Step::Where);
+    assert!(shown(cx, "first-run-folder-chosen"));
+    assert_eq!(run(&workspace, cx).read_with(cx, |run, _| run.place().cloned()), Some(StartIn::Project("/Users/sam/Projects/garden".into())));
+}
+
 #[gpui::test]
 fn with_several_agents_each_has_one_row_saying_what_the_box_says(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Crowded);

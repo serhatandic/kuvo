@@ -5,7 +5,7 @@
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::Level;
@@ -1010,40 +1010,7 @@ impl Render for SettingsView {
             let ready = picker.folder.is_some();
             // New Folder…: where the computer makes one by its name, once the folder's read.
             let offers_new = ready && !unread && self.client.as_ref().is_some_and(kuvo_box::BoxClient::makes_folders);
-            let new_folder = self.new_folder.as_mut().filter(|_| offers_new).map(|new| {
-                if std::mem::take(&mut new.focus) {
-                    window.focus(&new.field.focus_handle(cx), cx);
-                }
-                let blank = new.field.read(cx).text().trim().is_empty();
-                div()
-                    .debug_selector(|| "settings-new-folder".into())
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
-                            .child(div().flex_1().min_w_0().debug_selector(|| "settings-new-folder-name".into()).child(new.field.clone()))
-                            .child(Button::new("settings-new-folder-cancel", "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
-                                this.new_folder = None;
-                                cx.notify();
-                            })))
-                            .child(
-                                Button::new("settings-new-folder-make", if new.making { "Making…" } else { "Make Folder" })
-                                    .primary()
-                                    .size(ButtonSize::Small)
-                                    .disabled(blank || new.making)
-                                    .on_click(cx.listener(|this, _, _, cx| this.make_new_folder(cx))),
-                            ),
-                    )
-                    .when_some(new.problem.clone(), |d, problem| {
-                        d.child(div().debug_selector(|| "settings-new-folder-problem".into()).pl(px(22.)).text_ui(TypeSize::Small).text_color(c.danger).child(problem))
-                    })
-                    .into_any_element()
-            });
+            let new_folder = self.new_folder.as_mut().filter(|_| offers_new).map(|new| new.row("settings-new-folder", window, cx));
             let new_button = (offers_new && new_folder.is_none()).then(|| {
                 Button::new("settings-folder-new", "New Folder…").ghost().on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx)))
             });

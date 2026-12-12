@@ -822,6 +822,63 @@ fn create_project_on_another_computer_lists_its_folders_and_makes_it_there(cx: &
     assert!(bounds(cx, "create-project").is_none());
 }
 
+/// New Folder… while looking through another computer's folders: the name typed in place, made by
+/// that computer in the folder shown. Refused, it says why right there and nothing is added; made,
+/// it's open, ready for Add This Folder.
+#[gpui::test]
+fn create_project_makes_a_new_folder_on_the_computer_picked_and_adds_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "add-project");
+    click(cx, "create-project-computer");
+    click(cx, "menu-item-devbox");
+    click(cx, "create-project-add");
+    click(cx, "create-project-browse-Projects");
+
+    // Given up (Escape, or its Cancel), the folders stay; opening another folder gives it up too.
+    click(cx, "create-project-folder-new");
+    assert!(bounds(cx, "create-project-new-folder-name").is_some());
+    cx.simulate_input("never");
+    cx.simulate_keystrokes("escape");
+    assert!(bounds(cx, "create-project-new-folder").is_none() && bounds(cx, "create-project-browse-api").is_some());
+    click(cx, "create-project-folder-new");
+    click(cx, "create-project-new-folder-cancel");
+    assert!(bounds(cx, "create-project-new-folder").is_none() && bounds(cx, "create-project-browse-api").is_some());
+    click(cx, "create-project-folder-new");
+    click(cx, "create-project-browse-api");
+    assert!(bounds(cx, "create-project-new-folder").is_none());
+    click(cx, "create-project-parent");
+    assert!(devbox.seen_at("POST", "kuvo/folders").is_empty(), "nothing made");
+
+    click(cx, "create-project-folder-new");
+    cx.simulate_input("a/b");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(bounds(cx, "create-project-new-folder-problem").is_some(), "why, in place");
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert!(bounds(cx, "create-project-new-folder-problem").is_none(), "gone as the name changes");
+    cx.simulate_input("api");
+    click(cx, "create-project-new-folder-make");
+    assert!(bounds(cx, "create-project-new-folder-problem").is_some(), "one already there");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("garden");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let asked: Vec<_> = devbox.seen_at("POST", "kuvo/folders").into_iter().filter_map(|seen| seen.body).collect();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[2], serde_json::json!({ "in": "/Users/sam/Projects", "name": "garden" }));
+    assert!(stand_in.seen_at("POST", "kuvo/folders").is_empty(), "nothing asked of this computer");
+    assert!(bounds(cx, "create-project-new-folder").is_none() && bounds(cx, "create-project-browse-api").is_none(), "the new folder, empty, is open");
+
+    click(cx, "create-project-browse-add");
+    let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.folders().to_vec()), ["/Users/sam/Projects/garden"]);
+    click(cx, "create-project-create");
+    assert_eq!(devbox.seen_at("PUT", "kuvo/projects")[0].path, "kuvo/projects?directory=%2FUsers%2Fsam%2FProjects%2Fgarden");
+}
+
 /// The + at Chats starts a chat in no project: the new session's page is set to No project, and
 /// what's sent first starts a chat.
 #[gpui::test]
