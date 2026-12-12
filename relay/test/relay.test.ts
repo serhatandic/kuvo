@@ -432,6 +432,35 @@ test('both computer heartbeat cadences keep their connections even without pongs
   }
 });
 
+test('connections are pinged once an interval each, a share of them at a time', { timeout: 8000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 0 });
+  const { relay: small, url } = await smallRelay({ pingIntervalMs: 100, pingClock: Date.now });
+  try {
+    const clients = await Promise.all(Array.from({ length: 40 }, async () => {
+      const socket = new Client(url, { autoPong: false });
+      const secret = randomBytes(32);
+      await hello(socket, secret);
+      const client = { socket, closed: closeCode(socket), address: addressOf(secret), pings: 0 };
+      socket.on('ping', () => { client.pings++; });
+      return client;
+    }));
+    let before = 0;
+    for (let step = 1; step <= 40; step++) {
+      t.mock.timers.tick(5);
+      // Its own echo follows any ping it was sent.
+      await Promise.all(clients.map(client => selfEcho(client.socket, client.address, client.closed)));
+      const pings = clients.reduce((sum, client) => sum + client.pings, 0);
+      assert.equal(pings - before, 2);
+      before = pings;
+      if (step === 20) assert.ok(clients.every(client => client.pings === 1));
+    }
+    assert.ok(clients.every(client => client.pings === 2));
+    for (const client of clients) client.socket.terminate();
+  } finally {
+    await small.close();
+  }
+});
+
 test('a device still sending is there, though its pongs are held up behind what it sends (#144)', async () => {
   const { relay: small, url } = await smallRelay({ pingIntervalMs: 100 });
   try {

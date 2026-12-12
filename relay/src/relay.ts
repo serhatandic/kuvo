@@ -13,6 +13,9 @@ export const SECRET_LENGTH = 32;
 export const ADDRESS_LENGTH = 16;
 export const MAX_PAYLOAD = 65_600;
 
+// How many shares the connections are checked and pinged in, one after the other.
+const PING_SHARES = 20;
+
 export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Left: 7 } as const;
 // The retired phone app's push registration (4) and pushes (5, answered by 6): an old phone or
 // box may still send them, so they're read and dropped, never kept or answered.
@@ -200,9 +203,25 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     if (line) line.sent += bytes.length;
     socket.send(bytes);
   };
+  // Each connection is checked once every interval, a share of them at a time, so a check of all
+  // never holds up what's being passed on. A new one joins the smallest share, the one checked
+  // last when there are several.
+  const shares = Array.from({ length: PING_SHARES }, () => new Set<WebSocket>());
+  let turn = 0;
+  function joinShare(socket: WebSocket) {
+    let smallest = shares[(turn + PING_SHARES - 1) % PING_SHARES]!;
+    for (let ahead = PING_SHARES - 2; ahead >= 0; ahead--) {
+      const share = shares[(turn + ahead) % PING_SHARES]!;
+      if (share.size < smallest.size) smallest = share;
+    }
+    smallest.add(socket);
+    socket.on('close', () => smallest.delete(socket));
+  }
   const pinger = setInterval(() => {
     const now = pingClock();
-    for (const socket of sockets.clients) {
+    const share = shares[turn]!;
+    turn = (turn + 1) % PING_SHARES;
+    for (const socket of share) {
       const line = lines.get(socket);
       if (!line) continue;
       // A single late pong or binary heartbeat is not a lost connection. Reading we have
@@ -224,7 +243,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       }
       socket.ping();
     }
-  }, pingInterval);
+  }, pingInterval / PING_SHARES);
   pinger.unref();
 
   function refill(device: Device) {
@@ -296,6 +315,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       return socket.close(Close.TooMany, 'too many connections');
     }
     lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0 });
+    joinShare(socket);
     socket.on('pong', () => noteActivity(socket));
     let device: Device | undefined;
     const helloTimer = setTimeout(() => socket.close(Close.Malformed, 'hello first'), options.helloTimeoutMs ?? 10_000);
