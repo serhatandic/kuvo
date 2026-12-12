@@ -36,6 +36,19 @@ struct Facts<'a> {
     agent: Option<&'static str>,
 }
 
+impl<'a> Facts<'a> {
+    /// Of another computer's conversation, as it last told them. One on an earlier Kuvo doesn't
+    /// say which coding agent it runs on, and a later one may name one not known here: none then.
+    fn told(row: &'a lists::Session) -> Self {
+        let (facts, agent) = (&row.facts, row.agent.as_deref());
+        Self {
+            bot: facts.bot.as_deref(),
+            line: facts.line.iter().flatten().map(String::as_str).chain(facts.parent.as_deref()).collect(),
+            agent: agents().map(|(id, _)| id).find(|id| Some(*id) == agent),
+        }
+    }
+}
+
 type FactsOf<'a> = Box<dyn Fn(&str) -> Option<Facts<'a>> + 'a>;
 
 pub(super) struct Owners<'a> {
@@ -58,9 +71,9 @@ impl<'a> Owners<'a> {
             .flat_map(|computer| computer.bots)
             .filter(|bot| bot.unfinished != Some(true))
             .filter_map(|bot| Some((bot.id.as_deref()?, bot.name.as_str(), bot.session.as_str())));
-        let mut far: HashMap<&'a str, &'a lists::Facts> = HashMap::new();
+        let mut far: HashMap<&'a str, &'a lists::Session> = HashMap::new();
         for (lists, _) in peers.list_origins(now) {
-            far.extend(lists.sessions.iter().map(|session| (session.id.as_str(), &session.facts)));
+            far.extend(lists.sessions.iter().map(|session| (session.id.as_str(), session.as_ref())));
         }
         let facts = move |id: &str| {
             if let Some(row) = sessions.row(id) {
@@ -71,12 +84,7 @@ impl<'a> Owners<'a> {
                     agent: row.model_provider().and_then(coding_agent),
                 });
             }
-            // (Another computer doesn't tell which coding agent its conversations run on.)
-            far.get(id).copied().map(|facts| Facts {
-                bot: facts.bot.as_deref(),
-                line: facts.line.iter().flatten().map(String::as_str).chain(facts.parent.as_deref()).collect(),
-                agent: None,
-            })
+            far.get(id).copied().map(Facts::told)
         };
         Self::new(assignees.bots().chain(elsewhere), Box::new(facts))
     }
@@ -236,6 +244,80 @@ mod tests {
         assert_eq!(found("claude-code"), ["plain"]);
         assert_eq!(found("codex-cli"), ["codex"]);
         assert_eq!(found("usr_you"), ["yours", "worked", "told", "for", "codex"]);
+    }
+
+    /// A conversation as another computer tells it, at work or not.
+    fn told(id: &str, agent: Value, running: bool, more: Value) -> lists::Session {
+        let mut facts = json!({
+            "kind": "chat", "directory": "/work", "created": 1, "updated": 2, "title": "New Session", "running": running,
+        });
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let mut row = json!({"id": id, "facts": facts, "actions": ["open"]});
+        if !agent.is_null() {
+            row["agent"] = agent;
+        }
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// Mira's conversation and one of Claude Code's are here; the rest are on two other computers,
+    /// some rows from an earlier Kuvo and one from a later.
+    #[test]
+    fn a_coding_agent_finds_what_its_sessions_on_your_other_computers_worked_on() {
+        let far = [
+            told("ses_working", json!("claude-code"), true, json!({})),
+            told("ses_idle", json!("claude-code"), false, json!({})),
+            told("ses_nested", json!("codex-cli"), false, json!({"kind": "subagent", "parent": "ses_idle"})),
+            // Started by the bot, from one here or one there, whatever it runs on.
+            told("ses_task", json!("claude-code"), true, json!({"line": ["ses_mira"]})),
+            told("ses_deep", json!("codex-cli"), false, json!({"kind": "subagent", "parent": "ses_task"})),
+            told("ses_named", json!("grok-cli"), false, json!({"bot": "bot_mira"})),
+            // An earlier Kuvo says no agent, and a later one may name one not known here: its title
+            // and its being at work say nothing.
+            told("ses_old", Value::Null, true, json!({"title": "Claude Code"})),
+            told("ses_later", json!("some-later-agent"), false, json!({})),
+        ];
+        let here: HashMap<&str, Facts<'_>> = HashMap::from([
+            ("ses_mira", Facts { agent: Some("claude-code"), ..Facts::default() }),
+            ("ses_here", Facts { agent: Some("claude-code"), ..Facts::default() }),
+        ]);
+        let far: HashMap<&str, &lists::Session> = far.iter().map(|row| (row.id.as_str(), row)).collect();
+        // (The bot is known from both computers.)
+        let bots = [("bot_mira", "Mira", "ses_mira"), ("bot_mira", "Mira", "ses_mira")];
+        let owners = Owners::new(
+            bots.into_iter(),
+            Box::new(move |id| here.get(id).cloned().or_else(|| far.get(id).copied().map(Facts::told))),
+        );
+        let items = [
+            item("here", "usr_you", &["ses_here"], Value::Null),
+            item("working", "usr_you", &["ses_working"], Value::Null),
+            item("idle", "ses_idle", &["ses_idle"], Value::Null),
+            item("nested", "usr_you", &["ses_nested"], Value::Null),
+            item("bots", "usr_you", &["ses_task", "ses_deep", "ses_named"], Value::Null),
+            item("old", "usr_you", &["ses_old", "ses_later"], Value::Null),
+        ];
+        let whose: HashSet<&str> = items
+            .iter()
+            .flat_map(|item| owners.of(item["owner"].as_str().unwrap(), item["sessions"].as_array().unwrap(), &item["assignee"]))
+            .collect();
+        assert_eq!(
+            json!(owners.choices(&whose)),
+            json!([
+                {"kind": "you", "id": "usr_you", "name": "Your own"},
+                {"kind": "bot", "id": "bot_mira", "name": "Mira"},
+                {"kind": "agent", "id": "claude-code", "name": "Claude Code"},
+                {"kind": "agent", "id": "codex-cli", "name": "Codex"},
+            ])
+        );
+        let found = |owner: &str| {
+            let query = Query::read(&format!("kuvo/work-queue?owner=all&owners={owner}"));
+            items.iter().filter(|item| query.includes(item, "", &owners)).map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(found("claude-code"), ["here", "working", "idle"]);
+        assert_eq!(found("codex-cli"), ["nested"]);
+        assert_eq!(found("bot_mira"), ["bots"]);
+        // The conversation that keeps it still finds it too.
+        assert_eq!(found("ses_idle"), ["idle"]);
+        assert!(found("grok-cli").is_empty());
     }
 
     /// What a released client and an agent's `queue_list` ask by: the item's owner as it is.
