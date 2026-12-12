@@ -433,6 +433,89 @@ fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut T
     assert!(shown(cx, "row-logs-folder") && !shown(cx, "row-proxy"));
 }
 
+/// A row that names a section opens it only where its own computer shows it: one no computer has
+/// any more, or the app draws elsewhere, is no link, here or on another computer. One only devbox
+/// lists, for a tab this app hasn't, opens there (on Advanced, where it's drawn), and not here.
+#[gpui::test]
+fn a_row_naming_a_section_its_computer_doesnt_show_is_no_link(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let link = |section: &str| json!({ "id": format!("to-{section}"), "title": section, "kind": "open", "section": section });
+    for each in [&stand_in, &devbox] {
+        each.add_settings_section(
+            json!({ "id": "links", "title": "Links", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "storage" }),
+            json!({ "id": "links", "title": "Links", "groups": [{ "id": "g", "title": "Links", "rows": [link("retired"), link("archived"), link("tomorrow"), link("permissions")] }] }),
+        );
+    }
+    devbox.add_settings_section(
+        json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }),
+        json!({ "id": "tomorrow", "title": "Tomorrow", "groups": [{ "id": "g", "rows": [{ "id": "from-tomorrow", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
+    );
+    let (workspace, cx) = open(cx, stand_in);
+    your_settings(&workspace, cx);
+    let view = settings(&workspace, cx);
+    for (name, key) in [("This Mac", ""), ("devbox", "key_devbox")] {
+        let lands = |cx: &mut VisualTestContext, section: &str| {
+            click(cx, "settings-tab-storage");
+            click(cx, &format!("row-to-{section}"));
+            view.read_with(cx, |view, _| view.place())
+        };
+        pick(&workspace, cx, name);
+        for stale in ["retired", "archived"] {
+            assert_eq!(lands(cx, stale), format!("box/{key}/storage"), "{name}: {stale} is no link");
+        }
+        let tomorrow = if key.is_empty() { "storage" } else { "advanced" };
+        assert_eq!(lands(cx, "tomorrow"), format!("box/{key}/{tomorrow}"), "{name}");
+        assert_eq!(shown(cx, "row-from-tomorrow"), !key.is_empty(), "{name}: opened where it's drawn");
+        assert_eq!(lands(cx, "permissions"), format!("box/{key}/permissions"), "{name}");
+    }
+}
+
+/// A place that names a section (one kept from before, a link) opens the tab its own computer's
+/// box draws it on, whichever computer is shown; one shown nowhere opens that computer's
+/// Overview, never Advanced.
+#[gpui::test]
+fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+        each.add_settings_section(
+            json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }),
+            json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "g", "rows": [{ "id": "kept", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
+        );
+    }
+    let (workspace, cx) = open(cx, stand_in);
+    your_settings(&workspace, cx);
+    let view = settings(&workspace, cx);
+    // (Each computer's sections are read once it's been shown.)
+    pick(&workspace, cx, "devbox");
+    pick(&workspace, cx, "This Mac");
+    for (named, opens) in [
+        ("box/key_devbox/conversations", "box/key_devbox/browser"),
+        ("box//conversations", "box//storage"),
+        ("box/key_devbox/retired", "box/key_devbox/overview"),
+        ("box//retired", "box//overview"),
+        ("box/key_devbox/archived", "box/key_devbox/overview"),
+        ("box//archived", "box//overview"),
+    ] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting(named, window, cx));
+        park(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.place()), opens, "{named}");
+    }
+}
+
+/// Every section a box has is placed by this app: on the tab its box names, a topic, or
+/// elsewhere in the app. A new one nobody placed fails here, before it's found on Advanced.
+#[test]
+fn every_section_a_box_has_is_placed_on_purpose() {
+    use kuvo::settings::layout::{ELSEWHERE, SHARED, tab_for};
+    for section in kuvo_protocol::settings_pages::sections::SECTIONS {
+        let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
+        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), section.tab, "{}", section.id);
+        assert_eq!(off_tabs, section.tab.is_none(), "{} is on a tab, or placed off them", section.id);
+    }
+}
+
 /// Permissions' first row is where new sessions' mode is changed, of the modes it can start in here
 /// (Full Access once it's confirmed in a conversation), and there's no row of its own for Full
 /// Access (#5210).

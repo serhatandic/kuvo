@@ -27,6 +27,8 @@ pub(super) fn verified_elsewhere(title: &str) -> String {
 /// How a page is drawn from here.
 pub struct Drawing<'a> {
     pub section: &'a str,
+    /// The sections its computer's box lists, once read: a row opens only one shown there.
+    pub listed: Option<&'a [kuvo_box::settings_pages::Section]>,
     /// Rows with a change on its way, by key, and what they say meanwhile.
     pub busy: &'a [(String, String)],
     /// Secrets whose field is shown to replace the one set, by row id.
@@ -294,6 +296,8 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         Control::Busy(words)
     } else {
         match described.kind {
+            // (It names a section its computer doesn't show: no link, rather than one to nothing.)
+            Kind::Open if described.actions.is_empty() && described.section.as_deref().is_some_and(|section| !super::layout::leads_to(section, drawing.listed)) => Control::None,
             Kind::Switch if !described.actions.is_empty() => {
                 // A thing in a list (a server): what it offers now as buttons, what asks first
                 // (a form, a confirm) in its "…" menu, then its switch.
@@ -546,7 +550,7 @@ mod tests {
         ] }] }))
         .unwrap();
         let filters = std::collections::HashMap::new();
-        let drawing = Drawing { section: "asks", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
+        let drawing = Drawing { section: "asks", listed: None, busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         match blocks(&page, &drawing).into_iter().next() {
             Some(Block::Group(_, _, mut rows)) => rows.remove(0).control,
             _ => panic!("no group"),
@@ -565,7 +569,7 @@ mod tests {
         .unwrap();
         let filters = std::collections::HashMap::new();
         let busy = [("row-compaction".to_owned(), "Saving…".to_owned()), ("row-tidies".to_owned(), "Saving…".to_owned())];
-        let drawing = Drawing { section: "conversations", busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
+        let drawing = Drawing { section: "conversations", listed: None, busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         assert!(matches!(&rows[0].control, Control::Menu { shown: Some(shown), .. } if shown == "400k tokens"), "{:?}", rows[0].control);
         assert!(matches!(rows[1].control, Control::Switch { on: true, .. }), "{:?}", rows[1].control);
@@ -598,7 +602,7 @@ mod tests {
         ] }] }))
         .unwrap();
         let filters = std::collections::HashMap::new();
-        let drawing = Drawing { section: "things", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
+        let drawing = Drawing { section: "things", listed: None, busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         let Control::Buttons(pushes) = &rows[0].control else { panic!("not buttons") };
         assert!(pushes[0].act.is_none() && pushes[1].act.is_some());

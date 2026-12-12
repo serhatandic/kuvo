@@ -3,6 +3,7 @@
 //! of its box's sections. A box section that's the same on all your computers is drawn on a topic
 //! instead, marked so.
 
+use kuvo_box::settings_pages::Section;
 use kuvo_ui::IconName;
 
 /// One of a computer's tabs: its id, its name, and the sections it's drawn from, in order.
@@ -44,8 +45,9 @@ pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "acti
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
 pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp"];
 
-/// The tab that draws `section` (a tab's own id is its own): the one its box names (`given`), else
-/// this table's (before its sections are read), and Advanced for one it can't place.
+/// The tab that draws `section`, one its box lists (a tab's own id is its own): the one its box
+/// names (`given`), else this table's, and Advanced for one it can't place. What only names a
+/// section (a row, a place) goes by `tab_for`.
 pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
     let advanced = &TABS[TABS.len() - 1];
     if let Some(given) = given {
@@ -64,4 +66,27 @@ pub(crate) fn off_tabs(section: &str) -> bool {
 /// The shared sections drawn on `topic`.
 pub(crate) fn shared_on(topic: &str) -> impl Iterator<Item = &'static str> + '_ {
     SHARED.iter().filter(move |(on, _)| *on == topic).map(|(_, section)| *section)
+}
+
+/// The tab that naming `section` opens on a computer whose box lists `listed` (nothing while it
+/// isn't read): none where no tab draws it. Only one its box lists is ever on Advanced for want
+/// of a tab; any other would land there with nothing about it.
+pub fn tab_for(section: &str, listed: &[Section]) -> Option<&'static Tab> {
+    if off_tabs(section) {
+        return None;
+    }
+    match listed.iter().find(|each| each.id == section) {
+        Some(each) => Some(tab_of(section, each.tab.as_deref())),
+        None => TABS.iter().find(|tab| tab.id == section || tab.sections.contains(&section)),
+    }
+}
+
+/// Whether a row may open `section` on a computer whose box lists `listed` (none: not read yet,
+/// so by this app's table): it's drawn there, on a tab or a topic.
+pub(crate) fn leads_to(section: &str, listed: Option<&[Section]>) -> bool {
+    !ELSEWHERE.contains(&section)
+        && match listed {
+            Some(listed) => listed.iter().any(|each| each.id == section),
+            None => off_tabs(section) || tab_for(section, &[]).is_some(),
+        }
 }
