@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Agents get the Work Queue in shorter pages and can open any item for details.
+- Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.

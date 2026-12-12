@@ -61,8 +61,8 @@ pub(super) fn offered(home: &Path) -> Value {
     let show = tool(
         "queue_show",
         "Read a Work Queue item",
-        "Read an item and its history, or its last shared summary if offline.",
-        json!({"item":item}),
+        "Read an item, its notes and history in order, or its last shared summary if offline. Follow the next page with the same item.",
+        json!({"item":item,"page":field(json!("integer"),"Page number from 1. Page size depends on the text.")}),
         &["item"],
     );
     let add = tool(
