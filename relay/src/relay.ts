@@ -106,7 +106,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   // A phone sending a 10 MB file is ~220 messages at once, so the bucket holds a few such bursts.
   const rate = options.messagesPerSecond ?? 500;
   const perAddress = options.connectionsPerAddress ?? 64;
-  const connectionsAtMost = options.maxConnections ?? 10_000;
+  const connectionsAtMost = options.maxConnections ?? 24_000;
   const holdBytes = options.holdBytes ?? 2 * 1024 * 1024;
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
