@@ -120,6 +120,14 @@ impl Follow {
         }
     }
 
+    /// The queue kept no stop for a turn that failed at a limit: it stopped on an error, until it
+    /// runs again.
+    pub(super) fn limit_unkept(&mut self, session: &str) {
+        if let Some(blocked) = self.stopped.get_mut(session) {
+            *blocked = Blocked::Error;
+        }
+    }
+
     /// Events were missed: what's running and about to is known again only from the next.
     pub(super) fn missed(&mut self) {
         self.turns.clear();

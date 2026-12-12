@@ -3,6 +3,7 @@
 //! `run/notices/told.json` for its clients to show as their own notifications, so the box alone
 //! decides what's news, how it's said and whether it belongs in the bell.
 
+pub mod failures;
 pub mod mask;
 pub mod news;
 pub mod notify;
@@ -231,9 +232,9 @@ impl Notices {
         }
     }
 
-    /// `notice` kept as news.
-    pub fn tell(&self, notice: Notice) {
-        let _ = self.keep(notice, false, |_| None);
+    /// `notice` kept as news; whether it was.
+    pub fn tell(&self, notice: Notice) -> bool {
+        matches!(self.keep(notice, false, |_| None), Some(Ok(_)))
     }
 }
 

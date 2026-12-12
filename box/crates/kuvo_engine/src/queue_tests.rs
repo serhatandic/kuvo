@@ -312,6 +312,85 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
 }
 
+// Two messages over a week old wait in a queue that isn't paused: they wait for the person, none
+// sent by itself. Only where they waited at a usage limit does it say that limit reset, and still
+// for the second once the person let the first go.
+#[tokio::test]
+async fn only_what_waited_at_a_limit_says_the_limit_reset_once_it_is_over_a_week_old() {
+    use super::{QueueEvent, react};
+    const DAY: u64 = 24 * 3_600_000;
+    for at_limit in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let now = crate::disk::now();
+        engine.queues.put(SESSION, |queue| queue.paused = true).await.unwrap();
+        for id in ["msg_oldFirst", "msg_oldSecond"] {
+            let prompt = super::Prompt { id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+            assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
+        }
+        engine.queues.put(SESSION, |queue| {
+            queue.paused = false;
+            queue.waiting.iter_mut().for_each(|row| row.at = now - 18 * DAY);
+            queue.resumed_limit_at = at_limit.then_some(now - 5 * DAY);
+        }).await.unwrap();
+        let reason = if at_limit { json!("old") } else { Value::Null };
+
+        react(&engine, SESSION, QueueEvent::Drain, now).await.unwrap();
+        let shown = engine.queues.get(SESSION).await.unwrap().shown(home.path());
+        assert_eq!((&shown["paused"], &shown["waitsForYou"]["reason"]), (&json!(true), &reason), "{shown}");
+        assert_eq!(shown["line"].as_str().is_some_and(|line| line.contains("The limit reset")), at_limit, "{shown}");
+        assert!(agents.sent.lock().unwrap().is_empty());
+
+        // The person resumes it: the first goes, its turn runs and ends, and the second waits.
+        let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/resume"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        react(&engine, SESSION, QueueEvent::Started, crate::disk::now()).await.unwrap();
+        react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+        let shown = engine.queues.get(SESSION).await.unwrap().shown(home.path());
+        assert_eq!((&shown["paused"], &shown["waitsForYou"]["reason"]), (&json!(true), &reason), "{shown}");
+        assert_eq!(*agents.sent.lock().unwrap(), ["msg_oldFirst"]);
+    }
+}
+
+// Two turns fail at a usage limit. One's queue keeps the stop, and its row says the limit; the
+// other's you had paused, so it keeps none: its row says it stopped on an error, not a limit that
+// nothing waits at.
+#[tokio::test]
+async fn a_limit_is_marked_only_while_the_queue_keeps_its_stop() {
+    use super::{QueueEvent, react};
+    use crate::conversation::{Blocked, Moments};
+    let (paused, held) = ("ses_youPaused", "ses_limitHeld");
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents);
+    assert!(engine.pause_for_user(paused, false).await.is_ok());
+    let hub = crate::AgentEventHub::new();
+    let (moments, mut seen) = tokio::sync::watch::channel(Arc::new(Moments::default()));
+    let stop = CancellationToken::new();
+    crate::conversation::moments(Some(hub.subscribe()), engine.queues.clone(), Vec::new(), moments, stop.clone());
+    let mut until = async |what: &str, wanted: [Blocked; 2]| {
+        let holds = |now: &Arc<Moments>| [paused, held].map(|id| now.stopped.get(id).copied()) == wanted.map(Some);
+        tokio::time::timeout(Duration::from_secs(10), seen.wait_for(holds)).await.unwrap_or_else(|_| panic!("{what}")).unwrap();
+    };
+
+    let at = crate::disk::now();
+    let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+    for session in [paused, held] {
+        hub.send(crate::AgentEvent { session: session.into(), kind: "session.execution.failed", data: json!({ "sessionID": session, "error": error }), sequence: None });
+    }
+    until("the limits were never marked", [Blocked::Limit, Blocked::Limit]).await;
+    for session in [held, paused] {
+        let limit = engine.queues.limits.classify(&error, at);
+        react(&engine, session, QueueEvent::Failed(limit), at).await.unwrap();
+    }
+    until("the limit mark outlived a stop that wasn't kept", [Blocked::Error, Blocked::Limit]).await;
+    assert!(!engine.queues.get(paused).await.unwrap().has_limit_stop());
+    assert!(engine.queues.get(held).await.unwrap().has_limit_stop());
+    stop.cancel();
+}
+
 /// The external account reading changes while messages wait; the real queue keeps the
 /// letter, states why, and sends it once the account has room.
 #[tokio::test]
