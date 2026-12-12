@@ -818,8 +818,11 @@ mod antigravity_tests {
         /// skill of its own by that name, changes it and removes it.
         fn keeps(&self, name: &str) {
             let before = tree(&self.native(name));
+            // Where the folder is itself a link, what it points to.
+            let link = fs::read_link(self.native(name)).ok();
             let record = fs::read(self.native(".kuvo-code")).unwrap();
             let unchanged = |when: &str| {
+                assert_eq!(fs::read_link(self.native(name)).ok(), link, "{name} {when}");
                 assert_eq!(tree(&self.native(name)), before, "{name} {when}");
                 assert_eq!(fs::read(self.native(".kuvo-code")).unwrap(), record, "{name} {when}");
                 let beside: Vec<_> = fs::read_dir(self.profile.parent().unwrap())
@@ -956,6 +959,24 @@ mod antigravity_tests {
         computer.list("pdf", &source);
         computer.keeps("pdf");
         assert_eq!(text(&source), words("pdf", "the only copy"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_folder_that_is_itself_a_link_stays_with_what_it_points_to() {
+        let computer = Computer::new();
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        // The user's own folder, neither the source nor in the profile.
+        let target = computer.synced.with_file_name("my-pdf");
+        put(&target, "pdf", "synced");
+        fs::write(target.join(".env"), "KEY=made-up").unwrap();
+        std::os::unix::fs::symlink(&target, computer.native("pdf")).unwrap();
+        computer.list("pdf", &source);
+        let before = tree(&target);
+        computer.keeps("pdf");
+        assert_eq!(fs::read_link(computer.native("pdf")).unwrap(), target);
+        assert_eq!(tree(&target), before);
     }
 
     #[test]
