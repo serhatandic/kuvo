@@ -122,14 +122,26 @@ pub struct UpdateResult {
     pub version: Option<String>,
     /// What went wrong, in the program's words (its last lines).
     pub message: Option<String>,
+    /// What went wrong in Kuvo's own sentence, without anything the program printed: what can be
+    /// shown to the person (`message` may hold their folders or keys).
+    pub reason: Option<String>,
 }
 
 impl UpdateResult {
-    fn failed(message: impl Into<String>) -> Self {
+    /// Failed for a reason Kuvo words itself: the message is that sentence alone.
+    fn failed(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
         Self {
-            message: Some(message.into()),
+            message: Some(reason.clone()),
+            reason: Some(reason),
             ..Self::default()
         }
+    }
+
+    /// Failed, as `sentence` says and then what the program printed.
+    fn left_as_it_was(sentence: String, output: &str, version: Option<String>, target: Option<String>) -> Self {
+        let message = if output.is_empty() { sentence.clone() } else { format!("{sentence}\n\n{output}") };
+        Self { updated: false, version, target, message: Some(message), reason: Some(sentence) }
     }
 }
 
@@ -659,8 +671,9 @@ pub async fn update(
     };
     let stamp = file_stamp(&definition.executable);
     let after = maintenance(definition, true, &folder).await;
-    if let Some(message) = after.compatibility {
-        return UpdateResult { updated: false, version: after.installed, target: before.latest, message: Some(message) };
+    // (Kuvo's own sentences: `opencode::compatibility`.)
+    if let Some(sentence) = after.compatibility {
+        return UpdateResult::left_as_it_was(sentence, "", after.installed, before.latest);
     }
     let changed = after.installed.is_some() && after.installed != before.installed;
     if opencode::is_computer(definition) {
@@ -669,7 +682,7 @@ pub async fn update(
         let found = definition.clone();
         let staged = tokio::task::spawn_blocking(move || store::stage_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)).await;
         if !matches!(staged, Ok(Ok(_))) {
-            return UpdateResult { updated: false, version: after.installed, target: before.latest, message: Some("OpenCode changed during the check or couldn't be prepared. Try again.".into()) };
+            return UpdateResult::left_as_it_was("OpenCode changed during the check or couldn't be prepared. Try again.".into(), "", after.installed, before.latest);
         }
     } else if changed {
         let root = home_root.to_owned();
@@ -688,21 +701,14 @@ pub async fn update(
             version: after.installed,
             target: before.latest,
             message: None,
+            reason: None,
         };
     }
     let output = ran.as_ref().map(last_lines).unwrap_or_default();
     let still = after.installed.as_deref().unwrap_or("the same version");
     let shown = before.shown.as_deref().unwrap_or_default();
-    let mut message = format!("{} is still {still} after “{shown}”.", definition.name);
-    if !output.is_empty() {
-        message.push_str(&format!("\n\n{output}"));
-    }
-    UpdateResult {
-        updated: false,
-        version: after.installed,
-        target: before.latest,
-        message: Some(message),
-    }
+    let sentence = format!("{} is still {still} after “{shown}”.", definition.name);
+    UpdateResult::left_as_it_was(sentence, &output, after.installed, before.latest)
 }
 
 /// How an install went.
@@ -799,9 +805,12 @@ pub enum ProgramUpdate {
         version: String,
         at: u64,
     },
-    /// Why it couldn't be updated, and the version it was left on.
+    /// Why it couldn't be updated, and the version it was left on. `message` is for diagnosis
+    /// (it can hold what the program printed); only `reason` is for showing the person.
     Failed {
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         version: Option<String>,
         at: u64,
@@ -831,6 +840,7 @@ impl ProgramUpdate {
         match (&result.message, result.updated, &result.version) {
             (Some(message), false, version) => Self::Failed {
                 message: message.clone(),
+                reason: result.reason.clone(),
                 version: version.clone(),
                 at,
             },
@@ -844,6 +854,7 @@ impl ProgramUpdate {
             }
             _ => Self::Failed {
                 message: "The update finished without saying which version it left.".into(),
+                reason: Some("The update finished without saying which version it left.".into()),
                 version: None,
                 at,
             },

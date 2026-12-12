@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If Kuvo Account refuses to start a checkout, Plans now says why: you already have one open, or you've started too many in the last hour.
 - Linking a conversation to a fourth Work Queue item keeps all its earlier links, even across queues.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
+- When a coding agent’s update fails, Accounts says why again, without the updater’s raw output.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.

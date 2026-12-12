@@ -594,7 +594,7 @@ fn shown_metadata(metadata: &Value) -> Value {
     let update = &metadata["programUpdate"];
     if let Some(state) = update["state"].as_str() {
         let mut kept = json!({ "state": state });
-        for key in ["version", "message"] {
+        for key in ["version", "message", "reason"] {
             if let Some(text) = update[key].as_str() {
                 kept[key] = text.into();
             }
