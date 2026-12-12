@@ -734,6 +734,81 @@ fn a_keeper_finishes_a_rollback_killed_at_any_step() {
     }
 }
 
+/// The keeper died during a release's trial, its resident left running. Normally that resident is
+/// recorded (`run/keeper-resident.json`); where the keeper died while starting it, it runs before its
+/// record is there. Either way the next keeper keeps that very resident and finishes the trial,
+/// rather than starting others beside it, which the home's lock turns away, until the trial runs out.
+/// The disk is as the dead keeper leaves it and the resident is started as a keeper starts it, so no
+/// part of this depends on when a process is killed. (On Windows a resident ends with its keeper.)
+#[cfg(unix)]
+#[test]
+fn a_keeper_restarted_during_a_trial_keeps_the_resident_it_finds_and_confirms_the_release() {
+    use std::os::unix::process::CommandExt;
+    for recorded in [true, false] {
+        let case = if recorded { "recorded" } else { "killed before its record" };
+        let computer = Computer::new();
+        computer.stage(INITIAL, "0.8.0-beta.1", true);
+        computer.stage(GOOD, "0.8.0-beta.2", true);
+        computer.control(&["select", INITIAL]);
+        computer.control(&["select", GOOD]);
+        let run = computer.home.join("run");
+        assert_eq!(fs::read_to_string(run.join("previous")).unwrap(), INITIAL);
+        let mut launch = Command::new(computer.home.join(GOOD).join("kuvo-box"));
+        let like = computer.command();
+        launch.env_clear();
+        for (name, value) in like.get_envs() {
+            if let Some(value) = value {
+                launch.env(name, value);
+            }
+        }
+        let left = ChildGuard(
+            launch
+                .arg("serve")
+                .current_dir(&computer.home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(File::create(run.join("serve.log")).unwrap())
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let resident = computer.ready(None);
+        assert_eq!(resident.pid, left.0.id());
+        let record = run.join("keeper-resident.json");
+        if recorded {
+            let row = json!({"release": GOOD, "identity": resident, "job": "kuvo-resident-left"});
+            fs::write(&record, row.to_string()).unwrap();
+        }
+        assert!(run.join("previous").exists(), "{case}: no keeper has ended the trial yet");
+
+        let mut keeper = computer.keeper();
+        computer.wait_for_keeper(&keeper);
+        until(Duration::from_secs(30), &format!("{case}: the trial is confirmed"), || {
+            (!run.join("previous").exists()).then_some(())
+        });
+        assert_eq!(
+            fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
+            GOOD,
+            "{case}"
+        );
+        assert!(!run.join("update-cannot").exists(), "{case}: nothing is refused");
+        let status: Value =
+            serde_json::from_slice(&fs::read(run.join("update.json")).unwrap()).unwrap();
+        assert_eq!(status["last"]["result"], "updated", "{case}: {status}");
+        assert_eq!(status["last"]["from"], "0.8.0-beta.1", "{case}");
+        assert_eq!(status["last"]["to"], "0.8.0-beta.2", "{case}");
+        assert_eq!(computer.ready(None), resident, "{case}: the same resident goes on");
+        let kept: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        assert_eq!(kept["release"], GOOD, "{case}");
+        assert_eq!(kept["identity"], json!(resident), "{case}");
+
+        // It's the keeper's own from now on: turned off, it stops with it.
+        computer.control(&["off"]);
+        Computer::wait_exit(&mut keeper);
+        assert_eq!(resident.state(), ProcessState::Stale, "{case}");
+    }
+}
+
 #[test]
 fn a_future_layout_never_opens_a_resident_or_changes_the_layout_marker() {
     let computer = Computer::new();

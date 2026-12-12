@@ -640,6 +640,22 @@ impl Installation {
                     }
                 }
             }
+            // (Looked for each time one would be started: it may still be opening the first time, and
+            // the one started beside it then ends by itself.)
+            #[cfg(unix)]
+            if worker.is_none() && Instant::now() >= next_start {
+                match Worker::adopt_unrecorded(&self.home, &self.worker) {
+                    Ok(Some(resident)) => {
+                        eprintln!("Kuvo's keeper found the box a keeper before it had started.");
+                        worker = Some(resident);
+                        // Its release and its health are judged as any other's, in the next round.
+                        deadline = Some(Instant::now());
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Looking for a box that already runs: {error}"),
+                }
+            }
             if worker.is_none() && Instant::now() >= next_start {
                 self.prepare_start()?;
                 match Worker::start(&self.home, &self.worker, current, env.clone()) {
