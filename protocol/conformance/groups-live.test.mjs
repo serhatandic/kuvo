@@ -62,7 +62,7 @@ test("a live group hears from Claude Code on Haiku and Codex on GPT-6-Luna",{tim
     const made=await ask("POST","kuvo/groups",{name:"Hello",members:["bot_ada","bot_ben"]});
     assert.equal(made.status,201,made.text);
     const route=`kuvo/groups/${made.json.group.id}`;
-    const sent=await ask("POST",route,{text:"Ada and Ben: please each say hello in one short sentence, once. Do not use tools; if you have already said hello, reply PASS."});
+    const sent=await ask("POST",route,{text:"Ada and Ben: please each say hello in one short sentence, once. If you have already said hello, call group_pass."});
     assert.equal(sent.status,200,sent.text);
     let chat;
     await until(async()=>{

@@ -117,7 +117,7 @@ struct Turn {
     bot: String,
     guest: bool,
     wrap_up: bool,
-    split: Option<String>,
+    round: u64,
     cancel: CancellationToken,
     /// The chat's last message as the bot is told it: what it has heard once it reads it.
     heard: Option<String>,
@@ -235,7 +235,8 @@ impl Runner {
             if let Err(error) = self.recover() { self.persistence_failed(&error); }
         }
         if self.persistence_fault.is_none() {
-            if let Err(error) = self.resume_work() {
+            let pending = if self.turn.is_none() { self.commit_handout() } else { Ok(()) };
+            if let Err(error) = pending.and_then(|()| self.resume_work()) {
                 self.persistence_failed(&error);
             } else {
                 self.publish();
@@ -385,7 +386,10 @@ impl Runner {
         self.state = State { paused: true, ..State::default() };
         self.persistence_fault = None;
         let result = if self.kept.record.visible() && !self.kept.record.restore_review {
-            self.recover().and_then(|()| self.resume_work())
+            self.recover().and_then(|()| {
+                if self.turn.is_none() { self.commit_handout()?; }
+                self.resume_work()
+            })
         } else {
             Ok(())
         };
@@ -531,6 +535,7 @@ impl Runner {
                     .map_err(unavailable)?
                     .ok_or_else(|| conflict("This group has no matching review to finish."))?;
                 self.state.paused = false;
+                self.commit_handout().map_err(unavailable)?;
                 self.resume_work().map_err(unavailable)?;
                 self.publish();
                 Ok(json!(receipt))
@@ -622,6 +627,9 @@ impl Runner {
                     kuvo_store::now_secs(),
                 )?;
                 let mut record = self.kept.record.clone();
+                if record.group.members != edited.group.members {
+                    record.pending_handout = None;
+                }
                 record.group = edited.group;
                 self.store.save_record(&record).map_err(unavailable)?;
                 self.kept.record = record;
@@ -712,6 +720,7 @@ impl Runner {
                 }
                 let mut record = self.kept.record.clone();
                 record.group.members.retain(|id| id != &bot);
+                record.pending_handout = None;
                 let seat = record.group.seats.remove(&bot);
                 record.group.heard.remove(&bot);
                 if let Some(retracted) = &mut record.group.retracted {
@@ -785,10 +794,8 @@ impl Runner {
         let mut record = self.kept.record.clone();
         record.paused = false;
         record.talking = true;
-        let cancel_split = self.turn.as_ref().is_some_and(|turn| turn.split.is_some());
-        if cancel_split {
-            record.turning = None;
-        }
+        // A new round no longer uses the lead's hand-out for the previous one.
+        record.pending_handout = None;
         self.store.save_record(&record)?;
         self.kept.record = record;
         self.epoch += 1;
@@ -805,9 +812,6 @@ impl Runner {
                     .last()
                     .is_some_and(|m| m.kind == Kind::Meeting),
             ));
-        }
-        if cancel_split {
-            self.cancel_turn()?;
         }
         self.publish();
         self.next()
@@ -870,6 +874,7 @@ impl Runner {
         self.state.discussing = false;
         self.kept.record.paused = false;
         self.kept.record.talking = false;
+        self.kept.record.pending_handout = None;
         self.save()?;
         self.publish();
         Ok(())
@@ -885,16 +890,20 @@ impl Runner {
             .map(|bot| (bot.id, bot.name))
             .collect();
         let Some(discussion) = &mut self.discussion else {
-            return Ok(());
+            return self.commit_handout();
         };
         match discussion.next(&self.kept.record.group, &self.kept.messages, &bots) {
             Next::Turn { bot, guest_of } => {
-                self.launch(bot, guest_of.is_some(), false, None, guest_of)?
+                self.launch(bot, guest_of.is_some(), false, guest_of)?
             }
-            Next::WrapUp { lead } => self.launch(lead, false, true, None, None)?,
-            Next::Split { lead, message } => self.launch(lead, false, false, Some(message), None)?,
+            Next::WrapUp { lead } => self.launch(lead, false, true, None)?,
             next => {
                 self.discussion = None;
+                if next == Next::End {
+                    self.commit_handout()?;
+                } else {
+                    self.kept.record.pending_handout = None;
+                }
                 self.state.discussing = false;
                 self.state.paused = next == Next::Paused;
                 self.kept.record.paused = self.state.paused;
@@ -949,7 +958,6 @@ impl Runner {
         bot: &str,
         guest: bool,
         wrap_up: bool,
-        split: bool,
         guest_of: Option<&str>,
     ) -> (String, String) {
         let group = &self.kept.record.group;
@@ -986,21 +994,7 @@ impl Runner {
             .iter()
             .filter(|message| message.author.as_deref() != Some(bot))
             .collect();
-        let text = if split {
-            let members = group
-                .members
-                .iter()
-                .map(|id| name(Some(id)))
-                .collect::<Vec<_>>();
-            let said = all
-                .iter()
-                .filter(|message| message.author.is_none() && message.kind == Kind::Message)
-                .map(|message| message.text.clone())
-                .collect::<Vec<_>>();
-            rules::chat_text(bot, group, all, &name, rules::TOLD_BUDGET)
-                + "\n"
-                + &rules::split_text(&members, &said)
-        } else if guest {
+        let text = if guest {
             let asker = asker.or_else(|| {
                 all.iter()
                     .rev()
@@ -1059,7 +1053,6 @@ impl Runner {
         bot: String,
         guest: bool,
         wrap_up: bool,
-        split: Option<String>,
         guest_of: Option<String>,
     ) -> io::Result<()> {
         let here = crate::bots::here::BotHere::read(&self.home.join("bots"), &bot);
@@ -1084,7 +1077,7 @@ impl Runner {
                 }
                 return self.next();
             }
-            return self.launch_remote(peer, guest, wrap_up, split, guest_of, network);
+            return self.launch_remote(peer, guest, wrap_up, guest_of, network);
         }
         let Some(commands) = self.commands.upgrade() else {
             return Ok(());
@@ -1093,14 +1086,17 @@ impl Runner {
         let generation = self.generation;
         let cancel = CancellationToken::new();
         let (said, card) =
-            self.turn_words(&bot, guest, wrap_up, split.is_some(), guest_of.as_deref());
+            self.turn_words(&bot, guest, wrap_up, guest_of.as_deref());
+        let context = self.context();
         let told = Told {
-            from: self.kept.record.group.name.clone(),
-            text: rules::told(&bot, &self.context(), &said),
+            from: context.name.clone(),
+            text: rules::told(&bot, &context, &said),
             card: Some(card),
             group: Some(self.kept.record.group.id.clone()),
+            handout_members: (!guest && context.is_lead(&bot))
+                .then(|| context.members.into_iter().map(|member| member.name).collect()),
         };
-        let scratch = guest || split.is_some();
+        let scratch = guest;
         if !scratch {
             self.retire_old_seat(&bot)?;
         }
@@ -1115,6 +1111,7 @@ impl Runner {
                 prompt: prompt.clone(),
                 sent: kuvo_store::now_ms_u64(),
                 wrap_up: wrap_up.then_some(true),
+                round_message: self.round_message(),
             });
             self.save()?;
         }
@@ -1126,7 +1123,7 @@ impl Runner {
             bot: bot.clone(),
             guest,
             wrap_up,
-            split,
+            round: self.epoch,
             cancel: cancel.clone(),
             heard,
             remote: None,
@@ -1165,24 +1162,21 @@ impl Runner {
         peer: super::peer::PeerBot,
         guest: bool,
         wrap_up: bool,
-        split: Option<String>,
         guest_of: Option<String>,
         network: super::peer::Network,
     ) -> io::Result<()> {
         use super::peer::{Kind as TurnKind, Turn as PeerTurn};
         let id = super::peer::turn_id()?;
         let (text, card) =
-            self.turn_words(&peer.id, guest, wrap_up, split.is_some(), guest_of.as_deref());
+            self.turn_words(&peer.id, guest, wrap_up, guest_of.as_deref());
         let kind = if guest {
             TurnKind::Guest
-        } else if split.is_some() {
-            TurnKind::Split
         } else if wrap_up {
             TurnKind::WrapUp
         } else {
             TurnKind::Turn
         };
-        if !guest && split.is_none() {
+        if !guest {
             self.retire_old_seat(&peer.id)?;
         }
         let heard = self.kept.messages.last().map(|message| message.id.clone());
@@ -1200,7 +1194,8 @@ impl Runner {
             peer: kuvo_wire::keys::encode(&peer.key),
             turn,
             heard,
-            split,
+            split: None,
+            round_message: self.round_message(),
             sent: kuvo_store::now_ms(),
             stopping: false,
             settlement: None,
@@ -1229,7 +1224,7 @@ impl Runner {
             bot: turn.bot.clone(),
             guest: turn.kind == TurnKind::Guest,
             wrap_up: turn.kind == TurnKind::WrapUp,
-            split: pending.split,
+            round: self.epoch,
             cancel: cancel.clone(),
             heard: pending.heard,
             remote: Some((key, turn.id.clone())),
@@ -1331,7 +1326,7 @@ impl Runner {
             return Ok(());
         };
 
-        if !turn.guest && turn.split.is_none() {
+        if !turn.guest {
             if let Some(heard) = turn.heard.take() {
                 let previous = self
                     .kept
@@ -1374,6 +1369,20 @@ impl Runner {
             self.publish();
             return self.next();
         }
+        let prompt = self.kept.record.turning.as_ref()
+            .filter(|turning| turning.bot == turn.bot)
+            .map(|turning| turning.prompt.clone())
+            .or_else(|| turn.remote.as_ref().map(|(_, id)| id.clone()));
+        let round = self.kept.record.turning.as_ref().and_then(|turning| turning.round_message.as_ref())
+            .or_else(|| self.kept.record.remote_turning.as_ref().and_then(|turning| turning.round_message.as_ref()));
+        if !turn.guest && turn.round == self.epoch
+            && round == self.round_message().as_ref()
+            && self.context().is_lead(&turn.bot)
+            && let (Ok(answer), Some(prompt)) = (&result, prompt.as_deref())
+            && let Some(handout) = &answer.handout
+        {
+            self.keep_handout(&turn.bot, prompt, handout)?;
+        }
         let turn_prompt = self.kept.record.turning.take()
             .filter(|turning| turning.bot == turn.bot)
             .map(|turning| turning.prompt)
@@ -1383,76 +1392,10 @@ impl Runner {
         self.state.busy = false;
         self.state.activity.clear();
         self.turn_ended(&turn.bot);
-        let mut outcome = Outcome::Passed;
+        let mut outcome = Outcome::Silent;
         let mut posted = None;
         match result {
-            Ok(answer) if turn.split.is_some() => {
-                let names: Vec<_> = self
-                    .kept
-                    .record
-                    .group
-                    .members
-                    .iter()
-                    .map(|bot| self.name(Some(bot)))
-                    .collect();
-                let (parts, go) = rules::parts(&answer.text, &names);
-                let working: std::collections::HashSet<_> =
-                    parts.iter().map(|part| part.name.clone()).collect();
-                let bots = self.members();
-                let mut tasks = vec![];
-                for part in parts {
-                    if let Some(bot) = bots.iter().find(|bot| bot.name == part.name) {
-                        let mut bytes = [0; 16];
-                        if getrandom::fill(&mut bytes).is_err() {
-                            continue;
-                        }
-                        let after: Vec<_> = part
-                            .after
-                            .iter()
-                            .filter(|name| working.contains(*name))
-                            .filter_map(|name| {
-                                bots.iter()
-                                    .find(|bot| &bot.name == name)
-                                    .map(|bot| bot.id.clone())
-                            })
-                            .collect();
-                        tasks.push(super::store::Task {
-                            id: format!("gt_{}", hex::encode(bytes)),
-                            bot: bot.id.clone(),
-                            task: part.task,
-                            state: super::store::TaskState::Proposed,
-                            prompt: None,
-                            started: None,
-                            finished: None,
-                            after: (!after.is_empty()).then_some(after),
-                            lost: None,
-                        });
-                    }
-                }
-                if !tasks.is_empty()
-                    && let Some(message) = self
-                        .kept
-                        .messages
-                        .iter_mut()
-                        .find(|message| Some(&message.id) == turn.split.as_ref())
-                {
-                    if go {
-                        for task in &mut tasks {
-                            task.state = super::store::TaskState::Waiting;
-                            task.started = Some(stamp());
-                        }
-                    }
-                    message.tasks = Some(tasks);
-                    if let Some((_, id)) = &turn.remote {
-                        message.other.insert("splitTurn".into(), json!(id));
-                    }
-                    self.store
-                        .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
-                    if go && let Some(wrap_up) = turn.split.as_deref() {
-                        self.start_ready(wrap_up)?;
-                    }
-                }
-            }
+            Ok(answer) if answer.passed => outcome = Outcome::Passed,
             Ok(answer) if answer.text.is_empty() && answer.error.is_some() => {
                 outcome = Outcome::Absent;
                 if let Ok(mut message) = Self::new_message(
@@ -1471,9 +1414,7 @@ impl Runner {
                     self.append(message)?;
                 }
             }
-            Ok(answer)
-                if !answer.text.is_empty() && (turn.wrap_up || !rules::is_pass(&answer.text)) =>
-            {
+            Ok(answer) if !answer.text.is_empty() => {
                 outcome = Outcome::Said;
                 let names = self
                     .members()
@@ -1526,6 +1467,101 @@ impl Runner {
         }
         self.publish();
         self.next()
+    }
+
+    /// A saved turn names the user message (or meeting) that opened its round. A newer message
+    /// supersedes an unfinished hand-out, including if the owner restarts in between.
+    fn round_message(&self) -> Option<String> {
+        self.kept.messages.iter().rev()
+            .find(|message| message.author.is_none() && matches!(message.kind, Kind::Message | Kind::Meeting))
+            .map(|message| message.id.clone())
+    }
+
+    /// Keep the lead's latest decision in this round before retiring its turn. Work is not
+    /// delivered while other bots still have the floor.
+    fn keep_handout(&mut self, lead: &str, prompt: &str, handout: &rules::Handout) -> io::Result<()> {
+        use super::store::{PendingHandout, Task, TaskState};
+        if self.kept.record.pending_handout.as_ref().is_some_and(|pending| pending.prompt == prompt) {
+            return Ok(());
+        }
+        let bots: Vec<_> = self.members().into_iter()
+            .filter(|bot| self.kept.record.group.members.contains(&bot.id)).collect();
+        let names: Vec<_> = bots.iter().map(|bot| bot.name.clone()).collect();
+        if !handout.validate(&names) {
+            return Ok(());
+        }
+        let mut tasks = Vec::new();
+        for part in &handout.parts {
+            let Some(bot) = bots.iter().find(|bot| bot.name == part.name) else { continue };
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+            let after: Vec<_> = part.after.iter().filter_map(|name| {
+                bots.iter().find(|bot| &bot.name == name).map(|bot| bot.id.clone())
+            }).collect();
+            tasks.push(Task {
+                id: format!("gt_{}", hex::encode(bytes)),
+                bot: bot.id.clone(),
+                task: part.task.trim().to_owned(),
+                state: if handout.go { TaskState::Waiting } else { TaskState::Proposed },
+                prompt: None,
+                started: None,
+                finished: None,
+                after: (!after.is_empty()).then_some(after),
+                lost: None,
+            });
+        }
+        self.kept.record.pending_handout = Some(PendingHandout {
+            prompt: prompt.into(), round_message: self.round_message(), lead: lead.into(), tasks,
+        });
+        self.save()
+    }
+
+    /// Put the agreed work on the round's last message. Persist stable task IDs before starting
+    /// anything; a replay after the transcript was saved only retires the pending hand-out.
+    fn commit_handout(&mut self) -> io::Result<()> {
+        if !self.kept.record.visible() || self.kept.record.restore_review {
+            return Ok(());
+        }
+        let Some(mut pending) = self.kept.record.pending_handout.clone() else { return Ok(()) };
+        let mut anchor = self.kept.messages.iter().find(|message|
+            message.other.get("handoutTurn").and_then(Value::as_str) == Some(pending.prompt.as_str())
+        ).map(|message| message.id.clone());
+        if anchor.is_none() && !pending.tasks.is_empty()
+            && pending.round_message == self.round_message()
+            && self.context().is_lead(&pending.lead)
+            && pending.tasks.iter().all(|part| self.kept.record.group.members.contains(&part.bot))
+        {
+            // The task card belongs to a bot's message. If the lead only used tools and no bot
+            // spoke, keep a message with just the tasks in the group, not in its conversation.
+            for task in &mut pending.tasks {
+                if task.state == super::store::TaskState::Waiting {
+                    task.started = Some(stamp());
+                }
+            }
+            let after = pending.round_message.as_ref()
+                .and_then(|id| self.kept.messages.iter().position(|message| &message.id == id))
+                .map_or(0, |at| at + 1);
+            let last = self.kept.messages[after..].iter_mut().rev()
+                .find(|message| message.author.is_some() && message.kind != Kind::Note && message.report.is_none());
+            if let Some(message) = last.filter(|message| message.tasks.is_none()) {
+                message.tasks = Some(pending.tasks);
+                message.other.insert("handoutTurn".into(), json!(pending.prompt));
+                anchor = Some(message.id.clone());
+                self.store.save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+            } else {
+                let mut message = Self::new_message(String::new(), Kind::Message, Some(pending.lead), None)?;
+                message.tasks = Some(pending.tasks);
+                message.other.insert("handoutTurn".into(), json!(pending.prompt));
+                anchor = Some(message.id.clone());
+                self.append(message)?;
+            }
+        }
+        self.kept.record.pending_handout = None;
+        self.save()?;
+        if let Some(anchor) = anchor {
+            self.start_ready(&anchor)?;
+        }
+        Ok(())
     }
 
     fn settle_remote(&mut self, mut remote: RemoteTurning, posted: bool) -> io::Result<()> {
@@ -1840,6 +1876,7 @@ impl Runner {
                         card: None,
                         // (Its part is the group's work: what it asks you doing it shows in the group.)
                         group: Some(chat),
+                        handout_members: None,
                     };
                     voices.tell(&task.bot, &prompt, told).await?;
                 }
@@ -1937,7 +1974,7 @@ impl Runner {
         match result {
             Ok(answer) => {
                 task.state = Done;
-                if !rules::is_pass_report(&answer.text) {
+                if !answer.passed && !answer.text.is_empty() {
                     let mut message = Self::new_message(answer.text, Kind::Message, Some(bot), None)?;
                     message.report = Some(id.into());
                     let notice = self.notices.as_ref().map(|notices| {
@@ -2004,6 +2041,11 @@ impl Runner {
                     && message.other.get("turnPrompt").and_then(Value::as_str) == Some(remote.turn.id.as_str());
                 return self.settle_remote(remote, posted);
             }
+            // COMPAT(2027-03-11): An earlier owner may have reserved a separate hand-out turn.
+            // It is no longer wanted; never send it again or interpret its prose.
+            if remote.split.is_some() || remote.turn.kind == super::peer::Kind::Split {
+                return self.stop_remote(remote);
+            }
             let network = self.network.clone().ok_or_else(|| io::Error::other("The group peer connection is unavailable."))?;
             return self.follow_remote(network, remote, true);
         }
@@ -2036,7 +2078,7 @@ impl Runner {
             bot: turning.bot.clone(),
             guest: false,
             wrap_up: turning.wrap_up.unwrap_or(false),
-            split: None,
+            round: self.epoch,
             cancel: cancel.clone(),
             heard: None,
             remote: None,
@@ -2180,10 +2222,11 @@ mod tests {
                     ("bot_a", true) => "&Ben, can you check the firewall?",
                     (_, true) => "&Ada, it's fine. Can you check DNS?",
                     ("bot_a", false) => "We can do that.",
-                    _ => "PASS",
+                    _ => "",
                 };
                 Ok(rules::Said {
                     text: text.into(),
+                    passed: text.is_empty(),
                     rows: vec![format!("row_{bot}")],
                     ..Default::default()
                 })
@@ -2287,7 +2330,7 @@ mod tests {
         let store = Store::new(home.path());
         kept.record.turning = Some(Turning {
             bot: "bot_a".into(), session: "ses_own_bot_a".into(), agents: true,
-            prompt: "msg_kept".into(), sent: 1, wrap_up: None,
+            prompt: "msg_kept".into(), sent: 1, wrap_up: None, round_message: None,
         });
         kept.record.talking = true;
         let mut message = Runner::new_message("We can do that.".into(), Kind::Message, Some("bot_a".into()), None).unwrap();
@@ -2443,12 +2486,12 @@ mod tests {
         let (_, _, second) = told
             .iter()
             .find(|(bot, _, told)| {
-                bot == "bot_a" && told.text.contains("Second") && !told.text.contains("For the app")
+                bot == "bot_a" && told.text.contains("Second")
             })
             .unwrap();
         assert_eq!(second.card.as_deref(), Some("User: Second"));
         assert!(!second.text.contains("We can do that."), "{}", second.text);
-        // (Ben's PASS and the app's split posted nothing, and mark nothing.)
+        // (Ben's explicit pass posted nothing and marks nothing.)
         let posted = Posted {
             group,
             title: "Plan".into(),
@@ -2599,6 +2642,7 @@ mod tests {
             prompt: "msg_previous".into(),
             sent: 1,
             wrap_up: None,
+            round_message: None,
         });
         let store = Store::new(home.path());
         store.create(&kept).unwrap();
@@ -2635,6 +2679,7 @@ mod tests {
             prompt: "msg_in_the_seat".into(),
             sent: 1,
             wrap_up: None,
+            round_message: None,
         });
         let store = Store::new(home.path());
         store.create(&kept).unwrap();

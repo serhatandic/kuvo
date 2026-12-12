@@ -36,6 +36,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "stop_session",
     "compact_session",
     "answer_ask",
+    "group_pass",
+    "group_hand_out",
     "list_models",
     "make_project",
     "list_projects",
@@ -430,6 +432,61 @@ impl Work {
         }
     }
 
+    /// A group tool marks the exact prompt that owns the call. Following this answer reads
+    /// the mark even on another computer or after its agent's computer restarts.
+    async fn group_tool(&self, name: &str, args: &Map<String, Value>, session: Option<&str>) -> Said {
+        let Some(session) = session else {
+            return refused("Only a bot in its group turn can use this tool.");
+        };
+        let engine = self.list.engine();
+        let session = if self.bot_of_conversation(session).is_some() {
+            session.to_owned()
+        } else {
+            // A coding agent's own engine run may name the conversation it runs for. A
+            // subagent, in contrast, must not make a decision for the bot's group turn.
+            let Ok(data) = engine.work_engine().session_data(session).await else {
+                return refused("Only a bot in its group turn can use this tool.");
+            };
+            let Some(root) = data["metadata"]["kuvo"]["engineFor"].as_str()
+                .filter(|root| !data["parentID"].is_string() && self.bot_of_conversation(root).is_some())
+            else {
+                return refused("Only a bot in its group turn can use this tool.");
+            };
+            root.to_owned()
+        };
+        let Some(source) = engine.agent_source() else {
+            return refused("The bot's conversation is unavailable.");
+        };
+        let Some(prompt) = engine.group_turn_prompt(&session).await else {
+            return refused("This is not a group turn.");
+        };
+        let Some(id) = prompt["id"].as_str() else {
+            return refused("The group turn couldn't be found.");
+        };
+        let (key, value) = if name == "group_pass" {
+            if !args.is_empty() {
+                return refused("group_pass takes no arguments.");
+            }
+            ("groupPass", json!(true))
+        } else {
+            let Ok(members) = serde_json::from_value::<Vec<String>>(prompt["metadata"]["kuvo"]["groupHandoutMembers"].clone()) else {
+                return refused("Only the lead in its group discussion can hand out work.");
+            };
+            let value = Value::Object(args.clone());
+            let Ok(handout) = serde_json::from_value::<crate::groups::rules::Handout>(value.clone()) else {
+                return refused("Give parts (a list of name, task, and optional after names) and go (true or false).");
+            };
+            if value.to_string().len() > 64_000 || !handout.validate(&members) {
+                return refused("Give one nonempty part per member of this group, with after names only from other parts.");
+            }
+            ("groupHandout", value)
+        };
+        match source.mark_row(&session, id, key, value).await {
+            Ok(true) => said("Recorded for this group turn."),
+            _ => refused("The group turn couldn't be kept. Try again."),
+        }
+    }
+
     /// A tool's call (`name`, its `args`), from the conversation `session` (none from outside
     /// one): what it says back, or, for one cut short (`operation`), why it's to be sent again.
     pub async fn agent_tool(
@@ -441,6 +498,9 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
+        if matches!(name, "group_pass" | "group_hand_out") {
+            return Ok(self.group_tool(name, args, session).await);
+        }
         if name == "plan_limits" {
             let Some(limits) = self.limits.clone() else {
                 return Ok(refused("Plan limits aren't read on this computer."));

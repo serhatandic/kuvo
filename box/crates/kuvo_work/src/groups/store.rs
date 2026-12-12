@@ -173,6 +173,8 @@ pub struct Turning {
     pub sent: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_up: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_message: Option<String>,
 }
 
 /// The exact peer request, published before any mail is sent. A restarted
@@ -185,7 +187,10 @@ pub struct RemoteTurning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // COMPAT(2027-03-11): Recognize a reserved hand-out turn from an older owner to retire it.
     pub split: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_message: Option<String>,
     pub sent: i64,
     #[serde(default, skip_serializing_if = "false_value")]
     pub stopping: bool,
@@ -241,6 +246,17 @@ fn false_value(value: &bool) -> bool {
     !*value
 }
 
+/// The lead's last explicit hand-out this round, with stable work IDs. It becomes visible and
+/// starts only once the round ends; a restart never asks the lead for it again.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHandout {
+    pub prompt: String,
+    pub round_message: Option<String>,
+    pub lead: String,
+    pub tasks: Vec<Task>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -264,6 +280,8 @@ pub struct Record {
     pub remote_turning: Option<RemoteTurning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_undo: Option<PendingUndo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_handout: Option<PendingHandout>,
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
 }
@@ -282,6 +300,7 @@ impl Record {
             turning: None,
             remote_turning: None,
             pending_undo: None,
+            pending_handout: None,
             other: BTreeMap::new(),
         }
     }
@@ -543,6 +562,7 @@ impl Store {
         }
         if decision == ReviewDecision::Discard {
             reviewed.record.group.meeting = None;
+            reviewed.record.pending_handout = None;
         }
         reviewed.record.turning = None;
         reviewed.record.remote_turning = None;

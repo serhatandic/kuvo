@@ -4,51 +4,6 @@ use std::collections::{HashMap, HashSet};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use unicode_segmentation::UnicodeSegmentation;
 
-fn word(ch: char) -> bool {
-    ch.is_alphanumeric()
-        || is_combining_mark(ch)
-        || ch == '_'
-        || ch == '\u{200c}'
-        || ch == '\u{200d}'
-}
-
-fn pass_word(text: &str) -> Option<(&str, &str)> {
-    let text = text.trim().trim_start_matches(|c| !word(c));
-    let end = text.find(|c| !word(c)).unwrap_or(text.len());
-    let (first, rest) = text.split_at(end);
-    first
-        .eq_ignore_ascii_case("pass")
-        .then_some((first, rest.trim_start_matches(|c| !word(c))))
-}
-
-fn no_more(rest: &str) -> bool {
-    let rest = rest.to_lowercase();
-    rest.is_empty()
-        || [
-            "nothing",
-            "no new",
-            "no more",
-            "no comment",
-            "no further",
-            "i've nothing",
-            "i have nothing",
-            "skip",
-            "n/a",
-        ]
-        .iter()
-        .any(|prefix| rest.starts_with(prefix))
-}
-
-pub fn is_pass(text: &str) -> bool {
-    let text = text.trim();
-    text.graphemes(true).count() < 80
-        && pass_word(text).is_some_and(|(word, rest)| word == "PASS" || no_more(rest))
-}
-
-pub fn is_pass_report(text: &str) -> bool {
-    is_pass(text) && pass_word(text).is_some_and(|(_, rest)| no_more(rest))
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Segment {
     pub quote: Option<String>,
@@ -172,13 +127,6 @@ mod tests {
         let vectors: Value =
             serde_json::from_str(include_str!("../../../../test/agents/groups-rules.json"))
                 .unwrap();
-        for case in vectors["isPass"].as_array().unwrap() {
-            assert_eq!(
-                is_pass(case["text"].as_str().unwrap()),
-                case["pass"].as_bool().unwrap(),
-                "{case}"
-            );
-        }
         let box_vectors: Value =
             serde_json::from_str(include_str!("../../../../test/agents/box-vectors.json")).unwrap();
         for case in box_vectors["segments"].as_array().unwrap() {
@@ -209,11 +157,14 @@ mod tests {
                 "{case}"
             );
         }
-        for case in vectors["parts"].as_array().unwrap() {
-            let names: Vec<String> = serde_json::from_value(case["names"].clone()).unwrap();
-            let (found, go) = parts(case["text"].as_str().unwrap(), &names);
-            assert_eq!(json!(found), case["parts"], "{case}");
-            assert_eq!(json!(go), case["go"]);
+        for case in vectors["handout"].as_array().unwrap() {
+            let members: Vec<String> = serde_json::from_value(case["members"].clone()).unwrap();
+            let handout = serde_json::from_value::<Handout>(case["arguments"].clone());
+            assert_eq!(
+                handout.is_ok_and(|handout| handout.validate(&members)),
+                case["valid"].as_bool().unwrap(),
+                "{case}"
+            );
         }
         for case in vectors["ring"].as_array().unwrap() {
             let tasks: Vec<super::super::store::Task> = case["tasks"]
@@ -234,11 +185,6 @@ mod tests {
                 ),
                 case["ring"]
             );
-        }
-        for case in vectors["splitText"].as_array().unwrap() {
-            let names: Vec<String> = serde_json::from_value(case["names"].clone()).unwrap();
-            let said: Vec<String> = serde_json::from_value(case["said"].clone()).unwrap();
-            assert_eq!(split_text(&names, &said), case["text"].as_str().unwrap());
         }
         for case in vectors["compose"].as_array().unwrap() {
             let group = serde_json::from_value(json!({"id":case["chat"]["id"],"name":case["chat"]["name"],"members":[],"seats":{},"heard":{},"created":""})).unwrap();
@@ -271,6 +217,12 @@ mod tests {
                 case["shown"].as_str().unwrap(),
                 "{case}"
             );
+        }
+        for case in vectors["told"].as_array().unwrap() {
+            let chat = serde_json::from_value(case["chat"].clone()).unwrap();
+            let text = told(case["bot"].as_str().unwrap(), &chat, case["said"].as_str().unwrap());
+            assert!(text.contains("call group_pass"), "{text}");
+            assert_eq!(text.contains("call group_hand_out"), case["lead"].as_bool().unwrap(), "{text}");
         }
         for case in vectors["turnText"].as_array().unwrap() {
             let group: Group = serde_json::from_value(case["group"].clone()).unwrap();
@@ -412,10 +364,10 @@ fn indented(text: &str) -> String {
 
 fn turn_end(name: &str, wrap_up: bool) -> String {
     if wrap_up {
-        "\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't reply PASS.".into()
+        "\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't call group_pass for a wrap-up.".into()
     } else {
         format!(
-            "\nYour turn, {name}. Reply to the group, or just PASS if you have nothing new to add."
+            "\nYour turn, {name}. Reply to the group, or call group_pass if you have nothing new to add."
         )
     }
 }
@@ -592,7 +544,7 @@ pub fn guest_text(
         name(Some(bot))
     ) + &chat_text(bot, group, all, &name, budget)
         + &format!(
-            "\nYour turn, {}. Reply to the group, or just PASS if you have nothing to add.",
+            "\nYour turn, {}. Reply to the group, or call group_pass if you have nothing to add.",
             name(Some(bot))
         )
 }
@@ -602,6 +554,8 @@ pub struct Said {
     pub text: String,
     pub error: Option<String>,
     pub steps: Vec<serde_json::Value>,
+    pub passed: bool,
+    pub handout: Option<Handout>,
     /// The rows of its conversation its words are from (none for words that came from elsewhere).
     pub rows: Vec<String>,
 }
@@ -650,16 +604,12 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
     if !part.0.is_empty() {
         found.push(part);
     }
-    let mut kept: Vec<_> = found.iter().filter(|(words, _)| !is_pass(words)).collect();
-    if kept.is_empty() {
-        kept.extend(found.last());
-    }
-    result.text = kept
+    result.text = found
         .iter()
         .map(|(words, _)| words.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    result.rows = kept.iter().filter_map(|(_, row)| row.clone()).collect();
+    result.rows = found.iter().filter_map(|(_, row)| row.clone()).collect();
     result
 }
 
@@ -759,7 +709,7 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
     text += concat!(
         "Your answer to this message is posted to the group as your message, so write it to the group: a few sentences, ",
         "plain and to the point, like a colleague in a team chat. Add something new: build on what others said instead of ",
-        "repeating it, and disagree when you do. If you'd only agree or repeat, answer with just PASS. Each of you speaks ",
+        "repeating it, and disagree when you do. If you'd only agree or repeat, call group_pass. Each of you speaks ",
         "once a round, and a round ends when everyone has. Ask another bot with &Name (an ampersand, never @Name) only what it alone can ",
         "answer: it replies once, and then the chat waits for the user. When what's left is the user's call (a go-ahead, a ",
         "yes or no, a time), say in a line what you need from the user and stop; don't hand it to another bot. Write to the ",
@@ -770,7 +720,8 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
         text += concat!(
             "You lead this chat. When the user brings something up, you go first: frame it in a line or two; the others each ",
             "add after you. Keep it short. When you're asked to wrap up, sum up what was decided, what's still open and who ",
-            "does what.\n\n"
+            "does what. At the end of your turn, call group_hand_out with agreed work for the bots in this chat. ",
+            "Set go to true only if the user told you to start; use empty parts if there is no work.\n\n"
         );
     }
     text + said
@@ -863,106 +814,32 @@ pub fn ampersands(text: &str, names: &[String]) -> String {
         .collect()
 }
 
-#[derive(Debug, serde::Serialize)]
+/// The lead's explicit hand-out, not a reading of its answer in the chat.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handout {
+    pub parts: Vec<Part>,
+    pub go: bool,
+}
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Part {
     pub name: String,
     pub task: String,
+    #[serde(default)]
     pub after: Vec<String>,
 }
 
-pub fn parts(text: &str, names: &[String]) -> (Vec<Part>, bool) {
-    use regex::Regex;
-    let mut names: Vec<_> = names.iter().collect();
-    names.sort_by_key(|name| std::cmp::Reverse(name.graphemes(true).count()));
-    let patterns: Vec<_> = names
-        .iter()
-        .filter_map(|name| {
-            let escaped = regex::escape(name);
-            Some((
-                *name,
-                Regex::new(&format!(
-                    r"(?i)^[@&]?{escaped}\s*(?:\(\s*(?:after|once)\s+([^)]*)\))?\s*[:—–-]\s*"
-                ))
-                .ok()?,
-                Regex::new(&format!(
-                    r"(?i)(^|[^\p{{L}}\p{{N}}])[@&]?{escaped}($|[^\p{{L}}\p{{N}}])"
-                ))
-                .ok()?,
-            ))
-        })
-        .collect();
-    let bullet = Regex::new(r"^[\s>*•·-]*(\p{Nd}+[.)]\s*)?").expect("constant pattern");
-    let mut found: Vec<Part> = Vec::new();
-    let mut tasks: HashMap<String, Vec<String>> = HashMap::new();
-    let mut go = false;
-    for line in text.split([
-        '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-    ]) {
-        let line = line.replace("**", "");
-        let line = bullet.replace(&line, "");
-        let line = line.trim();
-        match line.trim_matches(|ch| !word(ch)) {
-            "GO" => {
-                go = true;
-                continue;
-            }
-            "WAIT" => {
-                go = false;
-                continue;
-            }
-            _ => (),
-        }
-        for (name, pattern, _) in &patterns {
-            let Some(captures) = pattern.captures(line) else {
-                continue;
-            };
-            let Some(matched) = captures.get(0) else {
-                continue;
-            };
-            let task = line[matched.end()..].trim();
-            if task.is_empty() {
-                break;
-            }
-            let waits_for = captures.get(1).map_or("", |m| m.as_str());
-            let after = patterns
-                .iter()
-                .filter(|(other, _, needle)| other != name && needle.is_match(waits_for))
-                .map(|(other, _, _)| (*other).clone());
-            match found.iter_mut().find(|part| &part.name == *name) {
-                Some(part) => {
-                    for other in after {
-                        if !part.after.contains(&other) {
-                            part.after.push(other);
-                        }
-                    }
-                }
-                None => found.push(Part {
-                    name: (*name).clone(),
-                    task: String::new(),
-                    after: after.collect(),
-                }),
-            }
-            tasks
-                .entry((*name).clone())
-                .or_default()
-                .push(task.to_owned());
-            break;
-        }
+impl Handout {
+    pub fn validate(&self, members: &[String]) -> bool {
+        let names: HashSet<_> = self.parts.iter().map(|part| &part.name).collect();
+        self.parts.len() == names.len()
+            && self.parts.iter().all(|part| {
+                members.iter().filter(|name| *name == &part.name).count() == 1
+                    && !part.task.trim().is_empty()
+                    && part.after.iter().all(|other| other != &part.name && names.contains(other))
+            })
     }
-    for part in &mut found {
-        if let Some(tasks) = tasks.remove(&part.name) {
-            part.task = if tasks.len() == 1 {
-                tasks.join("")
-            } else {
-                tasks
-                    .iter()
-                    .map(|task| format!("- {task}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-        }
-    }
-    (found, go)
 }
 
 pub fn ring<'a>(
@@ -994,26 +871,6 @@ pub fn ring<'a>(
         None
     }
     path(task, task, all, &mut HashSet::new())
-}
-
-pub fn split_text(names: &[String], said: &[String]) -> String {
-    let names = names
-        .iter()
-        .map(|name| format!("&{name}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut text = format!(
-        "For the app, not the chat: list who does what next, from what was decided, one line for each bot with work, as\n&Name: what they do, with what they need to know\nIf a part can only start once others are done, write it as &Name (after &Other): …; it then starts when theirs is done, with what they reported.\nOnly the bots in this chat ({names}), and only work that was agreed on, not what's still open.\nThen, on a line of its own, GO or WAIT: GO if the user told you to go ahead and do the work (like \"go ahead\", \"do it\", \"get going\", \"do your parts\"), WAIT if they only asked for a plan or haven't decided.\nIf there's no work to hand out, reply just NONE."
-    );
-    if !said.is_empty() {
-        text += "\n\nWhat the user wrote in this discussion:\n";
-        text += &said
-            .iter()
-            .map(|words| format!("\n> {}", words.replace('\n', "\n> ")))
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    text
 }
 
 pub fn compose(

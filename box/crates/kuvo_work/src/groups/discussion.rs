@@ -21,10 +21,6 @@ pub enum Next {
     WrapUp {
         lead: String,
     },
-    Split {
-        lead: String,
-        message: String,
-    },
     Paused,
     End,
 }
@@ -33,13 +29,14 @@ pub enum Next {
 pub enum Outcome {
     Said,
     Passed,
+    Silent,
     Absent,
 }
 
 #[derive(Clone, Debug)]
 enum Stage {
     Talking,
-    Wrapping { previous: Option<String> },
+    Wrapping,
     Finished,
 }
 
@@ -154,22 +151,9 @@ impl Discussion {
             .filter(|lead| !self.absent.contains(*lead) && bots.iter().any(|(id, _)| id == *lead));
         match &self.stage {
             Stage::Finished => return Next::End,
-            Stage::Wrapping { previous } => {
-                let message = all
-                    .last()
-                    .filter(|m| Some(&m.id) != previous.as_ref() && m.kind == Kind::WrapUp);
-                let next = lead
-                    .zip(message)
-                    .map(|(lead, message)| Next::Split {
-                        lead: lead.clone(),
-                        message: message.id.clone(),
-                    })
-                    .unwrap_or(Next::End);
-                if let Next::Split { lead, .. } = &next {
-                    self.give(lead, false, false);
-                }
+            Stage::Wrapping => {
                 self.stage = Stage::Finished;
-                return next;
+                return Next::End;
             }
             Stage::Talking => (),
         }
@@ -222,23 +206,11 @@ impl Discussion {
         // A meeting, or a discussion you let go on, ends with the lead's wrap-up; a round you
         // opened ends with its last word.
         if (self.resumed || (self.meeting && self.said >= 2)) && group.members.len() >= 2 {
-            self.stage = Stage::Wrapping {
-                previous: all.last().map(|message| message.id.clone()),
-            };
+            self.stage = Stage::Wrapping;
             self.give(lead, false, false);
             return Next::WrapUp { lead: lead.clone() };
         }
-        if let Some(last) = all.last().filter(|message| {
-            message.author.is_some() && message.kind == Kind::Message && message.report.is_none()
-        }) {
-            self.give(lead, false, false);
-            Next::Split {
-                lead: lead.clone(),
-                message: last.id.clone(),
-            }
-        } else {
-            Next::End
-        }
+        Next::End
     }
 
     fn give(&mut self, bot: &str, own: bool, guest: bool) {
@@ -387,10 +359,7 @@ mod tests {
         discussion.answered(Outcome::Passed, None);
         assert_eq!(
             discussion.next(&group, &messages, &bots),
-            Next::Split {
-                lead: "a".into(),
-                message: "gm_1".into()
-            }
+            Next::End
         );
         assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
@@ -407,10 +376,7 @@ mod tests {
         says(&mut discussion, &mut messages, "b", "&Ada, fine. Can you check DNS?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
         says(&mut discussion, &mut messages, "a", "&Ben, can you check again?");
-        assert!(matches!(
-            discussion.next(&group, &messages, &bots),
-            Next::Split { .. }
-        ));
+        assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
         assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
 
@@ -423,10 +389,7 @@ mod tests {
         says(&mut discussion, &mut messages, "b", "It's fine.");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
         discussion.answered(Outcome::Passed, None);
-        assert!(matches!(
-            discussion.next(&group, &messages, &bots),
-            Next::Split { .. }
-        ));
+        assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
 
     #[test]
@@ -440,10 +403,7 @@ mod tests {
         says(&mut discussion, &mut messages, "b", "&Ada?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
         says(&mut discussion, &mut messages, "a", "Ask &Cy.");
-        assert!(matches!(
-            discussion.next(&group, &messages, &bots),
-            Next::Split { .. }
-        ));
+        assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
 
     #[test]
@@ -460,10 +420,7 @@ mod tests {
         discussion.answered(Outcome::Passed, None);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
         discussion.answered(Outcome::Passed, None);
-        assert!(matches!(
-            discussion.next(&group, &messages, &bots),
-            Next::Split { .. }
-        ));
+        assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
 
     #[test]
@@ -512,6 +469,11 @@ mod tests {
             discussion.next(&group, &messages, &bots),
             Next::WrapUp { lead: "a".into() }
         );
+        let mut wrapped = message("gm_wrap", Some("a"), "That's the plan.");
+        wrapped.kind = Kind::WrapUp;
+        messages.push(wrapped.clone());
+        discussion.answered(Outcome::Said, Some(&wrapped));
+        assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
         // Past the guard, a round you opened pauses.
         let messages = vec![message("gm_a", None, "Go")];
         let mut discussion = Discussion::new(1, false, false);

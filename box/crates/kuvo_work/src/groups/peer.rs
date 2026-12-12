@@ -97,12 +97,19 @@ pub struct Context {
     pub lead: Option<String>,
 }
 
+impl Context {
+    pub fn is_lead(&self, bot: &str) -> bool {
+        self.lead.as_deref().or_else(|| self.members.first().map(|member| member.id.as_str())) == Some(bot)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Turn,
     WrapUp,
     Guest,
+    // COMPAT(2027-03-11): Only older owners request this separate turn.
     Split,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,6 +157,10 @@ pub struct Answer {
     pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handout: Option<super::rules::Handout>,
 }
 
 impl Answer {
@@ -159,6 +170,8 @@ impl Answer {
             text: None,
             why: Some(why),
             steps: None,
+            passed: false,
+            handout: None,
         }
     }
     fn success(said: Said) -> Self {
@@ -169,9 +182,11 @@ impl Answer {
         }
         Self {
             ok: true,
-            text: Some(said.text),
+            text: Some(if said.passed { String::new() } else { said.text }),
             why: None,
             steps: Some(said.steps),
+            passed: said.passed,
+            handout: said.handout,
         }
     }
     pub fn said(self) -> io::Result<Said> {
@@ -183,6 +198,8 @@ impl Answer {
         Ok(Said {
             text: self.text.unwrap_or_default(),
             steps: self.steps.unwrap_or_default(),
+            passed: self.passed,
+            handout: self.handout,
             ..Said::default()
         })
     }
@@ -1126,6 +1143,7 @@ impl Network {
                         card: None,
                         // (Its part is the group's work: what it asks you doing it shows in the group.)
                         group: Some(work.chat.clone()),
+                        handout_members: None,
                     };
                     network.0.voices.tell(&work.bot, &prompt, told).await?;
                     kept.sent = Some(true);
@@ -1155,6 +1173,7 @@ impl Network {
                 Ok(said) => Answer::success(Said {
                     text: cut(said.text, REPORT_LIMIT),
                     error: said.error,
+                    passed: said.passed,
                     ..Said::default()
                 }),
                 Err(error) => Answer::failed(cut(error.to_string(), 2000)),
@@ -1786,9 +1805,17 @@ impl Network {
             };
             let told = Told {
                 from: turn.chat.name.clone(),
-                text: super::rules::told(&turn.bot, &turn.chat, &text),
+                // COMPAT(2027-03-11): An older owner still asks its own separate split turn.
+                // Its words suffice; don't offer the replacement hand-out in that turn.
+                text: if turn.kind == Kind::Split {
+                    text
+                } else {
+                    super::rules::told(&turn.bot, &turn.chat, &text)
+                },
                 card: Some(card),
                 group: Some(turn.chat.id.clone()),
+                handout_members: (matches!(turn.kind, Kind::Turn | Kind::WrapUp) && turn.chat.is_lead(&turn.bot))
+                    .then(|| turn.chat.members.iter().map(|member| member.name.clone()).collect()),
             };
             voices.tell_in(&turn.bot, Some(&session), &prompt, told).await?;
         } else {

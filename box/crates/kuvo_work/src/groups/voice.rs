@@ -22,6 +22,8 @@ pub struct Told {
     pub text: String,
     pub card: Option<String>,
     pub group: Option<String>,
+    /// Only the discussion lead may hand out work; these are the members it was told.
+    pub handout_members: Option<Vec<String>>,
 }
 
 /// The group a bot's answer was posted to, as its own conversation marks that answer
@@ -79,10 +81,15 @@ enum End {
 }
 
 /// What a bot's turn said for its part: its words, or why it gave none, in plain words.
-fn answer(rows: &[Value], end: End) -> io::Result<Said> {
-    let said = rules::said(rows);
+fn answer(rows: &[Value], end: End, prompt: &Value) -> io::Result<Said> {
+    let mut said = rules::said(rows);
+    let marks = &prompt["metadata"]["kuvo"];
+    said.passed = marks["groupPass"] == true;
+    said.handout = serde_json::from_value(marks["groupHandout"].clone()).ok();
     // (Cut in on, its words so far are no answer: it goes on in its own conversation.)
-    if !said.text.is_empty() && !matches!(end, End::CutIn) {
+    if !matches!(end, End::CutIn)
+        && (!said.text.is_empty() || said.passed || said.handout.is_some())
+    {
         return Ok(said);
     }
     let why = match (said.error, end) {
@@ -184,7 +191,7 @@ impl Voices {
         if bot.moving() {
             return Err(error("it’s moving to another computer."));
         }
-        let metadata = match (&told.card, &told.group) {
+        let mut metadata = match (&told.card, &told.group) {
             (Some(card), group) => {
                 let mut news = json!({"title":told.from,"said":card});
                 if let Some(group) = group {
@@ -196,6 +203,9 @@ impl Voices {
             (None, Some(group)) => Some(json!({"kuvo":{"groupCard":group}})),
             (None, None) => None,
         };
+        if let (Some(metadata), Some(members)) = (&mut metadata, &told.handout_members) {
+            metadata["kuvo"]["groupHandoutMembers"] = json!(members);
+        }
         let words = told.card.as_deref().unwrap_or(&told.text);
         self.agents()?
             .tell(
@@ -316,8 +326,8 @@ impl Voices {
             // turn of its own may have followed this one.)
             if !active || seen.read.is_none_or(|at| at.elapsed() >= READ_EVERY) {
                 seen.read = Some(tokio::time::Instant::now());
-                if let Some((rows, end)) = self.part(session, prompt, active).await? {
-                    return Ok(Some(answer(&rows, end)));
+                if let Some((rows, end, prompt)) = self.part(session, prompt, active).await? {
+                    return Ok(Some(answer(&rows, end, &prompt)));
                 }
             }
             if active && watch.is_some_and(|watch| watch.activity) {
@@ -349,7 +359,7 @@ impl Voices {
         session: &str,
         prompt: &str,
         active: bool,
-    ) -> io::Result<Option<(Vec<Value>, End)>> {
+    ) -> io::Result<Option<(Vec<Value>, End, Value)>> {
         let mut rows: Vec<Value> = Vec::new();
         loop {
             let from = rows
@@ -369,8 +379,9 @@ impl Voices {
                 } else {
                     End::CutIn
                 };
+                let marked = self.prompt_before(session, prompt, &rows).await?;
                 rows.truncate(at);
-                return Ok(Some((rows, end)));
+                return Ok(Some((rows, end, marked)));
             }
             if !more {
                 break;
@@ -381,7 +392,23 @@ impl Voices {
             && rows
                 .iter()
                 .any(|row| row["type"] == "assistant" && !row["time"]["completed"].is_null());
-        Ok(rested.then_some((rows, End::Rested)))
+        if rested {
+            let marked = self.prompt_before(session, prompt, &rows).await?;
+            Ok(Some((rows, End::Rested, marked)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The tool calls are kept on the exact group prompt, not guessed from the agent's words
+    /// or from its particular way of displaying tool calls. Read that row even after a restart.
+    async fn prompt_before(&self, session: &str, prompt: &str, rows: &[Value]) -> io::Result<Value> {
+        let first = rows.first().and_then(|row| row["id"].as_str())
+            .ok_or_else(|| error("The group turn's answer could not be read."))?;
+        self.source.before(session, first, 1).await?
+            .into_iter().flatten()
+            .find(|row| row["id"] == prompt)
+            .ok_or_else(|| error("The group turn's prompt could not be read."))
     }
 
     /// The bot's latest step, while the turn under way is the one reading `prompt`.
@@ -445,7 +472,7 @@ impl Voices {
     }
 
     /// COMPAT(2027-03-11): A prompt saved by an older box may have only the group's name. The resumed
-    /// turn knows which exact message it is, even when the bot answers PASS.
+    /// turn knows which exact message it is, even when the bot passes.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn grouped(&self, bot: &str, prompt: &str, group: &str) {
         self.grouped_in(bot, None, prompt, group).await
