@@ -150,6 +150,10 @@ struct Settings {
     removal: removal::Standing,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
     integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
+    /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
+    screen: Arc<dyn crate::mac_permissions::Screen>,
+    /// The permissions whose pane was opened on this Mac's screen just now, and when.
+    opened: computer::Opened,
 }
 
 impl Settings {
@@ -579,6 +583,12 @@ async fn changed(
         if let Some(why) = why_not(action).or_else(|| action_id.as_deref().and_then(|id| kit::why_not_its_menu(row, id))) {
             return Err(refused(StatusCode::FORBIDDEN, why));
         }
+        // A private, read-only action. Never publish its result on a settings feed.
+        if section == Section::Advanced && id == "logs-folder" && action["id"] == "show" {
+            let mut answer = page;
+            answer["diagnosticLogs"] = json!(advanced::logs(&ctx).await?);
+            return Ok(answer);
+        }
         if action.get("form").is_some() && !given["values"].is_object() {
             return Err(bad("Fill in its form (values)."));
         }
@@ -764,6 +774,8 @@ pub fn register(
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
         integration_tokens: Default::default(),
+        screen: crate::mac_permissions::screen(),
+        opened: Default::default(),
     });
     // COMPAT(2027-03-11): Old clients may still request the removed model-list API.
     // Goes when all supported peers, clients and rollback releases use the replacement.

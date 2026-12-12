@@ -312,6 +312,21 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    single_file(file)
+}
+
+/// Open one fixed child without following a link at either the folder or the file.
+pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    if Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let parent = open(folder, flags | OFlags::DIRECTORY, Mode::empty())?;
+    single_file(openat(parent, name, flags | OFlags::NONBLOCK, Mode::empty())?.into())
+}
+
+fn single_file(file: File) -> io::Result<File> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.nlink() != 1 {
         return Err(io::Error::new(

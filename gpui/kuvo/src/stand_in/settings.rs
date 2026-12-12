@@ -120,11 +120,15 @@ pub struct Computer {
     pub asked_to_update: u32,
     /// What macOS allows its helper (the stand-in's own, as `kuvo/box/permissions` says it).
     pub permissions: super::permissions::Permissions,
+    /// Nobody is signed in on its screen, so nothing opens there.
+    pub nobody_at_screen: bool,
+    /// The permissions whose System Settings pane another computer opened on its screen.
+    pub opened_panes: Vec<String>,
 }
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
+        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 

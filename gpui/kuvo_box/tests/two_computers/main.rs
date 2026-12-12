@@ -1589,3 +1589,50 @@ fn usage_turned_off_on_a_member_holds_when_keep_on_is_answered_on_the_main_first
     app_event(&b);
     until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
 }
+
+#[test]
+fn show_logs_reads_only_b_from_a() {
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    let run = two.b.home.join("run");
+    std::fs::write(two.a.home.join("run/serve.log"), "A only").unwrap();
+    std::fs::write(run.join("serve.log"), "B only").unwrap();
+    std::fs::write(run.join("keeper.log"), "B keeper").unwrap();
+    std::fs::write(run.join("keeper-updates.log"), "B updates").unwrap();
+    std::fs::write(run.join("unrelated.log"), "private").unwrap();
+    std::fs::write(run.join("credentials.json"), "secret").unwrap();
+    let page = b.settings_page("advanced").unwrap();
+    assert!(page.diagnostic_logs.is_none());
+    let (row, show) = page.action("logs-folder", "show").unwrap();
+    assert_eq!(show.why_not(), None);
+    assert!(show.opens.is_none());
+    let read = || b.setting_action("advanced", row, show);
+    let Changed::Done(reply) = read().unwrap() else { panic!("stale logs") };
+    assert_eq!(reply.diagnostic_logs.as_deref(), Some("serve.log\nB only\n\nkeeper.log\nB keeper\n\nkeeper-updates.log\nB updates\n"));
+    assert!(b.settings_page("advanced").unwrap().diagnostic_logs.is_none());
+
+    // A caller without the app's origin or a pairing can't force the action.
+    use kuvo_box::local::{LocalServer, Speaker};
+    let other = BoxClient::new(LocalServer::recorded(two.b.home.clone(), Speaker::Mac, "other"));
+    let denied = other.settings_page("advanced").unwrap();
+    let (denied_row, denied_show) = denied.action("logs-folder", "show").unwrap();
+    assert!(denied_show.why_not().is_some());
+    assert_eq!(other.setting_action("advanced", denied_row, denied_show).unwrap_err().status(), Some(403));
+
+    std::fs::remove_file(run.join("keeper.log")).unwrap();
+    std::fs::hard_link(run.join("credentials.json"), run.join("keeper.log")).unwrap();
+    assert_eq!(read().unwrap_err().status(), Some(403));
+    std::fs::remove_file(run.join("keeper.log")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(run.join("credentials.json"), run.join("keeper.log")).unwrap();
+        assert_eq!(read().unwrap_err().status(), Some(403));
+        std::fs::remove_file(run.join("keeper.log")).unwrap();
+    }
+    std::fs::write(run.join("serve.log"), format!("old{}latest", "x".repeat(40_000))).unwrap();
+    let Changed::Done(reply) = read().unwrap() else { panic!("stale logs") };
+    let logs = reply.diagnostic_logs.unwrap();
+    assert!(logs.contains("[Earlier text omitted]") && !logs.contains("old") && logs.contains("latest"));
+    two.relay_down();
+    assert!(read().is_err(), "no cached answer or fallback to A");
+}

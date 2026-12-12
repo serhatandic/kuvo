@@ -295,6 +295,7 @@ pub struct SettingsView {
     /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
+    logs: Option<LogPreview>,
     /// Where each page was scrolled to as it was left, by its place: it opens there again.
     scrolled: HashMap<String, gpui::ListOffset>,
     /// Where the page just opened goes back to, once it has the items to be scrolled there.
@@ -421,6 +422,12 @@ impl Focusable for SettingsView {
 }
 
 
+struct LogPreview {
+    computer: String,
+    text: std::sync::Arc<str>,
+    save_problem: Option<String>,
+}
+
 impl SettingsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
         let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search all settings…"));
@@ -505,6 +512,7 @@ impl SettingsView {
             logos: HashMap::new(),
             old_sign_ins: None,
             why_skipped: false,
+            logs: None,
             scrolled: HashMap::new(),
             scroll_back: None,
             left: HashMap::new(),
@@ -650,6 +658,8 @@ impl SettingsView {
                 self.follow.clear();
                 self.stop_tab();
                 self.tasks.clear();
+                // Canceling the read must leave Show Logs usable on reconnect.
+                self.done(&described::key("logs-folder"));
                 self.pending.clear();
                 self.waiting_since = None;
                 self.reading_sections = false;
@@ -795,6 +805,7 @@ impl SettingsView {
         self.sign_in_closed = None;
         self.form = None;
         self.why_skipped = false;
+        self.logs = None;
         self.form_events = None;
         self.codes.clear();
     }
@@ -903,6 +914,7 @@ impl SettingsView {
             self.confirm = None;
             // (A form open for the page left goes with it, and what was typed in it.)
             self.why_skipped = false;
+            self.logs = None;
             self.form = None;
             self.form_events = None;
             self.folder_picker = None;
@@ -2239,6 +2251,37 @@ impl SettingsView {
         }
     }
 
+    /// Use the snapshot on screen even if the other computer has since gone away.
+    fn save_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.logs.as_mut() else { return };
+        preview.save_problem = None;
+        let logs = preview.text.clone();
+        let home = kuvo_box::place::home_folder().unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&home, Some("Kuvo Logs.txt"));
+        cx.spawn(async move |this, cx| {
+            let error = match picked.await {
+                Ok(Ok(Some(path))) => {
+                    let bytes = logs.clone();
+                    cx.background_executor().spawn(async move {
+                        crate::open_shown::write_received(bytes.as_bytes(), &path)
+                    }).await.err().map(|e| e.to_string())
+                }
+                Ok(Err(error)) => Some(error.to_string()),
+                _ => None,
+            };
+            if let Some(error) = error {
+                this.update(cx, |this, cx| {
+                    if let Some(preview) = &mut this.logs
+                        && std::sync::Arc::ptr_eq(&preview.text, &logs)
+                    {
+                        preview.save_problem = Some(format!("Couldn’t save the logs. {error}"));
+                        cx.notify();
+                    }
+                }).ok();
+            }
+        }).detach();
+    }
+
     /// What a row's control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         self.problem = None;
@@ -2282,6 +2325,8 @@ impl SettingsView {
                     self.set_busy(&key, &words);
                     let to = At { revision: was, ..at.clone() };
                     let flow_before = self.flow_of(&at.section, &at.row);
+                    let log_source = (at.section == "advanced" && at.row == "logs-folder" && action == "show")
+                        .then(|| (self.place(), self.computer_name()));
                     self.run(
                         key.clone(),
                         move |client| {
@@ -2293,6 +2338,17 @@ impl SettingsView {
                             client.setting_action_at(&to.section, &to.row, &to.revision, &action)
                         },
                         move |this, done, cx| {
+                            if let Some((place, computer)) = log_source
+                                && let Ok(Changed::Done(page)) = done.as_ref()
+                                && let Some(text) = &page.diagnostic_logs
+                            {
+                                this.done(&key);
+                                if this.place() == place {
+                                    this.logs = Some(LogPreview { computer, text: text.as_str().into(), save_problem: None });
+                                    this.focus_confirm = true;
+                                }
+                                return;
+                            }
                             this.done_at(&key, &at.section);
                             // What it leads on to, as the box says (an install's sign-in).
                             if let Ok(Changed::Done(page)) = &done

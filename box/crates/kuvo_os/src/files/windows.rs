@@ -482,26 +482,41 @@ pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
     Ok(super::DiskSpace { available, total })
 }
 
+/// Keep the directory from being replaced while opening its child.
+pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
+    if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(':') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let _hold = hold_directory(folder)?;
+    open_payload(&folder.join(name))
+}
+
+fn hold_directory(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let handle = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = handle.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(handle)
+}
+
 /// Keep each directory open without delete sharing so it cannot be replaced by
 /// a junction while the exact entry beneath it is being removed.
 pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> io::Result<()> {
     use std::{os::windows::fs::MetadataExt, path::Component};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
     let mut path = anchor.to_owned();
     let mut held = Vec::new();
     let mut parts = relative.components().peekable();
     loop {
-        let handle = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)?;
-        let meta = handle.metadata()?;
-        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        let handle = hold_directory(&path)?;
         held.push(handle);
         let Some(Component::Normal(name)) = parts.next() else {
             return Err(io::ErrorKind::InvalidInput.into());

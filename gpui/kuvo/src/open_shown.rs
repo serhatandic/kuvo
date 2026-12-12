@@ -215,7 +215,7 @@ fn copy_at(dest: &Path) -> io::Result<tempfile::NamedTempFile> {
     tempfile::NamedTempFile::new_in(parent)
 }
 
-fn write_received(bytes: &[u8], dest: &Path) -> io::Result<()> {
+pub(crate) fn write_received(bytes: &[u8], dest: &Path) -> io::Result<()> {
     let mut copy = copy_at(dest)?;
     copy.write_all(bytes)?;
     #[cfg(target_os = "macos")]

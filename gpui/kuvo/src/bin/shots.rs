@@ -1102,6 +1102,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
+    Screen { slug: "settings-devbox-logs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_devbox_logs) },
     Screen { slug: "settings1205-advanced-copied", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1205_advanced_copied) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
     // #994: a computer's page while it isn't answering: offline (its changes off), a refresh that
@@ -1463,6 +1464,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-this-mac-restart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_restart) },
     Screen { slug: "settings-this-mac-devices-off", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_devices) },
     Screen { slug: "settings-this-mac-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
+    // #5772: a Mac with no Kuvo window, seen from another computer: Open System Settings opens on its screen.
+    Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
+    Screen { slug: "settings5772-elsewhere-opened", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
+    Screen { slug: "settings5772-elsewhere-nobody", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
+    Screen { slug: "settings5772-elsewhere-opened-then-nobody", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-a-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(elsewhere) },
     Screen { slug: "settings-a-machine", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
     Screen { slug: "settings-a-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(away) },
@@ -2762,6 +2768,14 @@ settings_shot!(settings5799_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
 settings_shot!(settings1129_this_mac_advanced, "box//advanced", "");
 /// Advanced just after Copy Diagnostics: its button says Copied, with a check (#5111).
+fn settings_devbox_logs(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "box/key_devbox/advanced", window, cx);
+    let page = w.client().peer("key_devbox").expect("devbox").settings_page("advanced").expect("Advanced");
+    let (row, show) = page.action("logs-folder", "show").expect("Show Logs");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Do {
+        at: kuvo::settings::At::of("advanced", row), action: show.id.clone(), confirm: None, asked: false,
+    }, cx));
+}
 fn settings1205_advanced_copied(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "box//advanced", window, cx);
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Copy(kuvo::stand_in::settings::DIAGNOSTICS.into()), cx));
@@ -3460,6 +3474,10 @@ fn this_mac_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Con
         None => kuvo::settings::Act::Change { at, value: serde_json::json!(false), asked: false },
     };
     view.update(cx, |view, cx| view.act(act, cx));
+}
+/// Files' Open System Settings, pressed on another computer's page.
+fn this_mac_open_files(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    this_mac_asks(w, "allows-fullDiskAccess", window, cx);
 }
 fn this_mac_restart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     this_mac_asks(w, "state", window, cx);
@@ -6211,6 +6229,20 @@ fn main() -> anyhow::Result<()> {
                     "settings-this-mac" | "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
+            }
+            if screen.slug.starts_with("settings5772-") {
+                use kuvo::stand_in::permissions::Permissions;
+                let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
+                stand_in.set_elsewhere(true);
+                stand_in.set_computer_name("mini-local");
+                stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
+                stand_in.set_computer(|computer| {
+                    computer.nobody_at_screen = screen.slug.ends_with("-nobody");
+                    // (Opened a moment ago, and nobody is signed in there now.)
+                    if screen.slug.contains("-opened-then-") {
+                        computer.opened_panes = vec!["fullDiskAccess".into()];
+                    }
+                });
             }
             if screen.slug == "settings-a-unreached" {
                 stand_in.forget_peers();

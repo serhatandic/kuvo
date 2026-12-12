@@ -37,6 +37,9 @@ pub struct Section {
 /// A section's page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Page {
+    /// Returned only to the desktop that requested a log snapshot.
+    #[serde(default, rename = "diagnosticLogs")]
+    pub diagnostic_logs: Option<String>,
     #[serde(default, rename = "pendingComputers")]
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     /// A flow started by this very action, whose browser return is prepared before it opens.

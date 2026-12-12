@@ -1,4 +1,4 @@
-//! Advanced: the computer's diagnostics to copy and its logs (opened on the computer itself), Reset
+//! Advanced: the computer's diagnostics to copy and its logs, Reset
 //! to Defaults for what these pages keep for it alone, and how Kuvo leaves it: Remove Kuvo, or a
 //! rented sandbox's Cancel Sandbox….
 
@@ -6,31 +6,27 @@ use serde_json::{Value, json};
 
 use super::{in_words, page as made, titled};
 
-/// What the page is made from: the computer's title as the page names it ("This Mac"), its name
-/// as Remove Kuvo's sheet names it, its diagnostics, where its logs are as shown and the address
-/// that opens them (none: asked for from elsewhere, so they open on the computer itself), and
-/// whether it's a rented sandbox.
+/// The computer's names on the page and removal sheet, its diagnostics, why it
+/// refused log access (if applicable), and whether it is a rented sandbox.
 pub struct Advanced<'a> {
     pub title: &'a str,
     pub name: &'a str,
     pub diagnostics: &'a str,
-    pub logs: &'a str,
-    pub logs_address: Option<&'a str>,
+    pub logs_denied: Option<&'a str>,
     pub rented: bool,
 }
 
 /// The page.
 pub fn page(advanced: &Advanced) -> Value {
     let where_ = in_words(advanced.title);
-    let show = match advanced.logs_address {
-        Some(address) => json!({ "id": "show", "title": "Show Logs", "opens": address }),
-        None => json!({ "id": "show", "title": "Show Logs", "can": { "why": format!("Open it on {} itself.", advanced.title) } }),
-    };
-    // (The logs folder is what to look in when something's wrong: in that card, not one of its own.)
+    let mut show = json!({ "id": "show", "title": "Show Logs", "busyWords": "Reading logs…" });
+    if let Some(why) = advanced.logs_denied {
+        show["can"] = json!({ "why": why });
+    }
     let diagnosis = titled("diagnostics", "When Something’s Wrong", vec![
         json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
             "actions": [{ "id": "copy", "title": "Copy", "copies": advanced.diagnostics }] }),
-        json!({ "id": "logs-folder", "title": "Logs", "line": advanced.logs, "kind": "actions", "actions": [show] }),
+        json!({ "id": "logs-folder", "title": "Logs", "line": "Recent Kuvo logs. Check for private details before sharing.", "kind": "actions", "actions": [show] }),
     ]);
     let reset = titled("reset", "Reset", vec![json!({ "id": "reset", "title": "Reset to defaults",
         "line": format!("What these pages keep for {where_} alone goes back to how it starts."), "kind": "actions",
@@ -73,7 +69,7 @@ mod tests {
     /// Reset speaks of the computer as a sentence says it: "this Mac", never always "this Mac".
     #[test]
     fn reset_names_the_computer_the_page_is_for() {
-        let made = |title| page(&Advanced { title, name: "devbox", diagnostics: "", logs: "~/.kuvo-code/run", logs_address: None, rented: false }).to_string();
+        let made = |title| page(&Advanced { title, name: "devbox", diagnostics: "", logs_denied: None, rented: false }).to_string();
         assert!(made("This Mac").contains("Reset this Mac’s settings"));
         assert!(made("devbox").contains("Reset devbox’s settings") && !made("devbox").contains("this Mac"));
     }

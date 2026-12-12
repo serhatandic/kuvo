@@ -916,7 +916,7 @@ impl Render for SettingsView {
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
             return div().id("settings-page").debug_selector(|| "settings-held".into()).size_full().bg(c.sidebar);
         }
-        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some() || self.why_skipped) {
+        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some() || self.why_skipped || self.logs.is_some()) {
             window.focus(&self.confirm_focus, cx);
         }
         if self.theme != cx.theme().id {
@@ -1107,6 +1107,29 @@ impl Render for SettingsView {
             let close = sheet.clone();
             sheet_keyed(sheet.clone().into_any_element(), ("vault-sheet", sheet.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.dismissed(cx)), cx)
         });
+        let logs = self.logs.as_ref().map(|preview| {
+            let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {
+                this.logs = None;
+                cx.notify();
+            };
+            let card = kuvo_ui::Modal::new("settings-logs")
+                .bars()
+                .width(kuvo_ui::ModalWidth::Wide)
+                .max_h(window.viewport_size().height - space::S6 * 2.)
+                .track_focus(&self.confirm_focus)
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        close(this, cx);
+                    }
+                }))
+                .title(format!("Logs from {}", preview.computer))
+                .child(crate::panel::files::text_preview("Kuvo Logs.txt", &preview.text, preview.text.lines().count(), cx))
+                .when_some(preview.save_problem.clone(), |card, error| card.footer_top(div().text_ui(TypeSize::Small).text_color(c.danger).child(error)))
+                .button(Button::new("settings-logs-save", "Save a Copy…").on_click(cx.listener(|this, _, _, cx| this.save_logs(cx))))
+                .button(Button::new("settings-logs-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
+                .into_any_element();
+            sheet_keyed(card, "settings-logs", crate::overlay::closing(cx, move |this: &mut Self, _, cx| close(this, cx)), cx)
+        });
         // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
         // Why some of Kuvo 0.7's sign-ins stayed in the Keychain: each, and the box's reason.
         let why_skipped = self.why_skipped.then(|| self.old_sign_ins.clone()).flatten().map(|said| {
@@ -1158,6 +1181,7 @@ impl Render for SettingsView {
             .children(vault_sheet)
             .children(folder_picker)
             .children(why_skipped)
+            .children(logs)
     }
 }
 
