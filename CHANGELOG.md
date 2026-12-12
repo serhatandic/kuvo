@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- In Activity, change when one conversation summarizes or reset it to follow Settings. If the number exceeds the model’s limit, the card says so.
 - Change permissions in the model card. The model shows a pencil for Accept Edits, an amber bolt for Full Access and a dot when it asks first for now.
 - The lines under Favourites, Search and Reasoning in the model picker line up at every text size.
 
