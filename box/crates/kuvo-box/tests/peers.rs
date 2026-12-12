@@ -4862,6 +4862,38 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         assert_eq!(reply["item"]["status"], "in-progress");
         assert_eq!(reply["item"]["notes"], json!([]));
         assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
+
+        // The main's Owner filter finds the item by the coding agent the member's session runs on,
+        // idle, at work on another turn, and idle again.
+        let (status, mut lists) = request_start(&a, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        for (step, running) in [(0, false), (1, true), (2, false)] {
+            if step == 1 {
+                loop {
+                    let (code, reply) = request(&b, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_memberagain","text":"wait for interrupt"})), true).await;
+                    assert!(matches!(code, 200 | 409), "{reply}");
+                    if code == 200 { break; }
+                    tokio::task::yield_now().await;
+                }
+            } else if step == 2 {
+                assert_eq!(request(&b, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+            }
+            loop {
+                let list = next_line(&mut lists).await;
+                let row = &list["sessions"][session];
+                if row.is_object() && (row["running"] == true) == running { break; }
+            }
+            let (code, queue) = request(&a, "GET", "kuvo/work-queue?owner=all&owners=codex-cli", None, true).await;
+            assert_eq!(code, 200, "{queue}");
+            assert_eq!(queue["ownerFilters"], json!([
+                {"kind":"you","id":"usr_you","name":"Your own"},
+                {"kind":"agent","id":"codex-cli","name":"Codex"},
+            ]), "running: {running}");
+            let items = queue["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "running: {running}, {queue}");
+            assert_eq!(items[0]["id"], id);
+            assert_eq!(items[0]["sessions"][0]["session"], session);
+        }
     }).await.expect("linked work on a member reached its main computer");
 }
 
