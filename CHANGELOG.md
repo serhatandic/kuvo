@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
 - A conversation you start on another computer opens even while the sidebar is catching up.
+- If a computer refuses live updates, the latest messages stay visible alongside the error.
 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 - Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
