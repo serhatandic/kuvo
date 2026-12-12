@@ -1405,8 +1405,8 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, act
 /// so moving between them never changes the card's height (#5916). The others are laid out, unseen
 /// and untouchable, under it.
 fn one_place(layers: Vec<AnyElement>, shown: usize) -> gpui::Div {
-    div().flex().items_start().w_full().children(layers.into_iter().enumerate().map(|(ix, layer)| {
-        div().flex_none().w_full().when(ix > 0, |d| d.ml(relative(-1.))).when(ix != shown, |d| d.invisible()).child(layer)
+    div().flex().min_h_0().w_full().children(layers.into_iter().enumerate().map(|(ix, layer)| {
+        div().flex_none().flex().flex_col().min_h_0().w_full().when(ix > 0, |d| d.ml(relative(-1.))).when(ix != shown, |d| d.invisible()).child(layer)
     }))
 }
 
@@ -1826,10 +1826,17 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
     div()
         .flex()
         .flex_col()
-        .child(heading)
-        .children(window_rows(account, &card.lines, now, cx))
+        .min_h_0()
+        .child(heading.flex_none())
+        .child(
+            div()
+                .id(SharedString::from(format!("plan-windows-{key}")))
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(window_rows(account, &card.lines, now, cx))
+                .children(foot),
+        )
         .children(account_rest(account, card, now, state, false, cx))
-        .children(foot)
         .into_any_element()
 }
 
@@ -1885,8 +1892,8 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
 /// one's details: at first the plan its ring shows, as the box says (`ring`), then whichever line
 /// is clicked. Every plan's details take the same place, as tall as the tallest, so selecting
 /// another never changes the card's height, and the card never moves from under the pointer. In a
-/// window too short for all of it, the list alone gives way, down to one line, and scrolls: the
-/// head, the details and what's under them stay whole.
+/// short window the list and the usage windows scroll independently, leaving the heading
+/// and reset controls in view.
 fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let service = members.first().map(|member| member.service.clone()).unwrap_or_default();
     // (Each with the window its line shows, as the box says: `strip[].line`.)
@@ -1944,7 +1951,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                 ),
         )
         .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
-        .child(div().debug_selector(|| "ledger-details".into()).flex_none().pb(space::S1).child(one_place(details, selected)))
+        .child(div().debug_selector(|| "ledger-details".into()).flex().flex_col().min_h_0().pb(space::S1).child(one_place(details, selected)))
         .children(updating_line(updating, cx))
         .into_any_element()
 }
