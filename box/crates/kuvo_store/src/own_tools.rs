@@ -124,6 +124,13 @@ pub fn is(name: &str, tool: &str) -> bool {
     self::tool(name) == Some(tool)
 }
 
+/// Whether a step named `name` is a call of Kuvo's `tool`, where that decides what it may do: by
+/// the tool's name alone, or with Kuvo's server before it. Another server can have a tool of the
+/// same name (`other_queue_show`), so how a name ends says nothing of whose tool it is.
+pub fn calls(name: &str, tool: &str) -> bool {
+    name == tool || is(name, tool)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +144,20 @@ mod tests {
         for name in ["kuvo_", "kuvoshow_file", "linear_list_issues", "mcp__linear__list", "show_file"] {
             assert_eq!(tool(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn another_servers_tool_of_the_same_name_isnt_kuvos() {
+        for name in ["queue_show", "kuvo_queue_show", "mcp__kuvo__queue_show", "kuvo-browser_queue_show", "mcp__kuvo-browser__queue_show"] {
+            assert!(calls(name, "queue_show"), "{name}");
+        }
+        for name in [
+            "other_queue_show", "mcp__other__queue_show", "mcp_other_queue_show", "notkuvo_queue_show", "Kuvo_queue_show",
+            "kuvo_labs_queue_show", "kuvo_integration_other__queue_show", "mcp_kuvo_queue_show", "kuvo_queue_show_all", "_queue_show",
+        ] {
+            assert!(!calls(name, "queue_show"), "{name}");
+        }
+        assert!(calls("kuvo_kuvo_help", "kuvo_help") && calls("kuvo_help", "kuvo_help"));
     }
 
     #[test]

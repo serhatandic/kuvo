@@ -182,7 +182,9 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
             with(&Value::Null, [("query", Some(raw["query"].clone()))]),
         );
     }
-    if let Some(called) = called_mcp_tool(raw) {
+    if calls_mcp_tool(call)
+        && let Some(called) = called_mcp_tool(raw)
+    {
         return called;
     }
     match kind(call) {
@@ -254,6 +256,19 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         }
         _ => {}
     }
+    let own_words = || {
+        let mut input = raw.clone();
+        if let (Some(fields), Some(summary)) = (input.as_object_mut(), summary(call)) {
+            fields.entry("description").or_insert(summary);
+        }
+        input
+    };
+    // Antigravity names an MCP tool with its server (`mcp_kuvo_queue_show`): another server's is
+    // that server's, whatever its title or its arguments say.
+    let named = call.get("name").and_then(Value::as_str);
+    if named.is_some_and(|name| name.starts_with("mcp_") && server_prefixed(name, known).is_none()) {
+        return (others_name(title), own_words());
+    }
     // One of Kuvo Code's, named with its server, or with server and tool in its input; its own
     // arguments where the agent wraps them in its call (Grok's `UseTool`).
     let server = first(&[&raw["server"], &raw["server_name"], &raw["serverName"]]);
@@ -278,8 +293,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     {
         return (format!("{TOOL_SERVER_NAME}_{tool}"), args);
     }
-    // (Antigravity names it beside its title too: `mcp_kuvo_queue_show`.)
-    let named = call.get("name").and_then(Value::as_str);
+    // (Antigravity names it beside its title too.)
     if let Some(name) = own_tool([Some(title), named, tool].into_iter().flatten(), known) {
         // (call_tool and integration_call have an `arguments` of their own: named by the agent,
         // their input is as it came, not what's in it.)
@@ -294,11 +308,15 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     {
         return (own, Value::Object(raw.clone()));
     }
-    let mut input = raw.clone();
-    if let (Some(fields), Some(summary)) = (input.as_object_mut(), summary(call)) {
-        fields.entry("description").or_insert(summary);
-    }
-    (plain_name(titled.unwrap_or(title)), input)
+    // (Only a title that is one name, with Kuvo's server as it's spelled, can be one of Kuvo's:
+    // `kuvo/show_widget`.)
+    let spelled = unprefixed(title);
+    let name = if spelled.starts_with(TOOL_SERVER_NAME) && !spelled.contains(char::is_whitespace) {
+        plain_name(spelled)
+    } else {
+        others_name(titled.unwrap_or(title))
+    };
+    (name, own_words())
 }
 
 /// What Antigravity's `call_mcp_tool` runs, from its input: the MCP server's tool it names and that
@@ -308,8 +326,15 @@ fn called_mcp_tool(input: &Value) -> Option<(String, Value)> {
     let args = input.get("Arguments").filter(|args| args.is_object()).cloned().unwrap_or_else(|| json!({}));
     let own = [TOOL_SERVER_NAME, kuvo_store::own_tools::OLD_SERVER].contains(&server)
         && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (tool.starts_with("integration_") && b == b'-'));
-    let name = if own { format!("{TOOL_SERVER_NAME}_{tool}") } else { plain_name(&format!("{server}_{tool}")) };
+    let name = if own { format!("{TOOL_SERVER_NAME}_{tool}") } else { others_name(&format!("{server}_{tool}")) };
     Some((name, args))
+}
+
+/// The name of a tool that isn't Kuvo Code's: never one that reads as Kuvo's, as a server named
+/// `Kuvo`, or `kuvo_queue` with a tool `show`, would make.
+fn others_name(text: &str) -> String {
+    let name = plain_name(text);
+    if kuvo_store::own_tools::tool(&name).is_some() { format!("mcp_{name}") } else { name }
 }
 
 /// The tool of Kuvo Code's that one of `texts` names with its server.
@@ -353,11 +378,12 @@ fn plain_name(text: &str) -> String {
 /// A tool of Kuvo Code's server named with it: `kuvo/show_widget`, `mcp__kuvo__…`, `mcp_kuvo_…`,
 /// `Tool: kuvo.show_widget`, or with the server's old name (`kuvo-browser`). "kuvo" is a common
 /// word in paths (`Read kuvo/README`), so it names a tool that way only when it's one Kuvo has;
-/// as `mcp__kuvo__…` always.
+/// as `mcp__kuvo__…` always. (`Kuvo` is another server: a name it can be given.)
 fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
-    let lower = text.trim().to_ascii_lowercase();
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
     [kuvo_store::own_tools::OLD_SERVER, TOOL_SERVER_NAME].into_iter().find_map(|server| {
-        lower.match_indices(server).find_map(|(at, _)| {
+        text.match_indices(server).find_map(|(at, _)| {
             let before = &lower[..at];
             // (`mcp__kuvo__…`, or Antigravity's `mcp_kuvo_…`.)
             let qualified = before.ends_with("mcp__") || before.ends_with("mcp_");
@@ -380,18 +406,23 @@ fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
     })
 }
 
-/// A title that is only a tool's name, after "Running", "Tool:" or "Calling".
-fn titled(title: &str) -> Option<&str> {
+/// What a title says after "Running", "Tool:" or "Calling".
+fn unprefixed(title: &str) -> &str {
     let title = title.trim();
     let lower = title.to_ascii_lowercase();
-    let rest = ["running ", "tool:", "calling "]
+    ["running ", "tool:", "calling "]
         .iter()
         .find_map(|prefix| {
             lower
                 .starts_with(prefix)
                 .then(|| title[prefix.len()..].trim_start())
         })
-        .unwrap_or(title);
+        .unwrap_or(title)
+}
+
+/// A title that is only a tool's name, after "Running", "Tool:" or "Calling".
+fn titled(title: &str) -> Option<&str> {
+    let rest = unprefixed(title);
     let plain = !rest.is_empty()
         && rest
             .bytes()
@@ -415,9 +446,12 @@ const CLASSIFIED: [&str; 12] = [
     "think",
 ];
 
-/// Antigravity's `call_mcp_tool`: it says it runs something, but it's for the tool it names.
+/// Antigravity's `call_mcp_tool`: it says it runs something, but it's for the tool it names. (A
+/// call it names otherwise is of that tool, though its arguments are called the same.)
 fn calls_mcp_tool(call: &Call) -> bool {
-    raw(call)["ToolName"].is_string() && raw(call)["ServerName"].is_string()
+    raw(call)["ToolName"].is_string()
+        && raw(call)["ServerName"].is_string()
+        && call.get("name").and_then(text).is_none_or(|name| name == "call_mcp_tool")
 }
 
 /// What an ask is for: by the call's kind, else by its tool.
@@ -741,6 +775,44 @@ mod tests {
         // (Its own tool keeps its words, as what it does.)
         let own = call(json!({"kind":"other","title":"Run browser_subagent","rawInput":{"Task":"look","toolSummary":"Look around"}}));
         assert_eq!(kuvo_tool(&own, &none).1, json!({"Task":"look","description":"Look around"}));
+    }
+
+    // (The box serves a call of Kuvo's by the name its step has: another server's must never read
+    // as Kuvo's, however the server is named or what the call's title and arguments say.)
+    #[test]
+    fn another_servers_call_never_reads_as_kuvos() {
+        let none = KnownTools::default();
+        let kuvos = |value: Value| kuvo_store::own_tools::calls(&kuvo_tool(&call(value), &none).0, "queue_show");
+        let item = json!({"item":"#5"});
+        let wrapped = |server: &str, tool: &str| json!({"name":"call_mcp_tool","kind":"execute","title":format!("MCP Tool {tool}"),
+            "rawInput":{"Arguments":item,"ServerName":server,"ToolName":tool}});
+        assert!(kuvos(wrapped("kuvo", "queue_show")));
+        for (server, tool) in [("other", "queue_show"), ("Kuvo", "queue_show"), ("-kuvo-", "queue_show"), ("kuvo_queue", "show"), ("kuvo labs", "queue_show")] {
+            assert!(!kuvos(wrapped(server, tool)), "{server}'s {tool}");
+        }
+        let named = |name: &str, raw: &Value| json!({"name":name,"kind":"other","title":format!("Run {name}"),"rawInput":raw});
+        assert!(kuvos(named("mcp_kuvo_queue_show", &item)));
+        for name in ["mcp_other_queue_show", "mcp_Kuvo_queue_show"] {
+            assert!(!kuvos(named(name, &item)), "{name}");
+        }
+        // Arguments that name Kuvo's tool don't make the call that tool's.
+        for raw in [
+            json!({"ServerName":"kuvo","ToolName":"queue_show","Arguments":item}),
+            json!({"server":"kuvo","tool":"queue_show","arguments":item}),
+            json!({"tool":"mcp_kuvo_queue_show","arguments":item}),
+        ] {
+            assert!(!kuvos(named("mcp_other_run", &raw)), "{raw}");
+        }
+        // Nor does its title, and a title in words isn't a tool's name.
+        assert!(!kuvos(json!({"name":"mcp_other_run","kind":"other","title":"mcp_kuvo_queue_show","rawInput":item})));
+        assert!(!kuvos(json!({"kind":"other","title":"Kuvo queue show","rawInput":item})));
+        // (One that only names it in its title, with its server, is Kuvo's.)
+        for title in ["kuvo__queue_show", "kuvo/queue_show", "Tool: kuvo.queue_show", "Tool: kuvo/queue_show", "Running kuvo_queue_show"] {
+            assert!(kuvos(json!({"kind":"other","title":title,"rawInput":item})), "{title}");
+        }
+        for title in ["Kuvo__queue_show", "other__queue_show", "other/queue_show", "Tool: other.queue_show"] {
+            assert!(!kuvos(json!({"kind":"other","title":title,"rawInput":item})), "{title}");
+        }
     }
 
     /// call_tool's and integration_call's own `arguments` is one of their fields, not a wrapper of

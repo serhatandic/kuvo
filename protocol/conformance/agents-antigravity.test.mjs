@@ -429,20 +429,34 @@ describe("Antigravity and Kuvo's tools", () => {
 describe("An Antigravity subagent and Kuvo's tools", () => {
   // (A subagent's calls come only from its record, which names a tool `mcp_kuvo_…` or wraps it in
   // `call_mcp_tool`, with `agy`'s notes among the arguments: the box didn't find the call it
-  // served among the subagent's, and refused its Work Queue tools.)
-  test("its queue_show and vault_items go through as its record has them, and a call it isn't making is refused", { timeout: 120000 }, async () => {
+  // served among the subagent's, and refused its Work Queue tools. And another server's tool of the
+  // same name and arguments was taken as Kuvo's, the conversation's own and the subagent's.)
+  test("its queue_show and vault_items go through as its record has them, and neither another server's queue_show nor a call it isn't making does", { timeout: 180000 }, async () => {
     const id = "ses_agySubagentTools";
     await withAgy({}, async (acp) => {
       const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
       const record = (native, steps) => write(path.join(brain, native, ".system_generated", "logs", "transcript.jsonl"), steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
       const answers = () => acp.heard().filter((line) => line.mcp).map((line) => line.mcp);
+      const refused = async (count) => {
+        const said = await answered(count);
+        assert.equal(said.isError, true, said.text);
+        assert.match(said.text, /Only a conversation's own tool call can use Work Queue tools/);
+      };
       const answered = (count) => until(() => answers().length >= count && answers()[count - 1], () => [`Call ${count} was never answered.`, JSON.stringify(answers()), acp.log()].join("\n"), 30000);
       acp.script("Ask a subagent", [
         { update: { sessionUpdate: "tool_call", toolCallId: "add", status: "in_progress", name: "mcp_kuvo_queue_add", kind: "other", title: "Run mcp_kuvo_queue_add", rawInput: { title: "Read by a subagent", toolSummary: "Add an item" } } },
         { mcp: { name: "queue_add", arguments: { title: "Read by a subagent" } } },
         { update: { sessionUpdate: "tool_call_update", toolCallId: "add", status: "completed" } },
+        // Its own call, of another server's queue_show and then of Kuvo's.
+        ...["other", "kuvo"].flatMap((server) => [
+          { update: { sessionUpdate: "tool_call", toolCallId: `show-${server}`, status: "in_progress", name: "call_mcp_tool", kind: "execute", title: "MCP Tool queue_show", rawInput: { Arguments: { item: "#1" }, ServerName: server, ToolName: "queue_show" } } },
+          { mcp: { name: "queue_show", arguments: { item: "#1" } } },
+          { update: { sessionUpdate: "tool_call_update", toolCallId: `show-${server}`, status: "completed" } },
+        ]),
         words("Waiting for the subagent."),
         // (The subagent's calls, which come over its conversation's own connection.)
+        { until: "child-other" },
+        { mcp: { name: "queue_show", arguments: { item: "#1" } } },
         { until: "child-shows" },
         { mcp: { name: "queue_show", arguments: { item: "#987654" } } },
         { mcp: { name: "queue_show", arguments: { item: "#1" } } },
@@ -455,8 +469,12 @@ describe("An Antigravity subagent and Kuvo's tools", () => {
       const added = await answered(1);
       assert.equal(added.isError, false, added.text);
       assert.match(added.text, /^Added #1 /);
+      await refused(2);
+      const own = await answered(3);
+      assert.equal(own.isError, false, own.text);
+      assert.match(own.text, /Read by a subagent/);
       const native = acp.sent("session/prompt")[0].params.sessionId, child = "fixture-child-tools";
-      const steps = [{ type: "SYSTEM_MESSAGE", content: "Read the item." }, { type: "PLANNER_RESPONSE", tool_calls: [{ name: "mcp_kuvo_queue_show", args: { item: '"#1"', toolSummary: '"Read the item"', toolAction: '"Reading"' } }] }];
+      const steps = [{ type: "SYSTEM_MESSAGE", content: "Read the item." }, { type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args: { Arguments: '{"item":"#1"}', ServerName: '"other"', ToolName: '"queue_show"' } }] }];
       record(child, steps);
       record(native, [
         { type: "USER_INPUT", created_at: new Date().toISOString(), content: "Ask a subagent" },
@@ -466,13 +484,19 @@ describe("An Antigravity subagent and Kuvo's tools", () => {
       const session = await until(async () => toolCalls(await acp.rows(id)).find((tool) => tool.name === "subagent")?.state?.metadata?.sessionID, () => "The subagent never appeared.\n" + acp.log(), 30000);
       const running = (count) => until(async () => { const calls = toolCalls(await acp.rows(session)); return calls.length === count && calls.at(-1).state.status === "running" && calls.at(-1); }, () => `The subagent's call ${count} never ran.\n` + acp.log(), 30000);
 
-      const show = await running(1);
+      // Another server's queue_show of the same item: not Kuvo's.
+      await running(1);
+      acp.go("child-other");
+      await refused(4);
+
+      steps.push({ type: "GENERIC", content: "Created At: x\nCompleted At: y\nAnother's item." },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "mcp_kuvo_queue_show", args: { item: '"#1"', toolSummary: '"Read the item"', toolAction: '"Reading"' } }] });
+      record(child, steps);
+      const show = await running(2);
       acp.go("child-shows");
       // Another item than the one its call names: not its call.
-      const other = await answered(2);
-      assert.equal(other.isError, true, other.text);
-      assert.match(other.text, /Only a conversation's own tool call can use Work Queue tools/);
-      const shown = await answered(3);
+      await refused(5);
+      const shown = await answered(6);
       assert.equal(shown.isError, false, shown.text);
       assert.match(shown.text, /Read by a subagent/);
       assert.deepEqual([show.name, show.state.input], ["kuvo_queue_show", { item: "#1" }]);
@@ -480,10 +504,10 @@ describe("An Antigravity subagent and Kuvo's tools", () => {
       steps.push({ type: "GENERIC", content: "Created At: x\nCompleted At: y\nThe item." },
         { type: "PLANNER_RESPONSE", tool_calls: [{ name: "call_mcp_tool", args: { Arguments: "{}", ServerName: '"kuvo"', ToolName: '"vault_items"', toolSummary: '"List vault items"' } }] });
       record(child, steps);
-      const list = await running(2);
+      const list = await running(3);
       assert.deepEqual([list.name, list.state.input], ["kuvo_vault_items", {}]);
       acp.go("child-lists");
-      const listed = await answered(4);
+      const listed = await answered(7);
       assert.equal(listed.isError, false, listed.text);
 
       steps.push({ type: "GENERIC", content: "Created At: x\nCompleted At: y\nNothing." }, { type: "PLANNER_RESPONSE", content: "Read it." });

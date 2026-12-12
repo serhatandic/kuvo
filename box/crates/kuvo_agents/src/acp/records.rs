@@ -866,6 +866,14 @@ mod tests {
             recorded("call_mcp_tool", json!({"Arguments":{"item":"#5"},"ServerName":"other","ToolName":"queue_show"})),
             ("other_queue_show".into(), json!({"item":"#5"}))
         );
+        // However its server is named, the box's check never takes it as Kuvo's.
+        for (server, tool) in [("other", "queue_show"), ("Kuvo", "queue_show"), ("kuvo_queue", "show")] {
+            let (name, _) = recorded("call_mcp_tool", json!({"Arguments":{"item":"#5"},"ServerName":server,"ToolName":tool}));
+            assert!(!kuvo_store::own_tools::calls(&name, "queue_show"), "{server}'s {tool}: {name}");
+        }
+        for name in ["mcp_other_queue_show", "mcp_Kuvo_queue_show"] {
+            assert!(!kuvo_store::own_tools::calls(&recorded(name, json!({"item":"#5"})).0, "queue_show"), "{name}");
+        }
         // An argument the tool has no field for still counts.
         assert_eq!(recorded("mcp_kuvo_vault_items", json!({"kind":"key"})).1, json!({"kind":"key"}));
         // Arguments cut short aren't a call without any, and one that names no tool isn't Kuvo's.
