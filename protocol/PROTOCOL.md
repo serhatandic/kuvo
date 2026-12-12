@@ -838,7 +838,9 @@ its older reading.
 
 - A coding agent's account name is the box's `account.name` (and Accounts'
   `metadata.accountName`, Usage's `title` / `card.title`): current plan and login
-  or local label. Draw it whole. `agentName` is just the installed program's name.
+  or local label. Where the agent's name or mark is already shown, draw the box's
+  `account.shortName` (or `metadata.accountShortName`, Usage's `card.name`) instead.
+  Keep the login before cutting the plan. `agentName` is just the installed program's name.
   The optional plan is absent when it could not be read anew; never restore an older plan
   from a cached label. Older boxes may omit `metadata.accountName` or supply older titles.
 - A model `runs`, or has `missing`: `model` (pick one), `signIn`, `key`, `install`, or `gone` (its

@@ -178,6 +178,13 @@ pub fn display_account(base: &str, plan: Option<&str>, who: Option<&str>, label:
     parts.join(" · ")
 }
 
+/// The very same account name where the agent is already shown. Keep everything
+/// after its name (including the login, label and any disambiguating suffix).
+/// If there's no other information, keep the full name.
+pub fn short_account_name(full: &str) -> &str {
+    full.split_once(" · ").map_or(full, |(_, short)| short)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Account {
     pub kind: AgentKind,

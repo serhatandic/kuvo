@@ -412,7 +412,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
         Standing::Problem => in_use.map(|said| said.trouble.clone()).unwrap_or_default(),
-        Standing::Unchecked => match meta.get("lastAccountName").and_then(Value::as_str) {
+        Standing::Unchecked => match meta.get("lastAccountShortName").or_else(|| meta.get("lastAccountName")).and_then(Value::as_str) {
             Some(last) => format!("Last seen · {last}. Couldn’t check just now."),
             None => "Couldn’t check just now".into(),
         },
@@ -420,6 +420,8 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             let said = in_use.expect("signed in with one");
             if agents && flag("unchecked") {
                 "Couldn’t check just now".into()
+            } else if agents && meta.contains_key("accountShortName") {
+                words_of("accountShortName")
             } else if agents && meta.contains_key("accountName") {
                 words_of("accountName")
             } else {
@@ -806,6 +808,35 @@ mod tests {
             assert_eq!((listed_kind, listed), (case["kind"].as_str().unwrap(), case["listed"] == true), "{}", case["about"]);
             assert_eq!(service(&case["account"], agents), case["service"].as_str(), "{}", case["about"]);
         }
+    }
+
+    #[test]
+    fn a_short_account_line_never_replaces_an_unchecked_sign_in() {
+        let mut account = json!({
+            "id": "claude-code", "name": "Claude Code",
+            "connections": [{"type":"agent","method":"oauth","label":"sam@example.test",
+                "status":{"status":"connected"}}],
+            "metadata":{"source":"agent","agent":"claude","installed":true,
+                "accountName":"Claude Code · Ultra · sam@example.test",
+                "accountShortName":"Ultra · sam@example.test"}
+        });
+        let line = |account: &Value| {
+            let (_, facts) = describe(std::slice::from_ref(account), true, &Default::default(), "Studio", &BTreeSet::new()).remove(0);
+            facts["line"].clone()
+        };
+        assert_eq!(line(&account), "Ultra · sam@example.test");
+        account["metadata"]["unchecked"] = json!(true);
+        assert_eq!(line(&account), "Couldn’t check just now");
+        account["metadata"]["unchecked"] = json!(false);
+        account["metadata"].as_object_mut().unwrap().remove("accountShortName");
+        assert_eq!(line(&account), "Claude Code · Ultra · sam@example.test");
+        // One last seen, not read this time: short too, its row already says the agent.
+        account["connections"] = json!([]);
+        account["metadata"]["unchecked"] = json!(true);
+        account["metadata"]["lastAccountName"] = json!("Claude Code · Plan not checked · sam@example.test");
+        assert_eq!(line(&account), "Last seen · Claude Code · Plan not checked · sam@example.test. Couldn’t check just now.");
+        account["metadata"]["lastAccountShortName"] = json!("Plan not checked · sam@example.test");
+        assert_eq!(line(&account), "Last seen · Plan not checked · sam@example.test. Couldn’t check just now.");
     }
 
     #[test]
