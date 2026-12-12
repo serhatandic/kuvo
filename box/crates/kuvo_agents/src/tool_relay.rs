@@ -110,6 +110,12 @@ const NATIVE_TIMEOUT: Duration = Duration::from_secs(960);
 /// How long a request to Kuvo's own tools waits for the box to finish starting before it's told
 /// to come again (`503`: the forwarder asks again, as it does while the relay restarts).
 const STARTING_WAIT: Duration = Duration::from_secs(45);
+/// How long one that only discovers the tools waits instead: a very large home takes minutes to
+/// start, and an agent told to come again may count its tools as failed. Still an end, for a box
+/// that never starts, and within what a forwarder gives one request (`NATIVE_TIMEOUT` and
+/// `FORWARDER_WAITS`), so those of earlier releases get their list too. A call keeps the short
+/// wait: it isn't run minutes after the agent asked, when it may have given up on it.
+const DISCOVERY_WAIT: Duration = Duration::from_secs(10 * 60);
 const ENGINE_SESSION: &str = "@engine";
 
 /// What reaches a conversation's tools through the relay: an agent's thread,
@@ -373,12 +379,12 @@ impl ToolRelay {
         self.0.started.send_replace(true);
     }
 
-    /// Wait until the box has started, at most `STARTING_WAIT`: whether it has.
-    async fn until_started(&self) -> bool {
+    /// Wait until the box has started, at most `wait`: whether it has.
+    async fn until_started(&self, wait: Duration) -> bool {
         let mut started = self.0.started.subscribe();
         let stop = self.0.stop.clone();
         tokio::select! {
-            started = tokio::time::timeout(STARTING_WAIT, started.wait_for(|started| *started)) => matches!(started, Ok(Ok(_))),
+            started = tokio::time::timeout(wait, started.wait_for(|started| *started)) => matches!(started, Ok(Ok(_))),
             () = stop.cancelled() => false,
         }
     }
@@ -503,7 +509,7 @@ impl ToolRelay {
     pub async fn engine_offer(&self, session: &str) -> Option<EngineOffer> {
         let native = self.native()?;
         // (Until the box knows its bots, none is taken for one.)
-        let bot = self.until_started().await && native.offers_bot_tools(session).await;
+        let bot = self.until_started(STARTING_WAIT).await && native.offers_bot_tools(session).await;
         let withheld = match bot {
             true => Vec::new(),
             false => kuvo_store::own_tools::BOT_ONLY.iter().map(|tool| kuvo_store::own_tools::named(tool)).collect(),
@@ -903,7 +909,9 @@ impl ToolRelay {
             Target::Native => {
                 // Answered once the box can say whose tools are whose: a list read before then
                 // would be a stranger's (every bot's tools, no Work Queue, Vault or integrations).
-                if !self.until_started().await {
+                let starting = !*self.0.started.borrow();
+                let wait = if starting && discovers(body.as_ref()) { DISCOVERY_WAIT } else { STARTING_WAIT };
+                if !self.until_started(wait).await {
                     return text(StatusCode::SERVICE_UNAVAILABLE, "Kuvo Code's tools aren't ready yet.");
                 }
                 self.answer_native(parts, body, &session, forwarded).await
@@ -1226,6 +1234,16 @@ fn fresh(bytes: usize) -> String {
     let mut name = vec![0; bytes];
     let _ = getrandom::fill(&mut name);
     hex::encode(name)
+}
+
+/// Whether a request only connects and lists tools: nothing it asks for acts.
+fn discovers(body: Option<&Bytes>) -> bool {
+    let body = body.and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let messages = servers::messages(body.as_ref());
+    !messages.is_empty()
+        && messages.iter().all(|message| {
+            matches!(message["method"].as_str(), Some("initialize" | "notifications/initialized" | "tools/list"))
+        })
 }
 
 fn connection_of(parts: &Parts) -> String {
