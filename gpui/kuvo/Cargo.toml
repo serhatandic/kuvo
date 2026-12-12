@@ -32,6 +32,8 @@ tempfile = "3"
 # A picture pasted as TIFF or BMP (Safari, Preview) kept as a PNG the engine takes (pasted.rs),
 # and a conversation's pictures measured to fit (pictures.rs); the same crate GPUI already builds.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif", "webp"] }
+# Chrome streams baseline JPEGs with a separate scan for each colour component.
+jpeg-decoder = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

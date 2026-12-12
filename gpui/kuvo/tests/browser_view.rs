@@ -120,6 +120,29 @@ fn pages_arrive_and_the_page_shows_its_address_and_names_its_tab(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn chrome_separate_scans_draw_blue_above_white_without_stripes(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    // Chrome Page.captureScreenshot, JPEG quality 75, 32×32 white page with a 16px #2040c0
+    // band at the top. Chrome sends Y, Cb and Cr in separate baseline scans.
+    let jpeg = include_bytes!("fixtures/browser-bands.jpg");
+    stand_in.browser_frame(json!({ "targetId": "P", "frameId": 1, "width": 32, "height": 32, "scrollX": 0, "scrollY": 0 }), jpeg);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.drawn_frame(), Some(1));
+        let pixels = view.page_pixels().unwrap();
+        assert_eq!(pixels.len(), 32 * 32 * 4);
+        // BGRA at the centre of every eight-row block, away from JPEG colour bleed.
+        for y in [4, 12, 20, 28] {
+            let start = (32 * y + 16) * 4;
+            let pixel = &pixels[start..start + 4];
+            let expected = if y < 16 { [192, 64, 32, 255] } else { [255; 4] };
+            assert!(pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3), "row {y} drew {pixel:?}, expected {expected:?}");
+        }
+    });
+}
+
+#[gpui::test]
 fn a_picture_is_drawn_as_it_comes_and_the_box_hears_only_once_its_drawn(cx: &mut TestAppContext) {
     let stand_in = machine();
     let (view, cx) = open(cx, &stand_in);
