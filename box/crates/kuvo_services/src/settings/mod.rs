@@ -150,6 +150,10 @@ struct Settings {
     removal: removal::Standing,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
     integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
+    /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
+    screen: Arc<dyn crate::mac_permissions::Screen>,
+    /// The permissions whose pane was opened on this Mac's screen just now, and when.
+    opened: computer::Opened,
 }
 
 impl Settings {
@@ -770,6 +774,8 @@ pub fn register(
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
         integration_tokens: Default::default(),
+        screen: crate::mac_permissions::screen(),
+        opened: Default::default(),
     });
     // COMPAT(2027-03-11): Old clients may still request the removed model-list API.
     // Goes when all supported peers, clients and rollback releases use the replacement.

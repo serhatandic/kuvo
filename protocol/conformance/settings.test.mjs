@@ -1483,6 +1483,39 @@ test("This Computer offers to stop Kuvo on a Mac, saying what stops and what sta
   assert.equal((await ask("GET","kuvo/info")).status,200);
 });
 
+// Both kinds of installation can run Kuvo Helper without a desktop app. Only
+// the Mac home has the saved device preference. Ask the same routes as Overview.
+test("Overview distinguishes a Mac home from a machine with Kuvo Helper", {skip:process.platform !== "darwin"}, async t => {
+  const {computer,relay}=await bench(t);
+  for (const kind of ["mac","machine"]) {
+    const box=await computer(kind);
+    if (kind==="mac") write(path.join(box.home,"box/kind"),"mac\n");
+    else write(path.join(box.home,"run/machine-helper"),"");
+    const ask=box.connect(await box.start().ready());
+    const get=async (route,headers={})=>{
+      const result=await ask("GET",route,undefined,headers);
+      assert.equal(result.status,200,result.text);
+      return result.json;
+    };
+    assert.equal((await get("kuvo/info")).kind,kind);
+    assert.equal((await get("kuvo/box/permissions")).name,"Kuvo Helper");
+    const devices=async headers=>row(await get("kuvo/settings/computer",headers),"devices");
+    const missing=await devices();
+    assert.deepEqual([missing.kind,missing.value],["status",kind==="mac"?"Unknown":"On"]);
+
+    write(path.join(box.home,"run/mac-link.json"),JSON.stringify({phones:false,relay:relay.url,own:true}));
+    const remote=await devices();
+    assert.deepEqual([remote.kind,remote.value],["status",kind==="mac"?"Off when saved":"On"]);
+    const local=await devices({"x-kuvo-from":"app"});
+    if (kind==="mac") {
+      assert.deepEqual([local.kind,local.value],["switch",false]);
+      assert.equal(local.can.why,"You can’t change this setting here.");
+    } else {
+      assert.deepEqual([local.kind,local.value],["status","On"]);
+    }
+  }
+});
+
 test("This Computer uses the added computer's update and device state", async t => {
   const {computer}=await bench(t);
   const box=await computer("Computer Settings");
