@@ -146,45 +146,88 @@ mod tests {
     use super::*;
     use crate::lease::{Lease, SELECTION};
 
-    /// Each sweep here starts while the keeper has the selection, which lets go only once the sweep
-    /// has been refused it.
+    fn home(scratch: &tempfile::TempDir) -> Home {
+        let home = Home::new(scratch.path().join("home")).unwrap();
+        files::create_private_dirs(&home.run()).unwrap();
+        home
+    }
+
+    fn release(home: &Home, name: &str) -> Release {
+        let release: Release = format!("versions/{name}/bin").parse().unwrap();
+        let program = release.executable(home.root());
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, b"program").unwrap();
+        release
+    }
+
+    /// Sweeps while the keeper has the selection. Once the sweep has been refused it, `change` is
+    /// made under that selection, which then lets go: no timing decides the order.
+    fn sweep_during_a_round(home: &Home, staged: &Release, change: impl Fn()) {
+        let mut round = Some(Lease::take(home, SELECTION).unwrap());
+        let mut refused = 0;
+        sweep_waiting(home, staged, || {
+            refused += 1;
+            change();
+            drop(round.take());
+        })
+        .unwrap();
+        assert_eq!(refused, 1, "the sweep met the keeper's round");
+    }
+
     #[test]
     fn a_sweep_that_meets_the_keepers_round_still_retires_what_nothing_runs() {
         let scratch = tempfile::tempdir().unwrap();
-        let home = Home::new(scratch.path().join("home")).unwrap();
-        files::create_private_dirs(&home.run()).unwrap();
-        let release = |name: &str| -> Release {
-            let release: Release = format!("versions/{name}/bin").parse().unwrap();
-            let program = release.executable(home.root());
-            fs::create_dir_all(program.parent().unwrap()).unwrap();
-            fs::write(program, b"program").unwrap();
-            release
-        };
-        let unused = release("0.7.1-111111111111");
-        let used = release("0.7.2-222222222222");
-        let current = release("0.8.0-beta.1-000000000000");
-        let staged = release("0.8.0-333333333333");
-        fs::write(home.root().join(crate::SELECTOR), current.to_string()).unwrap();
+        let home = home(&scratch);
+        let unused = release(&home, "0.7.1-111111111111");
+        let used = release(&home, "0.7.2-222222222222");
+        let current = release(&home, "0.8.0-beta.1-000000000000");
+        let staged = release(&home, "0.8.0-333333333333");
+        current.write(&home.root().join(crate::SELECTOR)).unwrap();
         let kept = |release: &Release| release.executable(home.root()).is_file();
-        let sweep_during_a_round = || {
-            let mut round = Some(Lease::take(&home, SELECTION).unwrap());
-            let mut refused = 0;
-            sweep_waiting(&home, &staged, || {
-                refused += 1;
-                drop(round.take());
-            })
-            .unwrap();
-            assert_eq!(refused, 1, "the sweep met the keeper's round");
-        };
 
         let running = share(home.root(), &used).unwrap();
-        sweep_during_a_round();
+        sweep_during_a_round(&home, &staged, || {});
         assert!(!kept(&unused), "a superseded release has been retired");
         assert!(kept(&used), "a running holder protects its own release");
 
         drop(running);
-        sweep_during_a_round();
+        sweep_during_a_round(&home, &staged, || {});
         assert!(!kept(&used), "its release goes once the holder has exited");
         assert!(kept(&current) && kept(&staged));
+    }
+
+    #[test]
+    fn a_sweep_goes_by_the_selection_made_while_it_waited() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = home(&scratch);
+        let unused = release(&home, "0.7.1-111111111111");
+        let before = release(&home, "0.8.0-beta.1-000000000000");
+        let next = release(&home, "0.8.0-beta.2-222222222222");
+        let staged = release(&home, "0.8.0-333333333333");
+        let selector = home.root().join(crate::SELECTOR);
+        let previous = home.run().join("previous");
+        before.write(&selector).unwrap();
+        let kept = |release: &Release| release.executable(home.root()).is_file();
+
+        sweep_during_a_round(&home, &staged, || {
+            before.write(&previous).unwrap();
+            next.write(&selector).unwrap();
+        });
+        for release in [&unused, &before, &next, &staged] {
+            assert!(kept(release), "{release} stays while a release is on trial");
+        }
+
+        let running = share(home.root(), &before).unwrap();
+        sweep_during_a_round(&home, &staged, || {
+            files::remove_file_synced(&previous).unwrap();
+        });
+        assert!(!kept(&unused), "the trial was confirmed while the sweep waited");
+        assert!(kept(&before), "a running holder protects its own release");
+        assert!(kept(&next) && kept(&staged));
+
+        drop(running);
+        sweep_during_a_round(&home, &staged, || {});
+        assert!(!kept(&before), "its release goes once the holder has exited");
+        assert!(kept(&next) && kept(&staged));
     }
 }
