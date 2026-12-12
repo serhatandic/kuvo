@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.
 - Create Bot saves the job you entered and starts the bot on it right away, leaving the composer empty.
 
+- A browser tab in the side panel keeps its page’s title once the page loads, instead of switching to the site’s address. A page that moves on as soon as it loads still appears in browser history.
 - Lists, conversations and wide content scroll again without bars along their edges.
 - A command's output no longer opens by itself while an agent works: each command stays a closed row showing whether it's running or failed, and its group's line says what's running. Open one to see its output; it stays open as it prints, and no other opens.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.

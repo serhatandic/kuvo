@@ -703,7 +703,7 @@ impl Living {
                 }
             }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
-                if let Ok(target) =
+                if let Ok(mut target) =
                     serde_json::from_value::<Target>(event.params["targetInfo"].clone())
                     && target.kind == "page"
                 {
@@ -711,6 +711,22 @@ impl Living {
                     let mut tabs = self.tabs.lock().await;
                     if tabs.closing.contains(&id) {
                         return;
+                    }
+                    // A fact may be older than a title already asked for (`learn_title`,
+                    // `refresh_targets`): the one sent as a page commits names the address in place
+                    // of a title not read yet. For the address the tab is at, Chrome's title now,
+                    // else the one known.
+                    if event.method == "Target.targetInfoChanged"
+                        && let Some(known) = tabs
+                            .targets
+                            .iter()
+                            .find(|old| old.target_id == id && old.url == target.url)
+                            .map(|old| old.title.clone())
+                    {
+                        target.title = match self.target_now(&id).await {
+                            Some(now) if now.url == target.url => now.title,
+                            _ => known,
+                        };
                     }
                     if tabs
                         .passkeys
@@ -840,14 +856,14 @@ impl Living {
                     self.tell("Kuvo.external", json!({"targetId":target,"url":url}));
                 }
             }
-            "Page.loadEventFired" => {
+            "Page.domContentEventFired" | "Page.loadEventFired" => {
                 if let Some(target) = target {
-                    let mut tabs = self.tabs.lock().await;
-                    tabs.loading.remove(&target);
-                    let entry = tabs.targets.iter().find(|t| t.target_id == target).cloned();
-                    drop(tabs);
-                    if let Some(entry) = entry {
-                        self.note_visit(&entry).await;
+                    let entry = self.learn_title(&target).await;
+                    if event.method == "Page.loadEventFired" {
+                        self.tabs.lock().await.loading.remove(&target);
+                        if let Some(entry) = entry {
+                            self.note_visit(&entry).await;
+                        }
                     }
                     self.publish().await;
                 }
@@ -1035,21 +1051,39 @@ impl Living {
             _ => {}
         }
     }
+    /// A page's own title, once its document is read, kept for its tab. Chrome says a title only when
+    /// asked: the fact it sends as a page commits names its address in place of a title not read
+    /// yet, and none follows when the title is read. Asked under the tabs' lock, so an answer is
+    /// never applied over a newer one from `refresh_targets`. The tab's fact, the page whose
+    /// document was read, or nothing for a tab not kept.
+    async fn learn_title(&self, id: &str) -> Option<Target> {
+        let mut tabs = self.tabs.lock().await;
+        if tabs.closing.contains(id) {
+            return None;
+        }
+        let now = self.target_now(id).await;
+        let kept = tabs.targets.iter_mut().find(|t| t.target_id == id)?;
+        // Chrome may have moved on already (a page leaving as it loads: no address yet, or the
+        // next one's), and the next page has its own commit fact on its way, then is asked again.
+        if let Some(now) = now.filter(|now| now.url == kept.url) {
+            kept.title = now.title;
+        }
+        Some(kept.clone())
+    }
+    /// What Chrome says of a tab now. Asked under the tabs' lock, so a busy Chrome is waited on
+    /// briefly: a title can be asked for again, and the tabs' facts can't wait long.
+    async fn target_now(&self, id: &str) -> Option<Target> {
+        let answer = self
+            .pipe
+            .call_for("Target.getTargetInfo", json!({"targetId":id}), None, Duration::from_secs(2))
+            .await
+            .ok()?;
+        serde_json::from_value(answer["targetInfo"].clone()).ok()
+    }
     async fn note_visit(&self, target: &Target) {
         if !target.url.starts_with("https://") && !target.url.starts_with("http://") {
             return;
         }
-        let target = self
-            .pipe
-            .call(
-                "Target.getTargetInfo",
-                json!({"targetId":target.target_id}),
-                None,
-            )
-            .await
-            .ok()
-            .and_then(|v| serde_json::from_value::<Target>(v["targetInfo"].clone()).ok())
-            .unwrap_or_else(|| target.clone());
         self.note_history(json!({"url":target.url,"title":target.title,"at":kuvo_store::now_ms()}));
         let Some(origin) = url::Url::parse(&target.url)
             .ok()
