@@ -36,7 +36,7 @@ const AFTER_SEND: Duration = Duration::from_secs(30);
 
 /// Your message being edited.
 pub(super) struct EditSent {
-    /// The message as it was when Edit opened, for checking later reads.
+    /// Original content, with the latest permission to send an edit.
     source: UserMessage,
     field: Entity<TextField>,
     draft: Option<SentEdit>,
@@ -54,6 +54,10 @@ impl EditSent {
     /// On its way, or taken: it stays as it is until its box's answer, or the read after it.
     fn busy(&self) -> bool {
         self.sending || self.sent
+    }
+
+    fn can_send(&self) -> bool {
+        !self.busy() && self.source.can_edit
     }
 }
 
@@ -78,13 +82,18 @@ impl ConversationView {
             _ => {}
         }
         let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &self.edit_identity(user)).ok()?;
+        Some(SentEdit::new(&format!("{:x}", hash.finalize())))
+    }
+
+    /// Use the same content for reopening and for checking an open card.
+    /// Permission and file sizes can change on every read.
+    fn edit_identity<'a>(&'a self, user: &'a UserMessage) -> impl serde::Serialize + PartialEq + 'a {
         let attachments = user.attachments.as_ref().map(|files| files.iter().map(|file| {
             (&file.name, file.file, &file.path, &file.uri, file.written)
         }).collect::<Vec<_>>());
-        let identity = (&self.edit_computer, &self.session, &user.id, user.time.created, user.time.completed,
-            &user.text, &user.files, &user.metadata, user.parts(), attachments);
-        serde_json::to_writer(&mut hash, &identity).ok()?;
-        Some(SentEdit::new(&format!("{:x}", hash.finalize())))
+        (&self.edit_computer, &self.session, &user.id, user.time.created, user.time.completed,
+            &user.text, &user.files, &user.metadata, user.parts(), attachments)
     }
 
     fn keep_sent_edit(&self, cx: &mut gpui::App) {
@@ -173,7 +182,7 @@ impl ConversationView {
 
     /// Send: the edited words to the box of the conversation's computer, in the message's place.
     pub(crate) fn send_edit_sent(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.edit_sent.as_mut().filter(|edit| !edit.busy()) else { return };
+        let Some(edit) = self.edit_sent.as_mut().filter(|edit| edit.can_send()) else { return };
         let text = edit.field.read(cx).text().to_owned();
         // (All that's marked pasted now, where anything is or was.)
         let pasted: Vec<_> = edit.field.read(cx).pasted().into_iter().map(|range| kuvo_box::parts::Pasted { start: range.start, end: range.end }).collect();
@@ -258,11 +267,17 @@ impl ConversationView {
         }
         // An edit must never cover a replacement under the same ID. Keep the
         // unfinished words bound to their original if this is a temporary read.
-        let unchanged = self.entries.iter().any(|entry| matches!(entry,
-            Entry::Message(message) if matches!(&**message, Message::User(user) if user == &edit.source)
-        ));
-        if !unchanged {
-            self.close_edit_sent(cx);
+        let current = self.entries.iter().find_map(|entry| {
+            let Entry::Message(message) = entry else { return None };
+            let Message::User(user) = &**message else { return None };
+            (user.id == edit.source.id).then_some(user)
+        });
+        let Some(user) = current.filter(|user| self.edit_identity(user) == self.edit_identity(&edit.source)) else {
+            return self.close_edit_sent(cx);
+        };
+        if user.can_edit != edit.source.can_edit && let Some(edit) = &mut self.edit_sent {
+            edit.source.can_edit = user.can_edit;
+            self.edited_row_changed(cx);
         }
     }
 
@@ -318,7 +333,7 @@ impl ConversationView {
                         .child(Button::new("edit-sent-cancel", "Cancel").disabled(busy).on_click(move |_, window, cx| {
                             cancel.update(cx, |this, cx| this.cancel_edit_sent(window, cx)).ok();
                         }))
-                        .child(Button::new("edit-sent-send", "Send").primary().disabled(busy).on_click(move |_, _, cx| {
+                        .child(Button::new("edit-sent-send", "Send").primary().disabled(!edit.can_send()).on_click(move |_, _, cx| {
                             send.update(cx, |this, cx| this.send_edit_sent(cx)).ok();
                         })),
                 )
@@ -334,3 +349,102 @@ fn returns(cx: &gpui::App) -> bool {
 
 /// (The keyboard's place, kept as the card goes.)
 pub(super) type Keys = Option<FocusHandle>;
+
+#[cfg(all(test, feature = "stand-in"))]
+mod tests {
+    use super::*;
+    use crate::composer::{Composer, Target};
+    use crate::stand_in::{Replies, StandIn};
+    use gpui::{TestAppContext, VisualTestContext};
+    use kuvo_box::{BoxClient, Conversation, ConversationUpdate, Where};
+    use kuvo_ui::{Appearance, Theme};
+    use serde_json::json;
+
+    const SESSION: &str = "ses_recipes";
+    const ROUTE: &str = "kuvo/agents/api/session/ses_recipes/edit-resend";
+
+    fn read(can_edit: bool, size: u64) -> ConversationUpdate {
+        let mut conversation = Conversation::new(SESSION, Where::Engine);
+        let user = serde_json::from_value(json!({
+            "id": "msg_edit", "text": "Original", "time": { "created": 1000 },
+            "canEdit": can_edit, "attachments": [{ "name": "notes.txt", "size": size }]
+        })).unwrap();
+        conversation.messages.push(Message::User(user));
+        ConversationUpdate::Conversation(conversation)
+    }
+
+    fn editing(cx: &mut TestAppContext) -> (StandIn, Entity<ConversationView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            crate::bind_keys(cx);
+        });
+        let computer = StandIn::at(Replies::Never, 1_794_650_000_000.);
+        let client = BoxClient::new(computer.clone());
+        let window = cx.add_window(move |_, cx| {
+            let target = Target::Session { id: SESSION.into(), place: Where::Engine };
+            let composer = cx.new(|cx| Composer::new(client.clone(), target, false, cx));
+            ConversationView::new(client.clone(), &client, None, SESSION.into(), composer, false, cx)
+        });
+        let view = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        view.update_in(cx, |view, window, cx| {
+            view.take(read(true, 12), cx);
+            view.edit_sent("msg_edit", window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Draft");
+        cx.run_until_parked();
+        (computer, view, cx)
+    }
+
+    fn check_card(view: &Entity<ConversationView>, cx: &mut VisualTestContext, words: &str, error: Option<&str>) {
+        let field = view.read_with(cx, |view, _| view.edit_sent_field()).expect("the edit stays open");
+        cx.update(|window, cx| {
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert_eq!(field.read(cx).text(), words);
+            assert_eq!(field.read(cx).error().map(|why| why.as_str()), error);
+            assert!(view.read(cx).composer().read(cx).field().read(cx).text().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_sent_edit_keeps_focus_when_compaction_withdraws_editing(cx: &mut TestAppContext) {
+        let (computer, view, cx) = editing(cx);
+        check_card(&view, cx, "Draft", None);
+        view.update(cx, |view, cx| view.take(read(false, 12), cx));
+        cx.run_until_parked();
+        check_card(&view, cx, "Draft", None);
+        cx.simulate_input(" continued");
+        cx.simulate_keystrokes("enter cmd-enter");
+        cx.run_until_parked();
+        check_card(&view, cx, "Draft continued", None);
+        assert!(computer.seen_at("POST", ROUTE).is_empty());
+        view.update(cx, |view, cx| view.take(read(true, 12), cx));
+        view.update(cx, |view, cx| view.take(read(true, 24), cx));
+        cx.run_until_parked();
+        check_card(&view, cx, "Draft continued", None);
+        assert!(computer.seen_at("POST", ROUTE).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_sent_edit_keeps_the_refusal_when_permission_changes_during_send(cx: &mut TestAppContext) {
+        let (computer, view, cx) = editing(cx);
+        let refusal = "The files from before that message aren’t kept any more.";
+        computer.refuse_edits(Some(refusal));
+        view.update(cx, |view, cx| {
+            // Use the asynchronous send, handing in the read before its reply can run.
+            view.live = true;
+            view.send_edit_sent(cx);
+            view.live = false;
+            view.take(read(false, 12), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(computer.seen_at("POST", ROUTE).len(), 1);
+        check_card(&view, cx, "Draft", Some(refusal));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(computer.seen_at("POST", ROUTE).len(), 1);
+        check_card(&view, cx, "Draft", Some(refusal));
+    }
+}
