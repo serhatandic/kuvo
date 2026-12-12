@@ -1,9 +1,9 @@
 //! Path lines: a folder or a file's place on one line, cut in its middle where it's long, and the
 //! one rule every cut name and path in the app follows.
 
-use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px};
 
-use crate::theme::{ActiveTheme, StyledType, TypeSize};
+use crate::theme::{ActiveTheme, StyledType, TypeSize, UI_FONT};
 
 /// `text` in at most `most` characters, cut in its middle with … where it's longer.
 ///
@@ -14,6 +14,25 @@ use crate::theme::{ActiveTheme, StyledType, TypeSize};
 pub fn middle_cut(text: &str, most: usize) -> String {
     let path = text.contains('/') || text.contains('\\');
     if path { cut_path(text, most) } else { cut_name(text, most) }
+}
+
+/// `text` cut in its middle as [`middle_cut`] cuts it, to as many characters as fit `width` in the
+/// UI font at `size` (measured): one cut, so nothing cuts it again at its end. Whole where it fits.
+pub fn middle_cut_to_fit(text: &str, width: Pixels, size: Pixels, cx: &App) -> String {
+    let fits = |shown: &str| text_width(shown, size, cx) <= width - px(1.);
+    if fits(text) {
+        return text.to_owned();
+    }
+    let count = text.chars().count();
+    (10..count).rev().map(|most| middle_cut(text, most)).find(|shown| fits(shown)).unwrap_or_else(|| middle_cut(text, 10))
+}
+
+/// How wide `text` is laid out on one line in the UI font at `size`.
+pub fn text_width(text: &str, size: Pixels, cx: &App) -> Pixels {
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(UI_FONT));
+    let fallback = system.em_advance(font, size).unwrap_or(size);
+    text.chars().map(|ch| system.advance(font, size, ch).map_or(fallback, |advance| advance.width)).fold(px(0.), |sum, width| sum + width)
 }
 
 fn cut_name(name: &str, most: usize) -> String {

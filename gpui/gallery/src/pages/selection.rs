@@ -118,7 +118,42 @@ pub fn page(demos: &Demos, _window: &mut Window, cx: &mut Context<Gallery>) -> A
                     .child(div().flex().gap(space::S5).child(pane("Across two messages", &demos.across)).child(pane("Set aside: another field has the keyboard", &demos.aside))),
                 cx,
             ),
+            section("Files named in words sent (`name_chip`): as the composer drew them", named_sent(cx), cx),
         ],
         cx,
     )
+}
+
+/// Words sent with two pictures, each named before what was said of it: " name " drawn for
+/// "[name]", in the accent on the composer's pill.
+const NAMED: &str = "[Pasted Image 2026-12-12 at 10.25.36.png] this warning doesn't help\n[Pasted Image 2026-12-12 at 10.25.54.png] B is better, but too crowded";
+
+fn named_sent(cx: &mut Context<Gallery>) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let names = [0..41, 68..109];
+    let mut drawn = NAMED.to_owned();
+    let mut runs = markdown::plain_runs(NAMED, c.text);
+    let mut chips = Vec::new();
+    for (n, name) in names.into_iter().enumerate() {
+        drawn.replace_range(name.start..name.start + 1, " ");
+        drawn.replace_range(name.end - 1..name.end, " ");
+        let words = name.start + 1..name.end - 1;
+        runs = markdown::recolor(runs, words.clone(), c.accent);
+        chips.push((words, selection::name_chip(format!("gallery-name-{n}"))));
+    }
+    div()
+        .flex()
+        .justify_end()
+        .child(
+            div()
+                .max_w(px(520.))
+                .px(space::S4)
+                .py(px(10.))
+                .rounded(radius::CARD)
+                .bg(c.sunken)
+                .text_ui(TypeSize::Body)
+                .text_color(c.text)
+                .child(SelectableText::new("named-sent", drawn).runs(runs).items(chips)),
+        )
+        .into_any_element()
 }

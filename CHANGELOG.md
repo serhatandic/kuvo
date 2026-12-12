@@ -11,6 +11,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A conversation you start on another computer opens even while the sidebar is catching up.
 
 - Agents get the Work Queue in shorter pages and can open any item for details.
+- Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.

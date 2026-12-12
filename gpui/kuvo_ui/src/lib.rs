@@ -62,7 +62,7 @@ pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, 
 pub use keys::{KeyCap, Keystrokes};
 pub use file_card::FileCard;
 pub use viewer::ViewerPill;
-pub use path::{PathLine, middle_cut};
+pub use path::{PathLine, middle_cut, middle_cut_to_fit};
 pub use picture::{PictureSource, Pictures, picture};
 pub use small::{Chip, ChipTone, LoadingLabel, QuoteChip};
 pub use tabs::{Tab, UnderlineTabs};

@@ -268,6 +268,63 @@ fn sent_files_many(workspace: &mut Workspace, _window: &mut Window, cx: &mut Con
     sent_files_composer("many", workspace, cx);
 }
 
+/// Nine pictures alike in name ("sent-files-named*", #5956), each written before what was said
+/// of it.
+fn named_pictures() -> Vec<(String, &'static str)> {
+    let said = [
+        "this warning message does not help, whatever it is for.",
+        "these warnings are way too long; plain fields would say it's not changeable from here.",
+        "B is the right direction but still too wordy.",
+        "a back and forth button with the current question would be better",
+        "this one should be in chat, but the form feels off",
+        "I don't like this empty state at all",
+        "does this loading state look right to you?",
+        "B is better here, but again too crowded.",
+        "this is good.",
+    ];
+    said.into_iter().enumerate().map(|(n, said)| (format!("Pasted Image 2026-12-12 at 10.25.{}.png", 30 + n), said)).collect()
+}
+
+/// One of yours with the nine pictures, each named before what was said of it, as the box of a bot
+/// on another computer keeps it: the pictures carried in the message, and where each one's
+/// `[name]` stands (`attachments`).
+fn sent_named_message(stand_in: &StandIn) {
+    use base64::Engine as _;
+    let (mut words, mut carried, mut said) = (String::new(), Vec::new(), Vec::new());
+    for (n, (name, comment)) in named_pictures().into_iter().enumerate() {
+        let bytes = encode_png(checkout_desktop_image(n % 2 == 1));
+        let start = words.len();
+        words.push_str(&format!("[{name}] {comment}\n"));
+        carried.push(serde_json::json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) } }));
+        said.push(serde_json::json!({ "name": name, "kind": "picture", "kindLabel": "PNG", "size": bytes.len(), "file": n, "uri": null, "written": { "start": start, "end": start + name.len() + 2 } }));
+    }
+    let words = words.trim_end().to_owned();
+    stand_in.add_message("ses_recipes", serde_json::json!({
+        "type": "user", "id": "msg_files", "time": { "created": NOW - 60_000. }, "text": words, "files": carried,
+        "metadata": { "kuvo": { "parts": { "words": words } } }, "attachments": said,
+    }));
+}
+
+/// Two of the same pictures in the composer, each named before what's said of it: the names as
+/// they're written, beside the same names sent.
+fn sent_named_composer(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation().cloned() else { return };
+    let composer = view.read(cx).composer().clone();
+    let field = composer.read(cx).field().clone();
+    let dir = sent_files_dir();
+    std::fs::create_dir_all(&dir).ok();
+    let (mut paths, mut words) = (Vec::new(), Vec::new());
+    for (n, (name, comment)) in named_pictures().into_iter().take(2).enumerate() {
+        let path = dir.join(&name);
+        std::fs::write(&path, encode_png(checkout_desktop_image(n % 2 == 1))).ok();
+        paths.push(path);
+        words.push(format!("[{name}] {comment}"));
+    }
+    // (Attached with the words that name them, as a draft comes back.)
+    composer.update(cx, |composer, cx| composer.attach(paths, cx));
+    field.update(cx, |field, cx| field.set_text(&words.join("\n"), cx));
+}
+
 /// Two pictures pasted while writing: their names chips in the words.
 fn picture_chips(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(view) = workspace.conversation().cloned() else { return };
@@ -617,6 +674,10 @@ const SCREENS: &[Screen] = &[
     // A sent file that's gone says so on its tile (#5557).
     Screen { slug: "sent-files-gone", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "sent-files-many", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_many) },
+    // Nine pictures alike in name, each named before what was said of it, sent and in the composer:
+    // every name beside its comment (#5956); wide and narrow.
+    Screen { slug: "sent-files-named", width: 1280., height: 1000., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_named_composer) },
+    Screen { slug: "sent-files-named-narrow", width: 760., height: 1000., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_named_composer) },
     // Quote's reply box under the selection, a picture pasted in it (#5123, #5156).
     Screen { slug: "quote-reply-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quote_reply) },
     // Ask in side chat: a new side chat with the words quoted (#5123).
@@ -5652,7 +5713,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_sign_in_return_port(port);
             }
             if let Some(kind) = screen.slug.strip_prefix("sent-files-") {
-                sent_files_message(&stand_in, kind);
+                if kind.starts_with("named") { sent_named_message(&stand_in) } else { sent_files_message(&stand_in, kind) }
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
