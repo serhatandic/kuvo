@@ -44,7 +44,7 @@ pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, S
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 /// Told whether conversations are retired, in the step that decides it (`SessionRuns::delete_idle`).
-type Decided = Box<dyn FnOnce(bool) + Send>;
+type Decided = Box<dyn FnOnce(bool) + Send + Sync>;
 
 /// A summary asked for: under way now, or once the turn under way ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

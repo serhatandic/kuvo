@@ -52,7 +52,7 @@ pub type AgentListingRead<'a> =
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 /// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
 /// Dropped untold, they stay.
-pub type AgentDecided = Box<dyn FnOnce(bool) + Send>;
+pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
 
 /// A client's change to a conversation's header.
 #[derive(Debug, Default)]
