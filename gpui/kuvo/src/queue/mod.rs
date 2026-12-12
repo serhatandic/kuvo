@@ -48,6 +48,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The fold's key for what's deleted.
 pub const DELETED: &str = "deleted";
 
+/// The least time between two reads of an open item for its ages, however many change (ms).
+const AGES_APART: f64 = 15_000.;
+
+/// A wait for an age to change looks at the clock this often (ms): a timer stands still while the
+/// computer sleeps.
+const CLOCK_LOOK: f64 = 60_000.;
+
 /// The priority no mark is drawn for on a row: the one an item has when none was ever set.
 pub const NORMAL: &str = "normal";
 
@@ -767,6 +774,8 @@ impl QueueView {
     /// Reads the item shown, whole (again, each time it's shown).
     pub fn read(&mut self, cx: &mut Context<Self>) {
         let Shown::Item(item) = self.shown.clone() else { return };
+        // (One asked before this for its ages answers with no more than this does.)
+        self.tasks.remove("read-ages");
         let asked = item.clone();
         self.run("read-item", move |client| client.work_item(&asked), move |this, read, cx| {
             if this.shown == Shown::Item(item) {
@@ -784,6 +793,44 @@ impl QueueView {
                     (Err(error), _) => Reading::Failed(error.to_string()),
                 };
             }
+        }, cx);
+    }
+
+    /// Reads the item shown again when the first of its ages changes, as the box says
+    /// (`wordsChangeAt`). Asked for as its page is drawn, so one that's off screen isn't read.
+    fn keep_ages(&mut self, cx: &mut Context<Self>) {
+        if !self.live { return; }
+        let due = self.whole().and_then(|whole| whole.words_change_at).map(|at| at.max(self.page.ages_read + AGES_APART));
+        if self.page.ages_due == due { return; }
+        self.page.ages_due = due;
+        let Some(due) = due else {
+            self.tasks.remove("ages");
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(left) = this.read_with(cx, |this, _| due - this.now()) else { return };
+                if left <= 0. { break; }
+                cx.background_executor().timer(std::time::Duration::from_millis(left.min(CLOCK_LOOK).ceil() as u64)).await;
+            }
+            this.update(cx, |this, cx| this.read_ages(cx)).ok();
+        });
+        self.tasks.insert("ages".into(), task);
+    }
+
+    /// Reads the item shown again for its ages. What's shown stays where the answer is older or
+    /// brings less, or where the item changed elsewhere while something on its page is being written.
+    fn read_ages(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.whole().map(|whole| whole.item.id.clone()) else { return };
+        self.page.ages_read = self.now();
+        let asked = item.clone();
+        self.run("read-ages", move |client| client.work_item(&asked), move |this, read, cx| {
+            let (Ok(value), Some(shown)) = (read, this.whole().filter(|whole| whole.item.id == item)) else { return };
+            let (was, now) = (shown.item.updated.at, value.item.updated.at);
+            let less = (value.told && !shown.told) || (value.partial && !shown.partial);
+            if now < was || less || (now != was && this.being_written()) { return; }
+            this.read_whole(&value, cx);
+            this.whole = Reading::Ready(value);
         }, cx);
     }
 

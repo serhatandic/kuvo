@@ -1659,6 +1659,71 @@ mod live {
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").last(), Some(&json!({ "status": "backlog", "due": "2026-12-01" })));
     }
 
+    const OPEN: &str = "kuvo/work-queue/items/wqi_231";
+
+    /// wqi_231 open, its first age changing 20 seconds from now.
+    fn aging<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<QueueView>, &'a mut VisualTestContext) {
+        stand_in.work_item_fixture("wqi_231", json!({ "wordsChangeAt": NOW + 20_000. }), None);
+        let (page, cx) = host(cx, stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        cx.run_until_parked();
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 1, "read as it opened");
+        (page, cx)
+    }
+
+    /// The clock comes to `at` ms after the item was opened.
+    fn comes_to(page: &Entity<QueueView>, cx: &mut VisualTestContext, at: f64) {
+        page.update(cx, |page, _| page.set_now(NOW + at));
+        cx.executor().advance_clock(std::time::Duration::from_secs(60));
+        cx.run_until_parked();
+    }
+
+    /// A comment's age changes while the item's last update reads as it did, so the list brings
+    /// nothing new: the item alone is read again, once, at the moment the box named.
+    #[gpui::test]
+    fn an_open_item_is_read_again_when_the_first_of_its_ages_changes(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = aging(cx, &stand_in);
+        let lists = stand_in.seen_at("GET", "kuvo/work-queue").len();
+        comes_to(&page, cx, 19_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 1, "no age has changed yet");
+        stand_in.work_item_fixture("wqi_231", json!({ "wordsChangeAt": NOW + 3_600_000. }), None);
+        comes_to(&page, cx, 20_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2, "read again as it changed");
+        comes_to(&page, cx, 600_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2, "not again before the next change");
+        comes_to(&page, cx, 3_600_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 3);
+        assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").len(), lists, "the whole list is never read for it");
+        // Back on the list, nothing is read for an item that isn't open.
+        page.update(cx, |page, cx| page.show(None, cx));
+        cx.run_until_parked();
+        comes_to(&page, cx, 7_200_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 3);
+    }
+
+    /// The description being written, and the item it's written over, stay through a read for ages,
+    /// also where the item was changed elsewhere meanwhile.
+    #[gpui::test]
+    fn a_read_for_ages_leaves_what_is_being_written(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = aging(cx, &stand_in);
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        cx.simulate_input("My words");
+        let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
+        assert!(written.contains("My words"));
+        let before = page.read_with(cx, |page, _| page.whole().cloned()).expect("the item");
+        stand_in.work_item_fixture("wqi_231", json!({ "body": "Changed elsewhere", "updated": { "at": NOW + 10_000., "by": { "user": true } } }), None);
+        comes_to(&page, cx, 20_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2);
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.item_fields().1.read(cx).text(), written);
+            assert_eq!(page.whole(), Some(&before));
+        });
+        assert!(bodies(&stand_in, "PATCH", OPEN).is_empty(), "nothing saved by itself");
+    }
+
     #[gpui::test]
     fn escape_while_a_sheet_is_saving_leaves_it_until_the_box_answers(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);

@@ -499,6 +499,9 @@ pub struct Whole {
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// where the box says no such button, or from a box from before it.
     pub finish: Option<Finish>,
+    /// When the first of its ages next reads otherwise, by the box (ms): read again then while
+    /// it's open. None where it has none, or from a box from before it.
+    pub words_change_at: Option<f64>,
 }
 
 /// A line of an item's history, as the box says it: what happened (`words`), or a comment with its
@@ -842,6 +845,7 @@ impl BoxClient {
             can_edit_notes: said.get("canEditNotes").and_then(Value::as_bool).unwrap_or(false),
             activity: said.get("activity").filter(|activity| activity.is_array()).map(|activity| read_all(Some(activity))),
             finish: said.get("finish").cloned().and_then(|finish| serde_json::from_value(finish).ok()),
+            words_change_at: said.get("wordsChangeAt").and_then(Value::as_f64),
         })
     }
 

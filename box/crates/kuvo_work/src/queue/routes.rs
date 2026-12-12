@@ -232,8 +232,10 @@ fn register_routes(
         let client = work_queue_client(&call.request.caller);
         async move {
             let mut answer = here.item(name, client).await?;
-            if let Some(item) = answer.get_mut("item") {
-                view::worded::item(item, kuvo_store::now_ms() as f64);
+            if let Some(item) = answer.get_mut("item")
+                && let Some(at) = view::worded::item(item, kuvo_store::now_ms() as f64)
+            {
+                item["wordsChangeAt"] = at.into();
             }
             typed(answer)
         }

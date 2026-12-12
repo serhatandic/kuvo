@@ -1277,7 +1277,7 @@ fn summary(item: &Value, today: &str) -> Value {
         said["lastNote"] = last;
     }
     if let Some(fields) = said.as_object_mut() {
-        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "relations", "canLinkItems", "noteSequence", "activity", "finish"] {
+        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "relations", "canLinkItems", "noteSequence", "activity", "finish", "wordsChangeAt"] {
             fields.remove(field);
         }
     }
@@ -1301,7 +1301,7 @@ fn whole(item: &Value, today: &str) -> Value {
         said["told"] = json!(away);
     }
     if !away {
-        for field in ["bodyMentions", "itemRelations", "canLinkItems", "activity", "finish"] {
+        for field in ["bodyMentions", "itemRelations", "canLinkItems", "activity", "finish", "wordsChangeAt"] {
             if let Some(value) = item.get(field) { said[field] = value.clone(); }
         }
     }
