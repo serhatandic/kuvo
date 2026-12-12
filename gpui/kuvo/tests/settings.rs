@@ -1755,15 +1755,14 @@ fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut 
 }
 
 #[gpui::test]
-fn let_my_devices_connect_is_changed_only_in_the_macs_own_app_and_restart_says_what_stops(cx: &mut TestAppContext) {
+fn let_my_devices_connect_is_read_only_and_restart_says_what_stops(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_computer(|computer| computer.working = true);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    // On for a new Mac, and changed only in Kuvo Code on that Mac, as its box says: the switch
-    // can't be flipped from Settings, and says why.
+    // The switch shows the saved setting. Even locally, Settings cannot change it.
     assert!(stand_in.computer().devices);
-    assert_eq!(view.read_with(cx, |view, _| view.row_why("row-devices")), Some(format!("Change it in Kuvo Code on {}.", kuvo::stand_in::NAME)));
+    assert_eq!(view.read_with(cx, |view, _| view.row_why("row-devices")), Some("You can’t change this setting here.".into()));
     assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-devices")), Some(false));
     click(cx, "row-devices-switch");
     assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none());

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{in_words, page as made, titled};
 
-/// Whether your devices connect: not read; a Mac's, as its app last said (none: it has no relay);
+/// Device settings: unread, a Mac’s saved preference (none if unavailable),
 /// or a computer you added, which always lets them in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Devices {
@@ -68,7 +68,7 @@ pub fn page(computer: &Computer) -> Value {
             state
         }
     };
-    let mut groups = vec![titled("computer", "Kuvo Code", vec![state, version(update, main, &where_), devices_row(devices, name, &where_)])];
+    let mut groups = vec![titled("computer", "Kuvo Code", vec![state, version(update, main, &where_), devices_row(devices, here, &where_)])];
     // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
     match work {
         Some(work) => {
@@ -121,13 +121,26 @@ fn version(update: &Value, main: bool, where_: &str) -> Value {
     row
 }
 
-fn devices_row(devices: Devices, name: &str, where_: &str) -> Value {
-    let reach = format!("Your other computers reach {where_}, end to end encrypted.");
+fn devices_row(devices: Devices, here: bool, where_: &str) -> Value {
+    let title = "Let my devices connect";
+    let check = if here {
+        "Check Computers to see which computers are connected.".to_owned()
+    } else {
+        format!("Check Computers to see if {where_} is connected.")
+    };
     match devices {
-        Devices::Unread => json!({ "id": "devices", "title": "Let my devices connect", "kind": "status", "value": "Couldn’t be read", "tone": "warning" }),
-        Devices::Mac(Some(on)) => json!({ "id": "devices", "title": "Let my devices connect", "line": reach, "kind": "switch", "value": on, "can": { "why": format!("Change it in Kuvo Code on {name}.") } }),
-        Devices::Mac(None) => json!({ "id": "devices", "title": "Let my devices connect", "line": reach, "kind": "switch", "value": false, "can": { "why": "This copy of Kuvo has no relay for your devices to connect through." } }),
-        Devices::Added => json!({ "id": "devices", "title": "Let my devices connect", "line": format!("{reach} A computer you added always lets them in."), "kind": "status", "value": "On" }),
+        Devices::Unread => json!({ "id": "devices", "title": title, "kind": "status",
+            "value": "Couldn’t be read", "tone": "warning", "line": check }),
+        Devices::Mac(Some(on)) if here => json!({ "id": "devices", "title": title, "kind": "switch",
+            "value": on, "line": format!("This switch shows the last saved setting. {check}"),
+            "can": { "why": "You can’t change this setting here." } }),
+        Devices::Mac(Some(on)) => json!({ "id": "devices", "title": title, "kind": "status",
+            "value": if on { "On when saved" } else { "Off when saved" },
+            "line": format!("You can’t change this setting here. {check}") }),
+        Devices::Mac(None) => json!({ "id": "devices", "title": title, "kind": "status",
+            "value": "Unknown", "line": format!("Kuvo couldn’t read a saved setting. {check}") }),
+        Devices::Added => json!({ "id": "devices", "title": title, "kind": "status", "value": "On",
+            "line": format!("Your other computers reach {where_}, end to end encrypted. A computer you added always lets them in.") }),
     }
 }
 

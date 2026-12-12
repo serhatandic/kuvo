@@ -17,10 +17,10 @@ pub async fn read(ctx: &Context) -> Value {
     );
     let info = info.unwrap_or_default();
     let mac = info["kind"] == "mac";
-    let devices = match () {
-        _ if info.is_null() => Devices::Unread,
-        _ if mac => Devices::Mac(mac_devices(&ctx.settings.home)),
-        _ => Devices::Added,
+    let devices = match info["kind"].as_str() {
+        Some("mac") => Devices::Mac(mac_devices(&ctx.settings.home)),
+        Some("machine") => Devices::Added,
+        _ => Devices::Unread,
     };
     let (update, work, permissions) = (update.unwrap_or_default(), work.ok(), permissions.ok());
     stamped(computer::page(&Computer {
@@ -39,11 +39,14 @@ pub async fn read(ctx: &Context) -> Value {
     }))
 }
 
-/// Whether a Mac lets your devices connect, as its app last said (`run/mac-link.json`: the
-/// app keeps the relay and the switch, never `run/link.json`); none where it said nothing.
+/// The old Mac app or migration may have saved a preference. It has no freshness
+/// signal and says nothing about a desktop app being present or a live connection.
 fn mac_devices(home: &std::path::Path) -> Option<bool> {
     let said: Value = serde_json::from_slice(&std::fs::read(home.join("run/mac-link.json")).ok()?).ok()?;
-    said["relay"].as_str().filter(|relay| !relay.is_empty())?;
+    let relay = url::Url::parse(said["relay"].as_str()?).ok()?;
+    if !matches!(relay.scheme(), "ws" | "wss") {
+        return None;
+    }
     said["phones"].as_bool()
 }
 
@@ -114,19 +117,95 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests {
-    use super::mac_devices;
+    use super::{Computer, Devices, computer, mac_devices};
+    use serde_json::{Value, json};
+    use std::path::Path;
 
-    /// A Mac's switch is its app's: its relay and whether your devices connect are in what the
-    /// app said, never in the link file (#5207).
+    fn overview_devices(home: &Path, here: bool) -> Value {
+        let page = computer::page(&Computer {
+            title: if here { "This Mac" } else { "Studio" },
+            name: "Studio",
+            mac: true,
+            here,
+            running: Some(true),
+            working: None,
+            update: &Value::Null,
+            main: false,
+            devices: Devices::Mac(mac_devices(home)),
+            agents_update: false,
+            work: None,
+            permissions: None,
+        });
+        page["groups"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "devices")
+            .unwrap()
+            .clone()
+    }
+
     #[test]
-    fn a_macs_devices_switch_is_what_its_app_said() {
+    fn a_remote_mac_can_have_a_saved_setting_without_an_app() {
         let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("run")).unwrap();
-        assert_eq!(mac_devices(home.path()), None, "no word from the app: no relay");
-        let said = |phones: bool| serde_json::json!({"phones": phones, "relay": "wss://relay.example", "name": "Studio", "own": true});
-        std::fs::write(home.path().join("run/mac-link.json"), said(true).to_string()).unwrap();
-        assert_eq!(mac_devices(home.path()), Some(true));
-        std::fs::write(home.path().join("run/mac-link.json"), said(false).to_string()).unwrap();
-        assert_eq!(mac_devices(home.path()), Some(false));
+        let run = home.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        // A helper can keep running long after the app that wrote this file is gone.
+        std::fs::write(run.join("app.json"), r#"{"at":1,"desktop":"/Missing.app"}"#).unwrap();
+        for on in [true, false] {
+            let saved =
+                json!({"phones": on, "relay": "wss://relay.example", "own": true, "app": "0.8.0"});
+            std::fs::write(run.join("mac-link.json"), saved.to_string()).unwrap();
+            let remote = overview_devices(home.path(), false);
+            assert_eq!(remote["kind"], "status");
+            assert_eq!(
+                remote["value"],
+                if on {
+                    "On when saved"
+                } else {
+                    "Off when saved"
+                }
+            );
+            assert!(remote.get("can").is_none() && remote.get("actions").is_none());
+            assert_eq!(
+                remote["line"],
+                "You can’t change this setting here. Check Computers to see if Studio is connected."
+            );
+
+            let local = overview_devices(home.path(), true);
+            assert_eq!(local["kind"], "switch");
+            assert_eq!(local["value"], on);
+            assert_eq!(local["can"]["why"], "You can’t change this setting here.");
+            assert_eq!(
+                local["line"],
+                "This switch shows the last saved setting. Check Computers to see which computers are connected."
+            );
+        }
+    }
+
+    #[test]
+    fn a_mac_without_a_readable_setting_never_shows_off() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(run.join("link.json"), r#"{"phones":false}"#).unwrap();
+        for saved in [
+            None,
+            Some("{"),
+            Some(r#"{"phones":false,"relay":"bad"}"#),
+            Some(r#"{"phones":true,"relay":""}"#),
+            Some(r#"{"phones":"false","relay":"wss://relay.example"}"#),
+            Some(r#"{"relay":"wss://relay.example"}"#),
+        ] {
+            if let Some(saved) = saved {
+                std::fs::write(run.join("mac-link.json"), saved).unwrap();
+            }
+            for here in [true, false] {
+                let row = overview_devices(home.path(), here);
+                assert_eq!(row["kind"], "status");
+                assert_eq!(row["value"], "Unknown");
+                assert!(row.get("can").is_none() && row.get("actions").is_none());
+            }
+        }
     }
 }

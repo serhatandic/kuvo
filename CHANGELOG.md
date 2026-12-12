@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Mac’s Overview now shows the last saved device setting or says when it’s unknown. Check Computers to see which computers are connected.
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
 
