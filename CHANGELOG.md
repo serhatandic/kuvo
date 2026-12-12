@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
+- Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.

@@ -219,6 +219,16 @@ impl MarketplaceService {
         self.installations.read().map_err(|e| no(502, &e))
     }
 
+    /// The list as a page read shows it, and whether it's confirmed. The check with the main is
+    /// waited for first: its answer may bring a newer list, and a list said to be confirmed is
+    /// never the one from before that answer.
+    async fn settled_list(&self) -> Result<(Installations, list_state::ListState), (u16, Value)> {
+        // (Before the setup is read there's no list to confirm.)
+        self.require_setup_view()?;
+        let list = self.settled_list_state().await;
+        Ok((self.read_state()?, list))
+    }
+
     /// The help tool reads only the locally known installation list and connection
     /// states. It does not refresh, project credentials, or forward a desktop route.
     pub(crate) async fn help_apps(&self) -> Option<Vec<Value>> {
@@ -367,8 +377,8 @@ impl MarketplaceService {
     /// still being completed, to be read again then.
     pub async fn catalog_view(&self, query: &HashMap<String, String>) -> (u16, Value) {
         self.wait_for_setup().await;
-        let state = match self.read_state() {
-            Ok(s) => s,
+        let (state, list) = match self.settled_list().await {
+            Ok(settled) => settled,
             // Never a leftover standalone installation, nor an empty list in its place.
             Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => {
                 return (200, json!({
@@ -378,7 +388,6 @@ impl MarketplaceService {
             }
             Err(e) => return e,
         };
-        let list = self.settled_list_state().await;
         let known = list.confirmed();
         let checking_catalog = self.catalog.page_read();
         let cat = self.catalog.catalog();
@@ -1373,8 +1382,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 if !is_item_id(&id) { return reply((404, json!({}))); }
                 // (As the page reads it: this computer's own copy, and whether it's confirmed.)
                 s.wait_for_setup().await;
-                let st = s.read_state().map_err(pair_refusal)?;
-                let list = s.settled_list_state().await;
+                let (st, list) = s.settled_list().await.map_err(pair_refusal)?;
                 let inst = st.apps.iter().find(|a| a.id == id);
                 let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
                     return reply(match list.not_known() {
