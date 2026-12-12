@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
+
 - When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
 
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.

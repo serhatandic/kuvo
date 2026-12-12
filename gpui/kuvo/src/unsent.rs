@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const FILE: &str = "unsent.json";
+const EDIT: &str = "sent-edit:";
 /// How soon after a change it's written.
 const WRITTEN_AFTER: Duration = Duration::from_millis(400);
 /// What's nobody's for this long isn't kept any more (its conversation is gone, say).
@@ -151,7 +152,12 @@ fn read(folder: &Path) -> BTreeMap<String, Kept> {
         }
     };
     let oldest = now().saturating_sub(KEPT.as_millis() as u64);
-    file.into_iter().filter_map(|(whose, kept)| Some((whose, serde_json::from_value::<Kept>(kept).ok()?))).filter(|(_, kept)| kept.at >= oldest && !kept.written.is_empty()).collect()
+    file.into_iter().filter_map(|(whose, value)| {
+        // Deleting all the words can be an intentional edit to a message with files.
+        let edit = whose.starts_with(EDIT) && value.get("words").is_some_and(Value::is_string);
+        let kept = serde_json::from_value::<Kept>(value).ok()?;
+        (kept.at >= oldest && (edit || !kept.written.is_empty())).then_some((whose, kept))
+    }).collect()
 }
 
 impl Unsent {
@@ -229,6 +235,40 @@ pub fn let_go(id: EntityId, cx: &mut App) {
     if let Some((whose, kept)) = unsent.held.remove(&id).filter(|(_, kept)| !kept.written.is_empty()) {
         let written = Written::joined(unsent.waits.remove(&whose).map(|other| other.written).filter(|other| *other != kept.written).into_iter().chain([kept.written]));
         unsent.waits.insert(whose, Kept { at: kept.at, written });
+    }
+}
+
+/// An inline edit never enters the composer or joins another copy of the message.
+pub(crate) struct SentEdit(String);
+
+impl SentEdit {
+    pub(crate) fn new(fingerprint: &str) -> Self {
+        Self(format!("{EDIT}{fingerprint}"))
+    }
+
+    pub(crate) fn read(&self, cx: &App) -> Option<Written> {
+        Some(cx.try_global::<Unsent>()?.waits.get(&self.0)?.written.clone())
+    }
+
+    pub(crate) fn keep(&self, written: Option<Written>, cx: &mut App) {
+        if !kept(cx) {
+            return;
+        }
+        let waits = &mut cx.global_mut::<Unsent>().waits;
+        match written {
+            Some(written) => {
+                if waits.get(&self.0).is_some_and(|previous| previous.written == written) {
+                    return;
+                }
+                waits.insert(self.0.clone(), Kept { at: now(), written });
+            }
+            None => {
+                if waits.remove(&self.0).is_none() {
+                    return;
+                }
+            }
+        }
+        changed(cx);
     }
 }
 

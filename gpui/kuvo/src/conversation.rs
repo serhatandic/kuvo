@@ -248,6 +248,8 @@ pub struct ConversationView {
     shown_open: HashMap<String, crate::shown_files::OpenState>,
     /// Fixed clock for shots and tests (none: system clock).
     now: Option<f64>,
+    /// The conversation owner's key, distinct from the window's computer for a peer session.
+    edit_computer: Option<String>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
@@ -378,6 +380,7 @@ impl ConversationView {
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
             now: None,
+            edit_computer: computer.map(str::to_owned),
             edit_sent: None,
             edit_sent_keys: None,
             import_reminder: None,
