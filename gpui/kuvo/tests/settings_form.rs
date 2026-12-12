@@ -698,6 +698,29 @@ fn an_edit_that_collides_is_read_again_and_saved_without_retyping(cx: &mut TestA
     assert_eq!(saved[1], json!({ "was": "e2", "values": { "name": "GitHub (work)", "username": "me@example.com", "password": "new-test-pass" } }));
 }
 
+#[gpui::test]
+fn a_secret_only_conflict_warns_even_during_check_and_waits_for_save(cx: &mut TestAppContext) {
+    let page = |revision| vault_page("list", Some(("GitHub", "octo", revision)), 0);
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, page("e1"), "item-v_abcdefghij", "edit");
+    vault.becomes(page("e2"));
+    type_in(&sheet, cx, "password", "draft");
+    assert!(shown(cx, "settings-form-reread"));
+    assert!(vault.saved().is_empty());
+    vault.becomes(page("e3"));
+    click(cx, "settings-form-submit");
+    assert_eq!(vault.saved().len(), 1);
+    assert!(shown(cx, "settings-form-reread"));
+    sheet.read_with(cx, |sheet, cx| {
+        assert!(sheet.is_ready());
+        assert!(sheet.values(cx)["password"] == "draft");
+    });
+    click(cx, "settings-form-submit");
+    let saved = vault.saved();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1]["was"], "e3");
+    assert!(saved[1]["values"]["password"] == "draft");
+}
+
 /// The words when a form is read again: which fields changed, and what became of each.
 #[test]
 fn the_line_says_what_changed_and_what_became_of_what_was_typed() {

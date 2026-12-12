@@ -2325,6 +2325,55 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.equal(item(file.json,`item-${kept.id}`).line,"File · AuthKey.p8");
 });
 
+test("Vault Edit refuses a secret-only change on check and save, including after a reread", async t => {
+  const v=await vaultBox(t,"Vault collisions");
+  const key=await v.add({kind:"key",name:"Test key",sites:[],values:{value:VAULT_SECRET}});
+  const id=`item-${key.id}`, route=`kuvo/vault/items/${key.id}`;
+  let edit=item(await v.page(),id);
+  const draft={...opened(edit,"edit"),value:VAULT_SECRET+"-draft"};
+  for (const suffix of ["-first","-second"]) {
+    const values={value:VAULT_SECRET+suffix};
+    assert.equal((await v.ask("PATCH",route,{values})).status,200);
+    const check=await v.check(edit,"edit",{...draft,value:masked(draft.value)});
+    const save=await v.act(edit,"edit",draft);
+    for (const reply of [check,save]) {
+      assert.ok(!reply.text.includes(VAULT_SECRET));
+      assert.equal(reply.status,409);
+      const current=item(reply.json.page,id);
+      assert.notEqual(action(current,"edit").form.revision,action(edit,"edit").form.revision);
+    }
+    assert.ok((await v.ask("POST",route+"/same",{values})).json.same);
+    edit=item(save.json.page,id);
+  }
+  await v.add({kind:"note",name:"Unrelated",values:{text:VAULT_SECRET}});
+  assert.equal((await v.act(edit,"edit",draft)).status,200);
+  await v.restart();
+  assert.ok((await v.ask("POST",route+"/same",{values:{value:draft.value}})).json.same);
+});
+
+test("Vault Edit detects password, note, same-name file, extra key field and SSH key replacements", async t => {
+  const v=await vaultBox(t,"Vault values");
+  const ssh=()=>generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"});
+  const file=text=>Buffer.from(text).toString("base64");
+  for (const [metadata,field,initial,next] of [
+    [{kind:"login",sites:["example.com"],username:"test"},"password",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"note"},"text",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"file",fileName:"test.txt"},"file",file("first"),file("other")],
+    [{kind:"key"},"token",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"key"},"private_key",ssh(),ssh()],
+  ]) {
+    const added=await v.ask("POST","kuvo/vault/items",{...metadata,name:field,values:{[field]:initial}});
+    assert.equal(added.status,200);
+    const id=added.json.item.id;
+    const before=item(await v.page(),`item-${id}`);
+    assert.equal((await v.ask("PATCH",`kuvo/vault/items/${id}`,{values:{[field]:next}})).status,200);
+    const save=await v.act(before,"edit",{...opened(before,"edit"),name:"Renamed"});
+    assert.equal(save.status,409,field);
+    assert.ok(!save.text.includes(VAULT_SECRET) && !save.text.includes("PRIVATE KEY"));
+    assert.ok(item(save.json.page,`item-${id}`));
+  }
+});
+
 test("Vault Edit opens empty for each value, saves only what changed, goes stale, and takes a key's other field away", async t => {
   const v=await vaultBox(t,"Vault Edit");
   const github=await v.github();
