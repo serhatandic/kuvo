@@ -5933,7 +5933,7 @@ fn main() -> anyhow::Result<()> {
             match screen.slug {
                 "model-picker-claude-code" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
                 "model-picker-accounts-one" => stand_in.claude_accounts(&[("sam@example.com", Some("Max"))]),
-                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
+                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]),
                 "model-picker-accounts-ten-open" => stand_in.claude_accounts(&[
                     ("sam@example.com", Some("Max")), ("Work", Some("Team")), ("Personal", Some("Pro")), ("Client A", Some("Team")), ("Client B", Some("Pro")),
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),

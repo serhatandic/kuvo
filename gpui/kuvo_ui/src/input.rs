@@ -293,12 +293,13 @@ pub struct SearchField {
     width: Option<Pixels>,
     dense: bool,
     accented: bool,
+    header: bool,
 }
 
 impl SearchField {
     /// A search found by tests as `id` (its clear button as `{id}-clear`).
     pub fn new(id: impl Into<SharedString>, field: &Entity<TextField>) -> Self {
-        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false }
+        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false, header: false }
     }
 
     /// At the top of a popover, a picker or a panel: no frame, a line under it.
@@ -344,6 +345,13 @@ impl SearchField {
     /// Smaller, in a small popover or a narrow panel: 28 px, its mark smaller.
     pub fn dense(mut self) -> Self {
         self.dense = true;
+        self
+    }
+
+    /// Bare, atop a picker whose columns have headers beside it: as tall as they are
+    /// ([`crate::picker::PICKER_HEADER`]), so its line and theirs are one.
+    pub fn header(mut self) -> Self {
+        self.header = true;
         self
     }
 
@@ -408,11 +416,13 @@ impl RenderOnce for SearchField {
                     })
                     .when(bare, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2).border_b_1().border_color(if self.accented { c.accent } else { c.border }))
                     .when(!bare, |d| d.gap(space::S1_5).pl(space::S2).pr(space::S1).rounded(radius::NAV).bg(c.element).border_1().border_color(c.border))
-                    .h(scaled(px(match (bare, dense) {
-                        (_, true) => 28.,
-                        (true, false) => 36.,
-                        (false, false) => 32.,
-                    })))
+                    .h(if self.header { scaled(crate::picker::PICKER_HEADER) } else {
+                        scaled(px(match (bare, dense) {
+                            (_, true) => 28.,
+                            (true, false) => 36.,
+                            (false, false) => 32.,
+                        }))
+                    })
                     .cursor_text()
                     .on_click(move |_, window, cx| window.focus(&focus, cx))
                     .child(Icon::new(IconName::Search).size(if dense { IconSize::XSmall } else { IconSize::Nav }).color(c.text_faint))

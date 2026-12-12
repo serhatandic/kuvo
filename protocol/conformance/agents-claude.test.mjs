@@ -444,7 +444,7 @@ test("the saved Claude Console account keeps its own directory and model access"
     const name = "Claude Code · Anthropic API key · Anthropic Console";
     assert.deepEqual(offered.json.providers.find(entry => entry.id === `${provider}@${row.id}`), {
       id: `${provider}@${row.id}`, label: "Anthropic Console", name,
-      account: { agent: "claude", id: row.id, agentName: "Claude Code", name },
+      account: { agent: "claude", id: row.id, agentName: "Claude Code", name, shortName: "Anthropic API key · Anthropic Console" },
     });
     assert.equal(fs.readFileSync(path.join(home, "agents/claude/console/projects/kept"), "utf8"), "fixture transcript");
   }, home => {
