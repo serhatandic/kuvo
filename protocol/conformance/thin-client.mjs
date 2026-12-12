@@ -126,6 +126,10 @@ export const draw = {
     return (item.activity ?? []).map(entry => entry.words !== undefined ? { at: entry.at, words: entry.words }
       : { at: entry.at, comment: text(entry.note), replies: (entry.replies ?? []).map(text) });
   },
+  /** Where the setup's update stands, as the box says it: nothing where it has no title. */
+  setupUpdate: list => list.setupUpdate?.title && { title: list.setupUpdate.title, words: list.setupUpdate.words },
+  /** How a computer stands: at its row's right, under its name, and what's offered or said of it. */
+  standing: row => ({ status: row.status, line: row.line, older: row.compatibilityNotice, makeMain: row.makeMain?.label }),
   /** An item page's main button, as the box words it. */
   finish: item => item.finish?.title,
   /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */

@@ -990,6 +990,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
 - **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
   feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
+  Draw `setupUpdate.title` and `words` where given; a box that gives no row a `line` is older and
+  says neither them nor a row's `status`, `compatibilityNotice` and `makeMain`.
   Per-computer update fields remain for older clients.
 - **Never** in another folder than `~/.kuvo-code`. Never while the engine is stopped on purpose, or
   the version is unknown. Never to an older version, or to the same version unless the files

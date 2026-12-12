@@ -323,6 +323,18 @@ describe("a client with no rules of its own", () => {
     assert.equal(rows.find(each => each.kind === "status" && each.title === "Kuvo Code")?.line, "Only a machine's own Kuvo Code folder updates itself.");
   });
 
+  test("says where the setup's update stands, each computer's status and who can become main, in the box's words", { timeout: 60000 }, async () => {
+    const { json } = await client.computers();
+    const row = draw.standing(json.computers.find(each => each.here));
+    assert.match(row.line, /^Connected · the (Mac|PC|computer) you’re on$/);
+    assert.ok(row.status.tone === "quiet" ? row.status.words === undefined : row.status.words?.length > 0, JSON.stringify(row.status));
+    // It has all this client draws, and it's alone: not older, and no one to hand the role to.
+    assert.deepEqual([row.older, row.makeMain], [undefined, undefined]);
+    const update = draw.setupUpdate(json);
+    if (update) assert.ok(update.title.startsWith("Kuvo") || update.title.startsWith("Updating to Kuvo"), JSON.stringify(update));
+    else assert.equal(json.setupUpdate.state, "unknown");
+  });
+
   test("adds a Work Queue item with a file, updates it and lists it", { timeout: 60000 }, async () => {
     const fields = {
       title: "Write the thin client", body: "See the notes.",
@@ -496,7 +508,6 @@ describe("a client with no rules of its own", () => {
     ["offers what's done with a message on its way before its box lists it, as the box says", "#5637"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
-    ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["shows a usage card's reset times in the box's words", "#5624"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],

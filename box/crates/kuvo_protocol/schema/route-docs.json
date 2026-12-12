@@ -250,7 +250,7 @@
     },
     "GET kuvo/computers": {
       "area": "box",
-      "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions. A known lastSeen (ms) has lastSeenWords and lastSeenShort; atWork rows have sinceWords and sinceShort when since is known."
+      "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions. A known lastSeen (ms) has lastSeenWords and lastSeenShort; atWork rows have sinceWords and sinceShort when since is known. Drawn as they are: `setupUpdate.title` and `words`, where the update stands (no title: nothing to say); each row's `status` at its right (`tone`: `quiet`, with no words, `busy`, `away` or `plain`; any other is `plain`), `line` under its name, and `compatibilityNotice` where its Kuvo is older. `makeMain` is on each row that can be made the main computer now; the handover still checks it. An older box says none of these, so a client that reads no `line` works them out as before."
     },
     "GET kuvo/computers/events": {
       "area": "box"
