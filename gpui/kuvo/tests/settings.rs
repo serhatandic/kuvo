@@ -6,6 +6,8 @@
 //! key, credentials with a form, an agent installed first), failing, giving up, and signing out.
 //! Clicks and keys go through the window; a sign-in is followed on the test's own clock.
 
+use std::sync::Arc;
+
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::{SettingsView, Side};
@@ -14,19 +16,23 @@ use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    open_client(cx, BoxClient::new(stand_in))
+}
+
+fn open_client(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Workspace>, &mut VisualTestContext) {
     // (A computer's tab is read whole on a thread of its own: `park` waits for it.)
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    let client = BoxClient::new(stand_in);
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -508,20 +514,58 @@ fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced
     }
 }
 
+/// The stand-in's computers, devbox's search a step behind: it still finds what's in Tomorrow, a
+/// section devbox's box no longer lists.
+struct StaleSearch {
+    at: StandIn,
+    behind: bool,
+}
+
+impl Transport for StaleSearch {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        let mut answer = self.at.send(request)?;
+        if self.behind && request.route() == "kuvo/settings" {
+            let mut said: serde_json::Value = serde_json::from_slice(&answer.body).expect("its sections");
+            said["sections"].as_array_mut().expect("sections").retain(|section| section["id"] != "tomorrow");
+            answer.body = serde_json::to_vec(&said).expect("its sections");
+        }
+        Ok(answer)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.at.open(request, hold)
+    }
+
+    fn streams(&self) -> bool {
+        self.at.streams()
+    }
+
+    fn here(&self) -> bool {
+        self.at.here()
+    }
+
+    fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
+        Some(Arc::new(StaleSearch { at: self.at.peer_box(key)?, behind: key == "key_devbox" }))
+    }
+
+    fn describe(&self) -> String {
+        self.at.describe()
+    }
+}
+
 /// What a search finds is listed on the tab its own computer's box draws its section on, and opens
-/// there. A result for a section that computer doesn't list (here, one listed in a way this app
-/// can't read) is left out, never put on Advanced, whatever another computer lists.
+/// there. A result for a section that computer doesn't list is left out, never put on Advanced,
+/// whatever another computer lists.
 #[gpui::test]
 fn a_result_in_a_section_its_computer_doesnt_list_is_left_out_and_the_rest_open_on_their_own(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": "Zephyr", "kind": "status", "value": "Yes" }] }] });
     for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+        each.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
         each.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }), page("conversations", "kept"));
     }
-    stand_in.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
-    devbox.add_settings_section(json!({ "id": "tomorrow", "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
-    let (workspace, cx) = open(cx, stand_in);
+    let (workspace, cx) = open_client(cx, BoxClient::new(StaleSearch { at: stand_in, behind: false }));
     your_settings(&workspace, cx);
     let view = settings(&workspace, cx);
     for (result, place, row) in [
