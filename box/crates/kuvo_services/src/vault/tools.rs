@@ -180,7 +180,8 @@ impl Resident {
                 if owns && self.broker.asks.cancel_for(&caller.root, id) {
                     Ok(Answer::spoken("Request withdrawn."))
                 } else {
-                    Ok(Answer::failure("That request isn't waiting in your conversation."))
+                    // (Not said of one that may be among those that couldn't be read.)
+                    Ok(Answer::failure(self.broker.asks.unreadable().unwrap_or("That request isn't waiting in your conversation.")))
                 }
             },
             _ => Ok(Answer::failure(format!(
@@ -202,6 +203,9 @@ impl Resident {
         };
         if !pending.is_empty() {
             answer.text += &format!("\nYour open requests (use vault_withdraw to take one back):\n{}", pending.join("\n"));
+        }
+        if caller.bot.is_some() && let Some(why) = self.broker.asks.unreadable() {
+            answer.text += &format!("\n{why} Ones you made before may still be waiting.");
         }
         Ok(answer)
     }
@@ -637,6 +641,7 @@ mod tests {
         // Its open requests, then each late answer, after a restart too.
         drop(here);
         let here = resident(root.path());
+        assert_eq!(here.broker.asks.unreadable(), None);
         assert_eq!(leave(&here, "vault_ask", needs(&format!("replace {PASSWORD}"))).await.0, first);
         let mut listed = here.list_tool(&scout()).await.unwrap().text;
         for id in ids {
@@ -668,6 +673,43 @@ mod tests {
         assert!(all.contains("The user declined the request") && all.contains("The user gave you “Orchard”"), "{all}");
         // The same words under another vault's key: the mark alone can't be used to try guesses.
         assert_ne!(mark, other_mark);
+    }
+
+    /// Where the requests kept before this start can't be read, a bot's are refused: in the same
+    /// words whether or not it wrote a saved value, with the kept ones left as they are.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unreadable_journal_doesnt_tell_a_bot_whether_it_wrote_a_saved_value() {
+        const DAMAGED: &str = r#"{"version":1,"entries":[{"quest"#;
+        let mut told = Vec::new();
+        for saved in [PASSWORD, OTHER] {
+            let root = tempfile::tempdir().unwrap();
+            let journal = root.path().join("home/run/vault-asks.json");
+            std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+            std::fs::write(&journal, DAMAGED).unwrap();
+            let here = resident(root.path());
+            here.with(|local| local.vault.make().map(drop)).unwrap();
+            add(&here, json!({"kind":"key","name":"Orchard","values":{"value":saved}}), Some(&ASKS_FIRST));
+
+            let why = format!("{PASSWORD} expired.");
+            let mut all = Vec::new();
+            for (tool, args) in [
+                ("vault_ask", json!({"need": format!("replace {PASSWORD}"), "why": why})),
+                ("vault_run", json!({"command": "true", "variables": {"KEY": "Orchard"}, "why": why})),
+            ] {
+                let Err(refused) = call(&here, tool, &args, &CancellationToken::new()).await else { panic!("{tool} was answered") };
+                assert_eq!(refused.message, "Couldn't read the vault's requests.");
+                all.push(refused.message.into_owned());
+            }
+            let listed = here.list_tool(&scout()).await.unwrap().text;
+            assert!(listed.contains("Ones you made before may still be waiting."), "{listed}");
+            all.push(listed);
+            assert!(here.broker.asks.list().is_empty());
+            assert_eq!(std::fs::read_to_string(&journal).unwrap(), DAMAGED);
+            let noted = std::fs::read_to_string(root.path().join("home/box/vault/activity.jsonl")).unwrap();
+            assert_eq!(noted.contains(PASSWORD), saved != PASSWORD);
+            told.push(all);
+        }
+        assert_eq!(told[0], told[1]);
     }
 
     /// A yes that comes late is for the call that asked: the same one uses it, one that only shows

@@ -10,10 +10,20 @@ use serde_json::{Value, json};
 
 use super::{
     Error,
-    asks::{Answer, Decision},
+    asks::{Answer, Decision, Question},
     routes::{Resident, VerifiedVaultClient, body, typed},
     store::missing,
 };
+
+/// The requests waiting, and why those from before this start couldn't be read, where they
+/// couldn't: the list is then not all there is.
+fn waiting(asks: &[Question], unreadable: Option<&str>) -> Value {
+    let mut said = json!({ "asks": asks });
+    if let Some(why) = unreadable {
+        said["unreadable"] = json!(why);
+    }
+    said
+}
 
 pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     let list_resident = resident.clone();
@@ -22,7 +32,8 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
         async move {
             let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
             resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
-            typed::<_, 200>(json!({ "asks": resident.broker.asks.list() }))
+            let asks = &resident.broker.asks;
+            typed::<_, 200>(waiting(&asks.list(), asks.unreadable()))
         }
     });
     let events_resident = resident.clone();
@@ -32,11 +43,12 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
             resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
             let mut stream = resident.broker.asks.events();
+            let unreadable = resident.broker.asks.unreadable().map(str::to_owned);
             let cancel = call.cancel;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 loop {
                     let asks = stream.borrow_and_update().clone();
-                    let body = serde_json::from_value(json!({ "asks": asks }))?;
+                    let body = serde_json::from_value(waiting(&asks, unreadable.as_deref()))?;
                     yield JsonLine::<events::Spec, 200>::new(body)?;
                     tokio::select! {
                         _ = cancel.cancelled() => break,

@@ -98,11 +98,15 @@ impl Engine {
     /// The group chat `session`'s current turn is for, as [`of_turn`] reads it there.
     pub async fn turn_group(&self, session: &str) -> Option<TurnGroup> {
         let (source, _) = self.agent_session(session).await.ok()??;
-        let rows = source.recent(session, READ).await.ok()?;
-        of_turn(&rows)
+        read_from(source.as_ref(), session).await.ok().flatten()
     }
 }
 
+/// For callers that already found the session and need to distinguish a failed read.
+pub(crate) async fn read_from(source: &dyn crate::AgentSessionSource, session: &str) -> std::io::Result<Option<TurnGroup>> {
+    let rows = source.recent(session, READ).await?;
+    Ok(of_turn(&rows))
+}
 
 #[cfg(test)]
 mod tests {

@@ -836,6 +836,180 @@ fn three_questions() -> StandIn {
     stand_in
 }
 
+/// A fresh conversation and draft store on each open. Only the computer's replies are scripted.
+fn open_question<'a>(cx: &'a mut TestAppContext, folder: &std::path::Path, stand_in: &StandIn, computer: Option<&'static str>) -> (Entity<kuvo::conversation::ConversationView>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+        kuvo::unsent::init(folder.to_owned(), None, cx);
+    });
+    let client = BoxClient::new(stand_in.clone());
+    let asks = client.asks("ses_cms").unwrap();
+    let window = cx.add_window(move |_, cx| {
+        let target = kuvo::composer::Target::Session { id: "ses_cms".into(), place: Where::Engine };
+        let composer = cx.new(|cx| Composer::new(client.clone(), target, false, cx));
+        kuvo::conversation::ConversationView::new(client.clone(), &client, computer, "ses_cms".into(), composer, false, cx)
+    });
+    let view = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn close_question(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        kuvo::unsent::write_now(cx).unwrap();
+        window.remove_window();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn question_drafts_restore_editable_words_but_never_send_or_reuse_an_answer(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    let (_, first) = open_question(cx, folder.path(), &stand_in, Some("one"));
+    click(first, "ask-words");
+    first.simulate_input("keep");
+    close_question(first);
+
+    let (_, other) = open_question(cx, folder.path(), &stand_in, Some("two"));
+    click(other, "ask-answer");
+    assert!(answers().is_empty());
+    close_question(other);
+
+    let (_, again) = open_question(cx, folder.path(), &stand_in, Some("one"));
+    quiet(again);
+    assert!(answers().is_empty());
+    click(again, "ask-words");
+    again.simulate_keystrokes("end space a l l");
+    click(again, "ask-answer");
+    assert_eq!(answers().len(), 1);
+    assert_eq!(answers()[0].body, Some(json!({ "answers": { "q0": "keep all" } })));
+    close_question(again);
+
+    stand_in.set_asks("ses_cms", vec![kuvo::stand_in::cms_question()]);
+    let (_, fresh) = open_question(cx, folder.path(), &stand_in, Some("one"));
+    click(fresh, "ask-answer");
+    assert_eq!(answers().len(), 1);
+}
+
+#[gpui::test]
+fn question_drafts_skip_only_the_current_page(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = three_questions();
+    let (_, first) = open_question(cx, folder.path(), &stand_in, None);
+    click(first, "ask-words");
+    first.simulate_input("all");
+    click(first, "ask-question-forward");
+    click(first, "ask-words");
+    first.simulate_input("skip me");
+    click(first, "ask-skip");
+    click(first, "ask-words");
+    first.simulate_input("today");
+    close_question(first);
+
+    let (_, again) = open_question(cx, folder.path(), &stand_in, None);
+    click(again, "ask-question-forward");
+    click(again, "ask-question-forward");
+    click(again, "ask-answer");
+    let sent = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all", "q2": "today" } })));
+}
+
+#[gpui::test]
+fn question_drafts_expire_when_the_question_changes_or_disappears(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (view, first) = open_question(cx, folder.path(), &stand_in, None);
+    click(first, "ask-words");
+    first.simulate_input("original");
+    let mut changed = kuvo::stand_in::cms_question();
+    changed["questions"][0]["question"] = json!("Where should new posts go?");
+    let asks = serde_json::from_value(json!({ "asks": [changed] })).unwrap();
+    view.update(first, |view, cx| view.take_asks(asks, cx));
+    first.run_until_parked();
+    click(first, "ask-answer");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+    close_question(first);
+
+    let (view, again) = open_question(cx, folder.path(), &stand_in, None);
+    click(again, "ask-answer");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+    click(again, "ask-words");
+    again.simulate_input("answered elsewhere");
+    view.update(again, |view, cx| view.take_asks(Default::default(), cx));
+    close_question(again);
+    let (_, fresh) = open_question(cx, folder.path(), &stand_in, None);
+    click(fresh, "ask-answer");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+}
+
+/// The box couldn't read all of what's asked: what's missing from the list may still wait, so an
+/// answer begun is kept, and the conversation says why. Only a whole list without it ends it.
+#[gpui::test]
+fn question_drafts_stay_while_some_asks_couldnt_be_read(cx: &mut TestAppContext) {
+    const WHY: &str = "Couldn't read the vault's requests.";
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    let (view, first) = open_question(cx, folder.path(), &stand_in, None);
+    assert!(bounds(first, "asks-failed").is_none());
+    click(first, "ask-words");
+    first.simulate_input("keep both");
+    // Said with the question still there: its card and its words stay as they are.
+    let some = serde_json::from_value(json!({ "asks": [kuvo::stand_in::cms_question()], "unreadable": WHY })).unwrap();
+    view.update(first, |view, cx| view.take_asks(some, cx));
+    first.run_until_parked();
+    assert!(bounds(first, "asks-failed").is_some() && bounds(first, "ask-words").is_some());
+    // And with it missing.
+    let none = serde_json::from_value(json!({ "asks": [], "unreadable": WHY })).unwrap();
+    view.update(first, |view, cx| view.take_asks(none, cx));
+    first.run_until_parked();
+    assert!(bounds(first, "asks-failed").is_some() && bounds(first, "ask-words").is_none());
+    close_question(first);
+    let saved = std::fs::read_to_string(folder.path().join("unsent.json")).unwrap();
+    assert!(saved.contains("keep both") && !saved.contains("vault"), "only the words typed: {saved}");
+
+    let (view, again) = open_question(cx, folder.path(), &stand_in, None);
+    assert!(bounds(again, "asks-failed").is_none(), "read whole again");
+    assert!(answers().is_empty(), "nothing is sent by itself");
+    view.update(again, |view, cx| view.take_asks(Default::default(), cx));
+    close_question(again);
+    assert_eq!(std::fs::read_to_string(folder.path().join("unsent.json")).unwrap(), "{}");
+}
+
+#[gpui::test]
+fn question_drafts_exclude_permission_words_and_vault_cards(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), kuvo::stand_in::vault_ask()]);
+    let (workspace, cx) = open(cx, stand_in);
+    cx.update(|_, cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(bounds(cx, "ask-instead").is_some());
+    cx.simulate_input("private instructions");
+    cx.run_until_parked();
+    let check = || {
+        let file = folder.path().join("unsent.json");
+        if file.exists() {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "{}");
+        }
+    };
+    cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+    check();
+    card.update(cx, |card, cx| card.show(1, cx));
+    close_question(cx);
+    check();
+}
+
 #[gpui::test]
 fn paging_to_the_last_question_cannot_bypass_a_required_answer(cx: &mut TestAppContext) {
     let stand_in = three_questions();

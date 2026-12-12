@@ -248,6 +248,8 @@ pub struct ConversationView {
     shown_open: HashMap<String, crate::shown_files::OpenState>,
     /// Fixed clock for shots and tests (none: system clock).
     now: Option<f64>,
+    /// The conversation owner's key, distinct from the window's computer for a peer session.
+    edit_computer: Option<String>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
@@ -322,7 +324,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: HashSet::new(),
-            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
+            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
@@ -378,6 +380,7 @@ impl ConversationView {
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
             now: None,
+            edit_computer: computer.map(str::to_owned),
             edit_sent: None,
             edit_sent_keys: None,
             import_reminder: None,
@@ -1522,7 +1525,8 @@ impl ConversationView {
     /// What the box says it waits on you for: a card in the composer's place while anything does,
     /// with the keyboard on it as it comes.
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
-        self.asks_failed = None;
+        // (Some couldn't be read: said over the composer, with those that could still there.)
+        self.asks_failed = asks.unreadable.clone();
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows outside its group while it does: the newest group drawn again.

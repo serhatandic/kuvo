@@ -136,6 +136,9 @@ pub struct NoticeRequests {
     restoring: watch::Receiver<BTreeMap<String, Restoring>>,
     /// The box's own asks beside the agents' (the Vault's), by conversation and request id.
     more: Option<watch::Receiver<Arc<Vec<(String, String)>>>>,
+    /// Why the box's own asks from before this start couldn't be read, where they couldn't, and
+    /// since when (ms since 1970).
+    unreadable: Option<(String, i64)>,
 }
 
 impl NoticeRequests {
@@ -147,6 +150,7 @@ impl NoticeRequests {
             pending,
             restoring: restoring.subscribe(),
             more: None,
+            unreadable: None,
         }
     }
 
@@ -154,6 +158,17 @@ impl NoticeRequests {
     pub fn with_more(mut self, more: watch::Receiver<Arc<Vec<(String, String)>>>) -> Self {
         self.more = Some(more);
         self
+    }
+
+    /// With why the box's own asks from before this start couldn't be read: which of them still
+    /// wait isn't known, and the bell says so.
+    pub fn with_unreadable(mut self, why: Option<String>) -> Self {
+        self.unreadable = why.map(|why| (why, kuvo_store::now_ms()));
+        self
+    }
+
+    pub fn unreadable(&self) -> Option<&(String, i64)> {
+        self.unreadable.as_ref()
     }
 
     pub fn snapshot(&mut self) -> BTreeMap<String, BTreeSet<String>> {
@@ -182,7 +197,7 @@ impl NoticeRequests {
     }
 
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        let Self { pending, restoring, more } = self;
+        let Self { pending, restoring, more, .. } = self;
         let theirs = async {
             match more.as_mut() {
                 Some(more) => more.changed().await.is_err(),
