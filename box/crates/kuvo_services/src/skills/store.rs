@@ -394,6 +394,33 @@ impl SkillStore {
         res.map_err(|e| SkillFailure::new(502, e.to_string()))
     }
 
+    /// One of this computer's own skills into its Recently Deleted, with no setup-wide record:
+    /// it's restored as it was, on this computer only. The mutation lock is held.
+    fn put_away(&self, folder: &Path, name: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.trash_dir)?;
+        let mut when = now_secs();
+        while self.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
+        seal_package(folder)?;
+        files::replace_synced(folder, &self.trash_dir.join(format!("{name}-{when}")))
+    }
+
+    /// `put_away` for a skill kept after a shared one of its name was removed.
+    pub(crate) fn trash_own(&self, folder: &Path) -> Result<(), SkillFailure> {
+        let failed = |e: io::Error| SkillFailure::new(502, e.to_string());
+        let guard = self.mutation_lock().map_err(failed)?;
+        let name = folder.file_name().and_then(|name| name.to_str()).filter(|name| is_skill_folder(name));
+        let Some(name) = name.filter(|_| crate::marketplace::skill_sources::owned_skill_path(&self.home, &self.skills_dir, folder)) else {
+            return Err(SkillFailure::new(409, "That skill is not a regular folder in Kuvo’s skills."));
+        };
+        if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() {
+            return Err(SkillFailure::new(409, "The installed skill changed. Read it again first."));
+        }
+        self.put_away(folder, name).map_err(failed)?;
+        drop(guard);
+        self.clear_skill_trash(now_secs());
+        Ok(())
+    }
+
     pub async fn engine_skills(&self) -> Vec<EngineSkill> {
         let Some(t) = self.engine.target().await else { return Vec::new() };
         let _ = self.engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
@@ -579,10 +606,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
                 if !crate::marketplace::skill_sources::owned_skill_path(&s.home, &s.skills_dir, &folder) { return Err(Refusal::new(StatusCode::CONFLICT, "That skill is not a regular folder in Kuvo’s skills.")); }
                 check_guards(&folder, &folder.join("SKILL.md"), &body)?;
                 if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
-                fs::create_dir_all(&s.trash_dir).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-                let mut when = now_secs();
-                while s.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
-                seal_package(&folder).and_then(|()| files::replace_synced(&folder, &s.trash_dir.join(format!("{name}-{when}")))).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                s.put_away(&folder, &name).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
                 drop(guard);
                 s.clear_skill_trash(now_secs());
                 Ok(RouteReply::json::<200>(delete_kuvo_skills_name::Status200 {}))

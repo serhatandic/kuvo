@@ -435,10 +435,13 @@ impl MarketplaceService {
         let (builtins, folders) = self.discover_skills().await;
         let rem_names: HashSet<&str> = state.removed_skills.as_deref().into_iter().flatten()
             .filter(|r| r.restored != Some(true)).map(|r| r.name.as_str()).collect();
+        // (Its own by a removed shared one's name stays listed: only the shared one is gone.)
+        let kept: HashSet<PathBuf> = self.installations.kept_own(&state).into_iter().map(|s| s.folder).collect();
         let mut occupied: HashSet<String> = inst_map.keys().chain(cat_ids.iter()).map(|s| (*s).to_owned()).collect();
         for f in folders {
             let base = f.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if rem_names.contains(f.id.as_str()) || rem_names.contains(base.as_str()) || !occupied.insert(f.id.clone()) { continue; }
+            let removed = rem_names.contains(f.id.as_str()) || rem_names.contains(base.as_str());
+            if (removed && !kept.contains(&f.folder)) || !occupied.insert(f.id.clone()) { continue; }
             let own = owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder);
             let mut card = json!({
                 "id": f.id, "title": f.title, "summary": f.summary, "location": f.folder.to_string_lossy(),
@@ -1007,7 +1010,7 @@ impl MarketplaceService {
             if let Some(l) = &listed { card["available"] = json!({ "version": l.version, "revision": skill_revision(&Self::offer_skill(l)), "files": l.files }); }
             return (200, card);
         }
-        if let Some(rem) = removal_for(&state, id) {
+        if let Some(rem) = removal_for(&state, id) && !self.installations.kept_own(&state).iter().any(|f| f.id == id) {
             return match &rem.builtin {
                 Some(b) => (200, json!({ "id": b.id, "title": b.title, "summary": b.summary, "category": "Built In", "origin": "catalog", "installed": false, "available": builtin_available(b), "actions": [{ "id": "add", "title": "Install Skill" }] })),
                 None => no(404, MISSING),
@@ -1098,7 +1101,17 @@ impl MarketplaceService {
         if state.skills.iter().any(|x| x.name == id) {
             return self.save("remove-skill-everywhere", json!({ "id": id, "was": body.get("was"), "managed": true }), &[]).await;
         }
-        if removal_for(&state, id).is_some() { return no(404, MISSING); }
+        if removal_for(&state, id).is_some() {
+            // The shared one is gone already; this computer's own of that name is deleted here only.
+            let Some(f) = self.installations.kept_own(&state).into_iter().find(|f| f.id == id) else { return no(404, MISSING) };
+            if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
+            let skills = self.skills.clone();
+            return match tokio::task::spawn_blocking(move || skills.trash_own(&f.folder)).await {
+                Ok(Ok(())) => (200, json!({ "problems": self.project_skills(&state, &[]) })),
+                Ok(Err(e)) => no(e.status, &e.message),
+                Err(e) => no(502, &e.to_string()),
+            };
+        }
         let (builtins, folders) = self.discover_skills().await;
         if let Some(f) = folders.into_iter().find(|x| x.id == id) {
             if !owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { return no(409, "Project skills aren’t changed by Kuvo."); }
@@ -1132,7 +1145,11 @@ impl MarketplaceService {
             return no(409, "This skill’s record in Recently Deleted can’t be read, so it can’t be restored.");
         }
         match self.skills.restore_trashed(id).await {
-            Ok(_) => (200, json!({})),
+            Ok(_) => {
+                // (Its name may be a removed shared skill's: this computer's agents have it again.)
+                if let Ok(state) = self.read_state() { self.project_skills(&state, &[]); }
+                (200, json!({}))
+            }
             Err((status, body)) => (status.as_u16(), body),
         }
     }
