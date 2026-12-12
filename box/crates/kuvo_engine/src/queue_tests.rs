@@ -320,6 +320,9 @@ async fn configured_plan_cap_holds_a_letter_and_releases_it_after_reset() {
     let home = tempfile::tempdir().unwrap();
     let agents = Arc::new(Accepts::default());
     let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), crate::disk::now() + 3_600_000));
+    // (The bot whose cap it is, as its folder names it.)
+    std::fs::create_dir_all(home.path().join("bots/bot_mira")).unwrap();
+    std::fs::write(home.path().join("bots/bot_mira/bot.json"), r#"{"kuvo":1,"id":"bot_mira","name":"Mira"}"#).unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
         .with_agent_sessions(agents.clone()).with_agent_model_source(plans.clone());
     let letter = |id: &str| LetterPrompt {
@@ -336,7 +339,10 @@ async fn configured_plan_cap_holds_a_letter_and_releases_it_after_reset() {
     let (status, queue) = call(&dispatcher, Method::GET, &format!("kuvo/sessions/{SESSION}/queue"), Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{queue}");
     assert_eq!(queue["limit"]["cap"]["percent"], 80);
-    assert_eq!(queue["limit"]["said"]["title"], "Your usage cap");
+    assert_eq!(queue["limit"]["said"]["title"], "Paused at your cap");
+    assert_eq!(queue["limit"]["cap"]["from"], "bot");
+    // (Named as its bot's folder names it, in the words approved for it.)
+    assert_eq!(queue["limit"]["said"]["note"], "80% of the weekly limit is used: Mira’s own cap. Send Now sends a message past it.");
     let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
         json!({"id":"msg_usercap","words":"Hello","delivery":"queue"})).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -379,6 +385,7 @@ impl crate::AgentModelSource for CapReading {
         self.0.load(std::sync::atomic::Ordering::SeqCst).then(|| crate::PlanCap {
             account: "Max".into(), window: "Weekly".into(), percent: 80,
             resets_at: Some(self.1), window_key: "weekly".into(), account_key: "max".into(), minutes: 10080, read_at: 1,
+            from: Some("bot".into()), whose: Some("bot_mira".into()), name: None,
         })
     }
 }

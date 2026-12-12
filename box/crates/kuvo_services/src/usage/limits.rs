@@ -746,10 +746,11 @@ impl Service {
             if !w.usable_at(now) || !default_model && (w.model.is_some() || pool(w).is_some()) && !counts(w) {
                 return None;
             }
-            let percent = caps.percent(&account, conversations, w.minutes?)?;
+            let (percent, from, whose) = caps.cap(&account, conversations, w.minutes?)?;
             (w.used * 100.0 + 1e-9 >= f64::from(percent)).then(|| kuvo_engine::PlanCap {
                 account: title.clone(), window: w.title(), percent, resets_at: w.resets_at,
                 window_key: w.limit_key(), account_key: account.clone(), minutes: w.minutes.unwrap_or_default(), read_at: w.read,
+                from: Some(from.id().to_owned()), whose, name: None,
             })
         }).max_by_key(|cap| cap.resets_at.unwrap_or(u64::MAX))
     }

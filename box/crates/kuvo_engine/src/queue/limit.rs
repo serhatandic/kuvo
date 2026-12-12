@@ -159,13 +159,23 @@ pub(super) fn shown(home: &Path, stop: &LimitStop) -> Value {
     }
     shown["said"] = said(home, stop.account.as_deref(), Status::of(stop), disk::now());
     if let Some(cap) = &stop.cap {
-        shown["cap"] = serde_json::json!({"account":cap.account,"window":cap.window,"percent":cap.percent,"resetsAt":cap.resets_at});
-        shown["said"]["title"] = "Your usage cap".into();
-        shown["said"]["note"] = stop.message.clone().into();
-        if stop.resets_at.is_none() || stop.resets_at.is_some_and(|at| at <= disk::now()) {
+        shown["cap"] = serde_json::json!({"account":cap.account,"window":cap.window,"percent":cap.percent,"resetsAt":cap.resets_at,"from":cap.from});
+        shown["said"]["title"] = "Paused at your cap".into();
+        shown["said"]["note"] = format!("{} Send Now sends a message past it.", stop.message).into();
+        // (No reset known, or one due and not yet seen: it goes on once a reading shows room, never
+        // at a time made up.)
+        let due = stop.resets_at.is_some_and(|at| at <= disk::now());
+        if stop.resets_at.is_none() || due {
             if let Some(said) = shown["said"].as_object_mut() { said.remove("countdown"); }
-            shown["said"]["status"] = "Waiting for a new usage reading".into();
-            shown["said"]["row"] = "waiting for a new usage reading".into();
+            let (status, row) = if due { ("Checking the reset", "checking the reset") } else { ("Waiting for a new usage reading", "waiting for a new usage reading") };
+            shown["said"]["status"] = status.into();
+            shown["said"]["row"] = row.into();
+            let service = cap.account.split(" · ").next().unwrap_or(&cap.account);
+            shown["said"]["note"] = if due {
+                format!("{} Kuvo goes on once a reading shows room.", stop.message)
+            } else {
+                format!("{} {service} didn’t say when it resets; Kuvo goes on once a reading shows room.", stop.message)
+            }.into();
             shown["goesOn"] = "check".into();
         }
     }
@@ -336,7 +346,7 @@ impl Engine {
 
 fn cap_stop(provider: String, model: String, cap: crate::PlanCap, since: u64) -> LimitStop {
     LimitStop {
-        message: format!("Paused at your {}% cap for {}’s {} limit.", cap.percent, cap.account, cap.window),
+        message: cap_words(&cap),
         resets_at: cap.resets_at,
         stopped_at: Some(since),
         account: Some(cap.account.clone()),
@@ -350,6 +360,39 @@ fn cap_stop(provider: String, model: String, cap: crate::PlanCap, since: u64) ->
         tries: 0,
         cap: Some(cap),
     }
+}
+
+/// Why a conversation waits at a cap, in a sentence: the share of which limit, and the setting
+/// it comes from ("80% of the weekly limit is used: Mira’s own cap.").
+fn cap_words(cap: &crate::PlanCap) -> String {
+    let window = match cap.minutes {
+        300 => "5-hour limit".to_owned(),
+        10080 => "weekly limit".to_owned(),
+        _ => format!("{} limit", cap.window.to_lowercase()),
+    };
+    let name = cap.name.as_deref().filter(|name| !name.trim().is_empty());
+    let from = match (cap.from.as_deref(), name) {
+        (Some("own"), _) => "this session’s own cap".to_owned(),
+        (Some("bot"), Some(name)) => format!("{name}’s own cap"),
+        (Some("bot"), None) => "this bot’s own cap".to_owned(),
+        (Some("default"), _) => "the cap in Settings".to_owned(),
+        (Some("account"), _) => format!("the cap for every conversation on {}", cap.account),
+        (Some("lead"), Some(name)) => format!("{name}’s cap, as {name} started this session on the same plan"),
+        (Some("lead"), None) => "the cap of the conversation that started it on the same plan".to_owned(),
+        _ => "your cap".to_owned(),
+    };
+    format!("{}% of the {window} is used: {from}.", cap.percent)
+}
+
+/// The cap with its bot's name, as its folder here says it (none where it isn't a bot's, or the
+/// bot isn't kept here).
+async fn named(engine: &Engine, mut cap: crate::PlanCap) -> crate::PlanCap {
+    if let Some(id) = cap.whose.as_deref().filter(|id| id.starts_with("bot_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()) && id.len() > 4) {
+        cap.name = tokio::fs::read(engine.home.join("bots").join(id).join("bot.json")).await.ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|bot| bot["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80).map(str::to_owned));
+    }
+    cap
 }
 
 /// At the handoff boundary, while the conversation's turn lock is held. Keep existing manual
@@ -377,7 +420,7 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
     if saved.paused { return Ok(true); }
     let entries = inbox(engine, target, session).await.map_err(io::Error::other)?;
     let ids = entries.iter().filter(|item| item.is_message() && !item.send_now).map(|item| item.id.clone()).collect();
-    let stop = cap_stop(provider, model, cap, disk::now());
+    let stop = cap_stop(provider, model, named(engine, cap).await, disk::now());
     engine.queues.put(session, |state| {
         state.paused = true;
         let send_now = state.waiting.iter().filter(|row| row.send_now).map(|row| row.id.clone()).collect::<Vec<_>>();
@@ -654,7 +697,7 @@ pub(crate) async fn release_ready(
             if let Some(cap) = models.plan_cap(&provider, &model, &conversations) {
                 // Don't forget a still-unconfirmed stop just because some other meter was read.
                 if cleared || held.window_key == cap.window_key && held.account_key == cap.account_key {
-                    let replacement = cap_stop(provider, model, cap, stop.stopped_at.unwrap_or_else(disk::now));
+                    let replacement = cap_stop(provider, model, named(engine, cap).await, stop.stopped_at.unwrap_or_else(disk::now));
                     if *stop != replacement {
                         engine.queues.put(session, |state| state.limit_stop = Some(replacement)).await?;
                     }

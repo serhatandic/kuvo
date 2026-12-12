@@ -790,16 +790,13 @@ fn shown_conversation(service: &Service, answer: &mut Value, conversation: &str)
     let can = if service.shared().is_some_and(|s| !s.primary) {
         json!({"why":"Change your setup’s usage settings on its main computer."})
     } else { json!(true) };
-    let mut rows = super::caps::rows("cap-conversation-", &threshold, true, &can, &answer["data"]["versions"]["pauseCaps"]);
-    for (row, default) in rows.iter_mut().zip([caps.default.session, caps.default.weekly]) {
-        row["choices"][0]["title"] = json!(match default.filter(|p| *p > 0) {
-            Some(p) => format!("Use default ({p}%)"),
-            None => "Use default (Off)".into(),
-        });
-    }
+    let rows = super::caps::rows("cap-conversation-", &threshold, Some(&caps.default), &can, &answer["data"]["versions"]["pauseCaps"]);
+    let own = (threshold.session.is_some() || threshold.weekly.is_some())
+        .then(|| if conversation.starts_with("bot_") { "This bot’s own" } else { "This session’s own" });
     answer["data"]["conversationCaps"] = json!({
-        "id":conversation, "rows":rows,
-        "note":"The account’s cap and any same-plan lead’s cap still apply."
+        "id":conversation, "rows":rows, "can":can, "based":answer["data"]["versions"]["pauseCaps"],
+        "own":own, "follow":own.map(|_| "Follow Settings"),
+        "note":"An account’s cap, or the cap of the bot or session that started this one on the same plan, can pause it sooner."
     });
 }
 
@@ -829,16 +826,23 @@ pub fn register(routes: &mut Registry, service: Service) {
                     return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
                 }
                 let mut caps = serde_json::from_value::<super::caps::Caps>(read["data"]["settings"]["pauseCaps"].clone()).unwrap_or_default();
-                let value = match call.body["value"].as_str() {
-                    Some("inherit") => None,
-                    Some(value) => Some(value.parse::<u8>().ok().filter(|p| *p <= 100).ok_or_else(|| bad("Choose a percentage from 0 to 100."))?),
-                    None => return Err(bad("Choose a percentage or Use default.")),
-                };
                 let t = caps.conversations.entry(conversation.clone()).or_default();
-                match call.body["window"].as_str() {
-                    Some("session") => t.session = value,
-                    Some("weekly") => t.weekly = value,
-                    _ => return Err(bad("Choose the window to cap.")),
+                if call.body["follow"] == true {
+                    // (Follow Settings: both windows at once.)
+                    *t = super::caps::Thresholds::default();
+                } else {
+                    // Typed: empty follows Settings, 0 or "off" turns it off ("inherit", the first
+                    // choice's name for following, is read the same as empty).
+                    let value = match call.body["value"].as_str() {
+                        Some("inherit") => None,
+                        Some(text) => super::caps::parse(text).map_err(bad)?,
+                        None => return Err(bad(super::caps::REFUSED)),
+                    };
+                    match call.body["window"].as_str() {
+                        Some("session") => t.session = value,
+                        Some("weekly") => t.weekly = value,
+                        _ => return Err(bad("Choose the window to cap.")),
+                    }
                 }
                 if t.session.is_none() && t.weekly.is_none() { caps.conversations.remove(&conversation); }
                 let mut answer = service.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;

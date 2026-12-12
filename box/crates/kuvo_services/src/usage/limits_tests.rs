@@ -1674,10 +1674,12 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
         "accounts":{(max.row("fixture-local")):{"weekly":80}},
         "conversations":{"ses_lead":{"weekly":70},"ses_child":{"weekly":95}}}})).await, StatusCode::OK);
     let cap = service.plan_cap_at(&max.provider, "opus", &[], at).unwrap();
-    assert_eq!((cap.percent, cap.resets_at), (80, Some(reset)));
+    assert_eq!((cap.percent, cap.resets_at, cap.from.as_deref()), (80, Some(reset), Some("account")));
     assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_lead".into()], at).unwrap().percent, 70);
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 70);
+    let lead = service.plan_cap_at(&pro.provider, "opus", &["ses_lead".into()], at).unwrap();
+    assert_eq!((lead.percent, lead.from.as_deref()), (70, Some("own")));
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (70, Some("lead")));
     assert!(service.plan_cap_at(&max.provider, "opus", &[], reset).is_none());
     // A cap without a provider reset is not cleared just because the window's
     // last reading has aged out. It needs a positive new reading or setting change.
@@ -1707,15 +1709,79 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     };
     let (status, shown) = request(Method::GET, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    let rows = shown["data"]["conversationCaps"]["rows"].as_array().unwrap();
-    assert_eq!(rows[1]["value"], "95");
-    assert_eq!(rows[0]["value"], "inherit");
+    let caps = &shown["data"]["conversationCaps"];
+    let rows = caps["rows"].as_array().unwrap();
+    // Typed, with what an empty field follows as its placeholder.
+    assert_eq!((rows[1]["kind"].as_str(), rows[1]["value"].as_str(), rows[1]["unit"]["name"].as_str()), (Some("text"), Some("95"), Some("%")));
+    assert_eq!((rows[0]["value"].as_str(), rows[0]["placeholder"].as_str()), (Some(""), Some("Off · Settings")));
+    assert_eq!(rows[1]["placeholder"], "90% · Settings");
+    assert_eq!((caps["own"].as_str(), caps["follow"].as_str()), (Some("This session’s own"), Some("Follow Settings")));
     let based = rows[1]["based"].clone();
-    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"65","based":based})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 65);
-    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"inherit","based":based})).await;
+    for typed in ["101", "6.5", "sixty", "-5"] {
+        let (status, answer) = request(Method::PUT, json!({"window":"weekly","value":typed,"based":based})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{typed}");
+        assert_eq!(answer["message"], "Enter a whole percentage from 0 to 100, such as 65.", "{typed}");
+    }
+    // "65%" as typed: a cap of its own lower than its lead's.
+    let (status, shown) = request(Method::PUT, json!({"window":"weekly","value":" 65% ","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (65, Some("own")));
+    assert_eq!(shown["data"]["conversationCaps"]["rows"][1]["value"], "65");
+    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"","based":based})).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    // Off for it: the lead's cap still applies.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = request(Method::PUT, json!({"window":"weekly","value":"off","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["data"]["conversationCaps"]["rows"][1]["value"], "Off");
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (70, Some("lead")));
+    // Follow Settings: both windows follow again.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = request(Method::PUT, json!({"follow":true,"based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert!(shown["data"]["conversationCaps"]["own"].is_null());
+    assert!(!prefs.pause_caps().unwrap().conversations.contains_key("ses_child"));
     let reopened = settings::Service::new(home.path().to_owned(), setup.handle());
     assert_eq!(reopened.pause_caps().unwrap().default.weekly, Some(90));
+}
+
+/// A cap of 65% holds at exactly 65% of the window and not a hair under it, and a bot's own
+/// cap is its session's.
+#[tokio::test]
+async fn a_typed_cap_holds_at_exactly_its_share_and_names_where_it_comes_from() {
+    use crate::usage::readings::Source;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs.clone());
+    let dispatcher = routes.build(kuvo_server::LineTiming::default());
+    let put = json!({"pauseCaps":{"default":{"session":90},"conversations":{"bot_mira":{"weekly":65}}}});
+    let answer = dispatcher.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::PUT, path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: http::HeaderMap::new(),
+        body: put.to_string().into(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let at = now();
+    let window = |used: f64, minutes: u32| Window { id: format!("w{minutes}"), used, name: None, model: None, minutes: Some(minutes),
+        resets_at: Some(at + 3_600_000), amount: None, read: at, source: Source::Usage };
+    let mira = ["ses_mira".to_owned(), "bot_mira".to_owned()];
+    for (used, holds) in [(0.6499, false), (0.65, true), (0.57, false), (0.66, true)] {
+        let id = format!("claude-{}", (used * 10_000.) as u32);
+        let account = Account { provider: id.clone(), service: Provider::Claude, account: Some(id.clone()), label: Some(id.clone()),
+            identity: Some(Account::identity_of(&id)), sign_in: id.clone(), login: None, notice_card: None };
+        service.observe(account, vec![window(used, 10080), window(0.2, 300)], at).unwrap();
+        let cap = service.plan_cap_at(&id, "opus", &mira, at);
+        assert_eq!(cap.is_some(), holds, "{used}");
+        if let Some(cap) = cap {
+            assert_eq!((cap.percent, cap.minutes, cap.from.as_deref()), (65, 10080, Some("bot")));
+        }
+        // (Its own session, with no bot cap, follows Settings' 5-hour 90%, not reached.)
+        assert!(service.plan_cap_at(&id, "opus", &["ses_other".into()], at).is_none());
+    }
 }

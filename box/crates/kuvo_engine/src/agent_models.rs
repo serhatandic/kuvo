@@ -60,6 +60,17 @@ pub struct PlanCap {
     pub minutes: u32,
     #[serde(default)]
     pub read_at: u64,
+    /// The setting it comes from: `own` (the session's), `bot` (its bot's), `default`
+    /// (Settings'), `account` (the account's ceiling) or `lead` (the conversation that started
+    /// it, on the same plan). None from a box before it was said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The bot or session whose cap it is (its own, its bot's or a lead's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whose: Option<String>,
+    /// That bot's name, as the box that holds the turn knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 pub struct AgentCatalog {
