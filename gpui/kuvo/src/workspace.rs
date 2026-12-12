@@ -1660,7 +1660,7 @@ impl Workspace {
         self.notifications_open = true;
         // (What the box keeps in the bell is seen once it's opened: the dot goes, the rows stay.)
         if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
-            notifier.update(cx, |notifier, cx| notifier.opened(cx));
+            notifier.update(cx, |notifier, cx| notifier.seen(cx));
         }
         cx.notify();
     }

@@ -256,7 +256,7 @@ struct State {
     areas: areas::Areas,
     /// What was handed over (`kuvo/library`).
     library: library::Library,
-    /// The setup's bell, where it keeps it (`notices.retained`).
+    /// The setup's bell, as the box keeps it (`notices.retained`).
     bell: bell::Bell,
     /// Bringing bots over from another bot app (`bots.import`).
     bot_import: bot_import::BotImport,
@@ -2236,17 +2236,16 @@ impl StandIn {
         self.state().bot_import.set_done(id);
     }
 
-    /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
-    /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
-    pub fn keep_bell(&self, rows: Vec<Value>) {
-        let mut state = self.state();
-        state.bell.rows = Some(rows);
+    /// The setup's notices, oldest first, as the merged feed says them, for system notifications
+    /// ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
+    pub fn tell_notices(&self, notices: Vec<Value>) {
+        self.state().bell.notices = notices;
     }
 
-    /// It lists the bell's own rows too (`bell`, #5619), newest first, each as the box words it:
-    /// its frames carry them, what's seen and dismissed marked so, and their counts.
+    /// The bell's own rows (`bell`), newest first, each as the box words it: its frames carry them,
+    /// what's seen and dismissed marked so, and their counts.
     pub fn list_bell(&self, rows: Vec<Value>) {
-        self.state().bell.said = Some(rows);
+        self.state().bell.rows = rows;
     }
 
     /// It offers Update All (`updateAll`), as given.
@@ -2254,9 +2253,11 @@ impl StandIn {
         self.state().bell.update_all = update_all;
     }
 
-    /// The bell as `kuvo/setup/notices/events` says it now.
+    /// The bell as `kuvo/setup/notices/events` says it now, held to that route's contract.
     pub fn bell_frame(&self) -> Value {
-        self.state().bell.frame()
+        let frame = self.state().bell.frame();
+        contract::line("kuvo/setup/notices/events", &frame, contract::stops());
+        frame
     }
 
     /// The bell's notices told seen, and those dismissed (Clear All's too), by id.
@@ -4112,10 +4113,6 @@ impl StandIn {
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
         }
-        // An agent's update notice seen: no longer pending on this computer (`agents.updates.notices`).
-        if method == "DELETE" && route.starts_with("kuvo/agents/api/kuvo/updates/notices/") {
-            return answer(200, json!({}));
-        }
         // Mark All as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
         if (method, route) == ("POST", "kuvo/sessions/read") {
@@ -4351,7 +4348,7 @@ impl StandIn {
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
-                if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
+                features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);

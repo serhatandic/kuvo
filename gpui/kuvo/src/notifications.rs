@@ -1,7 +1,7 @@
 //! This device's notifications: what each of your computers tells (`kuvo/notices`, worded and
-//! picked by its box) listed in Kuvo's bell (all but a conversation's news, which the box marks
-//! `bell: "0"`) and shown as macOS notifications (while Kuvo isn't in
-//! front, unless you say), with its sound, and what waits for you on every computer
+//! picked by its box) shown as macOS notifications (while Kuvo isn't in
+//! front, unless you say), with its sound, Kuvo's bell as the box lists and words it
+//! (`kuvo/setup/notices/events`, `bell`), and what waits for you on every computer
 //! (`kuvo/waiting`) counted on the Dock icon. Your settings › Notifications says where each kind
 //! shows, on this device; the box decides what's news and how it's said. Clicking one opens its
 //! computer, and its session where it's one's.
@@ -22,10 +22,10 @@ pub struct Post {
     pub sound: bool,
 }
 use kuvo_box::BoxClient;
-use kuvo_box::accounts::{ProgramUpdate, said};
+use kuvo_box::accounts::said;
 use kuvo_box::areas::Waiting;
 use kuvo_box::follow::{Follow, Followed};
-use kuvo_box::notices::{BellRow, BellUpdateAll, RETAINED, SetupNotice, SetupTold, Told, ToldNotice};
+use kuvo_box::notices::{BellRow, BellUpdateAll, SetupTold, Told, ToldNotice};
 
 use crate::yours;
 
@@ -159,19 +159,8 @@ impl Open {
 /// How long a notice's id is kept after a newer one from its computer, in its milliseconds.
 const SEEN_FOR: f64 = 30.0 * 60_000.0;
 
-/// The most notices the bell lists, newest first.
-const BELL_HOLDS: usize = 20;
-
-/// How often an update started from the bell is asked after, while it's under way; and while
-/// its computer can't say.
-const UPDATE_ASKED_EVERY: Duration = Duration::from_secs(1);
-const UPDATE_ASKED_AGAIN: Duration = Duration::from_secs(15);
-
-/// How many reads in a row may fail before the bell stops asking after an update.
-const UPDATE_READS_MAY_FAIL: usize = 4;
-
-/// What an update's row says once its computer can't say how it went (as Settings › Agents does).
-const CANT_CHECK: &str = "Can’t check update progress";
+/// How long an update started from the bell says it's under way without a word from its computer.
+const UPDATE_WORD_WAITS: Duration = Duration::from_secs(15);
 
 /// A notice in Kuvo's bell: its id, where it opens, its words, the coding agent it's about (its
 /// sign-in, and its mark by the box's service id), and what its button does.
@@ -180,24 +169,17 @@ pub struct InKuvo {
     pub id: String,
     pub open: Open,
     pub title: String,
-    pub body: String,
     pub provider: Option<String>,
     pub service: Option<String>,
     pub act: Act,
     /// The computer an agent's update is on, by name, as its box says it.
     pub computer: Option<String>,
-    /// Where an agent's update has got to, as its computer says it (`updateState`); none from a
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// box from before it said so, whose updates this app asks after itself.
-    pub told: Option<Updating>,
     /// What its computer's word makes its button or progress, whatever this app holds meanwhile.
     pub said: Act,
-    /// The row's words as the box says them (`bell`, #5619): its second line, its button's and
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// its progress's. None from a box from before it, whose rows this app words.
-    pub words: Option<Words>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
+    /// The row's words as the box says them: its second line, its button's and its progress's.
+    pub words: Words,
+    /// COMPAT(2027-03-11): When it came, in the box's words ("2m ago"); none from a released box
+    /// that lists the bell's rows without their times.
     pub at: Option<String>,
 }
 
@@ -218,7 +200,7 @@ pub struct Words {
 impl InKuvo {
     /// What its computer said of it: what its button does, and the box's words for the row (two
     /// of the box's states can do the same, as Update and Try Again).
-    fn word(&self) -> (Act, Option<Words>) {
+    fn word(&self) -> (Act, Words) {
         (self.said.clone(), self.words.clone())
     }
 
@@ -232,28 +214,13 @@ impl InKuvo {
         }
     }
 
-    /// Its second line: an agent's update's computer first, then what's to say of where the
-    /// update is (why it couldn't, or the version it has now where the title doesn't say it).
+    /// Its second line: the box's words; or why a request from here failed, while that's what the
+    /// row says, after its computer's name (as the box leads the row's own reasons with it).
     pub fn detail(&self) -> String {
-        // (The box's words; why a request from here failed, while that's what the row says.)
-        if let Some(words) = &self.words {
-            return match (&self.act, self.computer.as_deref()) {
-                // (Its computer's name first, as the box leads the row's own reasons with it.)
-                (Act::Update(Updating::Failed(why)), Some(name)) if self.act != self.said && !why.starts_with(name) => format!("{name} · {why}"),
-                (Act::Update(Updating::Failed(why)), _) if self.act != self.said => why.clone(),
-                _ => words.detail.clone(),
-            };
-        }
-        let said = match &self.act {
-            Act::Update(Updating::Failed(why)) => why.clone(),
-            // (A row its computer says is updated says the version in its title already.)
-            Act::Update(Updating::Done(version) | Updating::Current(version)) if !matches!(self.told, Some(Updating::Done(_))) => format!("You have {version}."),
-            _ => return self.body.clone(),
-        };
-        match self.computer.as_deref() {
-            // (Words that name it already, as a computer that can't be reached says.)
-            Some(name) if !said.starts_with(name) => format!("{name} · {said}"),
-            _ => said,
+        match (&self.act, self.computer.as_deref()) {
+            (Act::Update(Updating::Failed(why)), Some(name)) if !why.starts_with(name) => format!("{name} · {why}"),
+            (Act::Update(Updating::Failed(why)), _) => why.clone(),
+            _ => self.words.detail.clone(),
         }
     }
 }
@@ -265,22 +232,21 @@ pub enum Act {
     Open,
     /// Update, for an agent whose update is out: where it's got to since.
     Update(Updating),
-    /// Nothing to do (an agent that updated itself, or one Kuvo can't update): it goes once seen.
+    /// Nothing to do (an agent's update Kuvo can't install).
     Nothing,
 }
 
-/// An agent's update started from the bell.
+/// An agent's update in the bell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Updating {
-    /// Not asked for yet.
+    /// Not asked for yet, or it couldn't and is offered again, in its computer's words.
     Offered,
     /// Under way.
     Started,
-    /// Done: the version it has now.
-    Done(String),
-    /// Asked for, but it had the newest already: that version.
-    Current(String),
-    /// It couldn't: why, in its computer's words.
+    /// Done.
+    Done,
+    /// A request from here that failed: why. (What its computer says of a failure is the row's
+    /// words.)
     Failed(String),
 }
 
@@ -310,37 +276,27 @@ pub struct Notifier {
     seen: HashMap<String, HashMap<String, f64>>,
     /// The Dock's count as last set.
     badge: Option<usize>,
-    /// What the bell lists, newest first, and how many of them came since it was last opened
-    /// (the first so many it lists).
+    /// What the bell lists, newest first, and how many of them aren't seen.
     in_kuvo: Vec<InKuvo>,
     unseen: usize,
     /// Each of your computers' boxes, by key ("" for this Mac's), where this app reaches it: for
     /// an update started from the bell.
     reach: Option<Rc<dyn Fn(&str) -> Option<BoxClient>>>,
-    /// The updates started from the bell, by notice, while they're asked after.
+    /// The updates started from the bell, by notice, until their computers say how they're going.
     updating: HashMap<String, Task<()>>,
     /// The rows where this app said something of its own (Updating… on a click, or a failure it
     /// caused, as a request that never reached the computer), by notice, with what the row's
     /// computer said then: held only until that computer says something else.
-    held: HashMap<String, (Act, Option<Words>)>,
+    held: HashMap<String, (Act, Words)>,
     /// The agents' updates shown that their computers keep until seen (`pending`), by
     /// id: never shown twice, however long they stay listed.
     pending_shown: std::collections::HashSet<String>,
-    /// Those to tell their computers were seen, once the bell has been opened: by id, its
-    /// computer's key and the update notice's own id there.
-    to_acknowledge: HashMap<String, (String, String)>,
-    /// The bell as the box keeps it (`notices.retained`), its last frame: what's listed is that
-    /// box's to say, seen or not, until it's dismissed, cleared or over. None while the setup is
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// followed through a box from before it, whose news the bell gathers as it's told.
-    kept: Option<Vec<SetupNotice>>,
-    /// The bell as the box lists and words it (`bell`, #5619), with its count of rows and of those
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// not seen: drawn as given. None from a box from before it.
+    /// The bell as the box lists and words it (`bell`), with its count of rows and of those not
+    /// seen: drawn as given.
+    /// COMPAT(2027-03-11): none from a box from before it, which says no rows: its news is still
+    /// posted, and its bell comes with its update.
     said: Option<Said>,
-    /// Those dismissed or cleared here, until the box's next frame no longer lists them; and those
-    /// told seen here, until it marks them so.
-    dismissed: HashSet<String>,
+    /// Those told seen here, until the box marks them so.
     told_seen: HashSet<String>,
     /// The box keeping it, the setup's notices are followed through.
     keeper: Option<BoxClient>,
@@ -359,7 +315,8 @@ struct Said {
     rows: Vec<BellRow>,
     count: usize,
     unseen: usize,
-    /// How many rows Clear All takes away, where the box says; and its Update All.
+    /// COMPAT(2027-03-11): How many rows Clear All takes away, where the box says (a released one
+    /// that lists the rows may not); and its Update All.
     clearable: Option<usize>,
     update_all: Option<BellUpdateAll>,
 }
@@ -386,7 +343,7 @@ impl Notifier {
                 this.follow(Some(client), cx);
             }
         });
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), kept: None, said: None, dismissed: HashSet::new(), told_seen: HashSet::new(), keeper: None, posted_kinds: Default::default(), _yours: yours }
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), said: None, told_seen: HashSet::new(), keeper: None, posted_kinds: Default::default(), _yours: yours }
     }
 
     /// How to reach each of your computers' boxes, by key ("" for this Mac's).
@@ -432,37 +389,17 @@ impl Notifier {
     }
 
     fn take_setup_notices(&mut self, told: SetupTold, cx: &mut Context<Self>) {
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // (The box that keeps the bell says so; one from before it, the bell gathers its news.)
-        let keeper = self.following.as_ref().map(|following| following.client.clone()).filter(|client| client.advertises(RETAINED));
-        self.take_setup(told, keeper, cx);
+        if let Some(keeper) = self.following.as_ref().map(|following| following.client.clone()) {
+            self.take_setup(told, keeper, cx);
+        }
     }
 
-    /// The setup's notices, as the box serving them told them now: each computer's new news shown
-    /// as a notification, by your settings; and, from a box that keeps the bell (`keeper`), the
-    /// bell as it lists it, seen and cleared through it.
-    pub fn take_setup(&mut self, told: SetupTold, keeper: Option<BoxClient>, cx: &mut Context<Self>) {
-        let retained = keeper.is_some();
-        self.keeper = keeper;
-        // (To a box that keeps the bell: its list takes the place of what was gathered, an update
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // under way still saying how it's going. Back to one from before it: gathered anew, the
-        // agents' updates it keeps shown again.)
-        if retained && self.kept.is_none() {
-            self.kept = Some(Vec::new());
-        } else if !retained && self.kept.is_some() {
-            self.kept = None;
-            self.said = None;
-            self.in_kuvo.clear();
-            self.unseen = 0;
-            self.updating.clear();
-            self.held.clear();
-            self.pending_shown.clear();
-            self.dismissed.clear();
-            self.told_seen.clear();
-        }
-        let bell = retained.then(|| told.notices.clone());
-        let said = told.bell.filter(|_| retained).map(|rows| Said { count: told.bell_count.unwrap_or(rows.len()), unseen: told.unseen_count.unwrap_or_default(), clearable: told.clearable, update_all: told.update_all, rows });
+    /// The setup's notices, as the box serving them (`keeper`) told them now: each computer's new
+    /// news shown as a notification, by your settings; and the bell as that box lists it, seen and
+    /// cleared through it.
+    pub fn take_setup(&mut self, told: SetupTold, keeper: BoxClient, cx: &mut Context<Self>) {
+        self.keeper = Some(keeper);
+        let said = told.bell.map(|rows| Said { count: told.bell_count.unwrap_or(rows.len()), unseen: told.unseen_count.unwrap_or_default(), clearable: told.clearable, update_all: told.update_all, rows });
         let mut notices = HashMap::<String, Vec<ToldNotice>>::new();
         for row in told.notices {
             notices.entry(row.computer.id).or_default().push(row.told);
@@ -472,20 +409,20 @@ impl Notifier {
             let id = computer_key(&origin.computer.id);
             self.take_notices(id, Told { telling: origin.telling, notices }, cx);
         }
-        if let Some(bell) = bell {
-            self.kept = Some(bell);
-            self.said = said;
-            self.list_kept(cx);
-        }
+        self.said = said;
+        self.list(cx);
     }
 
     /// The bell as the box lists and words it, newest first, each row as given. An update started
     /// here says it's under way, or why the request failed, until its computer says something else.
-    fn list_said(&mut self, cx: &mut Context<Self>) {
-        let Some(said) = &self.said else { return };
+    fn list(&mut self, cx: &mut Context<Self>) {
+        let rows: &[BellRow] = match &self.said {
+            Some(said) => &said.rows,
+            None => &[],
+        };
         let mut listed = Vec::new();
-        for row in &said.rows {
-            let mut each = said_in_kuvo(row);
+        for row in rows {
+            let mut each = in_kuvo(row);
             if let Some(before) = self.in_kuvo.iter().find(|before| before.id == each.id) {
                 let keep = self.held.get(&each.id) == Some(&each.word())
                     && match &before.act {
@@ -504,73 +441,19 @@ impl Notifier {
         self.in_kuvo = listed;
         // (What was told seen from here has no dot until the box marks it so; one that came since
         // has.)
-        self.told_seen.retain(|id| said.rows.iter().any(|row| row.id == *id && !row.seen));
-        self.unseen = if self.told_seen.is_empty() { said.unseen } else { said.rows.iter().filter(|row| !row.seen && !self.told_seen.contains(&row.id)).count() };
+        self.told_seen.retain(|id| rows.iter().any(|row| row.id == *id && !row.seen));
+        self.unseen = if self.told_seen.is_empty() { self.said.as_ref().map_or(0, |said| said.unseen) } else { rows.iter().filter(|row| !row.seen && !self.told_seen.contains(&row.id)).count() };
         cx.notify();
     }
 
-    /// How many rows the bell lists, as the box counts them where it does.
+    /// How many rows the bell lists, as the box counts them.
     pub fn bell_count(&self) -> usize {
-        self.said.as_ref().map_or(self.in_kuvo.len(), |said| said.count)
-    }
-
-    /// The bell as the box keeps it, newest first: what this device shows in Kuvo, less what was
-    /// dismissed here meanwhile. An update under way here keeps saying how it's going.
-    fn list_kept(&mut self, cx: &mut Context<Self>) {
-        if self.said.is_some() {
-            return self.list_said(cx);
-        }
-        // COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) sends the bell's notices, not its rows: this app picks them
-        // out, words them and counts them. Goes once every box says `bell`.
-        let Some(kept) = &self.kept else { return };
-        let settings = yours::now(cx).notifications;
-        // (Gone from the box's list: dismissed there too, or over.)
-        self.dismissed.retain(|id| kept.iter().any(|row| row.told.id == *id));
-        self.told_seen.retain(|id| kept.iter().any(|row| row.told.id == *id && !row.told.notice.seen()));
-        let mut listed = Vec::new();
-        let mut unseen = 0;
-        for row in kept.iter().rev() {
-            let notice = &row.told.notice;
-            if !notice.in_bell() || self.dismissed.contains(&row.told.id) || (!notice.is_update() && settings.show(notice.kind()) == yours::Show::Never) {
-                continue;
-            }
-            let mut each = in_kuvo(computer_key(&row.computer.id), &row.told);
-            if let Some(before) = self.in_kuvo.iter().find(|before| before.id == each.id) {
-                let keep = match each.told {
-                    // A computer that says where its updates are: its word is the row's. What this
-                    // app said of its own stays only while that computer says what it said then:
-                    // Updating… from a click while it catches up, a failure this app caused.
-                    Some(_) => {
-                        self.held.get(&each.id) == Some(&each.word())
-                            && match &before.act {
-                                Act::Update(Updating::Started) => self.updating.contains_key(&each.id),
-                                Act::Update(Updating::Failed(_)) => true,
-                                _ => false,
-                            }
-                    }
-                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                    // An older box's says only that it's out: what's under way or over here stays.
-                    None => matches!((&before.act, &each.act), (Act::Update(now), Act::Update(Updating::Offered)) if *now != Updating::Offered),
-                };
-                if keep {
-                    each.act = before.act.clone();
-                }
-            }
-            if !notice.seen() && !self.told_seen.contains(&row.told.id) {
-                unseen += 1;
-            }
-            listed.push(each);
-        }
-        // (Its computer has said something since: no longer held, or asked after, here.)
-        self.held.retain(|id, then| listed.iter().any(|each| each.id == *id && each.word() == *then));
-        self.updating.retain(|id, _| listed.iter().any(|each| each.id == *id && (each.told.is_none() || self.held.contains_key(id))));
-        self.in_kuvo = listed;
-        self.unseen = unseen;
-        cx.notify();
+        self.said.as_ref().map_or(0, |said| said.count)
     }
 
     /// Whether Clear All would take anything away: as the box counts it where it does (an ask and
     /// an update still at work stay); else whether the bell lists anything.
+    /// COMPAT(2027-03-11): a released box that lists the rows may not count them.
     pub fn clearable(&self) -> bool {
         match self.said.as_ref().and_then(|said| said.clearable) {
             Some(count) => count > 0,
@@ -591,16 +474,6 @@ impl Notifier {
         for id in ids {
             self.update_in_kuvo(&id, cx);
         }
-    }
-
-    /// Whether the bell is the box's to keep: it lists what's seen until it's cleared.
-    pub fn keeps(&self) -> bool {
-        self.kept.is_some()
-    }
-
-    /// The box the setup's notices come through, which keeps the bell.
-    fn keeper(&self) -> Option<BoxClient> {
-        self.keeper.clone().filter(|_| self.kept.is_some())
     }
 
     /// What a computer told lately: each notice new since its last read is shown, by your
@@ -625,12 +498,6 @@ impl Notifier {
         if let Some(newest) = seen.values().copied().reduce(f64::max) {
             seen.retain(|_, at| newest - *at < SEEN_FOR);
         }
-        // What the box says isn't the bell's goes from it, though it was listed before (told by a
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // box from before it said so).
-        for notice in told.notices.iter().filter(|notice| !notice.notice.in_bell()) {
-            self.unlist(&notice.id, cx);
-        }
         // (A box that isn't telling its news now has none to show.)
         if !told.telling {
             return;
@@ -638,9 +505,6 @@ impl Notifier {
         for notice in fresh {
             if notice.notice.pending() {
                 self.pending_shown.insert(notice.id.clone());
-                if let Some(id) = notice.notice.update_notice().filter(|_| notice.notice.in_bell() && self.kept.is_none()) {
-                    self.to_acknowledge.insert(notice.id.clone(), (computer.to_owned(), id.to_owned()));
-                }
             }
             self.show(computer, notice, cx);
         }
@@ -662,19 +526,7 @@ impl Notifier {
             return;
         }
         let notice = &told.notice;
-        let InKuvo { open, title, body, .. } = in_kuvo(computer, &told);
-        // A conversation's news only as a notification: the bell holds notices. (One the box
-        // keeps the bell of lists it as it says.)
-        if notice.in_bell() && self.kept.is_none() {
-            self.unlist(&told.id, cx);
-            self.in_kuvo.insert(0, in_kuvo(computer, &told));
-            for gone in self.in_kuvo.drain(BELL_HOLDS.min(self.in_kuvo.len())..) {
-                self.updating.remove(&gone.id);
-                self.held.remove(&gone.id);
-            }
-            self.unseen = (self.unseen + 1).min(self.in_kuvo.len());
-            cx.notify();
-        }
+        let (open, title, body) = posted(computer, &told);
         let in_front = (self.effects.in_front)(cx);
         // (An agent that updated itself is news for the bell alone, as its box says.)
         if show == yours::Show::Everywhere && notice.posts() && (!in_front || settings.in_front() && !background_only) {
@@ -692,55 +544,21 @@ impl Notifier {
         &self.in_kuvo
     }
 
-    /// How many of the bell's came since it was last opened.
+    /// How many of the bell's aren't seen.
     pub fn unseen(&self) -> usize {
         self.unseen
     }
 
-    /// The bell was opened: what it lists is seen, where the box keeps it (the dot goes, the rows
-    /// stay), on every computer.
-    pub fn opened(&mut self, cx: &mut Context<Self>) {
-        self.tell_seen(cx);
-    }
-
-    /// Tells the box keeping the bell that what it lists unseen was seen.
-    fn tell_seen(&mut self, cx: &mut Context<Self>) {
-        if let (Some(said), Some(client)) = (&self.said, self.keeper()) {
-            let ids: Vec<String> = said.rows.iter().filter(|row| !row.seen && !self.told_seen.contains(&row.id)).map(|row| row.id.clone()).collect();
-            if ids.is_empty() {
-                return;
-            }
-            self.told_seen.extend(ids.iter().cloned());
-            self.list_kept(cx);
-            cx.spawn(async move |this, cx| {
-                let asked = ids.clone();
-                let told = cx.background_executor().spawn(async move { client.notices_seen(&asked) }).await;
-                // (Not told: new again, and told the next time the bell's opened.)
-                if told.is_err() {
-                    this.update(cx, |this, cx| {
-                        for id in &ids {
-                            this.told_seen.remove(id);
-                        }
-                        this.list_kept(cx);
-                    })
-                    .ok();
-                }
-            })
-            .detach();
-            return;
-        }
-        let (Some(kept), Some(client)) = (&self.kept, self.keeper()) else { return };
-        let ids: Vec<String> = kept
-            .iter()
-            .filter(|row| !row.told.notice.seen() && !self.told_seen.contains(&row.told.id) && self.in_kuvo.iter().any(|each| each.id == row.told.id))
-            .map(|row| row.told.id.clone())
-            .collect();
+    /// The bell was opened, or closed (with what came while it was open): what it lists is seen
+    /// (the dot goes, the rows stay), on every computer, as the box keeping it is told.
+    pub fn seen(&mut self, cx: &mut Context<Self>) {
+        let (Some(said), Some(client)) = (&self.said, self.keeper.clone()) else { return };
+        let ids: Vec<String> = said.rows.iter().filter(|row| !row.seen && !self.told_seen.contains(&row.id)).map(|row| row.id.clone()).collect();
         if ids.is_empty() {
             return;
         }
         self.told_seen.extend(ids.iter().cloned());
-        self.unseen = 0;
-        cx.notify();
+        self.list(cx);
         cx.spawn(async move |this, cx| {
             let asked = ids.clone();
             let told = cx.background_executor().spawn(async move { client.notices_seen(&asked) }).await;
@@ -750,7 +568,7 @@ impl Notifier {
                     for id in &ids {
                         this.told_seen.remove(id);
                     }
-                    this.list_kept(cx);
+                    this.list(cx);
                 })
                 .ok();
             }
@@ -759,115 +577,26 @@ impl Notifier {
     }
 
     /// Clear All: every notice the bell lists goes, on every computer, as the box keeping it
-    /// clears them. Back as they were if it couldn't.
+    /// clears them; its next frame says what's left.
     pub fn clear_all(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.keeper() else { return };
-        // (Where the box lists the bell, its next frame says what's left.)
-        if self.said.is_some() {
-            cx.background_executor().spawn(async move { client.clear_notices().ok() }).detach();
-            return;
-        }
-        let ids: Vec<String> = self.in_kuvo.iter().map(|each| each.id.clone()).collect();
-        if ids.is_empty() {
-            return;
-        }
-        self.dismissed.extend(ids.iter().cloned());
-        self.list_kept(cx);
-        cx.spawn(async move |this, cx| {
-            let cleared = cx.background_executor().spawn(async move { client.clear_notices() }).await;
-            if cleared.is_err() {
-                this.update(cx, |this, cx| {
-                    for id in &ids {
-                        this.dismissed.remove(id);
-                    }
-                    this.list_kept(cx);
-                })
-                .ok();
-            }
-        })
-        .detach();
+        let Some(client) = self.keeper.clone().filter(|_| self.said.is_some()) else { return };
+        cx.background_executor().spawn(async move { client.clear_notices().ok() }).detach();
     }
 
-    /// One of the bell's dismissed, on every computer, as the box keeping it dismisses it.
-    fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(client) = self.keeper() else { return };
-        if self.said.is_some() {
+    /// One of the bell's clicked: it's opened, as a notification clicked is, and dismissed, on every
+    /// computer, as the box keeping the bell dismisses it; its next frame says whether it's gone
+    /// (an ask stays until it's answered).
+    pub fn open_in_kuvo(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(open) = self.in_kuvo.iter().find(|each| each.id == id).map(|each| each.open.clone()) else { return };
+        if let Some(client) = self.keeper.clone() {
             let asked = vec![id.to_owned()];
             cx.background_executor().spawn(async move { client.dismiss_notices(&asked).ok() }).detach();
-            return;
         }
-        self.dismissed.insert(id.to_owned());
-        let id = id.to_owned();
-        cx.spawn(async move |this, cx| {
-            let asked = vec![id.clone()];
-            let dismissed = cx.background_executor().spawn(async move { client.dismiss_notices(&asked) }).await;
-            if dismissed.is_err() {
-                this.update(cx, |this, cx| {
-                    this.dismissed.remove(&id);
-                    this.list_kept(cx);
-                })
-                .ok();
-            }
-        })
-        .detach();
+        cx.emit(open);
     }
 
-    /// The bell was opened, and closed: what it lists is seen, and what was only news, or is
-    /// done, goes (an agent that updated itself, an update that went through). Where the box
-    /// keeps the bell, it stays as the box lists it.
-    pub fn seen(&mut self, cx: &mut Context<Self>) {
-        if self.kept.is_some() {
-            self.tell_seen(cx);
-            return;
-        }
-        let over = |each: &InKuvo| matches!(each.act, Act::Nothing | Act::Update(Updating::Done(_) | Updating::Current(_)));
-        if self.unseen > 0 || self.in_kuvo.iter().any(over) {
-            self.unseen = 0;
-            self.in_kuvo.retain(|each| !over(each));
-            cx.notify();
-        }
-        self.acknowledge(cx);
-    }
-
-    /// Tells each computer which of its agents' updates were seen, so it stops keeping them; one
-    /// that couldn't be told is told the next time the bell is seen.
-    fn acknowledge(&mut self, cx: &mut Context<Self>) {
-        let Some(reach) = self.reach.clone() else { return };
-        let ready: Vec<(String, (String, String), BoxClient)> = self
-            .to_acknowledge
-            .iter()
-            .filter_map(|(id, (computer, notice))| Some((id.clone(), (computer.clone(), notice.clone()), reach(computer)?)))
-            .collect();
-        for (id, kept, client) in ready {
-            self.to_acknowledge.remove(&id);
-            let notice = kept.1.clone();
-            cx.spawn(async move |this, cx| {
-                let told = cx.background_executor().spawn(async move { client.acknowledge_update(&notice) }).await;
-                if told.is_err() {
-                    this.update(cx, |this, _| this.to_acknowledge.insert(id, kept)).ok();
-                }
-            })
-            .detach();
-        }
-    }
-
-    /// One of the bell's clicked: it's opened, as a notification clicked is, and goes from it.
-    pub fn open_in_kuvo(&mut self, id: &str, cx: &mut Context<Self>) {
-        // (Where the box keeps the bell, dismissed there, on every computer.)
-        if self.kept.is_some() {
-            let Some(open) = self.in_kuvo.iter().find(|each| each.id == id).map(|each| each.open.clone()) else { return };
-            self.dismiss(id, cx);
-            self.list_kept(cx);
-            cx.emit(open);
-            return;
-        }
-        if let Some(notice) = self.unlist(id, cx) {
-            cx.emit(notice.open);
-        }
-    }
-
-    /// Update, clicked on one of the bell's: its computer updates the agent, and the row says how
-    /// it's going until it's done or couldn't be (Settings › Agents says the same).
+    /// Update, clicked on one of the bell's: its computer updates the agent, and the row says it's
+    /// under way until that computer says how it's going, or why the request failed.
     pub fn update_in_kuvo(&mut self, id: &str, cx: &mut Context<Self>) {
         let reach = self.reach.clone();
         let Some(notice) = self.in_kuvo.iter_mut().find(|each| each.id == id) else { return };
@@ -880,105 +609,35 @@ impl Notifier {
             return;
         };
         notice.act = Act::Update(Updating::Started);
-        // (A computer that says where its updates are says so in the bell: not asked after here.)
-        let told = notice.told.is_some();
         cx.notify();
         let id = id.to_owned();
         let task = cx.spawn({
             let id = id.clone();
             async move |this, cx| {
-                let asking = (client.clone(), provider.clone());
-                let started = cx.background_executor().spawn(async move { asking.0.update_agent(&asking.1) }).await;
-                let mut now = match started {
-                    Ok(()) => Updating::Started,
-                    Err(error) => Updating::Failed(said(&error)),
-                };
-                if told && now == Updating::Started {
-                    // Its computer's next word is the row's; one that never comes leaves the row
-                    // as its computer last said it.
-                    cx.background_executor().timer(UPDATE_ASKED_AGAIN).await;
+                let started = cx.background_executor().spawn(async move { client.update_agent(&provider) }).await;
+                if let Err(error) = started {
                     this.update(cx, |this, cx| {
-                        if this.updating.remove(&id).is_some() {
-                            this.list_kept(cx);
+                        this.updating.remove(&id);
+                        if let Some(notice) = this.in_kuvo.iter_mut().find(|each| each.id == id) {
+                            notice.act = Act::Update(Updating::Failed(said(&error)));
+                            cx.notify();
                         }
                     })
                     .ok();
                     return;
                 }
-                let mut failed_reads = 0;
-                while now == Updating::Started {
-                    // (Gone from the bell: no longer asked after.)
-                    if !this.update(cx, |this, _| this.in_kuvo.iter().any(|each| each.id == id)).unwrap_or(false) {
-                        return;
-                    }
-                    let asking = (client.clone(), provider.clone());
-                    let read = cx
-                        .background_executor()
-                        .spawn(async move {
-                            asking.0.sign_in_agent_accounts().map(|accounts| {
-                                let entry = accounts.agents.into_iter().find(|entry| entry.integration.id == asking.1);
-                                entry.map(|entry| (entry.program_update(), entry.program_version().map(str::to_owned))).unwrap_or_default()
-                            })
-                        })
-                        .await;
-                    let wait = match read {
-                        Ok((Some(ProgramUpdate::Updating), _)) => {
-                            failed_reads = 0;
-                            UPDATE_ASKED_EVERY
-                        }
-                        Ok((Some(ProgramUpdate::Updated { version }), _)) => {
-                            now = Updating::Done(version);
-                            break;
-                        }
-                        Ok((Some(ProgramUpdate::Current { version }), _)) => {
-                            now = Updating::Current(version);
-                            break;
-                        }
-                        Ok((Some(ProgramUpdate::Failed { message, .. }), _)) => {
-                            now = Updating::Failed(message);
-                            break;
-                        }
-                        // Its outcome is gone (its box started again, say): it's over, at the
-                        // version the agent has now, where its box says.
-                        Ok((None, version)) => {
-                            now = version.map_or_else(|| Updating::Failed(CANT_CHECK.to_owned()), Updating::Done);
-                            break;
-                        }
-                        // (Its computer can't say now: asked again, less often, a few times.)
-                        Err(_) => {
-                            failed_reads += 1;
-                            if failed_reads >= UPDATE_READS_MAY_FAIL {
-                                now = Updating::Failed(CANT_CHECK.to_owned());
-                                break;
-                            }
-                            UPDATE_ASKED_AGAIN
-                        }
-                    };
-                    cx.background_executor().timer(wait).await;
-                }
+                // Its computer's next word is the row's; one that never comes leaves the row as its
+                // computer last said it.
+                cx.background_executor().timer(UPDATE_WORD_WAITS).await;
                 this.update(cx, |this, cx| {
-                    this.updating.remove(&id);
-                    if let Some(notice) = this.in_kuvo.iter_mut().find(|each| each.id == id) {
-                        notice.act = Act::Update(now);
-                        cx.notify();
+                    if this.updating.remove(&id).is_some() {
+                        this.list(cx);
                     }
                 })
                 .ok();
             }
         });
         self.updating.insert(id, task);
-    }
-
-    /// One of the bell's goes from it, and from its count if it was new.
-    fn unlist(&mut self, id: &str, cx: &mut Context<Self>) -> Option<InKuvo> {
-        let at = self.in_kuvo.iter().position(|each| each.id == id)?;
-        self.updating.remove(id);
-        self.held.remove(id);
-        if at < self.unseen {
-            self.unseen -= 1;
-        }
-        cx.notify();
-        Some(self.in_kuvo.remove(at))
     }
 
     /// A notification clicked: where it opens, said to the window.
@@ -1016,10 +675,10 @@ fn computer_key(id: &str) -> &str {
     if id == "here" { "" } else { id }
 }
 
-/// A notice as the bell lists it and a notification says it: an agent's update names the
-/// computer it's on, as its box says it, first on its second line, where a long title can't cut
-/// it off; the rest name what they're about after their title.
-fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
+/// A notice as a notification says it, and where that opens: an agent's update names the computer
+/// it's on, as its box says it, first on its second line, where a long title can't cut it off; the
+/// rest name what they're about after their title.
+fn posted(computer: &str, told: &ToldNotice) -> (Open, String, String) {
     let notice = &told.notice;
     let title = notice.title.clone().unwrap_or_else(|| "Kuvo".to_owned());
     let computer_named = notice.is_update().then(|| notice.computer_name()).flatten();
@@ -1039,37 +698,16 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
         Some(name) => format!("{name} · {body}"),
         None => body,
     };
-    // Where its computer says the update is: one state for the row, whichever client started it,
-    // never none between Updating… and how it ended.
-    let told_state = notice.update_state().map(|state| match state {
-        "updating" => Updating::Started,
-        "updated" => Updating::Done(notice.data.get("version").cloned().unwrap_or_default()),
-        "failed" => Updating::Failed(notice.update_error().unwrap_or("The update could not be installed.").to_owned()),
-        _ => Updating::Offered,
-    });
-    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    let act = match (&told_state, notice.offers_update()) {
-        (Some(state @ (Updating::Started | Updating::Done(_))), _) => Act::Update(state.clone()),
-        (Some(failed @ Updating::Failed(_)), Some(_)) => Act::Update(failed.clone()),
-        // (Its computer can't be reached now: why, with Try Again, as the setup says.)
-        (Some(Updating::Offered), Some(_)) if notice.away_reason().is_some() => Act::Update(Updating::Failed(notice.away_reason().unwrap_or_default().to_owned())),
-        (_, Some(_)) => Act::Update(Updating::Offered),
-        (_, None) if notice.is_update() && notice.update_kind().is_some() => Act::Nothing,
-        (_, None) => open.bell_action(),
-    };
-    let (provider, service) = (notice.provider().map(str::to_owned), notice.service().map(str::to_owned));
-    let computer = computer_named.map(str::to_owned);
-    InKuvo { id: told.id.clone(), open, title, body, provider, service, said: act.clone(), act, computer, told: told_state, words: None, at: None }
+    (open, title, body)
 }
 
 /// A bell row as the box words it, for the bell to draw as given.
-fn said_in_kuvo(row: &BellRow) -> InKuvo {
-    let open = Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None, open: row.open.clone() };
+fn in_kuvo(row: &BellRow) -> InKuvo {
     let action = row.action.as_ref();
     // (What its button does; its words are the box's.)
     let act = match (row.progress.as_ref().map(|progress| progress.state.as_str()), action.map(|action| action.id.as_str())) {
         (Some("updating"), _) => Act::Update(Updating::Started),
-        (Some(_), _) => Act::Update(Updating::Done(String::new())),
+        (Some(_), _) => Act::Update(Updating::Done),
         (None, Some("update")) => Act::Update(Updating::Offered),
         (None, Some("open")) => open.bell_action(),
         (None, _) => Act::Nothing,
@@ -1081,23 +719,16 @@ fn said_in_kuvo(row: &BellRow) -> InKuvo {
         again: action.and_then(|action| action.again.clone()),
         progress: row.progress.as_ref().map(|progress| progress.title.clone()),
     };
-    // (An update row: its computer says where it is, so Update here waits on its word.)
-    let told = match &act {
-        Act::Update(state) => Some(state.clone()),
-        _ => None,
-    };
     InKuvo {
         id: row.id.clone(),
         open,
         title: row.title.clone(),
-        body: row.detail.clone(),
         provider: row.provider.clone(),
         service: row.service.clone(),
         said: act.clone(),
         act,
         computer: row.computer_name.clone(),
-        told,
-        words: Some(words),
+        words,
         at: row.at_words.clone(),
     }
 }

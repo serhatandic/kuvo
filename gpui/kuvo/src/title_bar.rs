@@ -185,25 +185,21 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
     let mark = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service);
     // Only Update All is filled, even when an older box marked an individual Update primary.
     let row_button = |id: String, title: SharedString| Button::new(SharedString::from(id), title).outlined().size(ButtonSize::Row);
-    // The box's words for its button and progress, where it says them (#5619). COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
-    // Up to date). Goes once every box says `bell`.
-    let words = notice.words.as_ref();
-    let button = |fallback: &'static str| words.and_then(|words| words.button.clone()).unwrap_or_else(|| fallback.to_owned());
+    // (The box's words for its button and progress.)
+    let words = &notice.words;
+    let button = || words.button.clone().unwrap_or_default();
     let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
-            let open = row_button(format!("notice-open-{id}"), button("Open").into()).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
+            let open = row_button(format!("notice-open-{id}"), button().into()).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
             (notice.detail(), Some(open.into_any_element()))
         }
         Act::Update(Updating::Offered | Updating::Failed(_)) => {
             let (id, notifier) = (id.clone(), notifier.clone());
-            // (One that couldn't says why, in its computer's words, and offers it again.)
             // (A request from here that failed offers it again, in the box's words for that.)
-            let again = notice.act != notice.said;
-            let title = match (&notice.act, words) {
-                (Act::Update(Updating::Failed(_)), Some(words)) if again => words.again.clone().unwrap_or_else(|| button("Try Again")),
-                (Act::Update(Updating::Failed(_)), _) => button("Try Again"),
-                _ => button("Update"),
+            let title = match &notice.act {
+                Act::Update(Updating::Failed(_)) => words.again.clone().unwrap_or_else(button),
+                _ => button(),
             };
             let update = row_button(format!("notice-update-{id}"), title.into()).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
             (notice.detail(), Some(update.into_any_element()))
@@ -218,16 +214,11 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_ui(TypeSize::Small)
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("notice-updating-spinner-{id}")), IconSize::Nav, c.text_muted))
-                .child(words.and_then(|words| words.progress.clone().or_else(|| words.busy.clone())).unwrap_or_else(|| "Updating…".into()));
+                .children(words.progress.clone().or_else(|| words.busy.clone()));
             (notice.detail(), Some(busy.into_any_element()))
         }
-        Act::Update(Updating::Done(_) | Updating::Current(_)) => {
+        Act::Update(Updating::Done) => {
             let selector = format!("notice-updated-{id}");
-            let said = match words.and_then(|words| words.progress.clone()) {
-                Some(said) => said,
-                None if matches!(notice.act, Act::Update(Updating::Current(_))) => "Up to date".into(),
-                None => "Updated".into(),
-            };
             let done = div()
                 .debug_selector(move || selector)
                 .flex()
@@ -236,7 +227,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_ui(TypeSize::Small)
                 .text_color(c.text_muted)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
-                .child(said);
+                .children(words.progress.clone());
             (notice.detail(), Some(done.into_any_element()))
         }
         Act::Nothing => (notice.detail(), None),
@@ -254,7 +245,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
 /// The title bar's notifications: what lasts or wants something of you (a move that failed, one
 /// that went through, your computers' notices), each a plain row with its one action. A dot on
 /// the bell while any is new; its header counts the rows. Your computers' notices stay, seen,
-/// until they're over or cleared (Clear All, where their box keeps them); a move's go once seen.
+/// until they're over or cleared (Clear All); a move's go once seen.
 fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
@@ -288,9 +279,9 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
         }
         // (The bell's rows as the box counts them, with what moved.)
         let count = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).bell_count());
-        // Clear All, where the box keeps the bell: every computer's notices go, on all of them, but
-        // for what the box keeps (an ask, an update still at work); none while that's all there is.
-        let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).keeps() && notifier.read(cx).clearable()).map(|notifier| {
+        // Clear All: every computer's notices go, on all of them, but for what the box keeps (an
+        // ask, an update still at work); none while that's all there is.
+        let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).clearable()).map(|notifier| {
             let notifier = notifier.clone();
             div().debug_selector(|| "notifications-clear-all".into()).child(
                 Button::new("notifications-clear-all", "Clear All").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.clear_all(cx))),
