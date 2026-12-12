@@ -94,52 +94,8 @@ pub struct WaitsForYou {
     pub said: Option<LimitSaid>,
 }
 
-/// One action, as its box words it (#5616): which it is (`steer`, `now`, `edit`, `remove`,
-/// `resume`), its title, and its tooltip where it has one.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Action {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub tooltip: Option<String>,
-}
-
-/// What's offered in one of a conversation's states: a line of words, the main action (`go`) and
-/// the rest (`menu`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct Offered {
-    #[serde(default)]
-    pub line: Option<String>,
-    #[serde(default)]
-    pub go: Option<Action>,
-    #[serde(default)]
-    pub menu: Vec<Action>,
-}
-
-/// What's offered in each of a conversation's states: a client draws the one it's in, as its box
-/// says whether it runs.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct ByState {
-    #[serde(default)]
-    pub running: Offered,
-    #[serde(default)]
-    pub idle: Offered,
-}
-
-impl ByState {
-    pub fn now(&self, running: bool) -> &Offered {
-        if running { &self.running } else { &self.idle }
-    }
-}
-
-/// What's offered on a message of yours on its way, before a list has it, as its box says it
-/// beforehand (`kuvo/info`'s `sendingOffer`): what its row will offer, and where it'll be drawn.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SendingOffer {
-    pub actions: ByState,
-    #[serde(rename = "shownIn")]
-    pub shown_in: String,
-}
+mod offers;
+pub use offers::{Action, ByState, Offered, SendingOffer};
 
 /// One message waiting: your words (without what the box adds for the agent), its files' names, who
 /// it's from (none for yours), where it waits, and whether Stop held it.
