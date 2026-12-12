@@ -11,7 +11,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Error, Result,
+    Error, Item, Kind, Result,
     helper::millis,
     items::{new_id, one_line},
     session_asks::{VaultNeed, VaultWaiting},
@@ -208,6 +208,31 @@ impl Question {
         self.bot.is_some() && self.session.is_some()
     }
 
+    /// Whether `item` is of the kind it asked for (any, where it named none): an API key asked
+    /// for is never answered with a sign-in or an SSH key.
+    pub fn accepts(&self, item: &Item) -> bool {
+        match self.want_kind.as_deref() {
+            Some("api-key") => item.kind == Kind::Key && !super::tools::ssh(item),
+            Some("ssh-key") => item.kind == Kind::Key && super::tools::ssh(item),
+            Some("sign-in") => item.kind == Kind::Login,
+            Some("file") => item.kind == Kind::File,
+            Some("note") => item.kind == Kind::Note,
+            _ => true,
+        }
+    }
+
+    /// The kind it asked for in words ("API key"), where it named one.
+    pub fn wanted_words(&self) -> Option<&'static str> {
+        Some(match self.want_kind.as_deref()? {
+            "api-key" => "API key",
+            "ssh-key" => "SSH key",
+            "sign-in" => "sign-in",
+            "file" => "file",
+            "note" => "note",
+            _ => return None,
+        })
+    }
+
     fn same_request(&self, other: &Self) -> bool {
         let mut one = self.clone();
         one.id = other.id.clone();
@@ -311,8 +336,10 @@ impl Book {
         mut question: Question,
         cancel: &CancellationToken,
     ) -> Result<Answer> {
+        // Only a person's answer is ever an answer: a call that stops before one says so, and
+        // never that they gave nothing or said no.
         if cancel.is_cancelled() {
-            return Ok(Answer::default());
+            return Err(unanswered());
         }
         question.id = new_id("q_")?;
         question.at = millis();
@@ -379,9 +406,12 @@ impl Book {
                     waiting.armed = false;
                     Ok(answer)
                 }
+                // Withdrawn (by the agent, or its bot deleted): the card's gone with it. One
+                // still open is still waiting for the person, whatever let its waiter go.
+                Err(_) if self.still_open(&id) => Err(if durable { pending(&id) } else { unanswered() }),
                 Err(_) => Ok(Answer::default()),
             },
-            _ = cancel.cancelled() => if durable { Err(pending(&id)) } else { Ok(Answer::default()) },
+            _ = cancel.cancelled() => Err(if durable { pending(&id) } else { unanswered() }),
             _ = tokio::time::sleep(PATIENCE), if durable => Err(pending(&id)),
         }
     }
@@ -424,6 +454,14 @@ impl Book {
         }
         entry.answering = true;
         Ok(Reply::Detached(entry.question.clone(), answer, claim()))
+    }
+
+    /// Whether the request is still on its card, unanswered.
+    fn still_open(&self, id: &str) -> bool {
+        self.open.lock().is_ok_and(|open| {
+            open.get(id)
+                .is_some_and(|entry| !entry.answering && entry.told.is_none())
+        })
     }
 
     pub fn finish(&self, id: &str, text: String, after_save: impl FnOnce()) -> Result<()> {
@@ -594,6 +632,12 @@ fn stopped() -> Error {
 fn gone() -> Error {
     Error::refused(404, "That vault ask is no longer waiting.")
 }
+fn unanswered() -> Error {
+    Error::refused(
+        409,
+        "The request stopped before the user answered it: nothing was given or refused. Ask again if you still need it.",
+    )
+}
 fn pending(id: &str) -> Error {
     Error::refused(
         409,
@@ -645,6 +689,66 @@ mod tests {
         assert!(!book.cancel_for("ses_other", &id));
         assert!(book.cancel_for("ses_root", &id));
         assert!(Book::new(home.path()).list().is_empty());
+    }
+
+    /// #5845: only the person's answer answers a request. A call that stops before one (before it
+    /// asked, or while a conversation's request waits) is told that, never that nothing was given;
+    /// a bot's request stays on its card, kept across a restart, until it's answered once.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_answered_only_by_the_persons_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let book = Arc::new(Book::new(home.path()));
+        let mut changes = book.events();
+        let item = |bot: Option<&str>| Question {
+            kind: AskKind::Item,
+            session: Some("ses_root".into()),
+            bot: bot.map(str::to_owned),
+            want_kind: Some("api-key".into()),
+            need: Some("a key".into()),
+            ..Question::default()
+        };
+        let stopped = |result: Result<Answer>| {
+            let Err(error) = result else { panic!("a call that stopped was answered as if the person had") };
+            assert!(!error.message.contains("didn't give"), "{}", error.message);
+            error.message
+        };
+
+        // Already stopped: nobody is asked, and it isn't told it was refused.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(stopped(book.ask(item(Some("bot_scout")), &cancel).await).contains("before the user answered"));
+        assert!(book.list().is_empty());
+
+        // A conversation's request (no bot) whose call stops: its card goes, and it's told so.
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn({
+            let (book, cancel) = (book.clone(), cancel.clone());
+            async move { book.ask(item(None), &cancel).await }
+        });
+        changes.changed().await.unwrap();
+        cancel.cancel();
+        assert!(stopped(task.await.unwrap()).contains("before the user answered"));
+        assert!(book.list().is_empty());
+
+        // A bot's request whose call stops: still waiting, on its card and after a restart.
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn({
+            let (book, cancel) = (book.clone(), cancel.clone());
+            async move { book.ask(item(Some("bot_scout")), &cancel).await }
+        });
+        changes.wait_for(|list| !list.is_empty()).await.unwrap();
+        let id = book.list()[0].id.clone();
+        cancel.cancel();
+        assert!(stopped(task.await.unwrap()).contains("Still waiting for the user"));
+        drop(changes);
+        drop(book);
+        let book = Arc::new(Book::new(home.path()));
+        assert_eq!(book.list()[0].id, id);
+        assert_eq!(book.list()[0].want_kind.as_deref(), Some("api-key"));
+        // Answered once; a second answer finds nothing waiting.
+        let reply = book.reply(&id, Some("ses_root"), Answer { decision: Decision::No, ..Answer::default() }).unwrap();
+        assert!(matches!(reply, Reply::Detached(..)));
+        assert!(book.reply(&id, Some("ses_root"), Answer::default()).is_err());
     }
 
     #[tokio::test(start_paused = true)]

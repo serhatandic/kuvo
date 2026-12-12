@@ -2743,6 +2743,25 @@ pub fn vault_ask() -> Value {
     })
 }
 
+/// A bot's ask for an API key (`vault_ask` with `kind` "api-key", #5845), as the box words it: with
+/// `has_key`, only that key is offered (the vault's sign-ins never are); without, nothing is, and
+/// its note says where to add one.
+pub fn vault_ask_for_key(has_key: bool) -> Value {
+    let (note, mut choices) = if has_key {
+        (Value::Null, vec![
+            json!({ "answer": "once", "title": "Give", "named": "OPENAI_API_KEY", "placeholder": null, "help": "Gives it “OPENAI_API_KEY” this once", "spoken": "Give OPENAI_API_KEY, this once", "item": "itm_openai" }),
+            json!({ "answer": "always", "title": "Always Give", "named": "OPENAI_API_KEY", "placeholder": null, "help": "Gives it “OPENAI_API_KEY”, and lets Scout use it from now on, without asking", "spoken": "Always give OPENAI_API_KEY", "item": "itm_openai", "confirm": true }),
+        ])
+    } else {
+        (json!("There’s no API key in this computer’s Vault to give it yet. To add one, open Settings › Vault and choose Give… under Waiting for You: it’s saved, then given to Scout."), Vec::new())
+    };
+    choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
+    json!({
+        "id": "q_openai", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
+    })
+}
+
 /// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
 /// item it gets, the command drawn whole (`long`: one long enough to fold). With `asks`, an item
 /// asks first, so Always Allow is offered for it; without, only the conversation's mode asks.

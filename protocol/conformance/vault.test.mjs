@@ -1063,6 +1063,14 @@ test("the Vault page's Add… adds for only the bots picked, and Give… on a bo
   const asked = give.form.fields.find(field => field.id === "who");
   assert.deepEqual([asked.value, asked.many.value], ["some", [bot]]);
   assert.ok(give.form.from, "who asked, under its title");
+  // A save that fails (no key pasted) adds nothing and answers nothing: the bot's call still waits.
+  let settled = false;
+  asking.then(() => { settled = true; }, () => { settled = true; });
+  const failed = await ask("POST", `kuvo/settings/vault/${row.id}/give`, { was: give.form.revision ?? row.revision, values: { name: "OPENAI_API_KEY", value: "", who: "some", bots: [bot] } }, header);
+  assert.equal(failed.status, 400, failed.text);
+  assert.ok(!(await items()).some(item => item.name === "OPENAI_API_KEY"), "nothing saved");
+  assert.ok((await rows()).some(each => each.id === "ask-" + card.id), "a failed save: it still waits");
+  assert.equal(settled, false, "the bot isn't answered by a failed save");
   const openai = "sk-" + value();
   const given = await ask("POST", `kuvo/settings/vault/${row.id}/give`, { was: give.form.revision ?? row.revision, values: { name: "OPENAI_API_KEY", value: openai, who: "some", bots: [bot] } }, header);
   assert.equal(given.status, 200, given.text);

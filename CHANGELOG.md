@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a bot asks the Vault for one kind of item, such as an API key, its card offers only items of that kind, never a website sign-in. If you have none, the card says so and that Give… under Waiting for You in Settings › Vault adds one and gives it to the bot. The bot is never told you gave it nothing while its card is still waiting.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
