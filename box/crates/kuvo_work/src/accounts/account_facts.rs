@@ -412,7 +412,10 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
         Standing::Problem => in_use.map(|said| said.trouble.clone()).unwrap_or_default(),
-        Standing::Unchecked => "Couldn’t check just now".into(),
+        Standing::Unchecked => match meta.get("lastAccountName").and_then(Value::as_str) {
+            Some(last) => format!("Last seen · {last}. Couldn’t check just now."),
+            None => "Couldn’t check just now".into(),
+        },
         Standing::SignedIn => {
             let said = in_use.expect("signed in with one");
             if agents && flag("unchecked") {
@@ -565,6 +568,10 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             };
             actions.push(confirm("disconnect", "Disconnect", format!("Disconnect {name}?"), message));
         }
+    }
+    // A deferred read with no confirmed sign-in must offer no account changes.
+    if agents && flag("settingsDeferred") && flag("unchecked") {
+        actions.clear();
     }
     for action in &mut actions {
         let id = action["id"].as_str().unwrap_or("");

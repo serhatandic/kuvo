@@ -151,6 +151,19 @@ struct Account {
     unchecked: bool,
 }
 
+impl Account {
+    fn unchecked() -> Self {
+        Self {
+            installed: true,
+            signed_in: false,
+            what: false,
+            message: None,
+            ended: false,
+            unchecked: true,
+        }
+    }
+}
+
 impl From<Result<AccountStatus, CheckFailure>> for Account {
     fn from(read: Result<AccountStatus, CheckFailure>) -> Self {
         match read {
@@ -171,14 +184,7 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
                 ended: false,
                 unchecked: false,
             },
-            Err(CheckFailure::TimedOut) => Self {
-                installed: true,
-                signed_in: false,
-                what: false,
-                message: None,
-                ended: false,
-                unchecked: true,
-            },
+            Err(CheckFailure::TimedOut) => Self::unchecked(),
         }
     }
 }
@@ -637,22 +643,47 @@ impl AccountRows {
         Some(self.row(entry, true, false).await)
     }
 
+    async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool) -> (Account, String, Option<String>) {
+        if !deferred {
+            let status = entry.status(fresh).await;
+            let (name, plan) = self.account_name(entry, status.as_ref().ok()).await;
+            return (Account::from(status), name, plan);
+        }
+
+        // The plan lookup can read the same local sign-in files again. Give
+        // both reads one deadline so a slow account cannot stall the catalog.
+        // Let an unfinished probe fill the cache for the next tab read.
+        let checking = entry.clone();
+        let task = tokio::spawn(async move { checking.status(false).await });
+        let checked = async {
+            let status = task.await.ok()?.ok()?;
+            if status.unchecked {
+                return None;
+            }
+            let (name, plan) = self.account_name(entry, Some(&status)).await;
+            Some((Account::from(Ok(status)), name, plan))
+        };
+        match tokio::time::timeout(Duration::from_millis(850), checked).await {
+            Ok(Some(answer)) => answer,
+            _ => (Account::unchecked(), entry.account.display_name(None), None),
+        }
+    }
+
     async fn row(&self, entry: &Entry, fresh: bool, defer_versions: bool) -> Value {
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
-        let (account, maintained) = tokio::join!(async {
-            if !defer_versions { return entry.status(fresh).await; }
-            let entry = entry.clone();
-            let task = tokio::spawn(async move { entry.status(false).await });
-            match tokio::time::timeout(Duration::from_millis(850), task).await {
-                Ok(Ok(answer)) => answer,
-                _ => Err(CheckFailure::TimedOut),
+        let (reading, maintained) = tokio::join!(
+            self.read_account(entry, fresh, defer_versions),
+            async {
+                if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
             }
-        }, async {
-            if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
-        });
-        let (name, plan) = self.account_name(entry, account.as_ref().ok()).await;
-        let mut account = Account::from(account);
+        );
+        let (mut account, name, plan) = reading;
+        let last_name = if defer_versions && account.unchecked && !removed {
+            entry.last_account_name().await
+        } else {
+            None
+        };
         let kind = entry.account.kind;
         let provider = entry.account.provider().to_string();
         let own = entry.account.id == "default";
@@ -705,6 +736,7 @@ impl AccountRows {
                 "programOnly": (kind == AgentKind::OpenCode).then_some(true),
                 "accountID": entry.account.id,
                 "accountLabel": entry.account.label,
+                "lastAccountName": last_name,
                 "accountName": name,
                 "plan": plan,
                 "installed": account.installed,

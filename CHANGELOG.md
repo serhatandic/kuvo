@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
+
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
 - Help explains how to install Kuvo on macOS, Windows and Linux, find bots in the Marketplace and manage wake-ups and watches in a bot’s conversation.

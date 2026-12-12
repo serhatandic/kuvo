@@ -109,6 +109,14 @@ impl KnownAccount {
             .then(|| known.clone())
     }
 
+    /// For a last-seen label only. A credential change clears this along with
+    /// the current reading, while a slow refresh leaves the identity intact.
+    pub(crate) async fn last_sign_in(&self) -> Option<AccountStatus> {
+        let state = self.state.lock().await;
+        let (_, known) = state.known.as_ref()?;
+        (known.signed_in && !known.unchecked && !known.ended).then(|| known.clone())
+    }
+
     /// Keep the last answer while asking again after a program update.
     pub async fn stale(&self) {
         let mut state = self.state.lock().await;

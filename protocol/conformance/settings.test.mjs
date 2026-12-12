@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -2956,6 +2956,111 @@ test("auto archive age is off by default and follows setup settings on each owne
   await until(async()=>(await read(near,"ses_old"))?.archived,"New stale activity did not archive");
   await main.agents.finishTurn("ses_child");
   await other.agents.finishTurn("ses_farHelper");
+});
+
+// The native account probe and its name lookup both read Codex's local settings.
+// A pipe holds that file read open until the tab has answered. Only the vendor
+// programs stand in. The resident serves integration, catalog and the whole tab.
+test("Accounts keeps a slow Codex sign-in read-only while other providers stay available", {
+  timeout: 30000,
+  skip: process.platform === "win32" && "The fixture uses a Unix pipe and executable scripts.",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("This Mac");
+  const codex = path.join(box.env.HOME, ".codex");
+  Object.assign(box.env, {
+    CODEX_HOME: codex, PATH: "/usr/bin:/bin", KUVO_TEST_PRICE_FEEDS: "off",
+    KUVO_TEST_PATH_ONLY: "1",
+  });
+  const cli = path.join(box.env.HOME, ".local/bin/codex");
+  write(cli, "#!/bin/sh\necho 'codex-cli 0.99.0'\n");
+  chmodSync(cli, 0o755);
+  write(path.join(codex, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture" }));
+  standInOpenCode(box, `
+    const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+      method: req.method, path: req.url, headers: req.headers }, reply => {
+      res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+    });
+    upstream.on("error", () => res.writeHead(502).end());
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);`);
+  const record = await box.start().ready();
+  const ask = box.connect(record);
+  box.engine.integrations = [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }],
+    connections: [{ type: "credential", id: "fixture", method: "key" }] }];
+  const tab = "kuvo/settings/tabs/accounts";
+  const read = async route => {
+    const answer = await ask("GET", route);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const agent = "account-agents-codex-cli";
+  const provider = "account-engine-openai";
+  // Warm provider discovery before checking which rows survive a delayed agent.
+  await read("kuvo/sign-in/methods?integration=openai");
+  const before = await read(tab);
+  const known = row(before.sections[0], agent);
+  assert.equal(known.value.state, "signedIn");
+  assert.match(known.line, /OpenAI API key/);
+  const healthy = row(before.sections[0], provider);
+  assert.equal(healthy.value.state, "signedIn");
+  const config = path.join(codex, "config.toml");
+  execFileSync("mkfifo", [config]);
+  const held = openSync(config, "r+");
+  let frames;
+  try {
+    const integration = await read("kuvo/agents/api/integration?deferVersions=1");
+    const raw = integration.data.find(entry => entry.id === "codex-cli");
+    assert.equal(raw.metadata.unchecked, true);
+    assert.deepEqual(raw.connections, []);
+    const delayed = await read("kuvo/accounts/catalog?layout=rows&deferVersions=1");
+    assert.equal(delayed.agentsDown, undefined);
+    const entry = delayed.agents.find(entry => entry.id === "codex-cli");
+    assert.equal(entry.state, "unchecked");
+    assert.deepEqual(entry.actions, []);
+    const stream = await openLine(record, "", tab + "/events");
+    t.after(() => stream.close());
+    frames = stream.frames();
+    const pending = (await frames.next()).value;
+    assert.equal(pending.retryAfter, 2000);
+    const account = row(pending.sections[0], agent);
+    assert.equal(account.line, `Last seen · ${known.line}. Couldn’t check just now.`);
+    assert.equal(account.value.state, "unchecked");
+    assert.equal(account.tone, "warning");
+    assert.deepEqual(account.actions, []);
+    const warnings = pending.sections.flatMap(section => section.groups.flatMap(group =>
+      group.rows.filter(item => item.tone === "warning").map(item => item.id)));
+    assert.deepEqual(warnings, [agent]);
+    assert.deepEqual(row(pending.sections[0], provider), healthy);
+    assert.ok(row(pending.sections[0], "account-agents-cursor"));
+    assert.equal(row(pending.sections[1], "underTenPercent").kind, "switch");
+    // The limits route checks this same sign-in. Say what is still pending
+    // without a second warning or an instruction to retry it by hand.
+    const limits = row(pending.sections[1], "cap-accounts-waiting");
+    assert.equal(limits?.title, "Waiting for account limits…");
+    assert.notEqual(limits.tone, "warning");
+    assert.equal(row(pending.sections[1], "cap-accounts-unavailable"), undefined);
+  } finally {
+    rmSync(config);
+    closeSync(held);
+  }
+  // Stay on the same open tab. A frame already being read may still be
+  // unchecked, but it must never replace the known account with Sign In.
+  for await (const after of frames) {
+    const recovered = row(after.sections[0], agent);
+    assert.deepEqual(row(after.sections[0], provider), healthy);
+    if (recovered.value.state === "unchecked") {
+      assert.deepEqual(recovered.actions, []);
+      continue;
+    }
+    assert.equal(recovered.value.state, "signedIn");
+    assert.equal(recovered.line, known.line);
+    assert.notEqual(recovered.tone, "warning");
+    assert.deepEqual(recovered.actions, known.actions);
+    assert.equal(row(after.sections[1], "cap-accounts-waiting"), undefined);
+    return;
+  }
+  assert.fail("The Accounts feed ended before the sign-in recovered.");
 });
 
 test("a whole Accounts tab returns while OpenCode's providers are still being read", { timeout: 30000 }, async t => {

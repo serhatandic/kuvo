@@ -121,7 +121,13 @@ pub async fn accounts(ctx: &Context) -> Value {
     let rows = agents
         .clone()
         .filter(|entry| entry["section"] != "addCodingAgent")
-        .map(|entry| account_row(entry, here, "agents"))
+        .map(|entry| {
+            let mut account = account_row(entry, here, "agents");
+            if entry["state"] == "unchecked" {
+                account["tone"] = json!("warning");
+            }
+            account
+        })
         .collect::<Vec<_>>();
     let mut coding = card("coding-agents", "Coding Agents", rows);
     if let Some(why) = catalog["agentsDown"]["message"].as_str() {
@@ -354,6 +360,14 @@ pub async fn usage(ctx: &Context) -> Value {
                 } else {
                     groups.push(unavailable("cap-accounts", "Account caps", "Account limits couldn’t be read."));
                 }
+            }
+            // Limits verifies the same local sign-ins as Accounts. On the
+            // auto-refreshing tab, keep its wait visible without a second
+            // warning asking the user to retry a slow sign-in.
+            Err(error) if ctx.tab_read && error.status() == StatusCode::GATEWAY_TIMEOUT => {
+                groups.push(card("cap-accounts", "Account caps", vec![
+                    json!({"id":"cap-accounts-waiting","kind":"status","title":"Waiting for account limits…"}),
+                ]));
             }
             Err(error) => groups.push(unavailable("cap-accounts", "Account caps", &said(error, "Account limits couldn’t be read.").await)),
         }
