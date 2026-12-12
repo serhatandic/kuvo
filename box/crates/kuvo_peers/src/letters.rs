@@ -39,8 +39,10 @@ use crate::{
     directory::{Announcement, ComputerKey},
     moves::{is_mac, plain_name},
     outbox::{
-        Delivered, Delivery, FailureContext, Id, IncomingLetter, Letter, Outbox, Pending, Receipts,
+        Delivered, Delivery, FailureContext, Id, IncomingLetter, LETTER_PART, LETTER_PARTS,
+        Letter, Outbox, Pending, Receipts,
     },
+    parts::PeerMailParts,
     ownership::Handle,
     relay::{RelayEvent, RelayHandle},
     setup_lists::{Reader, View},
@@ -76,6 +78,7 @@ pub fn start(
         active_answers: HashSet::new(),
         introductions: HashMap::new(),
         incoming_lists: HashMap::new(),
+        parts: PeerMailParts::default(),
     };
     Ok(tokio::spawn(post.run(events)))
 }
@@ -91,6 +94,8 @@ struct Letters {
     active_answers: HashSet<Id>,
     introductions: HashMap<Id, Introduction>,
     incoming_lists: HashMap<ComputerKey, Announcement>,
+    /// Letters coming in parts, each computer's apart.
+    parts: PeerMailParts,
 }
 
 struct Introduction {
@@ -372,7 +377,7 @@ impl Letters {
             if !here && !self.introduced(&key, &each).await {
                 continue;
             }
-            let Some(mail) = self
+            let Some(outgoing) = self
                 .outbox
                 .as_mut()
                 .expect("opened outbox")
@@ -382,13 +387,24 @@ impl Letters {
                 continue;
             };
             if let Some(host) = host {
-                if self.relay.sender.mail(host, mail).await.is_err() {
-                    self.outbox
-                        .as_mut()
-                        .expect("opened outbox")
-                        .cancel_try(&each.id);
+                // (Whole, in parts, only to a computer that says it puts them together.)
+                let mails = match outgoing.mails(view.advertises(&key, LETTER_PARTS)) {
+                    Ok(mails) => mails,
+                    Err(error) => {
+                        eprintln!("Sending letter {}: {error}", each.id.as_str());
+                        continue;
+                    }
+                };
+                for mail in mails {
+                    if self.relay.sender.mail(host.clone(), mail).await.is_err() {
+                        self.outbox
+                            .as_mut()
+                            .expect("opened outbox")
+                            .cancel_try(&each.id);
+                        break;
+                    }
                 }
-            } else if let Some(letter) = envelope_field::<IncomingLetter>(&mail, "letter") {
+            } else if let Some(letter) = outgoing.letter() {
                 let receipt = self.take(&view, key, letter).await?;
                 if let Some(receipt) = receipt {
                     self.outbox
@@ -614,7 +630,21 @@ impl Letters {
                 .settle(&key, &delivered, now)
                 .map_err(io::Error::other)?;
         }
-        let Some(letter) = envelope_field::<IncomingLetter>(envelope, "letter") else {
+        let letter = if let Some(part) = envelope.0.get(LETTER_PART) {
+            self.parts.retain(|sender| {
+                view.roster.members.iter().any(|member| encode(&member.key) == sender)
+            });
+            // (Its id is on each part: parts of another letter never finish this one.)
+            let Some((whole, Some(id))) = self.parts.take_part(&key_text, part) else {
+                return Ok(());
+            };
+            match serde_json::from_value::<IncomingLetter>(whole) {
+                Ok(letter) if letter.id.as_str() == id => letter,
+                _ => return Ok(()),
+            }
+        } else if let Some(letter) = envelope_field::<IncomingLetter>(envelope, "letter") {
+            letter
+        } else {
             return Ok(());
         };
         // Both actors see authenticated mail in relay order. If the preceding list
@@ -834,14 +864,15 @@ impl Letters {
                 None,
             )));
         }
-        let text = cut(&letter.text, 32_000).to_owned();
+        // (Whole: one mail, or parts that together are at most `parts::MOST_PEER_MAIL`.)
+        let text = letter.text.clone();
         let mut sender = None;
         let (immediate, when_queued, from, words, steer) = if let Some(ref note) = note {
             let from = cut(&note.from, 200).to_owned();
             let mut metadata = note
                 .line
                 .as_ref()
-                .map(|line| json!({"kuvo":{"note":{"from":from,"line":cut(line,32_000)}}}));
+                .map(|line| json!({"kuvo":{"note":{"from":from,"line":line}}}));
             if let Some(result) = &note.send_result {
                 let fields = metadata.get_or_insert_with(|| json!({"kuvo":{}}));
                 fields["kuvo"]["sendResult"] = json!(result);
@@ -850,7 +881,7 @@ impl Letters {
                 LetterText { text, metadata },
                 None,
                 from,
-                cut(&note.words, 32_000).to_owned(),
+                note.words.clone(),
                 note.delivery == NoteDelivery::Steer,
             )
         } else {

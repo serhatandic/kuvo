@@ -562,8 +562,9 @@ impl View {
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
-        // Peer mail capability, not a new client route feature.
+        // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
+        features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
         // releases that made seats, until they go.)

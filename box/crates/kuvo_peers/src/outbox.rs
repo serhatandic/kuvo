@@ -316,14 +316,14 @@ impl Outbox {
         Ok(due)
     }
 
-    /// Records which peer a receipt may come from before returning the mail to send. The owner
+    /// Records which peer a receipt may come from before returning the letter to send. The owner
     /// lookup picks the peer each round so a moved conversation can change destinations.
     pub fn attempt(
         &mut self,
         id: &Id,
         to: &[u8; 32],
         now: u64,
-    ) -> Result<Option<mail::Envelope>, Error> {
+    ) -> Result<Option<Outgoing>, Error> {
         if self.reconcile(id)? {
             return Ok(None);
         }
@@ -342,7 +342,11 @@ impl Outbox {
         if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
             return Ok(None);
         }
-        let outgoing = letter_mail(id, &letter, now)?;
+        let outgoing = Outgoing {
+            id: id.clone(),
+            fields: letter_fields(id, &letter, now),
+            now,
+        };
         let peer = keys::encode(to);
         if letter.sent_to.as_ref() != Some(&peer) {
             letter.sent_to = Some(peer);
@@ -672,59 +676,166 @@ fn memory(note: bool) -> u64 {
     if note { NOTE_MEMORY } else { LETTER_MEMORY }
 }
 
-fn letter_mail(id: &Id, letter: &Letter, now: u64) -> Result<mail::Envelope, Error> {
-    let at = letter.at.unwrap_or(now);
-    let text = utf16_prefix(&letter.text, 32_000);
-    for max in [24_000, 6_000, 2_000] {
-        let mut fields = Map::new();
-        fields.insert("id".into(), json!(id));
-        if let Some(from) = &letter.from {
-            fields.insert("from".into(), json!(from));
+/// Peer mail capability: a letter longer than one mail comes whole, in `letterPart`s.
+pub const LETTER_PARTS: &str = "letters.parts";
+/// The envelope key of one part of a letter (`parts::peer_parts`, marked with the letter's id).
+pub const LETTER_PART: &str = "letterPart";
+/// What a computer from before `letters.parts` keeps of a letter's text or a note's words, in
+/// UTF-16 units: more than that has to be cut, and the cut said, before it goes.
+const OLDER_KEEPS: usize = 32_000;
+
+/// A letter on its way: whole, for this computer's own conversations, or as mail to another.
+pub struct Outgoing {
+    id: Id,
+    fields: Map<String, Value>,
+    now: u64,
+}
+
+impl Outgoing {
+    /// The letter as its receiver reads it, nothing cut.
+    pub fn letter(&self) -> Option<IncomingLetter> {
+        serde_json::from_value(Value::Object(self.fields.clone())).ok()
+    }
+
+    /// As mail: one if it fits, in parts to a computer that takes them (`parts`), else cut
+    /// short, with what's missing and where to get it said in the text itself.
+    pub fn mails(&self, parts: bool) -> Result<Vec<mail::Envelope>, Error> {
+        let whole = self.one(&self.fields);
+        if (parts || older_keeps(&self.fields)) && whole.encode().len() <= mail::MAX_PLAINTEXT {
+            return Ok(vec![whole]);
         }
-        fields.insert("to".into(), json!(letter.to));
-        fields.insert("text".into(), json!(utf8_prefix(text, max)));
-        fields.insert("wait".into(), json!(letter.wait));
-        if let Some(delivery) = letter
-            .other
-            .get("delivery")
-            .and_then(Value::as_str)
-            .filter(|value| matches!(*value, "now" | "steer" | "queue"))
-        {
-            fields.insert("delivery".into(), json!(delivery));
+        if parts && let Some(parts) = self.parts() {
+            return Ok(parts
+                .into_iter()
+                .map(|part| envelope(json!({ (LETTER_PART): part, "at": self.now })))
+                .collect());
         }
-        fields.insert(
-            "at".into(),
-            json!(if letter.note.is_some() || letter.answers.is_some() { now } else { at }),
-        );
-        if let Some(answers) = &letter.answers {
-            fields.insert("answers".into(), json!(answers));
-        }
-        if let Some(read) = &letter.read {
-            let read = read
-                .get("query")
-                .and_then(Value::as_str)
-                .map_or_else(|| json!({}), |query| json!({ "query": query }));
-            fields.insert("read".into(), read);
-        }
-        if let Some(note) = &letter.note {
-            let mut note = note.clone();
-            for field in ["words", "line"] {
-                if let Some(value) = note.get(field).and_then(Value::as_str) {
-                    note.insert(field.into(), json!(utf8_prefix(value, max)));
+        for max in [24_000, 6_000, 2_000] {
+            let mut fields = self.fields.clone();
+            shorten(&mut fields, "text", max);
+            if let Some(Value::Object(note)) = fields.get_mut("note") {
+                for field in ["words", "line"] {
+                    shorten(note, field, max);
                 }
             }
-            fields.insert("note".into(), json!(note));
-            fields.insert("made".into(), json!(at));
+            let mail = self.one(&fields);
+            if mail.encode().len() <= mail::MAX_PLAINTEXT {
+                return Ok(vec![mail]);
+            }
         }
-        if letter.refused {
-            fields.insert("refused".into(), json!(true));
-        }
-        let mail = envelope(json!({ "letter": fields, "at": now }));
-        if mail.encode().len() <= mail::MAX_PLAINTEXT {
-            return Ok(mail);
+        Err(Error::Size)
+    }
+
+    /// Whether `mails` sends it whole.
+    fn whole(&self, parts: bool) -> bool {
+        let one = self.one(&self.fields).encode().len() <= mail::MAX_PLAINTEXT;
+        if parts {
+            one || self.parts().is_some()
+        } else {
+            one && older_keeps(&self.fields)
         }
     }
-    Err(Error::Size)
+
+    fn one(&self, fields: &Map<String, Value>) -> mail::Envelope {
+        envelope(json!({ "letter": fields, "at": self.now }))
+    }
+
+    fn parts(&self) -> Option<Vec<Value>> {
+        crate::parts::peer_parts(
+            &kuvo_wire::json::ordinary(&Value::Object(self.fields.clone())),
+            self.id.as_str(),
+        )
+    }
+}
+
+/// Whether a letter from an agent with this `text` reaches another computer whole: one that puts
+/// parts together (`parts`), or an older one. (Its other fields are taken at their longest.)
+pub fn goes_whole(text: &str, parts: bool) -> bool {
+    let session = format!("ses_{}", "x".repeat(60));
+    let letter = Letter {
+        to: session.clone(),
+        text: text.to_owned(),
+        from: Some(session),
+        at: Some(u64::MAX),
+        peer: None,
+        sent_to: None,
+        wait: true,
+        answers: None,
+        read: None,
+        note: None,
+        refused: false,
+        other: Map::from_iter([("delivery".into(), "steer".into())]),
+    };
+    let id = Id("x".repeat(80));
+    let fields = letter_fields(&id, &letter, u64::MAX);
+    Outgoing { id, fields, now: u64::MAX }.whole(parts)
+}
+
+fn older_keeps(fields: &Map<String, Value>) -> bool {
+    let note = fields.get("note");
+    [fields.get("text"), note.and_then(|note| note.get("words")), note.and_then(|note| note.get("line"))]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .all(|text| text.encode_utf16().count() <= OLDER_KEEPS)
+}
+
+/// The field's first `max` bytes, then a line saying how much more there was.
+fn shorten(fields: &mut Map<String, Value>, field: &str, max: usize) {
+    let Some(text) = fields.get(field).and_then(Value::as_str) else {
+        return;
+    };
+    let kept = utf8_prefix(text, max);
+    if kept.len() == text.len() {
+        return;
+    }
+    let more = text[kept.len()..].chars().count();
+    let cut = format!(
+        "{kept}\n\n[Cut short here: {more} more characters didn't fit in a message to this computer. Ask its sender for the rest.]"
+    );
+    fields.insert(field.into(), cut.into());
+}
+
+fn letter_fields(id: &Id, letter: &Letter, now: u64) -> Map<String, Value> {
+    let at = letter.at.unwrap_or(now);
+    let mut fields = Map::new();
+    fields.insert("id".into(), json!(id));
+    if let Some(from) = &letter.from {
+        fields.insert("from".into(), json!(from));
+    }
+    fields.insert("to".into(), json!(letter.to));
+    fields.insert("text".into(), json!(letter.text));
+    fields.insert("wait".into(), json!(letter.wait));
+    if let Some(delivery) = letter
+        .other
+        .get("delivery")
+        .and_then(Value::as_str)
+        .filter(|value| matches!(*value, "now" | "steer" | "queue"))
+    {
+        fields.insert("delivery".into(), json!(delivery));
+    }
+    fields.insert(
+        "at".into(),
+        json!(if letter.note.is_some() || letter.answers.is_some() { now } else { at }),
+    );
+    if let Some(answers) = &letter.answers {
+        fields.insert("answers".into(), json!(answers));
+    }
+    if let Some(read) = &letter.read {
+        let read = read
+            .get("query")
+            .and_then(Value::as_str)
+            .map_or_else(|| json!({}), |query| json!({ "query": query }));
+        fields.insert("read".into(), read);
+    }
+    if let Some(note) = &letter.note {
+        fields.insert("note".into(), json!(note));
+        fields.insert("made".into(), json!(at));
+    }
+    if letter.refused {
+        fields.insert("refused".into(), json!(true));
+    }
+    fields
 }
 
 fn utf8_prefix(text: &str, max: usize) -> &str {

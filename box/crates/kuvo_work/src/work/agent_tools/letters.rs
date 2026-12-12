@@ -23,8 +23,6 @@ use crate::work::{
 /// How long a read by mail is waited for, and how much of it is taken.
 const READ_WAIT: Duration = Duration::from_secs(660);
 const READ_BY_MAIL: usize = 20_000;
-/// How much of a letter goes.
-const LETTER_TEXT: usize = 32_000;
 
 /// Someone a tool here can name: this computer's own, or another's (`computer`, its name).
 #[derive(Clone)]
@@ -613,7 +611,27 @@ impl Work {
                 }
             }
             Place::Away(peer) => {
-                let mut letter = json!({ "to": target.session, "text": cut(words, LETTER_TEXT), "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "delivery": timing.as_str() });
+                // Whole or not at all, by the outbox's own test: parts only to a computer that's
+                // said it puts them together; any other takes less in one message.
+                let (parts, older) = {
+                    let view = self.peers.view();
+                    let told = view.announcement(&kuvo_wire::keys::encode(&peer.key));
+                    (
+                        view.advertises(&peer.key, kuvo_peers::outbox::LETTER_PARTS),
+                        told.is_some_and(|told| told.features.is_some() && !told.features_cut),
+                    )
+                };
+                if !(again && got["left"] == true) && !kuvo_peers::outbox::goes_whole(words, parts) {
+                    const SHORTER: &str = "send it as a few shorter messages (under 15,000 characters each), in order.";
+                    return not_sent(if parts {
+                        format!("That's too long to send to {} on another computer (at most about 500 KB): send it as a few shorter messages, in order.", target.name)
+                    } else if older {
+                        format!("{} has an older Kuvo, which can't take a message this long: {SHORTER}", peer.name)
+                    } else {
+                        format!("{} hasn't said yet whether it takes a message this long: {SHORTER}", peer.name)
+                    });
+                }
+                let mut letter = json!({ "to": target.session, "text": words, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "delivery": timing.as_str() });
                 if let Some(caller) = caller {
                     letter["from"] = json!(caller.session);
                 }

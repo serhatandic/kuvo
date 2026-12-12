@@ -28,6 +28,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - If Kuvo Account refuses to start a checkout, Plans now says why: you already have one open, or you've started too many in the last hour.
 - Linking a conversation to a fourth Work Queue item keeps all its earlier links, even across queues.
+- A long message an agent sends to a conversation on another of your computers now arrives whole, instead of losing its end. A computer still on an older version gets a message saying where it was cut.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 - When a coding agent’s update fails, Accounts says why again, without the updater’s raw output.
 
