@@ -192,7 +192,7 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert!(shown(cx, "computer-key_sb_ci-runner") && shown(cx, "computer-sandbox:sb_scratch"));
     let row = |cx: &mut VisualTestContext, key: &str| page.read_with(cx, |page, _| page.said(&format!("computers-row-{key}")));
     assert_eq!(row(cx, "key_sb_ci-runner").map(|(tag, _)| tag).as_deref(), Some("Pro"));
-    assert_eq!(row(cx, "sandbox:sb_scratch").map(|(_, status)| status).as_deref(), Some("GettingReady"));
+    assert_eq!(row(cx, "sandbox:sb_scratch").map(|(_, status)| status).as_deref(), Some(r#"Busy("Getting ready…")"#));
     click(cx, "computer-key_sb_ci-runner");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · $490 a year".into(), "Renews 28 December 2026 · includes your work licence".into())));
     assert!(!shown(cx, "action-remove"), "a sandbox is cancelled, not removed");
