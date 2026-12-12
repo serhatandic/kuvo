@@ -28,7 +28,7 @@ use std::{
 #[path = "support/asks_twice.rs"]
 mod asks_twice;
 
-use asks_twice::{Asking, answers, hears, run};
+use asks_twice::{Asking, answers, hears, prompted, run};
 
 const AUTH: (&str, &str) = (".codex/auth.json", r#"{"OPENAI_API_KEY":"test-only"}"#);
 const SESSION: &str = "ses_interrupted";
@@ -323,6 +323,11 @@ fn the_same_ask_from_the_same_holder_keeps_its_answer_and_its_number_used_again_
     ask_case("command", "once", "replay");
 }
 
+#[test]
+fn an_approval_given_while_the_connection_is_gone_reaches_the_same_codex_once() {
+    ask_case("command", "once", "drop");
+}
+
 fn ask_case(kind: &str, reply: &str, path: &str) {
     asks_twice::ask_case(
         "ask_scenario",
@@ -362,7 +367,7 @@ fn ask_scenario() {
 fn asking_app_server() {
     let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
     let kind = env::var("ASK_KIND").unwrap();
-    let replay = env::var("ASK_PATH").unwrap() == "replay";
+    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop");
     let say = |message: Value| {
         println!("{message}");
         std::io::stdout().flush().unwrap();
@@ -402,7 +407,7 @@ fn asking_app_server() {
                 COMMANDS[which]
             };
             hears(&root, words, &message);
-            if which == 0 && replay {
+            if which == 0 && goes_on {
                 which = 1;
                 ask(which);
                 continue;
@@ -422,6 +427,7 @@ fn asking_app_server() {
             "model/list" => json!({"data":[{"model":"one","isDefault":true}]}),
             "thread/start" | "thread/resume" => json!({"thread":{"id":"native-thread"}}),
             "turn/start" => {
+                prompted(&root);
                 say(json!({"id":id,"result":{"turn":{"id":"native-turn"}}}));
                 say(json!({"method":"turn/started","params":{"threadId":"native-thread",
                     "turn":{"id":"native-turn","status":"inProgress"}}}));

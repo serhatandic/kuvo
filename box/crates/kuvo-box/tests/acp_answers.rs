@@ -6,7 +6,7 @@
 #[path = "support/asks_twice.rs"]
 mod asks_twice;
 
-use asks_twice::{Asking, answers, hears};
+use asks_twice::{Asking, answers, hears, prompted};
 use kuvo_agents::{accounts::AgentKind, acp::AcpFactory, live_asks::Ask, roster::Factory};
 use serde_json::{Value, json};
 use std::{
@@ -46,6 +46,11 @@ fn a_one_time_approval_is_not_given_to_another_command_by_the_next_resident() {
 #[test]
 fn the_same_command_from_the_same_holder_keeps_its_answer() {
     case(GROK, ["command", "once", "replay"]);
+}
+
+#[test]
+fn an_approval_given_while_the_connection_is_gone_reaches_the_same_agent_once() {
+    case(GROK, ["command", "once", "drop"]);
 }
 
 #[test]
@@ -181,7 +186,7 @@ fn ask_scenario() {
 fn asking_agent() {
     let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
     let kind = env::var("ASK_KIND").unwrap();
-    let replay = env::var("ASK_PATH").unwrap() == "replay";
+    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop");
     let words = words(&root, &kind);
     let say = |message: Value| {
         println!("{message}");
@@ -235,7 +240,7 @@ fn asking_agent() {
         let Some(method) = message["method"].as_str() else {
             assert_eq!(*id, 0);
             hears(&root, &words[which], &message);
-            if which == 0 && !replay {
+            if which == 0 && !goes_on {
                 std::process::exit(1);
             }
             if which == 0 {
@@ -257,6 +262,7 @@ fn asking_agent() {
             }
             "session/new" => json!({"sessionId":"native"}),
             "session/prompt" => {
+                prompted(&root);
                 prompt = id.clone();
                 which = usize::from(!answers(&root).is_empty());
                 ask(which);

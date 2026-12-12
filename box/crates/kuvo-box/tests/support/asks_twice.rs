@@ -4,6 +4,7 @@
 
 use kuvo_agents::{
     accounts::AgentKind,
+    hold::Record,
     inbox::{Delivery, InboxEvent, Input},
     live_asks::{Ask, AskKey, LiveAsks, PendingAsk, Reply},
     permissions::ConfigLocation,
@@ -20,7 +21,12 @@ use std::{
     collections::{BTreeMap, HashMap},
     env, fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
+    mem::ManuallyDrop,
+    net::Shutdown,
+    os::{
+        fd::FromRawFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    },
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -191,7 +197,8 @@ impl Resident {
 
 /// Runs `scenario` with the agent's stand-in asking for `kind`. `reply`: once, always, or an
 /// answer ("yes"). `path`: the agent restarts after the first answer (retry), and the resident
-/// makes way meanwhile (handover); or only the resident does, and the same agent goes on (replay).
+/// makes way meanwhile (handover); or only the resident does, and the same agent goes on (replay);
+/// or only the connection between them drops, and you answer before it's back (drop).
 pub fn ask_case(
     scenario: &str,
     agent: (&str, &str),
@@ -302,6 +309,13 @@ async fn asks(
             let next = Resident::start(asking, &root, &binary, Some(handover)).await;
             Some(std::mem::replace(&mut resident, next))
         }
+        "drop" => {
+            let gone = Gone::drop_connection(&resident, &root).await;
+            resident.reply(first.clone(), yes).await;
+            assert!(answers(&root).is_empty());
+            gone.is_back();
+            None
+        }
         _ => {
             resident.reply(first.clone(), yes).await;
             None
@@ -315,6 +329,17 @@ async fn asks(
     let heard = answers(&root);
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0]["asked"], words[0]);
+    if path == "drop" {
+        // The same agent asked both, each on a line of its own, and was prompted once.
+        let holder = only_holder(&resident).await.id;
+        let line = |key: &AskKey| {
+            let (name, line) = key.id.rsplit_once('-').unwrap();
+            assert!(name.ends_with(&holder), "{name}");
+            line.parse::<u64>().unwrap()
+        };
+        assert!(line(&second) > line(&first));
+        assert_eq!(attached(&root), 2);
+    }
     let no = match &again.ask {
         Ask::Permission(_) => Reply::Permission(Decision::Reject),
         Ask::Question(_) => submitted(&again.ask, "no"),
@@ -334,10 +359,79 @@ async fn asks(
     let heard = answers(&root);
     assert_eq!(heard.len(), 2, "{heard:?}");
     assert_eq!(heard[1]["asked"], words[1]);
+    if path == "drop" {
+        let prompts = fs::read_to_string(root.join("prompts")).unwrap();
+        assert_eq!(prompts.lines().count(), 1, "{prompts}");
+    }
     [
         (asked.ask, heard[0]["heard"].clone()),
         (again.ask, heard[1]["heard"].clone()),
     ]
+}
+
+async fn only_holder(resident: &Resident) -> Record {
+    let mut records = resident.runtime.holders().records().await.unwrap();
+    assert_eq!(records.len(), 1, "one agent process was started");
+    records.remove(0)
+}
+
+fn holders(root: &Path) -> PathBuf {
+    let home = Home::new(root.to_owned()).unwrap();
+    home.run().join("agents/hold")
+}
+
+/// How often the resident attached to a holder.
+fn attached(root: &Path) -> usize {
+    fs::read_to_string(holders(root).join("lifecycle.log"))
+        .unwrap()
+        .matches(r#""event":"controller attached""#)
+        .count()
+}
+
+/// The resident's connection to its agent's holder dropped, and none can be made.
+struct Gone {
+    socket: PathBuf,
+    away: PathBuf,
+}
+
+impl Gone {
+    /// Both keep running: only their socket goes.
+    async fn drop_connection(resident: &Resident, root: &Path) -> Self {
+        // (What's noted after the prompt shows the holder has it: else the turn ends as lost.)
+        let holder = loop {
+            let holder = only_holder(resident).await;
+            if holder.turns().unwrap().values().any(|turn| {
+                let state = turn.state.as_ref();
+                turn.request.is_some() || state.is_some_and(|state| state["codexTurn"].is_string())
+            }) {
+                break holder;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let socket = holders(root).join(format!("{}.sock", holder.id));
+        let away = socket.with_extension("away");
+        fs::rename(&socket, &away).unwrap();
+        assert_eq!(shut(&socket), 1);
+        Self { socket, away }
+    }
+
+    fn is_back(self) {
+        fs::rename(self.away, self.socket).unwrap();
+    }
+}
+
+/// Ends this process's own connections to `socket`, as if they broke. How many there were.
+fn shut(socket: &Path) -> usize {
+    (3..1024)
+        .filter(|&number| {
+            // SAFETY: never closed here, and only a connection to this test's own holder is ended.
+            // For a number that isn't an open socket the calls fail.
+            let stream = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(number) });
+            stream.peer_addr().is_ok_and(|peer| {
+                peer.as_pathname().and_then(Path::file_name) == socket.file_name()
+            }) && stream.shutdown(Shutdown::Both).is_ok()
+        })
+        .count()
 }
 
 /// You answered, and the resident went before the agent heard: what's saved is all there is.
@@ -374,6 +468,16 @@ pub fn answers(root: &Path) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// In the agent's process: it was given a prompt.
+pub fn prompted(root: &Path) {
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("prompts"))
+        .unwrap();
+    writeln!(file, "{}", std::process::id()).unwrap();
 }
 
 /// In the agent's process: `message` is what it heard to its ask about `words`.
