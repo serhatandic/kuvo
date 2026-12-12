@@ -44,9 +44,11 @@ pub struct Queue {
     /// What it says a status counts, where a test says otherwise than its items do (a box counts
     /// across what a view may not list whole).
     pub counted: Vec<(String, usize)>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's a box from before it placed each sub-item under its parent (`under`) and counted each
     /// lane as it's drawn: it names a sub-item's parent alone.
     pub older: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's a box from before it counted each label's open items and the whole queue's, and
     /// narrowed a view by status: it says none of those counts and lists every status.
     pub before_open_counts: bool,
@@ -430,6 +432,7 @@ impl Queue {
                     let (status, rows) = pair.split_once(':')?;
                     Some((status.to_owned(), rows.parse().ok()?))
                 }).collect()).unwrap_or_default();
+                // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
                 // (A box from before the statuses narrowed a view doesn't take them.)
                 let statuses = list("statuses").filter(|_| !self.older && !self.before_open_counts);
                 let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), statuses, rows, further };
@@ -626,6 +629,7 @@ impl Queue {
                 more.insert(status.clone(), json!(all - window(status)));
             }
         }
+        // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
         // (Each where it's drawn, as a box from before that doesn't say.)
         let rows: Vec<Value> = items.into_iter().map(|item| self.listed(item, &today)).collect();
         let rows = if self.older { rows } else { placed(rows) };

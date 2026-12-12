@@ -42,6 +42,7 @@ pub struct Line {
     pub words: String,
     pub tone: Tone,
     pub short: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The few words of every row at the right of the update's checklist; none from a box before.
     pub brief: Option<String>,
     /// None where it can't update (its tone says so).
@@ -75,6 +76,7 @@ pub fn standing(computer: &Computer) -> Option<Standing> {
         Some("switching") => Some(Phase::Switching),
         Some("done") => Some(Phase::Done),
         Some("off") => Some(Phase::Off),
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (A box from before phases: its tone, as near as it says.)
         _ => match tone {
             Tone::Done => Some(Phase::Done),
@@ -199,6 +201,7 @@ pub fn setup_phase(summary: &FleetUpdateSummary) -> SetupPhase {
         Some("switching") => SetupPhase::Switching,
         Some("waiting") => SetupPhase::Waiting,
         Some("done") => SetupPhase::Done,
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (A box from before phases says only its stage.)
         _ => match summary.stage.as_str() {
             "finished" => SetupPhase::Done,

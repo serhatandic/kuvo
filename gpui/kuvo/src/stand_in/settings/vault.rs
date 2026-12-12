@@ -2,6 +2,7 @@
 //! settings", Vault; docs/architecture/vault-08.md): a fixed page in the 0.8 box's shape and words
 //! (`vault.json`, written after the Rust box's `settings/vault.rs`: Website Sign-ins and SSH Keys,
 //! each row's who line and exceptions), the checks its Add forms answered, and what's sent kept for
+//! COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
 //! tests. A pasted SSH key's check (`kuvo/vault/ssh-key/check`) and the 0.7 sign-ins' hand-over
 //! (`kuvo/box/rehome`) answer as a test sets them. Show's
 //! values (`kuvo/vault/items/<id>/values`) are made up here, never in the fixture: each read is kept
@@ -18,6 +19,7 @@ const FIXTURE: &str = include_str!("vault.json");
 
 /// The Vault page as a box with keys, files, notes, import and backup draws it (#5656), with the
 /// drafts' made-up items: three items (`three`), twenty-four with a bot waiting and a token
+/// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
 /// refused (`many`), and nothing yet (`empty`). (The page above is an older computer's.)
 const PAGES: &str = include_str!("vault-page.json");
 
@@ -39,6 +41,7 @@ pub struct Vault {
     pub checked: Vec<Value>,
     /// The keys `kuvo/vault/ssh-key/check` was sent, in order.
     pub keys_checked: Vec<String>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `kuvo/box/rehome`'s answer, where there's a move to say (the 0.7 sign-ins' hand-over).
     pub rehome: Option<Value>,
     /// What `POST kuvo/box/rehome` was sent, in order.

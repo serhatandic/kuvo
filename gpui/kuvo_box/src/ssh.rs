@@ -1,5 +1,6 @@
 //! Test-only compatibility client for the old SSH routes (PROTOCOL.md, "How a client connects"). `box route-to` verifies a
 //! paired device and the expected computer via Noise IK, then sends the same request as the relay.
+//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 //! The legacy `box route` is used for standalone SSH aliases and polls for followed routes.
 //!
 //! It runs as the Mac app runs it: with the machine's own engine runtime (the newest it has), its
@@ -99,6 +100,7 @@ impl SshBox {
 
     /// The script that answers one request there: by its keeper (`kuvo-start route`/`route-to`),
     /// which runs it on the release it picks itself. A Rust release has a saved keeper even when
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// an older Mac app overwrote the ordinary launcher. For a legacy keeper from before this
     /// verb, use the newest engine there, as Kuvo did before.
     fn script(&self) -> String {
@@ -208,6 +210,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
             // From this point on a lost answer cannot tell us if a request was delivered.
             running.write_line(sealed?)?;
         } else {
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // The legacy command reads to EOF and reports an SSH failure with its exit status.
             let _ = running.write(input);
         }
@@ -334,6 +337,7 @@ impl SshBox {
         if let Some(body) = &request.body {
             asked["body"] = body.clone();
         }
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // Addressed requests carry the same headers as relay requests. Keep the legacy command's
         // smaller header set for standalone aliases.
         let mut headers: serde_json::Map<String, serde_json::Value> = request

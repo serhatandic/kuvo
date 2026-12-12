@@ -590,6 +590,7 @@ impl BoxClient {
     /// The box's bots followed: the list now, and again as they change (made, changed, deleted,
     /// and what each is doing: `bots.now`, its `state` too).
     pub fn follow_bots(&self) -> crate::Follow<crate::follow::Followed<BotsSaid>> {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box from before Bots events can still answer its list.
         crate::follow::follow_lines_filled(self, "kuvo/bots/events".into(), |said| said)
     }

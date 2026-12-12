@@ -217,7 +217,7 @@ pub async fn models(ctx: &Context) -> Value {
             let chosen = kuvo_store::new_sessions::read(&ctx.settings.home);
             if let Some(level) = chosen.thinking {
                 words.push_str(" · ");
-                words.push_str(&new_sessions::thinking_title(&level));
+                words.push_str(&kuvo_protocol::settings_pages::new_sessions::thinking_title(&level));
             }
         }
         json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})

@@ -131,6 +131,7 @@ enum Item {
     Notice { key: String, tone: Tone, title: String, words: String, action: Option<NoticeAction> },
     PairingCheck(String),
     Fact { key: String, title: String, value: String, first: bool, last: bool },
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Sessions at work there, as an older box counts them; `open`: they're this window's.
     Working { title: String, open: bool },
     /// Something at work there (or waiting for it, where it's away), which opens it.
@@ -238,6 +239,7 @@ enum What {
     Update,
     /// This box takes the release waiting for it now (its own row's `update-here`).
     UpdateHere,
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Add a Machine, its address typed in: an older machine this box didn't set up over SSH
     /// (`add`), to set it up from here.
     AddMachine,
@@ -642,6 +644,7 @@ impl ComputersView {
     }
 
     /// The box's tries about `computer`: it's being set up again or uninstalled, or that failed.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// One that names no computer (a box from before `retryKey`) is tried again for this one.
     fn tries_of(&self, computer: &Computer) -> Vec<AddTry> {
         match &self.adding {
@@ -812,6 +815,7 @@ impl ComputersView {
     }
 
     /// The box's quiet line for each computer it knows is away (#994), read again with the list
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// (an older box without it: none, and the rows say what they did).
     fn read_stale(&mut self, cx: &mut Context<Self>) {
         let away = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| !computer.here && computer.reach == "away"));
@@ -1559,6 +1563,7 @@ impl ComputersView {
     /// that moves it on. Its Kuvo's update first (`notice-update`): in the words of the box this
     /// window shows where that box brings it up (`computers.update`), else as the box that lists
     /// your computers offers it (`Workspace::update_offer`: this Mac's Kuvo updated first, or set up
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// again over SSH from there), so an older computer's card always has a way on where one exists.
     fn notice(&self, computer: &Computer) -> Option<Item> {
         let name = &computer.name;

@@ -245,7 +245,7 @@ pub struct Offered {
     #[serde(default)]
     pub note: Option<String>,
     pub models: Vec<OfferedModel>,
-    /// Each provider's name (none from a box before `models.offered.providers`).
+    /// Each provider's name.
     #[serde(default)]
     pub providers: Vec<Provider>,
     /// Your starred models, in the order starred, as the box keeps them for every client; `None`
@@ -397,8 +397,8 @@ impl BoxClient {
     }
 
     /// The selected model recorded on a session's header, even when its catalog/readiness
-    /// cannot be read. Older boxes omit the readiness row in that case. This is a display
-    /// fallback, not a statement that the model can run.
+    /// cannot be read (the readiness row is left out then). It says what was picked, not that
+    /// the model can run.
     pub fn session_model_reference(&self, session: &str, place: Where) -> Result<Option<ModelRef>> {
         let page: serde_json::Value = self.get(&place.session_route(session, ""))?;
         Ok(page.get("data").unwrap_or(&page).get("model")
@@ -424,17 +424,12 @@ impl BoxClient {
 
     /// Models the box offers for its default and subagent settings.
     pub fn models_for_defaults(&self, refresh: bool) -> Result<Offered> {
-        if self.has_feature(MODEL_DEFAULTS)? {
-            let route = if refresh { "kuvo/models/offered?for=defaults&refresh=1" } else { "kuvo/models/offered?for=defaults" };
-            let catalog = self.offered_answer(route)?;
-            if !catalog.scoped {
-                return Err(crate::Error::BadAnswer("The box didn't list the models it offers as defaults.".into()));
-            }
-            return Ok(catalog);
+        let route = if refresh { "kuvo/models/offered?for=defaults&refresh=1" } else { "kuvo/models/offered?for=defaults" };
+        let catalog = self.offered_answer(route)?;
+        if !catalog.scoped {
+            return Err(crate::Error::BadAnswer("The box didn't list the models it offers as defaults.".into()));
         }
-        let mut legacy = self.read_offered_models(None, None, None, refresh)?;
-        legacy.models.retain(|model| model.side == Side::Engine && model.is_offered());
-        Ok(legacy)
+        Ok(catalog)
     }
 
     /// The models a side chat about to start beside `main` can be on, in its folder: the one it

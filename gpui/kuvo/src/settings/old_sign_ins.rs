@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 //! Settings › Vault on the Mac that has them: bringing Kuvo 0.7's saved website sign-ins over from
 //! its Keychain (docs/architecture/vault-08.md, "Bring 0.7's saved website sign-ins over"). A card
 //! at the top of the page, drawn from `kuvo/box/rehome`'s `signIns`: the offer, the Keychain
@@ -111,6 +112,7 @@ impl SettingsView {
         let said = match read {
             Ok(said) => said,
             // A start refused says why; a read that failed keeps what was known (a run is read
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // again). One never read isn't offered: an older box, or not this Mac's.
             Err(error) => {
                 if started {

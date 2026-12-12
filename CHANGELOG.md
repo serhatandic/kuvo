@@ -39,6 +39,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Each notification in the bell says when it came (“2m ago”). Clear All leaves what still needs your answer and updates that are still running, and Update All at the top starts every available update on every computer at once.
 - Each row in the bell is at most two lines: a long line ends in “…” and its time is never cut, and the agent’s icon stands beside both lines.
 - A computer's Settings tabs no longer shift while they load: each tab appears whole, with a quiet "Reading…" if it takes a moment and Try Again if the computer doesn't answer. Versions and sizes still being checked fill in beside their rows.
+- Settings › Keyboard names the model picker's own keys as the picker's: “Pick the highlighted model” and “Pick row 1–9”, apart from Choose model while writing a message.
+- A computer's Browser, Advanced and Clock settings use curly apostrophes like the rest, and the Clock no longer says “It's  now.” when a time zone's offset isn't known.
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
 - The app no longer grows to gigabytes after days of pictures: pictures you've scrolled past or conversations you've left give their memory back, and come back as soon as you look at them again.

@@ -1,4 +1,5 @@
 //! Kuvo's own tools as a box names their steps: `kuvo_show_file` (and `mcp__kuvo__show_file`),
+//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 //! or, in conversations from before and from older boxes, by the old name `kuvo-browser`.
 
 /// The tool a step's name is, if it's one of Kuvo's own.

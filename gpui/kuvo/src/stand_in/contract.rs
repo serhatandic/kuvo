@@ -95,6 +95,7 @@ fn says(said: &str, words: &str) -> bool {
 /// it out. One hides the rest of its answer: whatever comes after it, and for a field the box
 /// doesn't send, everything else in the object it's in.
 const KNOWN: &[(&str, &str, &str)] = &[
+    // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     // The coding agents restarting or down (`reason`, `action`), as a released box from before Rust
     // refuses a route that needs them (PROTOCOL.md, "The coding agents' state") and the app still
     // reads from one. The Rust box never says it, so these two routes' contract has only `message`.

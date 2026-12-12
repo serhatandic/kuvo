@@ -158,6 +158,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .when(archived, |d| d.child(div().flex_none().child(Chip::new("is-archived", "Archived"))))
                 .child(div().flex_1())
                 // The setup's update where the box says one (it takes the old chip's place), else
+                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                 // the old chip for a box from before it.
                 // While a newer app waits for a restart, its button stands in their place.
                 .children(crate::restart::button(cx).map(|button| buttons(button).into_any_element()).or_else(|| fleet_chip(workspace, cx)).or_else(|| workspace.fleet().is_none().then(|| update_chip(workspace, cx)).flatten()))
@@ -186,8 +187,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         let selector = format!("notice-mark-{id}");
         div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
     });
-    // The box's words for its button and progress, where it says them (#5619). COMPAT: a box
-    // before #5619 doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
+    // The box's words for its button and progress, where it says them (#5619). COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
     // Up to date). Goes once every box says `bell`.
     let words = notice.words.as_ref();
     let button = |fallback: &'static str| words.and_then(|words| words.button.as_ref()).map_or_else(|| fallback.to_owned(), |(title, _)| title.clone());
@@ -630,6 +630,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                 .flex_col()
                 .gap(space::S0_5)
                 .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child(crate::fleet::summary_words(summary)))
+                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                 // (The box's quiet line under it; from a box before it, its line, but where one can't
                 // update, that's its reason, said once, under its row.)
                 .children(summary.note.as_ref().or_else(|| summary.detail.as_ref().filter(|_| summary.warning != Some(true))).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),

@@ -86,7 +86,8 @@ pub struct Reopened {
     pub placed: Option<Placed>,
     /// What was typed and not sent, by conversation ("" for a new one's), as an app from before
     /// [`crate::unsent`] noted it.
-    // COMPAT: goes once no app from before it is updated from.
+    // COMPAT(2027-03-11): what the user's betas noted before `unsent`, kept so updating from one loses
+    // nothing typed. Goes once no app from before it is updated from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub written: BTreeMap<String, crate::unsent::Written>,
 }

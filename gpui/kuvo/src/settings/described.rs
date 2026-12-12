@@ -382,6 +382,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                     .iter()
                     .map(|window| Meter {
                         title: window.title.clone(),
+                        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                         // (An older box's words aren't sent: this app's then.)
                         said: window.words.clone().unwrap_or_else(|| format!("{}% used", (window.used * 100.).round() as u32)),
                         share: window.used.clamp(0., 1.) as f32,
@@ -492,7 +493,7 @@ impl Push {
 }
 
 /// One of a row's actions as a button: it opens its address itself, or asks the box.
-fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
+pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
     let act = match (&action.opens, action.why_not()) {
         _ if action.verified && !drawing.confirms => None,
         (_, Some(_)) => None,

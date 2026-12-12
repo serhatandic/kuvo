@@ -174,6 +174,7 @@ impl SendWith {
 /// [`Notifications::in_front`].)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Show {
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Written as an older app's "background", which it reads the same: a notification while
     /// Kuvo isn't in front. An older app's "always" is read as it too.
     #[serde(rename = "background", alias = "always")]
@@ -211,6 +212,7 @@ impl Show {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notifications {
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// The one switch an older app had for every kind: off, each kind not set since is never
     /// shown; on, each shows while Kuvo isn't in front.
     pub sessions: bool,
@@ -223,6 +225,7 @@ pub struct Notifications {
     /// Where a bot's report or a group chat's news shows.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
     pub bots: Option<Show>,
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Notifications while Kuvo is in front too (none: not set, as with an older app, whose
     /// "always" for a kind meant so: [`Notifications::in_front`]).
     #[serde(rename = "inFront", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
@@ -258,6 +261,7 @@ impl Notifications {
         self.in_front.unwrap_or(false)
     }
 
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// The page as kept: an older app's "always" for a kind is notifications in front too.
     fn read(page: &Value) -> Notifications {
         let mut read: Notifications = serde_json::from_value(page.clone()).unwrap_or_default();
@@ -481,6 +485,7 @@ impl Change {
             Change::Notify(kind, show) => {
                 use kuvo_box::notices::NoticeKind;
                 let notifications = &mut yours.notifications;
+                // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
                 // (What an older app's "always" meant stays, as it's written over.)
                 notifications.in_front = Some(notifications.in_front());
                 match kind {
@@ -586,6 +591,7 @@ impl Store {
                 }
             }
         }
+        // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
         // (The Activity card's pin, from before it floated over the conversation, is gone.)
         file.remove(RETIRED_ACTIVITY);
         file.insert("queueOpenedCount".into(), serde_json::to_value(&self.now.queue_opened_count).unwrap());

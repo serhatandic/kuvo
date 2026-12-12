@@ -4,6 +4,7 @@
 //! action and form. This view draws what it says, by area (the sidebar: Integrations, Agents,
 //! Skills) as a calm two-column list narrowed by filter chips over it (#5311), and sends what you do
 //! from sheets over it: Connect, Add Integration from one field, Add an agent, a skill's preview,
+//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
@@ -163,6 +164,7 @@ struct AddSheet {
     /// Whether the name suggested is taken, as the last check without a name of your own said for
     /// what's typed and where (none: not asked since either changed).
     suggested_taken: Option<bool>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The sheet's words, as the box advertised its Add Integration (an older box: the app's own).
     words: AddWords,
     /// Where a command runs (a computer's key): this one until another is picked.
@@ -1649,6 +1651,7 @@ impl MarketplaceView {
 
     // ---- The sidebar ----
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The sidebar beside the rail while the Marketplace is open: its areas (an older box's: then
     /// the area's categories, once it has said them).
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1761,6 +1764,7 @@ impl MarketplaceView {
     }
 
     /// The area's buttons, as the box says them (Integrations: Add Integration, from one field: the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// box's own where it advertises it, the app's where an older box advertises Add Custom; never
     /// both).
     fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2135,6 +2139,7 @@ impl MarketplaceView {
     }
 
     /// "3 integrations in Code", "7 added integrations", with Clear Filter: in the box's words, or
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// the app's where an older box doesn't say them.
     fn filtered_words(&self, area: &MarketArea) -> String {
         area.filtered_line.clone().filter(|line| !line.trim().is_empty()).unwrap_or_else(|| self.own_filtered_line(area.filtered_count.unwrap_or(area.items.len())))
@@ -2349,6 +2354,7 @@ impl MarketplaceView {
                         let mut menu = Menu::new(cx).width(px(240.));
                         for each in computers {
                             let (view, key) = (view.clone(), each.key.clone());
+                            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                             // (An older computer can't take one; one away can't now.)
                             let can = each.available && (each.here || each.integrations);
                             menu = menu.entry(MenuEntry::new(each.name.clone()).icon(IconName::Computer).disabled(!can).on_select(move |_, cx| {

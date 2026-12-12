@@ -1809,6 +1809,7 @@ dependencies = [
  "hex",
  "jiff",
  "kuvo_os",
+ "kuvo_protocol",
  "regex",
  "rusqlite",
  "serde",

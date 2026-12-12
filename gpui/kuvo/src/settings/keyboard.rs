@@ -112,7 +112,7 @@ pub fn groups(shortcuts: &[Shortcut], query: &str) -> Vec<KeyGroup> {
             taken[i] = true;
             let (row_title, at, keys) = &rows[i];
             let shown_place = (!at.is_empty() && *at != shared).then(|| at.to_string());
-            // A numbered run: "Choose model 1" … "Choose model 9", one key each, none missing.
+            // A numbered run: "Pick row 1" … "Pick row 9", one key each, none missing.
             if let Some(stem) = row_title.strip_suffix(" 1") {
                 let numbered = |j: usize| rows[j].0.strip_prefix(stem).and_then(|n| n.trim().parse::<u32>().ok()).filter(|_| rows[j].1 == *at);
                 let run: Vec<usize> = (i..rows.len()).filter(|&j| numbered(j).is_some()).collect();
@@ -210,14 +210,14 @@ mod tests {
 
     #[test]
     fn a_numbered_run_is_one_row_only_when_it_has_no_gap_and_one_key_each() {
-        let run = |numbers: &[u32]| numbers.iter().map(|n| bound("Model picker", &format!("Choose model {n}"), &format!("⌘{n}"), "ModelPicker")).collect::<Vec<_>>();
+        let run = |numbers: &[u32]| numbers.iter().map(|n| bound("Model picker", &format!("Pick row {n}"), &format!("⌘{n}"), "ModelPicker")).collect::<Vec<_>>();
         let whole = groups(&run(&[1, 2, 3, 4]), "");
         assert_eq!(whole[0].rows.len(), 1);
-        assert_eq!((whole[0].rows[0].title.as_str(), &whole[0].rows[0].keys), ("Choose model 1–4", &Keys::Range("⌘1".into(), "⌘4".into())));
+        assert_eq!((whole[0].rows[0].title.as_str(), &whole[0].rows[0].keys), ("Pick row 1–4", &Keys::Range("⌘1".into(), "⌘4".into())));
         // A gap, or two keys on one of them, would make "1–3 · ⌘1 … ⌘4" a lie: left as they are.
         assert_eq!(groups(&run(&[1, 2, 4]), "")[0].rows.len(), 3);
         let mut two = run(&[1, 2, 3]);
-        two.push(bound("Model picker", "Choose model 2", "⌃2", "ModelPicker"));
+        two.push(bound("Model picker", "Pick row 2", "⌃2", "ModelPicker"));
         assert_eq!(groups(&two, "")[0].rows.len(), 3);
     }
 

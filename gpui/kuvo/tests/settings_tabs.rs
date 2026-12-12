@@ -86,7 +86,6 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
 #[gpui::test]
 fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.settings_tabs(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
@@ -119,7 +118,6 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.settings_tabs(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
@@ -144,7 +142,6 @@ fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
 fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    devbox.settings_tabs(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "settings-computer-key_devbox");

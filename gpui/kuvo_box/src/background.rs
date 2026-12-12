@@ -101,13 +101,12 @@ pub struct Background {
     pub subagents: Vec<Subagent>,
     /// Whether anything is at work for it besides its own turn, by its box's one rule (#5606): a
     /// command it left running, or a subagent at work that isn't waiting on you. Never a bot's
-    /// other sessions. None from a box before it said.
+    /// other sessions.
     #[serde(default, rename = "atWork")]
-    pub at_work: Option<bool>,
-    /// Its bot's sessions that ended (finished, failed or stopped), the latest first; none from a
-    /// box before Activity's one feed.
+    pub at_work: bool,
+    /// Its bot's sessions that ended (finished, failed or stopped), the latest first.
     #[serde(default)]
-    pub finished: Option<Vec<WorkSession>>,
+    pub finished: Vec<WorkSession>,
 }
 
 /// What a read of a command's output found, as Output shows it (KuvoClient's `ShellRead`).

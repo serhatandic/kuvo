@@ -1218,8 +1218,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
     // each stands, Add Server's form as it's typed, a sign-in the box leads, and what's wrong said.
-    Screen { slug: "settings-skills", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(skills_list) },
-    Screen { slug: "settings-skills-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(skills_add) },
     Screen { slug: "market-servers", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     Screen { slug: "market-servers-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
     // Opened in a small window, then the window made large: the sheet still dims all of it, its
@@ -3015,11 +3013,12 @@ fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 /// Remove's sheet for an agent (#993), in its box's words: `account`'s.
 fn remove993_asked(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "Accounts", window, cx);
-    let confirm = w.client().account_rows().ok().and_then(|accounts| {
-        let entry = accounts.agents.iter().find(|entry| entry.integration.id == account)?;
-        entry.actions.iter().find(|action| action.id == "remove")?.confirm.clone()
+    let page = w.client().settings_page("accounts").ok();
+    view.update(cx, |view, cx| {
+        if let Some(act) = page.as_ref().and_then(|page| view.account_act_on(page, account, "remove")) {
+            view.act(act, cx);
+        }
     });
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::RemoveAgent { account: account.into(), confirm }, cx));
 }
 /// Codex, installed by Kuvo Code: one line, removed from the computer altogether (#5569).
 fn remove993_sheet(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3108,8 +3107,6 @@ fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Cont
     let add = row.add.clone().expect("Add");
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: add.form.expect("form").into() }, cx));
 }
-fn skills_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "skills", window, cx); }
-fn skills_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { flow_add(w, "skills", window, cx); }
 /// Marketplace › Apps › Your Servers: the window's computer's own servers.
 fn market_servers(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SettingsView> {
     w.marketplace().update(cx, |view, cx| view.show_servers(cx));
@@ -3529,14 +3526,25 @@ fn kinds(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "samples", window, cx);
 }
 /// Signing in to `account`, its sheet open.
-fn signing_in(w: &mut Workspace, side: Side, account: &str, name: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
+fn signing_in(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
     let view = settings(w, "Accounts", window, cx);
-    view.update(cx, |view, cx| view.open_sign_in(side, account, name, cx));
+    let page = w.client().settings_page("accounts").ok();
+    // The sheet its row's sign-in names, opened straight away (Add Another Account's too, without
+    // the account it first adds).
+    view.update(cx, |view, cx| {
+        let act = ["signIn", "signInAgain", "addAnother"].into_iter().find_map(|id| view.account_act_on(page.as_ref()?, account, id)).map(|act| match act {
+            kuvo::settings::Act::AddAgent { account, name, sheet_title } => kuvo::settings::Act::SignIn { side: Side::Agents, account, name, sheet_title },
+            act => act,
+        });
+        if let Some(act) = act {
+            view.act(act, cx);
+        }
+    });
     view.read(cx).sign_in().cloned().expect("the sheet")
 }
 /// Signing in to one of OpenCode's providers not signed in to: chosen in OpenCode's sheet.
 fn signing_in_through_opencode(w: &mut Workspace, provider: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
-    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    let sheet = signing_in(w, "opencode-agent", window, cx);
     sheet.update(cx, |sheet, cx| {
         let choice = sheet.ways().choices.iter().find(|choice| choice.id == provider).cloned().expect("the provider");
         sheet.choose_account(choice, cx);
@@ -3549,13 +3557,13 @@ fn sign_in_choose(w: &mut Workspace, window: &mut Window, cx: &mut Context<Works
 }
 /// OpenCode's sheet: its providers searched first, a few shown.
 fn sign_in_opencode(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    let sheet = signing_in(w, "opencode-agent", window, cx);
     let search = sheet.read(cx).search_field().clone();
     window.focus(&search.focus_handle(cx), cx);
 }
 /// OpenCode's sheet, searched.
 fn sign_in_opencode_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    let sheet = signing_in(w, "opencode-agent", window, cx);
     let search = sheet.read(cx).search_field().clone();
     search.update(cx, |search, cx| search.set_text("mi", cx));
     window.focus(&search.focus_handle(cx), cx);
@@ -3583,19 +3591,19 @@ fn sign_in_form(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 /// In the browser, waiting.
 fn sign_in_browser(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, Side::Engine, "gitlab", "GitLab Duo", window, cx);
+    signing_in(w, "gitlab", window, cx);
 }
 /// A device code to enter on the page.
 fn sign_in_device(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, Side::Engine, "github-copilot", "GitHub Copilot", window, cx);
+    signing_in(w, "github-copilot", window, cx);
 }
 /// Claude Code's, which ends on a code to paste back: the field there at once, focused.
 fn sign_in_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, Side::Agents, "claude-code", "Claude Code", window, cx);
+    signing_in(w, "claude-code", window, cx);
 }
 /// Codex's in the browser, which comes back by itself: only a quiet wait.
 fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Agents, "codex-cli", "Codex", window, cx);
+    let sheet = signing_in(w, "codex-cli", window, cx);
     sheet.update(cx, |sheet, cx| {
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
@@ -3603,18 +3611,18 @@ fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
 }
 /// Antigravity's on another computer, which always ends on a code its page prints.
 fn sign_in_printed_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, Side::Agents, "antigravity", "Antigravity", window, cx);
+    signing_in(w, "antigravity", window, cx);
 }
 /// Claude Code's, which ends on a code to paste back: a code turned down.
 fn sign_in_paste(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Agents, "claude-code", "Claude Code", window, cx);
+    let sheet = signing_in(w, "claude-code", window, cx);
     sheet.update(cx, |sheet, cx| {
         sheet.paste_code("wrong-code", cx);
         sheet.submit_code(cx);
     });
 }
 fn sign_in_done(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Agents, "claude-code", "Claude Code", window, cx);
+    let sheet = signing_in(w, "claude-code", window, cx);
     sheet.update(cx, |sheet, cx| {
         sheet.paste_code("stand-in-code", cx);
         sheet.submit_code(cx);
@@ -3629,9 +3637,10 @@ fn sign_in_failed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Works
 /// Disconnect, asked first.
 fn disconnect(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "Accounts", window, cx);
+    let page = w.client().settings_page("accounts").ok();
     // As its row's Disconnect asks it: the box's action, with the box's confirm.
     view.update(cx, |view, cx| {
-        if let Some(act) = view.account_act("github-copilot", "disconnect") {
+        if let Some(act) = page.as_ref().and_then(|page| view.account_act_on(page, "github-copilot", "disconnect")) {
             view.act(act, cx);
         }
     });
@@ -5456,7 +5465,6 @@ fn main() -> anyhow::Result<()> {
                 stand_in.with_vault(|vault| vault.drawn("three"));
             }
             if screen.slug.starts_with("tabs5807-") {
-                stand_in.settings_tabs(true);
                 // (As it's read: its answer held back until the picture is taken.)
                 stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
             }
@@ -5799,9 +5807,6 @@ fn main() -> anyhow::Result<()> {
                 "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
-            }
-            if screen.slug.starts_with("settings-skills") {
-                stand_in.add_settings_section(kuvo::stand_in::settings::skills::section(), kuvo::stand_in::settings::skills::page());
             }
             if screen.slug.starts_with("model-picker") {
                 // A star, and more providers' models, as a box with several accounts has.
@@ -6182,10 +6187,7 @@ fn main() -> anyhow::Result<()> {
                 match screen.slug {
                     "settings-this-mac-attention" | "settings-this-mac-narrow" => {
                         stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
-                        stand_in.set_computer(|computer| {
-                            computer.at_login = false;
-                            computer.ready = Some("1.0.1".into());
-                        });
+                        stand_in.set_computer(|computer| computer.updating = true);
                     }
                     "settings-this-mac-restart" => stand_in.set_computer(|computer| computer.working = true),
                     "settings-this-mac" | "settings-this-mac-devices-off" => {}
