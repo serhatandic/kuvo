@@ -7,6 +7,7 @@ import path from "node:path";
 import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
+import { draw, thinClient } from "./thin-client.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const notSent = "Not sent yet · waiting to reach Owner";
@@ -284,6 +285,53 @@ test("Steer and Send Now changed on drafts waiting for their away computer reach
   // (Send Now can go ahead of a Steer, which waits for the agent's next step.)
   const users = await two.owner.agents.users(back, session);
   assert.deepEqual([users[0], ...users.slice(1).sort()], [first.id, "msg_now", "msg_steer"]);
+});
+
+// A client with no rules of its own does what the box offers on a message that waits here, on the
+// outbox's own routes; one it takes out never reaches its computer.
+test("what's offered on a message waiting for its away computer is done where it waits", { timeout: 90000 }, async t => {
+  const session = "ses_deliveryOffers";
+  const two = await pair(t, session, { "Already there": [words("On it"), "hang"] });
+  const send = sender(two, session);
+  await send("msg_there", "Already there");
+  await reached(two.owner.agents, "Already there", "The first message never reached the agent.");
+  await two.stopOwner();
+  const client = thinClient(two.listingRecord);
+  for (const id of ["msg_changed", "msg_taken"]) {
+    const left = await client.leave(session, two.key, { id, text: `First ${id}`, message: { delivery: "queue" } });
+    assert.equal(left.status, 202, left.text);
+  }
+  const listed = async () => {
+    const outbox = await client.outbox(session, two.key);
+    assert.equal(outbox.status, 200, outbox.text);
+    return draw.queue(outbox.json, true).items;
+  };
+  const before = await listed();
+  assert.deepEqual(before.map(row => [row.id, row.shownIn]), [["msg_changed", "composer"], ["msg_taken", "composer"]]);
+  const [changed, taken] = before;
+  const offered = (row, id) => row.offered.menu.find(action => action.id === id);
+  const act = async (row, action) => {
+    const answer = await client.outboxAction(session, two.key, action, row.id);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const opened = await act(changed, offered(changed, "edit"));
+  const saved = await client.saveOutboxEdit(session, two.key, opened, "As changed");
+  assert.equal(saved.status, 200, saved.text);
+  // (Saved again from the revision before: refused, with what to do.)
+  const stale = await client.saveOutboxEdit(session, two.key, opened, "Changed twice");
+  assert.equal(stale.status, 409, stale.text);
+  assert.ok(draw.unsaved(stale)?.length > 0, stale.text);
+  await act(changed, changed.offered.go);
+  await act(taken, offered(taken, "remove"));
+  assert.deepEqual((await listed()).map(row => [row.id, row.words]), [["msg_changed", "As changed"]]);
+  // An offer drawn before it was taken out does nothing now.
+  assert.equal((await client.outboxAction(session, two.key, taken.offered.go, taken.id)).status, 404);
+  const back = await two.startOwner();
+  await reached(two.owner.agents, "As changed", "The changed message never reached the agent.");
+  assert.equal(heard(two.owner.agents, "As changed"), 1);
+  for (const text of ["First msg_changed", "First msg_taken"]) assert.equal(heard(two.owner.agents, text), 0, text);
+  assert.deepEqual(await two.owner.agents.users(back, session), ["msg_there", "msg_changed"]);
 });
 
 /** The next frame of `frames` that `wanted` picks, within `ms`. */

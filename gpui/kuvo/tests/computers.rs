@@ -262,6 +262,118 @@ fn without_the_boxs_reasons_the_update_is_worded_as_before(cx: &mut TestAppConte
     assert!(words.contains("old-mini") && words.contains("older version"), "{words}");
 }
 
+/// The stand-in as a box that words its rows: `words` goes over what it lists.
+struct Worded(StandIn, fn(&mut serde_json::Value));
+
+impl Transport for Worded {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        let mut answer = self.0.send(request)?;
+        if request.method == "GET"
+            && request.route() == "kuvo/computers"
+            && let Ok(mut said) = serde_json::from_slice::<serde_json::Value>(&answer.body)
+        {
+            (self.1)(&mut said);
+            answer.body = said.to_string().into_bytes();
+        }
+        Ok(answer)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.0.open(request, hold)
+    }
+
+    fn here(&self) -> bool {
+        self.0.here()
+    }
+
+    fn streams(&self) -> bool {
+        self.0.streams()
+    }
+
+    fn describe(&self) -> String {
+        self.0.describe()
+    }
+}
+
+/// Words no rule of the app's would come to, so what's drawn can only be the box's.
+fn worded(list: &mut serde_json::Value) {
+    list["setupUpdate"] = serde_json::json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }], "title": "The update’s title", "words": "The update’s words." });
+    for row in list["computers"].as_array_mut().into_iter().flatten() {
+        let key = row["key"].as_str().unwrap_or_default().to_owned();
+        row["status"] = match key.as_str() {
+            "key_devbox" => serde_json::json!({ "tone": "quiet" }),
+            "key_studio" => serde_json::json!({ "tone": "away", "words": "Gone" }),
+            // (A tone from a newer box: its words, plain.)
+            _ => serde_json::json!({ "tone": "glowing", "words": format!("{key} stands") }),
+        };
+        row["line"] = format!("{key}’s line").into();
+        if key == "key_old" {
+            row["compatibilityNotice"] = serde_json::json!({ "title": "It’s older", "detail": "What that means." });
+            // (Reached, and by this app's own rule it couldn't be: its Kuvo doesn't list a handover.)
+            row["makeMain"] = serde_json::json!({ "label": "Lead From Here" });
+        }
+    }
+}
+
+/// Where the update stands, how each computer stands, what's said of an older one and who can be
+/// made main are drawn as the box says them, over what the app would work out.
+#[gpui::test]
+fn the_computers_are_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.setup_roles();
+    let (workspace, page, cx) = open(cx, Worded(stand_in.clone(), worded));
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(said(&page, cx, "setup-update"), Some(("The update’s title".into(), "The update’s words.".into())));
+    let status = |cx: &mut VisualTestContext, key: &str| said(&page, cx, &format!("computers-row-{key}")).map(|(_, status)| status);
+    // (At work there, but the box says nothing of it.)
+    assert_eq!(status(cx, "key_devbox").as_deref(), Some("Quiet"));
+    assert_eq!(status(cx, "key_studio").as_deref(), Some("Away"));
+    assert_eq!(status(cx, "key_old").as_deref(), Some("Said(\"key_old stands\")"));
+    // devbox answers a handover, but the box doesn't offer it: not offered here either.
+    click(cx, "computers-row-key_devbox");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("key_devbox’s line"));
+    assert!(!shown(cx, "role-main-button"));
+    // The one it does offer is the one the sheet has, and hands over to as before.
+    click(cx, "computer-key_old");
+    click(cx, "role-main-button");
+    assert!(shown(cx, "sheet-candidate-key_old") && !shown(cx, "sheet-candidate-key_devbox") && !shown(cx, "sheet-candidate-key_studio"));
+    click(cx, "computers-sheet-go");
+    assert_eq!(sent(&stand_in, "POST", "kuvo/setup/handover"), Some(serde_json::json!({ "primary": "key_old", "epoch": 3 })));
+}
+
+/// A window showing another computer's box, a Windows one: neither that computer nor one it lists
+/// is called the PC you're on.
+#[gpui::test]
+fn a_windows_computer_elsewhere_isnt_called_the_pc_youre_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let (_workspace, page, cx) = open(cx, Worded(stand_in, |list| {
+        for row in list["computers"].as_array_mut().into_iter().flatten().filter(|row| row["here"] == true || row["key"] == "key_devbox") {
+            row["kind"] = "machine".into();
+            row["systemType"] = "windows".into();
+            let line = if row["here"] == true { "Connected · the PC you’re on" } else { "Connected" };
+            row["line"] = line.into();
+        }
+    }));
+    click(cx, "computers-row-this");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the computer you’re on"));
+    click(cx, "computer-key_devbox");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected"));
+}
+
+/// An older computer's card has the box's words for it.
+#[gpui::test]
+fn an_older_computer_is_said_to_be_in_the_boxs_words(cx: &mut TestAppContext) {
+    let (_workspace, page, cx) = open(cx, Worded(StandIn::at(Replies::Never, NOW), |list| {
+        for row in list["computers"].as_array_mut().into_iter().flatten().filter(|row| row["key"] == "key_old") {
+            row["compatibilityNotice"] = serde_json::json!({ "title": "It’s older", "detail": "What that means." });
+        }
+    }));
+    click(cx, "computer-key_old");
+    assert_eq!(said(&page, cx, "notice-behind"), Some(("It’s older".into(), "What that means.".into())));
+}
+
 /// A box that doesn't add computers (a member of a setup) says so in its words: the field takes
 /// no typing, and nothing is sent.
 #[gpui::test]
@@ -710,6 +822,17 @@ fn no_standby_is_shown_or_chosen(cx: &mut TestAppContext) {
 /// own box, never through this Mac.
 #[gpui::test]
 fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mut TestAppContext) {
+    // Whole tabs are read on their own threads, outside the window's clock.
+    fn wait_for_tab(cx: &mut VisualTestContext, ready: impl Fn(&mut VisualTestContext) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ready(cx) {
+            assert!(std::time::Instant::now() < deadline, "waited for devbox's Settings tab");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, _, cx) = open(cx, stand_in.clone());
@@ -718,10 +841,11 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     click(cx, "computer-settings");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "settings-tabs") && shown(cx, "settings-computer-key_devbox"));
-    assert!(!devbox.seen_at("GET", "kuvo/settings/computer").is_empty(), "read on devbox");
-    assert!(stand_in.seen_at("GET", "kuvo/settings/computer").is_empty(), "never through this Mac");
+    let overview = "kuvo/settings/tabs/overview";
+    wait_for_tab(cx, |_| !devbox.seen_at("GET", overview).is_empty());
+    assert!(stand_in.seen_at("GET", overview).is_empty(), "never through this Mac");
     click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example"), "devbox's own");
+    wait_for_tab(cx, |cx| shown(cx, "row-never-staging.example"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
     // The Settings button, from elsewhere, opens Settings as it was left.
     click(cx, "rail-sessions");

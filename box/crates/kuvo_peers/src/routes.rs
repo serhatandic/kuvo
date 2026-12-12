@@ -903,6 +903,7 @@ fn computers(
         }
         rows.push(row);
     }
+    let setup_facts = manage.setup.as_ref();
     let manage = crate::manage::Manage::new(&manage, view, &here.name, now);
     for row in &mut rows {
         let plans = if row.here.is_some() { services.get("here").or_else(|| services.get(&row.key)) } else { services.get(&row.key) };
@@ -928,7 +929,7 @@ fn computers(
     }
     // Machines still joining: not members yet, so nothing to do with them here but wait (or try
     // again, `kuvo/computers/joining/retry`).
-    let joining: Vec<_> = joining
+    let mut joining: Vec<_> = joining
         .into_iter()
         .map(|(id, mut state)| {
             let said = crate::joining::said(&id, &state, now);
@@ -991,13 +992,15 @@ fn computers(
     };
     let behind_reasons: std::collections::BTreeMap<_, _> = rows.iter()
         .filter_map(|row| Some((row.key.clone(), behind_reason(row)?))).collect();
-    let setup_update = GetKuvoComputersStatus200SetupUpdate {
+    let mut setup_update = GetKuvoComputersStatus200SetupUpdate {
         state,
         version: summary.map(|summary| summary.target.clone()).or_else(|| view.local_running_version().map(str::to_owned)),
         away: rows.iter().filter(|row| row.reach == Reach::Away).map(named).collect(),
         behind: rows.iter().filter(|row| behind_reasons.contains_key(&row.key)).map(named).collect(),
         reason: summary.and_then(|summary| summary.detail.clone()),
         behind_reasons: Some(behind_reasons),
+        title: None,
+        words: None,
     };
     for rental in rentals.into_iter().flatten() {
         let mut rental = rental.clone();
@@ -1064,6 +1067,7 @@ fn computers(
             }
         }
     }
+    crate::computer_words::say(&mut rows, &mut joining, &mut setup_update, setup_facts, &here.name);
     let offer_sandbox = rentals.is_some() && !rows.iter().any(|row| row.sandbox.is_some())
         && rows.iter().any(|row| row.reach == Reach::Away && row.at_work.as_ref().is_some_and(|work| !work.is_empty()));
     get_kuvo_computers::Status200 {
@@ -1243,6 +1247,10 @@ fn computer_row(
         last_seen_words: None,
         last_seen_short: None,
         sandbox: None,
+        status: None,
+        line: None,
+        compatibility_notice: None,
+        make_main: None,
     }
 }
 

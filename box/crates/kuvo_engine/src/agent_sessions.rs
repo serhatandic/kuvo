@@ -650,6 +650,13 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Another number after each change to rows saved earlier in the conversation (not its turn going
+    /// on): what was counted from them is good while this is what it was before they were read. `None` where
+    /// it can't be said now: nothing counted is then kept.
+    fn rewrites(&self, _id: &str) -> Option<u64> {
+        None
+    }
+
     /// The conversation's whole transcript, oldest first; `None` for one not here. One of
     /// OpenCode's older ones not yet opened is read where OpenCode keeps it, never taken in.
     fn transcript<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {

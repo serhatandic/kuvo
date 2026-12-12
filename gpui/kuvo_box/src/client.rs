@@ -57,11 +57,21 @@ struct Capabilities {
     features: Vec<String>,
     /// The gate last read, kept while it's read again for a server that started since.
     known: Gate,
+    /// What it said to draw while it can't be asked, kept the same way.
+    beforehand: Beforehand,
+}
+
+/// What a box says (`kuvo/info`) for a client to draw before it can answer: a message on its way,
+/// and an answer that didn't reach it. None from a box before it said them.
+#[derive(Clone, Default)]
+struct Beforehand {
+    sending_offer: Option<crate::queue::SendingOffer>,
+    answer_failed: Option<String>,
 }
 
 impl Default for Capabilities {
     fn default() -> Self {
-        Self { gate: Gate::Unknown, server: 0, features: Vec::new(), known: Gate::Unknown }
+        Self { gate: Gate::Unknown, server: 0, features: Vec::new(), known: Gate::Unknown, beforehand: Beforehand::default() }
     }
 }
 
@@ -324,8 +334,19 @@ impl BoxClient {
         self.advertised("update.fleet")
     }
 
-    fn set_gate(&self, gate: Gate, server: u64, features: Vec<String>) {
-        *self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Capabilities { known: gate.clone(), gate, server, features };
+    fn set_gate(&self, gate: Gate, server: u64, features: Vec<String>, beforehand: Beforehand) {
+        *self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Capabilities { known: gate.clone(), gate, server, features, beforehand };
+    }
+
+    /// What's offered on a message of yours on its way, as this box last said it: read with
+    /// everything else it is, never asked for as a message goes.
+    pub fn sending_offer(&self) -> Option<crate::queue::SendingOffer> {
+        self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).beforehand.sending_offer.clone()
+    }
+
+    /// What's said, before why, of an answer to an ask that didn't go, as this box last said it.
+    pub fn answer_failed(&self) -> Option<String> {
+        self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).beforehand.answer_failed.clone()
     }
 
     /// The gate to draw by: the one read now, or, while it's read again for a box whose server
@@ -344,7 +365,8 @@ impl BoxClient {
         let mut gate = self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if gate.server != server {
             let known = if gate.gate == Gate::Unknown { gate.known.clone() } else { gate.gate.clone() };
-            *gate = Capabilities { server, known, ..Capabilities::default() };
+            let beforehand = std::mem::take(&mut gate.beforehand);
+            *gate = Capabilities { server, known, beforehand, ..Capabilities::default() };
         }
         gate.gate.clone()
     }
@@ -368,11 +390,12 @@ impl BoxClient {
         let response = self.transport.send(&asked)?;
         if response.status == 404 || response.status == 405 {
             // (One that answers no `kuvo/info` at all can't say how it stands: held.)
-            self.set_gate(Gate::Held { missing: Vec::new() }, server, Vec::new());
+            self.set_gate(Gate::Held { missing: Vec::new() }, server, Vec::new(), Beforehand::default());
             return Err(Error::NeedsUpdating { missing: Vec::new() });
         }
         let info: BoxInfo = decode(&response)?;
-        self.set_gate(Gate::said(&info.compatibility), server, info.features.clone());
+        let beforehand = Beforehand { sending_offer: info.sending_offer.clone(), answer_failed: info.answer_failed.clone() };
+        self.set_gate(Gate::said(&info.compatibility), server, info.features.clone(), beforehand);
         Ok(info)
     }
 
@@ -1036,6 +1059,7 @@ mod drawn_gate_tests {
         server: Arc<AtomicU64>,
         answers: Arc<AtomicBool>,
         compatibility: Arc<Mutex<serde_json::Value>>,
+        answer_failed: Arc<Mutex<Option<&'static str>>>,
     }
 
     impl Transport for Restarting {
@@ -1044,7 +1068,7 @@ mod drawn_gate_tests {
                 return Err(crate::Error::Unreachable("Starting".into()));
             }
             let value = match request.route() {
-                "kuvo/info" => json!({ "kind": "machine", "name": "lokum", "features": [], "compatibility": self.compatibility.lock().unwrap().clone() }),
+                "kuvo/info" => json!({ "kind": "machine", "name": "lokum", "features": [], "compatibility": self.compatibility.lock().unwrap().clone(), "answerFailed": self.answer_failed.lock().unwrap().clone() }),
                 _ => json!({}),
             };
             Ok(Response { status: 200, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
@@ -1059,7 +1083,7 @@ mod drawn_gate_tests {
     fn what_a_box_has_stays_drawn_while_its_gate_is_read_again_after_it_starts_again() {
         let (server, answers) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
         let compatibility = Arc::new(Mutex::new(json!({ "state": "open" })));
-        let client = BoxClient::new(Restarting { server: server.clone(), answers: answers.clone(), compatibility: compatibility.clone() });
+        let client = BoxClient::new(Restarting { server: server.clone(), answers: answers.clone(), compatibility: compatibility.clone(), answer_failed: Arc::default() });
         client.connect().unwrap();
         assert!(client.drawn_gate().has("library"));
 
@@ -1076,5 +1100,24 @@ mod drawn_gate_tests {
         *compatibility.lock().unwrap() = json!({ "state": "behind", "missing": ["library"] });
         let _ = client.send(&Request::get("kuvo/library"));
         assert!(!client.drawn_gate().has("library"));
+    }
+
+    /// Its words for when it can't be asked are there just then: kept while it starts again, and
+    /// gone once it's back as a version that doesn't say them.
+    #[test]
+    fn what_a_box_says_beforehand_is_kept_while_it_cant_be_asked() {
+        let (server, answers) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(true)));
+        let answer_failed = Arc::new(Mutex::new(Some("The answer didn’t go")));
+        let client = BoxClient::new(Restarting { server: server.clone(), answers: answers.clone(), compatibility: Arc::new(Mutex::new(json!({ "state": "open" }))), answer_failed: answer_failed.clone() });
+        client.connect().unwrap();
+        server.store(1, Ordering::SeqCst);
+        answers.store(false, Ordering::SeqCst);
+        assert!(client.send(&Request::get("kuvo/library")).is_err());
+        assert_eq!(client.gate(), Gate::Unknown);
+        assert_eq!(client.answer_failed().as_deref(), Some("The answer didn’t go"));
+        answers.store(true, Ordering::SeqCst);
+        *answer_failed.lock().unwrap() = None;
+        let _ = client.send(&Request::get("kuvo/library"));
+        assert_eq!(client.answer_failed(), None);
     }
 }

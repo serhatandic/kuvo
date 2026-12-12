@@ -1040,8 +1040,7 @@ impl ConversationView {
     fn for_next_step(&self, item: &Item) -> bool {
         match item.shown_in.as_deref() {
             Some(shown) => shown == "conversation",
-            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't say where a waiting message is drawn; left to
-            // move (#5637): one of yours on its way that no box lists yet.
+            // COMPAT(2027-03-11): a box before `shownIn` (as the app's stand-in plays it) doesn't say where a waiting message is drawn.
             None if self.edits_in_place() => !item.is_queued() && !item.held,
             None => item.is_for_next_step(),
         }
@@ -1075,9 +1074,9 @@ impl ConversationView {
                     this.composer.update(cx, |composer, cx| composer.begin_edit(item, opened, queued, cx));
                 }
                 // (In its box's words.)
-                Err(NotEdited::Delivered(said) | NotEdited::Gone(said)) => this.queue_failed = Some(said),
+                Err(NotEdited::Delivered(said, _) | NotEdited::Gone(said, _)) => this.queue_failed = Some(said),
                 Err(NotEdited::Busy(said)) => this.queue_failed = Some(said),
-                Err(NotEdited::Stale(_)) => this.queue_failed = None,
+                Err(NotEdited::Stale(..)) => this.queue_failed = None,
                 Err(NotEdited::Failed(error)) => this.queue_failed = Some(format!("It couldn’t be opened to edit: {}", kuvo_box::accounts::said(&error))),
             }
             cx.notify();
@@ -1089,8 +1088,10 @@ impl ConversationView {
     }
 
     /// Yours sent from here for after the run that its box's queue doesn't list yet: drawn in the
-    /// queue at once, as the box's row will be, until its row takes their place.
+    /// queue at once, as the box's row will be, until its row takes their place. What's offered on
+    /// one is what its box said beforehand (`sendingOffer`); its row's own, once it's listed.
     fn pending_queued(&self, cx: &App) -> Vec<Item> {
+        let offer = self.client.sending_offer();
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
             .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && outgoing.interruption().is_none() && !listed.contains(outgoing.id.as_str()))
@@ -1098,8 +1099,8 @@ impl ConversationView {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
-                // (Listed by no box yet: offered by `old_offered`, left to move, #5637.)
-                actions: None, shown_in: None, from_session: None,
+                // (None from a box before it said so: `old_offered`.)
+                actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
     }
@@ -2673,8 +2674,8 @@ impl ConversationView {
     }
 }
 
-/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it);
-/// left to move (#5637): a message of yours on its way that no box lists yet. Steer while the run
+/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before `actions` (as the app's stand-in plays it),
+/// or one before `sendingOffer`, for a message of yours on its way. Steer while the run
 /// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
 /// held on the box goes as Send Now sends it.
 fn old_offered(item: &Item, running: bool) -> kuvo_box::queue::Offered {

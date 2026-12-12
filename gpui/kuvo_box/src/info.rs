@@ -43,6 +43,13 @@ pub struct BoxInfo {
     /// starts or if it couldn't (#5629).
     #[serde(default, rename = "thisComputer")]
     pub this_computer: Option<ThisComputer>,
+    /// What's offered on a message of yours on its way, before a list has it; none from a box
+    /// before it said so.
+    #[serde(default, rename = "sendingOffer")]
+    pub sending_offer: Option<crate::queue::SendingOffer>,
+    /// What's said, before why, of an answer to an ask that didn't go; none from a box before.
+    #[serde(default, rename = "answerFailed")]
+    pub answer_failed: Option<String>,
 }
 
 /// This computer in the box's words (`kuvo/info`'s `thisComputer`): kept by a client, as the box

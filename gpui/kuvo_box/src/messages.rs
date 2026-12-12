@@ -284,10 +284,11 @@ pub struct Stopped {
     pub line: String,
 }
 
-/// A group of the agent's tool steps, as its box groups them on a page (`kuvo.stepGroups`, #5615):
-/// its key, which of this step's parts are in it, and, where it folds, its counted line (`line`:
-/// every step; `done`: those finished). `partial`: it may go on from before the page, so its key
-/// and count are the page's alone.
+/// A group of the agent's tool steps, as its box groups them (`kuvo.stepGroups`): its key,
+/// which of this step's parts are in it, and, where it folds, its counted line (`line`: every
+/// step; `done`: those finished), the same on every page it reaches. `partial`: it may hold steps
+/// its box didn't read (a very long one, or one from a box that read only the page), so its key
+/// and count aren't the whole group's.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StepGroup {
     pub key: String,
@@ -352,7 +353,8 @@ impl Step {
 
     /// The groups its box put its tool steps in (`kuvo.stepGroups`), where it read them on a page.
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// None from a box before #5615, and for a step heard only as it went, not read yet.
+    /// None from a box that groups nothing, and for a step heard only as it went from a box that doesn't
+    /// mark those.
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
@@ -364,8 +366,27 @@ impl Step {
         serde_json::from_value(groups).ok()
     }
 
-    /// The group its box put part `n` in, where it did. (Not one that may go on from before the
-    /// page it was read on: its key and count are that page's, and change as the page moves on.)
+    /// The groups a live event says this step's parts are in (`stepGroups`), in place of those it
+    /// had. (Not where those name later parts: the event is from before the read that brought them.)
+    fn take_groups(&mut self, data: &Value) {
+        let last = |groups: &Value| groups.as_array().into_iter().flatten().filter_map(|group| group["parts"].as_array()?.last()?.as_u64()).max();
+        let Some(groups) = data.get("stepGroups").filter(|groups| groups.is_array()) else { return };
+        let had = self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/stepGroups")).and_then(last);
+        if last(groups) < had {
+            return;
+        }
+        let metadata = self.metadata.get_or_insert(Value::Null);
+        if !metadata.is_object() {
+            *metadata = serde_json::json!({});
+        }
+        if !metadata["kuvo"].is_object() {
+            metadata["kuvo"] = serde_json::json!({});
+        }
+        metadata["kuvo"]["stepGroups"] = groups.clone();
+    }
+
+    /// The group its box put part `n` in, where it did. (Not a `partial` one: its key and count
+    /// aren't the whole group's, and change from one read to the next.)
     pub fn group_of(&self, n: usize) -> Option<StepGroup> {
         self.step_groups()?.into_iter().find(|group| group.parts.contains(&n)).filter(|group| !group.partial)
     }
@@ -993,6 +1014,7 @@ impl Conversation {
                         let count = found.content.iter().filter(|c| if text { c.is_text() } else { c.is_reasoning() }).count();
                         if ordinal.is_none_or(|ordinal| ordinal >= count) {
                             found.content.push(if text { Content::Text(String::new()) } else { Content::Reasoning { text: String::new(), done: false } });
+                            found.take_groups(&data);
                         }
                         Applied::Changed
                     }
@@ -1091,6 +1113,7 @@ impl Conversation {
                 step.content.push(Content::Tool {
                     id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
                 });
+                step.take_groups(data);
             }
             return Applied::Changed;
         }
@@ -1111,6 +1134,7 @@ impl Conversation {
             ("session.tool.called", Some("streaming" | "pending" | "running")) => {
                 state["status"] = Value::String("running".into());
                 state["input"] = data["input"].clone();
+                step.take_groups(data);
                 Applied::ChangedAndReadAgain
             }
             ("session.tool.progress", Some("running")) => {
@@ -1133,6 +1157,7 @@ impl Conversation {
                         state[AWAITS_RESULT] = Value::Bool(true);
                     }
                 }
+                step.take_groups(data);
                 Applied::ChangedAndReadAgain
             }
             _ => Applied::Nothing,

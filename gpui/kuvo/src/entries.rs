@@ -293,9 +293,8 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     continue;
                 }
                 // The steps between two blocks of words are one group, where the box doesn't
-                // say: COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it). Left to move (#5636): a step heard as it goes,
-                // until its page is read again (at once), and a group that may go on from before
-                // its page (`partial`), whose key and count are the page's alone.
+                // say: COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or
+                // one from before it marked steps heard live and groups cut by a page (`partial`).
                 match *group {
                     Some(ix) => {
                         if let Some(Entry::Steps { items, .. }) = rows.get_mut(ix) {
@@ -1600,8 +1599,8 @@ fn group_folds(key: &str, items: &[(Rc<Step>, usize)]) -> bool {
 
 /// The group as its box groups it (#5615), where it read every step in it: whether it folds (its
 /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// `line`) and the words of that line. None from a box before it, and while a step heard as it
-/// goes hasn't been read yet.
+/// `line`) and the words of that line, as its newest step says them. None from a box before it, and
+/// while a step heard live came without its group.
 fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messages::StepGroup> {
     let mut told = None;
     for (step, n) in items {
@@ -1611,8 +1610,8 @@ fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messag
     told
 }
 
-/// Where the box doesn't say whether a group folds (COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it); left to move,
-/// #5636: a step not read yet, a group cut by its page): it folds where it holds more than one tool
+/// Where the box doesn't say whether a group folds (COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or
+/// one that doesn't mark live steps and groups cut by a page): it folds where it holds more than one tool
 /// step (excluding completed `kuvo_show_file` calls, which render directly in the flow without a
 /// step line).
 fn folds(items: &[(Rc<Step>, usize)]) -> bool {
@@ -1706,8 +1705,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             (SharedString::from(line.unwrap_or_default()), None, false, None)
         }
         // Where the box doesn't count it, everything: COMPAT(2027-03-11): a box before #5615 (as
-        // the app's stand-in plays it); left to move (#5636): a step heard as it goes, not read
-        // yet, and a group cut by its page.
+        // the app's stand-in plays it), or one that doesn't mark live steps and groups cut by a page.
         None => (SharedString::from(summary(&calls)), None, false, None),
     };
     let selector = id.to_string();
@@ -1752,8 +1750,11 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             }
             if let Some(run) = run_of(step, *n) {
                 if runs_drawn.insert(run.key.clone()) {
-                    let members: Vec<usize> = items.iter().enumerate().filter(|(_, (each, m))| run_of(each, *m).is_some_and(|other| other.key == run.key)).map(|(at, _)| at).collect();
-                    needs_you.push(failed_run(&run, &members, items, open, toggle.clone(), now, sel, looks, cx));
+                    let members: Vec<(usize, kuvo_box::messages::FailedRun)> = items.iter().enumerate().filter_map(|(at, (each, m))| Some((at, run_of(each, *m).filter(|other| other.key == run.key)?))).collect();
+                    // (Its line as its newest step says it: an earlier page's was read before.)
+                    let newest = members.last().map_or(&run, |(_, newest)| newest);
+                    let at: Vec<usize> = members.iter().map(|(at, _)| *at).collect();
+                    needs_you.push(failed_run(newest, &at, items, open, toggle.clone(), now, sel, looks, cx));
                 }
                 continue;
             }
@@ -1809,8 +1810,8 @@ struct Call<'a> {
 }
 
 /// Where the box doesn't count a group's steps (`kuvo_engine`'s `turn_words` does it the same
-/// way): COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it); left to move (#5636): a step heard as it goes, not read yet,
-/// and a group cut by its page.
+/// way): COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or one that
+/// doesn't mark live steps and groups cut by a page.
 /// What a group of tool steps did, in a line: each kind once, in the order it first came, counted
 /// ("Read 4 files, ran 2 commands, searched twice"); files counted once however often they were
 /// read or edited. Past four kinds, how many more steps there were.
@@ -2834,8 +2835,8 @@ mod tests {
     }
 
     /// The agent's steps are grouped as their box groups them on the page (#5615), each group
-    /// under its key, with the box's line; a step heard since, not read yet, goes on in the group
-    /// before it.
+    /// under its key, with the box's line; a step heard since from a box that doesn't say its
+    /// group goes on in the group before it.
     #[test]
     fn steps_are_grouped_and_counted_as_their_box_says() {
         let shell = |id: &str| tool_part(id, "shell", "completed", json!({ "command": "ls" }));
@@ -2857,12 +2858,52 @@ mod tests {
         let Entry::Steps { key, items, .. } = &rows[2] else { panic!("a group") };
         assert_eq!(items.len(), 2);
         assert_eq!(told_group(key, items), None, "a step not read yet: not the box's count");
-        // A group that may go on from before its page: its key and count are the page's, not taken.
+        // COMPAT(2027-03-11): a box that reads only the page says a group it cuts is partial: its key and count aren't taken.
         let (rows, _) = entries(conversation(json!([
             marked("a", 2.0, json!([shell("c1"), shell("c2")]), json!([{ "key": "a#1", "parts": [1], "line": "Ran 1 command", "partial": true }])),
         ]), false, None));
         let Entry::Steps { key, items, .. } = &rows[0] else { panic!("a group") };
         assert_eq!((key.as_str(), items.len(), told_group(key, items)), ("a", 2, None));
+    }
+
+    /// A group longer than a page is one row under its box's key and count, on the newest page
+    /// alone, with a step heard since, and once earlier pages are read: what was open stays open.
+    #[test]
+    fn a_group_cut_by_its_page_keeps_its_row_as_steps_come_and_earlier_pages_are_read() {
+        let shell = |id: &str, status: &str| tool_part(id, "shell", status, json!({ "command": "ls" }));
+        let marks = |count: usize, parts: Value| json!([{ "key": "a", "parts": parts, "line": format!("Ran {count} commands"), "done": format!("Ran {count} commands") }]);
+        let marked = |id: &str, at: f64, count: usize| {
+            let mut row = step(id, at, json!([shell("c", "completed")]));
+            row["metadata"] = json!({ "kuvo": { "stepGroups": marks(count, json!([0])) } });
+            row
+        };
+        let shown = |conversation: &Conversation| -> Vec<(String, usize, Option<String>)> {
+            entries(conversation.clone()).0.iter().filter_map(|row| match row {
+                Entry::Steps { key, items, .. } => Some((key.clone(), items.len(), told_group(key, items).and_then(|told| told.line))),
+                _ => None,
+            }).collect()
+        };
+        let mut chat = conversation(json!([marked("c", 3.0, 4), marked("d", 4.0, 4)]), true, Some("100"));
+        assert_eq!(shown(&chat), [("a".to_owned(), 2, Some("Ran 4 commands".to_owned()))]);
+        // A step heard before its page is read: in the group, counted by its box.
+        let session = chat.session.clone();
+        let heard = |kind: &str, more: Value| {
+            let mut data = json!({ "sessionID": session, "assistantMessageID": "d", "id": "c9", "stepGroups": marks(5, json!([0, 1])) });
+            data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({ "type": kind, "data": data })
+        };
+        chat.apply(&heard("session.tool.input.started", json!({ "name": "shell" })));
+        chat.apply(&heard("session.tool.called", json!({ "input": { "command": "ls" } })));
+        let live = [("a".to_owned(), 3, Some("Ran 5 commands".to_owned()))];
+        assert_eq!(shown(&chat), live);
+        // (An event from before its last read doesn't take the group back.)
+        let mut late = heard("session.tool.called", json!({ "input": { "command": "ls" } }));
+        late["data"]["stepGroups"] = marks(4, json!([0]));
+        chat.apply(&late);
+        assert_eq!(shown(&chat), live);
+        let earlier: Vec<Message> = serde_json::from_value(json!([marked("b", 2.0, 5), marked("a", 1.0, 5), { "type": "user", "id": "u1", "time": { "created": 0 }, "text": "Go" }])).unwrap();
+        chat.take_earlier(earlier, None);
+        assert_eq!(shown(&chat), [("a".to_owned(), 5, Some("Ran 5 commands".to_owned()))]);
     }
 
     fn calls(calls: &[(&str, Option<&str>, Value)]) -> String {

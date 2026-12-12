@@ -21,6 +21,7 @@ fn main() {
         "box/crates/kuvo_work/src/accounts/account_facts.rs",
         "box/crates/kuvo_protocol/src/session_menu.rs",
         "box/crates/kuvo_peers/src/manage.rs",
+        map::COMPUTER_WORDS,
     ] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }

@@ -26,6 +26,7 @@ const PAGES: &str = "box/crates/kuvo_protocol/src/settings_pages";
 const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
 /// The session menu's actions, shared with the app's stand-in.
 const SESSION_MENU: &str = "box/crates/kuvo_protocol/src/session_menu.rs";
+pub const COMPUTER_WORDS: &str = "box/crates/kuvo_peers/src/computer_words.rs";
 const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/accounts/account_facts.rs";
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -363,7 +364,7 @@ impl Navigation {
                 self.parent_labels["Session actions"].clone(),
             ];
         }
-        if source == "box/crates/kuvo_peers/src/manage.rs" {
+        if matches!(source, "box/crates/kuvo_peers/src/manage.rs" | COMPUTER_WORDS) {
             return vec![
                 "Sidebar".into(),
                 self.area("Computers"),
@@ -1261,6 +1262,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                         | "agent_options"
                 )
             || self.source == SESSION_MENU && self.function == "actions"
+            || self.source == COMPUTER_WORDS && self.function == "say"
             || self.source.ends_with("/kuvo_peers/src/manage.rs")
                 && matches!(self.function.as_str(), "actions" | "over_ssh");
         if view && node.path.is_ident("json") {
@@ -1282,6 +1284,7 @@ pub fn generate(root: &Path, version: &str) -> Value {
             "box/crates/kuvo_services/src/marketplace/routes.rs",
             SESSION_MENU,
             "box/crates/kuvo_peers/src/manage.rs",
+            COMPUTER_WORDS,
             "box/crates/kuvo_agents/src/account_rows.rs",
             ACCOUNT_FACTS,
         ]

@@ -51,6 +51,15 @@ pub(crate) fn item(row: &mut Value) {
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
 }
 
+/// What's offered on a message of yours on its way, before any list has it: what its row will offer
+/// and where it'll be drawn, for a client to draw meanwhile. A client reads it beforehand
+/// (`kuvo/info`'s `sendingOffer`), so nothing is asked as a message is sent.
+pub fn sending_offer() -> Value {
+    let mut row = json!({ "from": null, "on": "engine", "delivery": "queue", "held": false });
+    item(&mut row);
+    json!({ "actions": row["actions"], "shownIn": row["shownIn"] })
+}
+
 /// What's said over the queue in each state (`bar`): held after Stop, it says so where it says
 /// nothing else (`line`), and offers Resume, while nothing runs.
 pub(crate) fn bar(shown: &mut Value) {
@@ -96,6 +105,17 @@ mod tests {
         assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send Now")));
         assert_eq!(ids(&actions["idle"]), ["now", "edit", "remove"]);
         assert_eq!(row["shownIn"], "composer");
+    }
+
+    // On its way, a message is offered exactly what its row offers once it's listed: nothing
+    // changes under the pointer as it arrives.
+    #[test]
+    fn a_message_on_its_way_offers_what_its_row_will() {
+        let offer = super::sending_offer();
+        let listed = acted(json!({ "id": "m1", "from": null, "on": "engine", "delivery": "queue", "held": false }));
+        assert_eq!(offer, json!({ "actions": listed["actions"], "shownIn": listed["shownIn"] }));
+        assert_eq!(offer["actions"]["running"]["go"]["title"], "Steer");
+        assert_eq!(offer["shownIn"], "composer");
     }
 
     #[test]

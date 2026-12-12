@@ -826,6 +826,7 @@ impl SessionStore {
                 agent.insert("revertCommit".into(), json!(cut_row));
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
+            let _rewriting = super::rewrites::begin(folder);
             tx.execute(
                 "DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)",
                 [&cut_row],
