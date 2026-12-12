@@ -1175,6 +1175,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "tabs5807-storage-confirm-archived", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_archived) },
+    Screen { slug: "tabs5807-storage-confirm-worktrees", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_worktrees) },
     Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings-devbox-logs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_devbox_logs) },
@@ -3538,6 +3540,16 @@ fn row_storage_confirm(w: &mut Workspace, window: &mut Window, cx: &mut Context<
         view.update(cx, |view, cx| view.act(kuvo::settings::Act::Change { at: kuvo::settings::At::of("storage", &row), value: serde_json::json!(536_870_912), asked: false }, cx));
     }
 }
+/// Storage with a Clean Up row's button pressed: what it asks first, in the box's words.
+fn storage_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "box//storage", window, cx);
+    let row = w.client().settings_page("storage").ok().and_then(|page| page.row(row).cloned()).expect("its row");
+    let action = row.actions.first().expect("its button");
+    let act = kuvo::settings::Act::Do { at: kuvo::settings::At::of("storage", &row), action: action.id.clone(), confirm: action.confirm.clone(), asked: false };
+    view.update(cx, |view, cx| view.act(act, cx));
+}
+fn storage_asks_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "archived-sessions", window, cx); }
+fn storage_asks_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "worktrees-safe", window, cx); }
 /// Runs on's menu open, in a new session's composer.
 fn runs_on_open(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let landing = w.landing().clone();
