@@ -51,9 +51,9 @@ pub type AgentListingRead<'a> =
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
-/// Asked by the agents' own line before it starts its next message by itself after a turn: true
-/// where the box holds what waits there instead.
-pub type LineGate = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+/// Asked by the agents' own line before it starts its next message by itself after a turn. True:
+/// it waits for the box's answer (`AgentSessionSource::go_on`). It answers at once.
+pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// A client's change to a conversation's header.
 #[derive(Debug, Default)]
@@ -570,6 +570,12 @@ pub trait AgentSessionSource: Send + Sync {
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
 
+    /// The answer to a line that asked: its next message goes (`goes`), or waits. False if it
+    /// doesn't wait for one (any more).
+    fn go_on<'a>(&'a self, _id: &'a str, _goes: bool) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Take a waiting message back.
     fn take_back<'a>(&'a self, _id: &'a str, _item: &'a str) -> AgentCall<'a, AgentTakeBack> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
@@ -708,12 +714,16 @@ impl crate::Engine {
         let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {
-            let engine = self.clone();
-            source.use_line_gate(Arc::new(move |session: String| {
-                let engine = engine.clone();
-                Box::pin(async move { engine.line_waits_at_cap(&session).await })
-            }));
-            crate::queue::follow_agents(self.clone(), events, lines);
+            let (ask, asks) = tokio::sync::mpsc::unbounded_channel();
+            if let Some(models) = &self.agent_models {
+                // (The source keeps this, and the engine keeps the source: it holds neither.)
+                let models = Arc::downgrade(models);
+                source.use_line_gate(Arc::new(move |session: &str| {
+                    models.upgrade().is_some_and(|models| models.has_plan_caps())
+                        && ask.send(session.to_owned()).is_ok()
+                }));
+            }
+            crate::queue::follow_agents(self.clone(), events, lines, asks);
         }
         self
     }
@@ -823,6 +833,69 @@ mod tests {
         let earlier = engine.clone();
         let _attached = engine.with_agent_sessions(Arc::new(NoConversations));
         assert!(earlier.agent_source().is_some());
+    }
+
+    /// Keeps the gate it's given, as the agents' line does.
+    struct Gated {
+        hub: std::sync::Mutex<Option<AgentEventHub>>,
+        gate: std::sync::OnceLock<LineGate>,
+    }
+
+    impl AgentSessionSource for Gated {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn events(&self) -> Option<AgentEvents> {
+            self.hub.lock().unwrap().as_ref().map(AgentEventHub::subscribe)
+        }
+
+        fn use_line_gate(&self, gate: LineGate) {
+            let _ = self.gate.set(gate);
+        }
+    }
+
+    struct Capped;
+
+    impl crate::AgentModelSource for Capped {
+        fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+            Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+        }
+
+        fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn has_plan_caps(&self) -> bool {
+            true
+        }
+    }
+
+    // The engine keeps the source, and the source the gate: a gate that kept the engine would keep
+    // all three for good.
+    #[tokio::test]
+    async fn the_gate_a_line_keeps_doesnt_keep_the_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let source = Arc::new(Gated {
+            hub: std::sync::Mutex::new(Some(AgentEventHub::new())),
+            gate: std::sync::OnceLock::new(),
+        });
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_model_source(Arc::new(Capped))
+            .with_agent_sessions(source.clone());
+        assert!(source.gate.get().unwrap()("ses_asks"), "the box answers while it runs");
+        // (The box's follower of the events ends with them.)
+        source.hub.lock().unwrap().take();
+        let kept = Arc::downgrade(&source);
+        drop((source, engine));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while kept.upgrade().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("nothing keeps them");
     }
 
     fn said(n: usize) -> AgentEvent {

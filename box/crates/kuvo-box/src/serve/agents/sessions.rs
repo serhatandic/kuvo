@@ -1083,6 +1083,10 @@ impl AgentSessionSource for Inventory {
         }
     }
 
+    fn go_on<'a>(&'a self, id: &'a str, goes: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.runs()?.go_on(id, goes).await })
+    }
+
     fn line_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.line_changes())
     }
