@@ -98,6 +98,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.
 - Computers now provide consistent file-size and relative-time wording for the Library, Work Queue, group chats, subagents, wake-ups and file cards.
+- Sizes and times read one way across the app (“2.5 MB”, “3h ago”, “in 3h”). A usage limit counts down in two units from an hour on (“Resets in 2h 30m”, “in 1d 4h”) and in minutes under it (“25m”).
 
 - Using a found OpenCode key now answers if OpenCode is missing or slow to start, instead of leaving the request waiting.
 - A bot’s Vault request stays open when its turn stops waiting or its computer restarts. It can be answered later or withdrawn by the bot; a waiting request no longer drops out of the bell after ten minutes.

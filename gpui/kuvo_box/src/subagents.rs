@@ -48,6 +48,9 @@ pub struct Done {
     #[serde(default)]
     pub started: f64,
     pub ended: f64,
+    /// When it ended, as the box words it for a row: "3h".
+    #[serde(default, rename = "endedShort")]
+    pub ended_short: Option<String>,
     pub state: Ended,
     #[serde(default)]
     pub model: Option<String>,

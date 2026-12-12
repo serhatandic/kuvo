@@ -165,8 +165,6 @@ pub struct LibraryView {
     scroll: UniformListScrollHandle,
     /// The main area's width as last drawn: how many tiles fit a row.
     width: Rc<std::cell::Cell<f32>>,
-    /// The time "14m ago" counts from (a stand-in's own clock; none: now).
-    now: Option<f64>,
     /// The item whose menu a shot shows open, once it's drawn.
     #[cfg(feature = "stand-in")]
     menu_open: Option<String>,
@@ -206,7 +204,6 @@ impl LibraryView {
             menus: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
             width: Rc::new(std::cell::Cell::new(960.)),
-            now: None,
             #[cfg(feature = "stand-in")]
             menu_open: None,
             _search: subscription,
@@ -392,10 +389,6 @@ impl LibraryView {
             _ => None,
         }
         .unwrap_or_else(crate::areas::unknown_bot_look)
-    }
-
-    fn now_ms(&self) -> f64 {
-        self.now.unwrap_or_else(crate::time::now_ms)
     }
 
     // ---- What you do ----
@@ -709,7 +702,7 @@ impl LibraryView {
         if !one_bot && !list {
             meta = meta.child(self.badge(item, 13.)).child(div().flex_none().text_color(c.text_muted).child(self.source_word(item))).child("·");
         }
-        meta = meta.child(div().flex_none().child(when_words(item.at * 1000., self.now_ms(), false)));
+        meta = meta.child(div().flex_none().children(item.at_short.clone()));
         if self.several_computers()
             && let Some(computer) = &item.computer
         {
@@ -895,7 +888,7 @@ impl LibraryView {
             .when(several, |d| {
                 d.child(div().w(px(92.)).flex_none().truncate().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(item.computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default()))
             })
-            .child(div().w(px(74.)).flex_none().flex().justify_end().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).child(when_words(item.at * 1000., self.now_ms(), true)));
+            .child(div().w(px(74.)).flex_none().flex().justify_end().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(item.at_words.clone()));
         let build = self.menu_builder(item, cx);
         ContextMenuArea::new(SharedString::from(format!("library-menu-{}", item.id)), body, build).into_any_element()
     }
@@ -938,9 +931,8 @@ impl LibraryView {
     }
 
     #[cfg(feature = "stand-in")]
-    /// A shot's state: its clock, and what's picked (`library-<state>`).
-    pub fn sample(&mut self, slug: &str, now: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.now = Some(now);
+    /// A shot's state: what's picked (`library-<state>`).
+    pub fn sample(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         match slug {
             "library-list" | "library-deleted-list" => self.mode = Mode::List,
             "library-bot" => self.source = Source::Bot("bot_foreman".into()),
@@ -1036,27 +1028,6 @@ pub fn columns_for(width: f32) -> usize {
     (((width + GRID_GAP) / (TILE_MIN + GRID_GAP)).floor() as usize).clamp(2, 6)
 }
 
-/// When an item was handed over, as a tile says it ("14m", "2h", "1d", "Nov 8") or a list row
-/// ("14m ago", "Yesterday", "Nov 8").
-pub fn when_words(then: f64, now: f64, list: bool) -> String {
-    let days = (now - then) / 86_400_000.;
-    if days >= 7. {
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let seconds = (then / 1000.) as i64;
-        let (_, month, day) = crate::time::civil((seconds + crate::pasted::utc_offset(seconds)).div_euclid(86_400));
-        return format!("{} {day}", MONTHS[(month as usize).clamp(1, 12) - 1]);
-    }
-    let short = crate::time::ago(then, now);
-    if !list {
-        return short;
-    }
-    match short.as_str() {
-        "now" => "Just now".into(),
-        "1d" => "Yesterday".into(),
-        _ => format!("{short} ago"),
-    }
-}
-
 /// What a deleted file's tile says.
 const DELETED: &str = "This file was deleted";
 
@@ -1143,16 +1114,6 @@ mod tests {
         assert_eq!(columns_for(300.), 2);
         assert_eq!(columns_for(904.), 4);
         assert_eq!(columns_for(2400.), 6);
-    }
-
-    #[test]
-    fn when_says_it_shortly_on_a_tile_and_in_words_in_a_list() {
-        let now = 1_763_800_000_000.;
-        assert_eq!(when_words(now - 14. * 60_000., now, false), "14m");
-        assert_eq!(when_words(now - 14. * 60_000., now, true), "14m ago");
-        assert_eq!(when_words(now - 26. * 3_600_000., now, true), "Yesterday");
-        assert_eq!(when_words(now - 26. * 3_600_000., now, false), "1d");
-        assert!(when_words(now - 10. * 86_400_000., now, true).starts_with("Nov "));
     }
 
     #[test]

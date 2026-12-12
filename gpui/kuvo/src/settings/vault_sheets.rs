@@ -107,7 +107,8 @@ struct Restoring {
     path: String,
     file: String,
     folder: String,
-    size: u64,
+    /// Its size in words; none where it couldn't be read.
+    size: Option<String>,
     password: Entity<TextField>,
     wrong: Option<String>,
     opening: bool,
@@ -137,15 +138,6 @@ pub struct VaultSheet {
 }
 
 impl EventEmitter<VaultSheetEvent> for VaultSheet {}
-
-/// A size in bytes as people read it.
-fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", (bytes as f64 / 100.0).round() / 10.0),
-        _ => format!("{} MB", (bytes as f64 / 100_000.0).round() / 10.0),
-    }
-}
 
 fn plural(count: u64, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
@@ -463,7 +455,7 @@ impl VaultSheet {
 
     /// A backup file chosen: its password next.
     pub fn chose_backup(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or_default();
+        let size = std::fs::metadata(&path).ok().map(|meta| kuvo_box::display_words::file_size(meta.len()));
         let path = path.to_string_lossy().into_owned();
         let (file, folder) = named(&path);
         let password = match &self.step {
@@ -866,14 +858,14 @@ impl VaultSheet {
             }
             Step::Restore(restoring) => {
                 let wrong = restoring.wrong.clone();
-                let (password, file, folder, size) = (restoring.password.clone(), restoring.file.clone(), restoring.folder.clone(), restoring.size);
+                let (password, file, folder, size) = (restoring.password.clone(), restoring.file.clone(), restoring.folder.clone(), restoring.size.clone());
                 let eye = self.eye(cx);
                 let change = Button::new("vault-restore-change", "Change…").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.choose_backup(cx))).into_any_element();
                 let mut field = div().flex().flex_col().gap(space::S1_5).child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Backup password")).child(Self::with_eye(Self::password_frame("vault-restore-password".into(), password, wrong.is_some(), cx), Some(eye)));
                 if let Some(wrong) = wrong {
                     field = field.child(div().debug_selector(|| "vault-restore-wrong".into()).text_ui(TypeSize::Small).text_color(c.danger).child(wrong));
                 }
-                vec![Self::file_card("vault-restore-file", IconName::Lock, file, format!("{folder} · {}", size_words(size)), Some(change), cx), field.into_any_element()]
+                vec![Self::file_card("vault-restore-file", IconName::Lock, file, size.map_or_else(|| folder.clone(), |size| format!("{folder} · {size}")), Some(change), cx), field.into_any_element()]
             }
             Step::Preview(previewed) => {
                 let opened = &previewed.opened;

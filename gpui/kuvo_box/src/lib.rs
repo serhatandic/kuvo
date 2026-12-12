@@ -30,6 +30,10 @@ pub mod folders;
 pub mod follow;
 pub mod gate;
 pub use kuvo_protocol::FEATURES;
+/// Sizes and relative times in the box's words ("2.5 MB", "3h ago"), by the one rule it words
+/// every size and time it sends by: for bytes only this app holds (a pasted picture, a tile before
+/// its box says it) and a time that ticks on screen between the box's answers.
+pub use kuvo_protocol::display_words;
 pub mod git;
 pub mod help;
 pub mod groups;

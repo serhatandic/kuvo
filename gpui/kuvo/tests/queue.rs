@@ -1552,10 +1552,7 @@ mod live {
         let (host, cx) = cx.add_window_view(|_, cx| Host { page: cx.new(|cx| QueueView::new(client, true, cx)) });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.simulate_resize(size(px(1280.), px(1600.)));
-        page.update(cx, |page, cx| {
-            page.set_now(NOW);
-            page.set_said(Reading::Ready(said), cx);
-        });
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(said), cx));
         cx.run_until_parked();
         (page, cx)
     }
@@ -1578,7 +1575,6 @@ mod live {
         let (host, cx) = cx.add_window_view(|_, cx| Host { page: cx.new(|cx| QueueView::new(client, true, cx)) });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.simulate_resize(size(px(1280.), px(900.)));
-        page.update(cx, |page, _| page.set_now(NOW));
         cx.run_until_parked();
         assert!(shown(cx, "queue-loading"));
         for control in ["queue-head", "queue-search", "queue-more", "queue-filter", "queue-new"] {
@@ -1588,6 +1584,30 @@ mod live {
         cx.run_until_parked();
         assert!(!shown(cx, "queue-loading"));
         assert!(shown(cx, "queue-head") && shown(cx, "queue-search") && shown(cx, "queue-new"));
+    }
+
+    /// The box words an open item's ages as they change, on the list it sends again then: the item
+    /// is read again with them, never left saying "5h ago" for hours.
+    #[gpui::test]
+    fn an_open_items_ages_are_read_again_when_the_box_words_them_anew(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        cx.run_until_parked();
+        let reads = || stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len();
+        let before = reads();
+        assert!(before >= 1, "the item read whole");
+        let mut later = BoxClient::new(stand_in.clone()).work_queue_view().expect("the stand-in's queue");
+        // (The same list again: nothing to read.)
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(later.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!(reads(), before);
+        let row = later.items.iter_mut().find(|item| item.id == "wqi_231").expect("its row");
+        row.updated.at_words = Some("6h ago".into());
+        row.updated.at_short = Some("6h".into());
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(later), cx));
+        cx.run_until_parked();
+        assert_eq!(reads(), before + 1, "read again with its new ages");
     }
 
     #[gpui::test]
