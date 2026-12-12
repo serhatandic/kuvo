@@ -250,7 +250,10 @@ pub enum UsageSample {
     /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
     /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
     CardsPlans,
-    /// The Cards sample with Lab 30, far down Antigravity's list, pinned to its ring.
+    /// The Cards sample where one of Antigravity's plans, Research, has far more to show than the
+    /// rest: four limits, and a reset to use.
+    CardsTall,
+    /// The CardsTall sample with Lab 30, far down Antigravity's list, pinned to its ring.
     CardsRingLow,
 }
 
@@ -336,7 +339,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -966,7 +969,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1501,6 +1504,14 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             for name in ["Lab 08", "Lab 13", "Lab 17"] {
                 labs.push(lab(name, 0.0, 0.0, None, false, true));
+            }
+            if matches!(sample, UsageSample::CardsTall | UsageSample::CardsRingLow) {
+                labs[2] = row("antigravity#research", "antigravity", "Antigravity · Research", "Research", "Pro", vec![
+                    window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, true),
+                    window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, true),
+                    window("gemini-5h", "Gemini · 5-hour", 0.69, 3.0 * HOUR, 300, None, true),
+                    window("gemini-weekly", "Gemini · Weekly", 0.5, 5.0 * DAY, 10080, None, true),
+                ], json!({ "title": "Antigravity · Research", "name": "Research", "inUse": false, "resets": codex["card"]["resets"] }));
             }
             let (mut max, mut twenty) = (max, twenty);
             if sample == UsageSample::CardsSaid {
