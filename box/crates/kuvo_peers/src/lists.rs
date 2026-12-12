@@ -63,6 +63,8 @@ pub struct Project {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Waiting {
+    #[serde(default, rename = "askForBot", skip_serializing_if = "std::ops::Not::not")]
+    pub ask_for_bot: bool,
     pub session: String,
     pub since: Number,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,6 +178,8 @@ pub struct LocalSession {
     pub asking_message: Option<String>,
     #[serde(default, rename = "waitingForAskNews")]
     pub waiting_for_ask_news: bool,
+    #[serde(default, rename = "askForBot")]
+    pub ask_for_bot: bool,
     /// The provider or coding agent its model is from, kept beside its facts.
     #[serde(default)]
     pub provider: Option<String>,
@@ -345,6 +349,7 @@ impl LocalList {
         let mut rows: Vec<_> = self
             .visible()
             .filter_map(|(id, facts)| Some((id, facts, facts.asked.as_ref()?.as_f64()?)))
+            .filter(|(id, _, _)| !self.sessions[*id].ask_for_bot)
             .collect();
         rows.sort_by(|(a_id, _, a), (b_id, _, b)| b.total_cmp(a).then(a_id.cmp(b_id)));
         rows.into_iter()
@@ -502,6 +507,7 @@ impl Local {
             .filter(|row| waits(&row.facts))
             .map(|row| Waiting {
                 session: row.id.clone(),
+                ask_for_bot: list.sessions.get(&row.id).is_some_and(|local| local.ask_for_bot),
                 since: row.facts.asked.clone().expect("waiting session has an ask"),
                 title: row.facts.title.clone(),
                 asks: asks
@@ -1179,6 +1185,15 @@ impl View {
         now: Millis,
     ) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
         let queue_waiting = self.queue_waiting.as_ref()?;
+        // Keep all asks on the sidebar. Only the ones for the user count on the Dock.
+        let mut for_bots = BTreeSet::new();
+        for (lists, origin) in self.all_origins(now, &self.local_lists) {
+            for row in lists.waiting.iter().filter(|row| row.ask_for_bot) {
+                if listing.sessions.get(&row.session).and_then(|facts| facts.computer.as_ref()) == Some(&origin.computer) {
+                    for_bots.insert(row.session.as_str());
+                }
+            }
+        }
         // Each bot asking, with its own conversation.
         let mut bots = BTreeMap::new();
         if let Some(local) = &self.local.bots {
@@ -1224,7 +1239,7 @@ impl View {
             })
             .collect();
         // (A bot whose own conversation asks is counted with it.)
-        let dock = waiting.len()
+        let dock = asking.iter().filter(|id| !for_bots.contains(id.as_str())).count()
             + bots
                 .iter()
                 .filter(|(id, session)| !counted.contains(id) && !asking.contains(*session))
@@ -1236,6 +1251,7 @@ impl View {
                 item.needs_you || item.sessions.iter().any(|id| {
                     listing.sessions.get(id).is_some_and(|facts| {
                         facts.asked.is_some()
+                            && !for_bots.contains(id.as_str())
                             && facts.archived != Some(true)
                             && facts.away != Some(true)
                     })

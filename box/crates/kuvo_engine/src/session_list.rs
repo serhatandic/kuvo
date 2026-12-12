@@ -278,6 +278,11 @@ impl<'a> ListedRow<'a> {
         self.0.facts.extra.get(name)
     }
 
+    /// This ask is for the bot that started the session.
+    pub fn ask_for_bot(&self) -> bool {
+        self.0.ask_for_bot
+    }
+
     /// Whether a fact is `true`.
     pub fn flag(&self, name: &str) -> bool {
         self.0.facts.flag(name)
@@ -774,6 +779,7 @@ impl LocalSessions {
                     &worktrees.filed,
                     facts,
                     &book,
+                    engine.bot_starter.as_ref(),
                 );
                 let moments = thought.borrow_and_update().clone();
                 for (id, facts) in &mut measured.rows {
@@ -1381,6 +1387,9 @@ struct Listed {
     work_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workSince")]
     work_since: Option<u64>,
+    /// Only for notification counts. The session still shows as waiting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "askForBot")]
+    ask_for_bot: bool,
     /// The news message for the pending direct ask, beside the public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "askingMessage")]
     asking_message: Option<String>,
@@ -1566,6 +1575,8 @@ struct Facts {
     #[serde(skip)]
     work_provider: Option<String>,
     #[serde(skip)]
+    ask_for_bot: bool,
+    #[serde(skip)]
     asking_message: Option<String>,
     #[serde(skip)]
     waiting_for_ask_news: bool,
@@ -1737,13 +1748,13 @@ impl Snapshot {
             .asking
             .keys()
             .filter_map(|id| self.sessions.get(id))
-            .filter(|row| row.facts.waiting())
+            .filter(|row| !row.ask_for_bot && row.facts.waiting())
             .count()
     }
 
     pub(crate) fn asking(&self, id: &str) -> bool {
         self.sessions.get(id).is_some_and(|row| {
-            row.facts.extra.contains_key("asked")
+            !row.ask_for_bot && row.facts.extra.contains_key("asked")
                 && !row.facts.flag("archived")
                 && !row.facts.flag("away")
         })
@@ -1754,7 +1765,7 @@ impl Snapshot {
         let asking = self.sessions.asking.keys().filter_map(|id| Some((id, self.sessions.get(id)?)));
         asking.into_iter().any(|(id, row)| {
             let facts = &row.facts;
-            if facts.flag("archived")
+            if row.ask_for_bot || facts.flag("archived")
                 || facts.flag("away")
                 || facts.kind == Kind::Hidden
                 || facts.flag("reviewPart")
@@ -1907,6 +1918,7 @@ impl Snapshot {
                     has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
                     work_since,
+                    ask_for_bot: facts.ask_for_bot,
                     asking_message: facts.asking_message.clone(),
                     waiting_for_ask_news: facts.waiting_for_ask_news,
                     facts,
@@ -2146,6 +2158,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.work.clone_from(&row.work);
             row.facts.provider.clone_from(&row.provider);
             row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
             // (A to-do count an older release kept with a row at work is no longer said.)
@@ -2491,6 +2504,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         turn,
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
+        ask_for_bot: false,
         asking_message: None,
         waiting_for_ask_news: false,
     };

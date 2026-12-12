@@ -296,6 +296,10 @@ pub async fn run(
             owners.clone(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
+        .with_bot_starter({
+            let directory = peers.reader();
+            move |starter| directory.view().bot_starter(starter)
+        })
         .with_peer_waiting(waiting_source);
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.

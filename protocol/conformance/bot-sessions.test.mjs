@@ -11,7 +11,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openLine, request, until, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
-import { canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -87,6 +87,65 @@ function botHarness(env = {}) {
     ask, tool, said, wakes, start, answered, heardSoFar,
   };
 }
+
+describe("ask notifications", () => {
+  const h = botHarness();
+  const get = async route => (await h.ask("GET", route)).json;
+  const question = id => [
+    canUse(id, "AskUserQuestion", { questions: [{ question: "Which color?", header: "Color", options: [{ label: "Red" }, { label: "Blue" }] }] }, "toolu_" + id),
+    { reply: id }, result(["$UUID"]),
+  ];
+  const permission = id => [canUse(id, "Bash", { command: "npm test" }, "toolu_" + id), { reply: id }, result(["$UUID"])];
+  const user = "ses_user", orphan = "ses_orphan";
+  let owned, command;
+  const notices = async category => (await get("kuvo/notices")).notices
+    .filter(row => row.notice.category === category).map(row => row.notice.data.session);
+  const counts = () => get("kuvo/setup/waiting/counts");
+
+  before(async () => {
+    owned = await h.start("Pick a color", question("color"));
+    command = await h.start("Check the build", permission("build"), { approval: "askFirst" });
+    for (const session of [owned, command]) {
+      await until(() => h.wakes(session).some(line => line.startsWith("[Session asks]")), "Missing bot wake for " + session, 30000);
+    }
+    h.claude.seed(user);
+    h.claude.seed(orphan, { permissions: askFirst, metadata: { kuvo: {
+      startedBy: "ses_gone", by: { bot: "bot_gone", name: "Gone" }, wake: ["asks"],
+    } } });
+    for (const [id, steps] of [[user, question("mine")], [orphan, permission("alone")]]) {
+      h.claude.script(id, steps);
+      await h.claude.prompt(id, id);
+    }
+    await until(async () => (await notices("question")).includes(user) && (await notices("permission")).includes(orphan),
+      "The user's question and orphaned permission never reached the bell.", 30000);
+    await until(async () => (await counts()).sessions === 4, "All four sessions should still show as waiting.", 20000);
+  });
+
+  test("bot-started asks stay on their cards without raising the Dock or menu count", async () => {
+    for (const id of [owned, command]) assert.equal((await get(`kuvo/sessions/${id}/asks`)).asks.length, 1);
+    assert.equal((await counts()).dock, 2);
+    const menu = await get("kuvo/box/at-work");
+    assert.deepEqual(menu.asking.map(row => row.id).sort(), [orphan, user]);
+    assert.deepEqual(menu.waiting, { sessions: 2, bots: 0, queue: 0 });
+  });
+
+  test("only the user-started question reaches the user's bell", async () => {
+    assert.deepEqual(await notices("question"), [user]);
+  });
+
+  test("only the orphaned permission falls back to the user", async () => {
+    assert.deepEqual(await notices("permission"), [orphan]);
+  });
+
+  test("the bot hears both asks instead of sharing them with the user", async () => {
+    for (const id of [owned, command]) {
+      const card = (await get(`kuvo/sessions/${id}/asks`)).asks[0];
+      const wake = h.wakes(id).find(line => line.startsWith("[Session asks]"));
+      assert.ok(wake.includes(`(ask ${card.id})`), wake);
+      assert.ok(!(await notices(card.kind)).includes(id));
+    }
+  });
+});
 
 describe("a bot and the sessions it starts", () => {
   const h = botHarness();
@@ -941,6 +1000,13 @@ test("waiting question news and answered session steps are exact on both compute
       if(prior) assert.notEqual(row.asking.messageID,prior,"the old question must not reopen");
     }
     const message=await until(()=>news(question),"The question's news never reached the lead.",30000);
+    for (const call of [ask, there]) {
+      const counts = await until(async () => {
+        const read = await call("GET", "kuvo/setup/waiting/counts", undefined, headers);
+        return read.json?.sessions === 1 && read.json;
+      }, "The waiting session never appeared on the sidebar.", 20000);
+      assert.equal(counts.dock, 0, "Only the bot should hear its session's question.");
+    }
     assert.notEqual(message.id,prior);
     assert.equal(before.asking.messageID,message.id);
     assert.equal(remoteBefore.asking.messageID,message.id);

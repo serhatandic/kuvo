@@ -42,6 +42,8 @@ pub(crate) struct Fact {
     subagent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asking: Option<Asking>,
+    #[serde(default, rename = "askForBot", skip_serializing_if = "std::ops::Not::not")]
+    ask_for_bot: bool,
     /// The provider or coding agent its model is from (`claude-code`, `openai`…), for its mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
@@ -172,6 +174,7 @@ fn read_fact(row: Value) -> Option<Fact> {
             .filter_map(|part| id(part, "ses_"))
             .take(24)
             .collect(),
+        ask_for_bot: row.get("askForBot") == Some(&Value::Bool(true)),
         asking: (state == State::Asking).then(|| id(&row["asking"]["messageID"], "msg_")).flatten().map(|message_id| Asking { message_id }),
         subagent: (row.get("subagent").and_then(Value::as_bool) == Some(true)).then_some(true),
         provider: row.get("provider").and_then(Value::as_str).filter(|provider| {
@@ -239,6 +242,7 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
                 line,
                 bot,
                 subagent,
+                ask_for_bot: row.ask_for_bot,
                 asking: row.asking_message.as_ref().filter(|_| asking).map(|message_id| Asking { message_id: message_id.clone() }),
                 title: facts.title.clone().unwrap_or_else(|| {
                     if subagent.is_some() {
@@ -385,7 +389,7 @@ impl View {
         self.current_activity(&local, now)
             .into_values()
             .filter(|(fact, computer, away)| {
-                computer.is_some() && away.is_none() && fact.state == State::Asking
+                computer.is_some() && away.is_none() && fact.state == State::Asking && !fact.ask_for_bot
             })
             .map(|(fact, _, _)| kuvo_engine::PeerWaiting {
                 session: fact.session.clone(),
