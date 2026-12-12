@@ -1,6 +1,5 @@
 {
   "GET kuvo/box/backups/status": "Compatibility only: the desktop checks box.backups.status before reading this row. Daily backups are retired; remove this exception with the remaining desktop caller.",
-  "POST kuvo/agents/api/integration/:param/connect/external": "Compatibility only: sign_in_action takes its legacy callback only when the computer lacks sign-in.action. Rust advertises the common action route; external credentials are an engine provider method.",
   "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route.",
   "POST kuvo/box/backups/now": "Compatibility only: only an older computer offers Back Up Now in its backup row. Remove this exception with the remaining desktop caller.",
   "POST kuvo/computers/:param/setup": "Compatibility only: Set Up Again on older SSH-managed computers. Rust's keeper repairs itself.",
