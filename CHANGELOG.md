@@ -254,6 +254,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An update interrupted just as the new version starts is finished when Kuvo starts again. Before, it could be undone while the new version went on running.
 
 - A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
+- Websites in Kuvo’s browser open in the languages of the computer it runs on, in your order, and PDFs it saves use that computer’s paper size: US Letter or A4. A server without the app does this too.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

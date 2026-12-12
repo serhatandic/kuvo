@@ -6,6 +6,7 @@ pub mod files;
 pub mod git;
 pub mod ipc;
 pub mod keychain;
+pub mod locale;
 pub mod mac_box;
 pub mod platform;
 pub mod ssh_address;
