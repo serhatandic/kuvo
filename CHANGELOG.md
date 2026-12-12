@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- In narrow conversations, the usage limit label shortens so you can read when work resumes.
+
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
 
