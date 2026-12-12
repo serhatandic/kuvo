@@ -1,4 +1,4 @@
-//! The box's record of what its agents made (`artifacts/`), matching `artifacts/store.ts` 1:1.
+//! The box's record of its agents' outputs (`artifacts/`), matching `artifacts/store.ts` 1:1.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

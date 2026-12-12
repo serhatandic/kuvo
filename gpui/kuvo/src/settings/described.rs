@@ -408,7 +408,9 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 }
             }
             Kind::Open => match (&described.section, &described.address) {
-                (Some(section), _) => Control::Opens(Act::Section(section.clone())),
+                // (One drawn elsewhere in the app, not in Settings, would land nowhere: nothing to press.)
+                (Some(section), _) if super::layout::drawn_in_settings(section) => Control::Opens(Act::Section(section.clone())),
+                (Some(_), _) => Control::None,
                 (None, _) if let Some(integration) = &described.integration => Control::Opens(Act::Integration { id: integration.clone(), computer: described.integration_computer.clone() }),
                 (None, Some(address)) if opens(address, drawing.here) => Control::Opens(Act::Open(address.clone())),
                 _ => Control::None,

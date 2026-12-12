@@ -1159,7 +1159,7 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
-    /// What a row on the page open says beside it (a program's version), as drawn.
+    /// The quiet words at a row's end on the page open (a program's version, a size), as drawn.
     pub fn row_aside(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
     }

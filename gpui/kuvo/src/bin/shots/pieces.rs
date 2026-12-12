@@ -517,7 +517,7 @@ fn storage(layout: Layout, cx: &App) -> Vec<AnyElement> {
     let parts: [(&str, f32, &str); 7] = [
         ("Sessions", 1.21, "1.2 GB"),
         ("Worktrees", 5.63, "5.6 GB"),
-        ("What agents made", 0.42, "420 MB"),
+        ("Outputs", 0.42, "420 MB"),
         ("Browser", 0.30, "300 MB"),
         ("Library", 0.64, "640 MB"),
         ("Logs", 0.05, "47 MB"),
@@ -578,11 +578,10 @@ fn storage(layout: Layout, cx: &App) -> Vec<AnyElement> {
             cx,
         ),
         group(
-            header("What Agents Made"),
+            header("Outputs"),
             vec![
-                row("copies", "Copies of what agents made").line("Each version of the files agents write or change, so you can see what changed and put one back.").after(value("420 MB", cx)).draw(cx),
-                row("budget", "Older versions keep up to").line("Past it, the oldest go first. The newest version of each file always stays.").after(field("1", "GB", cx)).draw(cx),
-                row("older", "Older versions").line("805 MB now.").after(button("clear", "Clear…").removes().draw(cx)).draw(cx),
+                row("older", "Older versions").line("The newest version of each file always stays.").after(value("805 MB", cx)).after(button("clear", "Clear…").removes().draw(cx)).draw(cx),
+                row("budget", "Keep older versions up to").line("Past it, the oldest go first.").after(field("1", "GB", cx)).draw(cx),
             ],
             layout,
             cx,
