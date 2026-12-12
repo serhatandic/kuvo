@@ -39,7 +39,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Popovers, menus and dialogs
 
 - `PopoverCard`, `Raised::popover_surface`: the one raised surface for anything floating.
-- `Popover`, `anchor::place`: where a popover opens beside its trigger.
+- `Popover`, `anchor::place`: where a popover opens beside its trigger. `anchor::most_height` is the tallest one can be and stay inside the window: cap one whose list scrolls at it.
 - `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button; `ContextMenuArea` from a right-click.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests.

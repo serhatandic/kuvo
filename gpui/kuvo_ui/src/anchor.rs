@@ -177,6 +177,17 @@ fn pick(first: Pixels, other: Pixels, len: Pixels, lo: Pixels, hi: Pixels) -> Pi
     if outside(first) > px(0.) && outside(other) < outside(first) { other } else { first }
 }
 
+/// The part of the window popovers are placed in: all of it, less the shadow it draws itself.
+fn window_area(window: &Window) -> Bounds<Pixels> {
+    Bounds { origin: Point::default(), size: window.viewport_size() }.inset(window.client_inset().unwrap_or(px(0.)))
+}
+
+/// The tallest a popover can be and still be placed whole inside the window, [`MARGIN`] from its
+/// edges: what one with a list that scrolls caps itself at.
+pub fn most_height(window: &Window) -> Pixels {
+    (window_area(window).size.height - MARGIN * 2.).max(px(0.))
+}
+
 /// What a popover opens from.
 #[derive(Clone)]
 enum Target {
@@ -275,8 +286,7 @@ impl Element for Placed {
             Target::Point(at) => Bounds { origin: *at, size: Size::default() },
             Target::Area(area) => *area,
         };
-        let area = Bounds { origin: Point::default(), size: window.viewport_size() }.inset(window.client_inset().unwrap_or(px(0.)));
-        let placed = place(trigger, size, area, self.placement);
+        let placed = place(trigger, size, window_area(window), self.placement);
         let offset = placed.origin - bounds.origin;
         window.with_element_offset(point(offset.x.round(), offset.y.round()), |window| self.content.prepaint(window, cx));
     }
