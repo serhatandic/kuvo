@@ -219,12 +219,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     }
     // One sign of work at a time: while the last steps line spins (a tool running, thinking under
     // way), it says what's going on, and "Working…" under it would be a second spinner.
-    let step_under_way = matches!(rows.last(), Some(Entry::Steps { items, .. }) if items.iter().any(|(step, n)| match &step.content[*n] {
-        Content::Tool { state, .. } => call_status(state).0,
-        Content::Reasoning { done, .. } => !done,
-        _ => false,
-    }));
-    if conversation.running && !step_under_way {
+    let steps_busy = matches!(rows.last(), Some(Entry::Steps { items, .. }) if step_under_way(items, last_running_tool(items).is_some()));
+    if conversation.running && !steps_busy {
         // A summary's words while it runs (its row's `workingTitle`), or the conversation's (the
         // box's `workingTitle` as it opens it).
         let title = summarizing.or_else(|| conversation.working_title.clone())
@@ -1541,14 +1537,19 @@ fn shown_in_group(folded: bool, key: &str, items: &[(Rc<Step>, usize)], at: usiz
     let (step, n) = &items[at];
     match &step.content[*n] {
         // (A message refused before anything was sent didn't fail: it's no warning, folded.)
-        content @ Content::Tool { .. } => step_failed(content) || (waiting && waiting_at(items) == Some(at)),
+        content @ Content::Tool { .. } => step_failed(content) || (waiting && last_running_tool(items) == Some(at)),
         _ => false,
     }
 }
 
 /// The step of a group the conversation waits on you for, while it does: its last one under way.
-fn waiting_at(items: &[(Rc<Step>, usize)]) -> Option<usize> {
+fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
     items.iter().rposition(|(step, n)| matches!(&step.content[*n], Content::Tool { state, .. } if call_status(state).0))
+}
+
+/// A waiting tool counts for the whole group, but spins on its own row below the folded line.
+fn step_under_way(items: &[(Rc<Step>, usize)], running_tool: bool) -> bool {
+    running_tool || items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }))
 }
 
 /// Whether a group folds to a line: as its box says (its `line`), where it read the whole group.
@@ -1592,7 +1593,7 @@ fn folds(items: &[(Rc<Step>, usize)]) -> bool {
 fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waiting: bool, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     // What it waits on you for: its last step under way.
-    let waits_at = waiting.then(|| waiting_at(items)).flatten();
+    let waits_at = waiting.then(|| last_running_tool(items)).flatten();
     let rendered_files: Vec<Option<&crate::shown_files::ViewModel>> = items.iter().map(|(step, n)| rendered_shown_file(step, *n, looks)).collect();
     let non_shown_tools = items
         .iter()
@@ -1641,9 +1642,8 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
     // (A command printing stays in the line, which says it runs: its output shows once it's opened.)
     let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
-    let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));
     let id = SharedString::from(format!("group-{key}"));
-    let leading: AnyElement = if under_way.is_some() || thinking {
+    let leading: AnyElement = if step_under_way(items, under_way.is_some()) {
         spinner(SharedString::from(format!("{id}-spin")), IconSize::Nav, c.text_muted).into_any_element()
     } else {
         Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_faint).into_any_element()
