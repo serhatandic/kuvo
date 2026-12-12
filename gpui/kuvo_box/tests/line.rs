@@ -41,6 +41,7 @@ struct State {
     before_the_line: bool,
     restarts: usize,
     session_info: Option<(u16, Value)>,
+    blocked_read: Option<(Sender<()>, Receiver<()>)>,
     blocked_watch: Option<(Sender<()>, Receiver<()>)>,
     /// Its saved items aren't open yet: the waiting counts' topic is refused (`503`) as it opens.
     counts_starting: bool,
@@ -121,6 +122,12 @@ impl Transport for StandIn {
             ("GET", "kuvo/sessions/ses_1/location") => json(200, json!({ "place": "engine", "running": true })),
             ("GET", "api/session/active") => json(200, json!({ "data": { (SESSION): {} } })),
             ("GET", "api/session/ses_1/message") => {
+                if let Some((started, release)) = state.blocked_read.take() {
+                    drop(state);
+                    started.send(()).unwrap();
+                    let _ = release.recv();
+                    state = self.state();
+                }
                 state.reads += 1;
                 json(200, json!({ "data": state.messages.iter().rev().cloned().collect::<Vec<_>>() }))
             }
@@ -397,6 +404,67 @@ fn started(box_: &StandIn) -> (BoxClient, kuvo_box::Follow<ConversationUpdate>) 
         std::thread::yield_now();
     }
     (client, follow)
+}
+
+/// Hold the catch-up read while the line is open, then let the read and the refusal
+/// arrive in either order. The view hasn't taken either update yet.
+fn refused_events(refuse_first: bool) {
+    let box_ = StandIn::default();
+    box_.state().messages = vec![user("msg_1", "Run the tests", 1.0)];
+    let (client, follow) = started(&box_);
+    let counts = client.follow_waiting();
+    let route = "kuvo/setup/waiting/counts/events";
+    until("both topics on the line", || box_.state().names.contains_key(route));
+
+    let (reading, started_read) = channel();
+    let (release, held) = channel();
+    box_.state().blocked_read = Some((reading, held));
+    box_.state().messages.push(assistant("msg_2", "Passed.", 2.0));
+    box_.push(EVENTS, event("session.message.updated", json!({})));
+    started_read.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let refuse = || {
+        {
+            let state = box_.state();
+            let line = json!({ "t": state.names[EVENTS], "refused": { "status": 403, "message": "Events denied." } });
+            state.live.as_ref().unwrap().send(format!("{line}\n").into_bytes()).unwrap();
+        }
+        // The next topic on the same line proves the refusal was processed.
+        box_.push(route, json!({ "sessions": 4, "bots": 2, "queue": 1 }));
+        until("the count after the refusal", || matches!(counts.updates().try_recv(), Ok(kuvo_box::follow::Followed::Now(now)) if now.sessions == 4));
+    };
+    if refuse_first {
+        refuse();
+    }
+    release.send(()).unwrap();
+    if !refuse_first {
+        until("the unread reply", || !follow.updates().is_empty());
+        refuse();
+    }
+
+    // Stop waits for no consumer. Once closed, only the final updates remain.
+    follow.stop();
+    until("the follow to end", || follow.updates().is_closed());
+    let reply = follow.updates().try_recv().expect("the latest reply");
+    assert_eq!(words(&reply), Some(("msg_2".into(), "Passed.".into())), "{reply:?}");
+    if !refuse_first {
+        let ConversationUpdate::Failed(Error::Refused(why)) = follow.updates().try_recv().unwrap() else { panic!("expected a refusal") };
+        assert_eq!(why.status, 403);
+        assert_eq!(why.message, "Events denied.");
+    }
+    assert_eq!(follow.next_blocking(), None);
+    counts.stop();
+    box_.drop_stream();
+}
+
+#[test]
+fn refused_events_leave_the_unread_reply_before_the_error() {
+    refused_events(false);
+}
+
+#[test]
+fn a_reply_after_refused_events_supersedes_the_old_error() {
+    refused_events(true);
 }
 
 #[test]

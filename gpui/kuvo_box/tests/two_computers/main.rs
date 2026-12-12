@@ -75,6 +75,68 @@ fn bs_browser_opened_in_the_app_on_a_is_answered_on_its_socket() {
     assert_eq!(error["kind"], "failed", "{error}");
 }
 
+// MARK: A test that stalls ends, and takes its two computers with it
+
+/// Reads a terminal on B that says nothing more, from A: B is there and answers the link's checks,
+/// so this comes back only once the link or B is gone, as a request B never answers does.
+fn read_until_the_link_goes(two: &TwoComputers) {
+    let b = two.b_from_a();
+    let terminal = b.create_pty(None).expect("a terminal on B");
+    let connection = b.connect_pty(&terminal.id, None).expect("its socket, opened from A");
+    while let Some(PtyOutput::Bytes(_)) = connection.next_blocking() {}
+}
+
+/// What `test` failed with, once it has: its two computers (whose homes it leaves in `homes`) are
+/// stopped by then, their boxes gone and their folders removed.
+fn fails_and_leaves_nothing(test: impl FnOnce(&mut Vec<(std::path::PathBuf, String)>)) -> String {
+    let mut computers = Vec::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&mut computers))).expect_err("a stalled test never passes");
+    assert_eq!(computers.len(), 2);
+    for (home, pid) in computers {
+        assert!(!home.exists(), "{} is still there", home.display());
+        #[cfg(unix)]
+        assert!(!std::process::Command::new("ps").args(["-p", &pid]).output().unwrap().status.success(), "its box ({pid}) still runs");
+        #[cfg(not(unix))]
+        let _ = pid;
+    }
+    failed.downcast_ref::<String>().expect("what it failed with").clone()
+}
+
+/// Both computers' homes, and their boxes' pids.
+fn computers(two: &TwoComputers) -> Vec<(std::path::PathBuf, String)> {
+    [&two.a, &two.b].map(|side| {
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(side.home.join("run/serve.json")).unwrap()).unwrap();
+        (side.home.clone(), record["pid"].as_u64().expect("its pid").to_string())
+    }).to_vec()
+}
+
+/// A wait is over at its time even when what it asks never comes back: it once held the desktop
+/// build's one slot for 26 minutes on a wait of 2.
+#[test]
+fn a_wait_whose_request_is_never_answered_fails_and_stops_its_two_computers() {
+    let failed = fails_and_leaves_nothing(|kept| {
+        let two = TwoComputers::start();
+        *kept = computers(&two);
+        until("B to say more", Duration::from_secs(2), || -> Option<()> {
+            read_until_the_link_goes(&two);
+            None
+        });
+    });
+    assert!(failed.contains("B to say more"), "{failed}");
+}
+
+/// One outside any wait ends too, and fails a test that took no notice of it.
+#[test]
+fn a_request_never_answered_outside_a_wait_fails_the_test_that_ignores_it() {
+    let failed = fails_and_leaves_nothing(|kept| {
+        let two = TwoComputers::start();
+        *kept = computers(&two);
+        two.between(Duration::from_secs(2));
+        read_until_the_link_goes(&two);
+    });
+    assert!(failed.contains("the two computers were stopped"), "{failed}");
+}
+
 // MARK: A conversation on B, streaming into the app on A (#5221)
 
 const FIRST: &str = "Hello ";
@@ -840,6 +902,75 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
     });
 }
 
+// MARK: A late Stop
+
+/// Stop pressed in the app on A as a turn on B ended, and reaching B once the message that waited
+/// has a turn of its own: that turn goes on to its end, what still waits is held as after any
+/// Stop until Resume, and each message reaches B's agent once.
+#[test]
+fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running() {
+    let two = TwoComputers::start();
+    let session = "ses_lateStopOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["the first", [words("One."), { "until": "end-first" }]]));
+    two.agents("B", "agents.script", json!(["the second", [words("Two."), { "until": "end-second" }, words(" And done.")]]));
+    two.agents("B", "agents.script", json!(["the third", [words("Three.")]]));
+    let b = two.b_from_a();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let follow = b.follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            if let ConversationUpdate::Conversation(conversation) = update {
+                *shown = Some(conversation);
+            }
+        }
+    };
+    let says = |shown: &Option<Conversation>, text: &str| shown.as_ref().is_some_and(|now| now.running && last_words(now).as_deref() == Some(text));
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let first = BoxClient::new_id();
+    delivery.send(session, &Draft::new(first.clone(), "the first"), None).expect("sent from A");
+    until("the first turn in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        says(&shown, "One.").then_some(())
+    });
+    // What the app's Stop names: the turn on screen.
+    let on_screen = shown.as_ref().and_then(|now| now.turn.clone());
+    for text in ["the second", "the third"] {
+        let mut draft = Draft::new(BoxClient::new_id(), text);
+        draft.delivery = kuvo_box::Delivery::Queue;
+        delivery.send(session, &draft, None).expect("sent from A");
+    }
+    until("both to wait on B", Duration::from_secs(30), || b.queue(session).ok()?.items.filter(|items| items.len() == 2));
+    two.agents("B", "agents.go", json!(["end-first"]));
+    until("the second turn in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        says(&shown, "Two.").then_some(())
+    });
+
+    b.stop_session(session, on_screen.as_deref(), &[]).expect("Stop is taken");
+    two.agents("B", "agents.go", json!(["end-second"]));
+    until("the second turn to end by itself", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|now| !now.running && last_words(now).as_deref() == Some("Two. And done.")).map(|_| ())
+    });
+    assert_eq!(on_screen.as_deref(), Some(first.as_str()), "a turn goes by the message that began it");
+    // (A read of the queue answers what its last one saw, and looks again.)
+    until("only the third to wait", Duration::from_secs(30), || b.queue(session).ok()?.items.filter(|items| items.len() == 1));
+    assert!(b.queue(session).expect("B's queue").paused, "Stop holds what waits");
+
+    b.resume_queue(session).expect("Resume is taken");
+    until("the third turn, once resumed", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|now| !now.running && last_words(now).as_deref() == Some("Three.")).map(|_| ())
+    });
+    let prompts = two.agents("B", "agents.prompts", json!([]));
+    for text in ["the first", "the second", "the third"] {
+        let told = prompts.as_array().unwrap().iter().filter(|prompt| prompt.as_str().unwrap().contains(text)).count();
+        assert_eq!(told, 1, "{text}: {prompts}");
+    }
+}
+
 // MARK: A letter from a starter or Chief on another computer says so (#5589)
 
 /// Letters from A, left in A's outbox as send_message leaves them, reach conversations on B with
@@ -1213,6 +1344,7 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
         }
         let Some(next) = page.next.clone() else { break };
         page = app.session_outputs(session, Some(&next)).expect("the next page, asked of B");
+        two.went_on("a page of B's outputs");
     }
     eprintln!("{} outputs paged in {:?}", seen.len(), started.elapsed());
     assert_eq!(seen.len(), MADE, "every output of B's conversation, listed on A");
@@ -1752,6 +1884,61 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     assert_eq!(sent, ["Hello"]);
     b.delete_session(&session).unwrap();
     until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&session).err().filter(|e| e.status() == Some(404)));
+    let deleted = open();
+    until("the deletion on reopen", Duration::from_secs(30), || {
+        matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
+    });
+}
+
+/// A side chat started from A beside B's conversation, as the side panel starts one, while A's lists
+/// are still behind: it opens at once and never says it's gone, and its first message, sent through
+/// A's delivery, reaches its agent once and never the conversation it's beside. Deleted, it says so.
+#[test]
+fn a_new_side_chat_on_b_opens_before_a_lists_it() {
+    use kuvo_box::models::{StartHow, StartIn};
+    let two = TwoComputers::start();
+    let app = two.app();
+    let b = two.b_from_a();
+    let owner = two.on_b();
+    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
+    until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());
+    two.agents("B", "agents.script", json!(["Why?", [words("Because of B.")]]));
+
+    two.pause_b_to_a(true);
+    let side = b.start_session(&StartIn::Side(main.clone()), Some(&model), &StartHow::default()).unwrap().session;
+    assert_eq!(app.where_is(&side).unwrap_err().status(), Some(404), "A hasn't heard of it yet");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).unwrap();
+    let open = || app.follow_conversation_on(&side, Some(&two.b.key), FollowTiming::default());
+    let follow = open();
+    delivery.send(&side, &Draft::new(BoxClient::new_id(), "Why?"), None).unwrap();
+    let asked = |session: &str| -> Vec<String> {
+        owner.open_conversation(session, 100).unwrap().page.data.iter().filter_map(|message| match message {
+            Message::User(user) => Some(user.parts().words),
+            _ => None,
+        }).collect()
+    };
+    until("the reply saved on B", Duration::from_secs(30), || {
+        let page = owner.open_conversation(&side, 100).ok()?;
+        page.page.data.iter().any(|message| matches!(message, Message::Assistant(_))).then_some(())
+    });
+    two.pause_b_to_a(false);
+    until("the side chat's answer on A", Duration::from_secs(30), || {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Gone(why) => panic!("B still has the side chat: {why:?}"),
+                ConversationUpdate::Conversation(chat) if !chat.running && last_words(&chat).as_deref() == Some("Because of B.") => return Some(()),
+                _ => {}
+            }
+        }
+        None
+    });
+    assert_eq!(asked(&side), ["Why?"], "once, in the side chat");
+    assert!(asked(&main).is_empty(), "never in the conversation it's beside");
+
+    b.delete_session(&side).unwrap();
+    until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&side).err().filter(|error| error.status() == Some(404)));
     let deleted = open();
     until("the deletion on reopen", Duration::from_secs(30), || {
         matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())

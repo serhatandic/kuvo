@@ -248,6 +248,8 @@ pub struct ConversationView {
     shown_open: HashMap<String, crate::shown_files::OpenState>,
     /// Fixed clock for shots and tests (none: system clock).
     now: Option<f64>,
+    /// The conversation owner's key, distinct from the window's computer for a peer session.
+    edit_computer: Option<String>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
@@ -322,7 +324,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: HashSet::new(),
-            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
+            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
@@ -378,6 +380,7 @@ impl ConversationView {
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
             now: None,
+            edit_computer: computer.map(str::to_owned),
             edit_sent: None,
             edit_sent_keys: None,
             import_reminder: None,
@@ -1575,7 +1578,7 @@ impl ConversationView {
                 if self.earlier != conversation.earlier {
                     self.earlier_failed = None;
                 }
-                let (running, place) = (conversation.running, conversation.place);
+                let (running, turn, place) = (conversation.running, conversation.turn.clone(), conversation.place);
                 let told = conversation.messages.len();
                 self.bars.update(cx, |bars, cx| bars.conversation_changed(place, running, told, cx));
                 // The box's models (or this conversation's model) changed since: read again.
@@ -1626,6 +1629,7 @@ impl ConversationView {
                 self.open_panel_shows(cx);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
+                    composer.set_turn(turn);
                     composer.set_place(place, cx);
                     if read_models || returned || first && composer.reads() {
                         composer.read_models(cx);
@@ -1661,6 +1665,7 @@ impl ConversationView {
                 self.problem = Some(Problem::Gone(refusal.message));
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(false, cx);
+                    composer.set_turn(None);
                     composer.set_place_failed(Some(words), cx);
                 });
             }

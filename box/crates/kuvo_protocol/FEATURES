@@ -218,6 +218,7 @@ queue.items
 queue.once
 queue.steer
 queue.stop.arriving
+queue.stop.turn
 queue.waits
 remove-kuvo
 rental.export
@@ -304,6 +305,7 @@ vault.copies
 vault.export
 vault.grants-default
 vault.holder-changes
+vault.holder-conditional
 vault.import
 vault.pause-setup
 vault.run

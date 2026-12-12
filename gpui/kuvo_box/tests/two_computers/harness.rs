@@ -10,14 +10,20 @@
 //! reaches the boxes. They go with the test: dropped (a panic too), or with the test's process
 //! killed, the fixture's input ends and it stops them by their pids and removes their homes; the
 //! fixture killed, what it started is tied to it (adapter.mjs `tied`). One pair runs at a time.
+//!
+//! A test that stalls fails. The app's client waits for an answer for as long as the computer it
+//! asked is there, so a request one never answers would hold a wait past its time, and the build
+//! lane with it. A thread of the harness's own (`watch`) then stops the two computers, which ends
+//! the request, and the test fails saying what it was waiting for.
 
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -36,6 +42,14 @@ const ANSWERING: Duration = Duration::from_secs(30);
 const RESTARTING: Duration = Duration::from_secs(90);
 /// How long the fixture may take to stop both boxes once its input ends.
 const STOPPING: Duration = Duration::from_secs(60);
+/// How long past its time a wait's own request may still go unanswered.
+const UNANSWERED: Duration = Duration::from_secs(20);
+/// How long a test may go with no wait or command of the harness's: what it asks in between takes
+/// moments, and a window's own waits (`gpui/kuvo/tests`) a minute or two. Counted again from each,
+/// and from each `went_on`, so a long test isn't limited.
+const BETWEEN: Duration = Duration::from_secs(600);
+/// How long a stalled test may take to fail once its two computers are stopped.
+const FAILING: Duration = Duration::from_secs(60);
 
 /// Eight processes and two relays a pair: one pair at a time, whatever the test threads.
 static ONE_PAIR: Mutex<()> = Mutex::new(());
@@ -49,11 +63,47 @@ pub struct Side {
     pub key: String,
 }
 
-/// The fixture, until dropped: its input closing ends it, and it stops both boxes; one that
-/// doesn't is stopped by its pid (its tied monitor then stops what it started).
+/// The fixture's process: its input closing ends it, and it stops both boxes; one that doesn't is
+/// stopped by its pid (its tied monitor then stops what it started).
+struct Process {
+    child: Mutex<Child>,
+    input: Mutex<Option<ChildStdin>>,
+}
+
+impl Process {
+    fn kill(&self) {
+        let _ = held(&self.child).kill();
+    }
+
+    /// Ends it, and waits till it has: from the test's thread, or from the one that watches it.
+    fn stop(&self) {
+        let deadline = Instant::now() + STOPPING;
+        loop {
+            // (Held by a command the fixture doesn't read: killed at the deadline, which ends that.)
+            if let Ok(mut input) = self.input.try_lock() {
+                drop(input.take());
+            }
+            if !matches!(held(&self.child).try_wait(), Ok(None)) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let mut child = held(&self.child);
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The fixture, until dropped.
 struct Fixture {
-    child: Child,
-    input: Option<ChildStdin>,
+    process: Arc<Process>,
     /// Its output, a line at a time, read on a thread of its own.
     lines: Receiver<String>,
 }
@@ -63,7 +113,7 @@ impl Fixture {
         match self.lines.recv_timeout(within) {
             Ok(line) => line,
             Err(_) => {
-                let _ = self.child.kill();
+                self.process.kill();
                 panic!("the two computers' fixture said nothing for {within:?}, waiting for {waiting_for}");
             }
         }
@@ -72,16 +122,111 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        drop(self.input.take());
-        let deadline = Instant::now() + STOPPING;
-        while matches!(self.child.try_wait(), Ok(None)) {
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                break;
+        self.process.stop();
+    }
+}
+
+/// What a test with two computers is doing, for the thread that ends one that stalls.
+struct Doing {
+    /// What it waits for, for how long, and when that's given up on.
+    wait: Option<(String, Duration, Instant)>,
+    /// Its last wait or command, and when that was over.
+    last: (String, Instant),
+    between: Duration,
+    /// Why its two computers were stopped under it.
+    stalled: Option<String>,
+    over: bool,
+}
+
+struct Watched {
+    doing: Mutex<Doing>,
+    changed: Condvar,
+}
+
+thread_local! {
+    /// The two computers of the test on this thread.
+    static MINE: RefCell<Weak<Watched>> = const { RefCell::new(Weak::new()) };
+}
+
+impl Watched {
+    fn change<T>(&self, change: impl FnOnce(&mut Doing) -> T) -> T {
+        let changed = change(&mut held(&self.doing));
+        self.changed.notify_all();
+        changed
+    }
+
+    fn stalled(&self) -> Option<String> {
+        held(&self.doing).stalled.clone()
+    }
+
+    /// Waits till the test is over, or stalls: then stops its two computers, so what it's blocked
+    /// on ends and it fails. One that's still blocked after that ends the whole run.
+    fn watch(&self, process: &Process, boxes: &Boxes) {
+        let mut doing = held(&self.doing);
+        let why = loop {
+            if doing.over {
+                return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            let (due, why) = match &doing.wait {
+                Some((what, within, due)) => (*due, format!("waited {within:?} for {what}, and what it asked was still unanswered {UNANSWERED:?} later")),
+                None => (doing.last.1 + doing.between, format!("nothing waited for or done for {:?} after {:?}", doing.between, doing.last.0)),
+            };
+            let left = due.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break why;
+            }
+            doing = self.changed.wait_timeout(doing, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        };
+        drop(doing);
+        let why = format!("{why}; the two computers were stopped to end it. The app reached them so: {}", reached(boxes));
+        self.change(|doing| doing.stalled = Some(why.clone()));
+        let test = std::thread::current().name().unwrap_or_default().to_owned();
+        say(&format!("{test} stalled: {why}"));
+        process.stop();
+        let doing = held(&self.doing);
+        let (doing, _) = self.changed.wait_timeout_while(doing, FAILING, |doing| !doing.over).unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !doing.over {
+            say(&format!("{test} is still stuck with its two computers gone: the run ends here, its other tests not run"));
+            std::process::exit(101);
         }
-        let _ = self.child.wait();
+    }
+}
+
+/// How the app stands with each computer. (Asked on a thread of its own: what's stuck may be the app.)
+fn reached(boxes: &Boxes) -> String {
+    let (said, heard) = channel();
+    let boxes = boxes.clone();
+    std::thread::spawn(move || said.send(boxes.rows().iter().map(|row| format!("{} {:?}", row.computer.name, row.reach)).collect::<Vec<_>>().join(", ")));
+    heard.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "it doesn't say".into())
+}
+
+/// To the run's own output, as it happens: a test's is kept back until it ends.
+fn say(what: &str) {
+    let _ = writeln!(std::io::stderr(), "{what}");
+}
+
+/// A wait under way on this thread, until dropped.
+struct Waiting(Option<Arc<Watched>>);
+
+impl Waiting {
+    fn on(what: &str, within: Duration) -> Waiting {
+        let watched = MINE.with_borrow(Weak::upgrade);
+        if let Some(watched) = &watched {
+            watched.change(|doing| doing.wait = Some((what.to_owned(), within, Instant::now() + within + UNANSWERED)));
+        }
+        Waiting(watched)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(watched) = &self.0 {
+            watched.change(|doing| {
+                if let Some((what, ..)) = doing.wait.take() {
+                    doing.last = (what, Instant::now());
+                }
+            });
+        }
     }
 }
 
@@ -106,6 +251,8 @@ pub struct TwoComputers {
     pub boxes: Boxes,
     dial: Arc<FixtureDial>,
     fixture: Mutex<(Fixture, u64)>,
+    process: Arc<Process>,
+    watched: Arc<Watched>,
     _one: MutexGuard<'static, ()>,
 }
 
@@ -176,7 +323,8 @@ impl TwoComputers {
                 }
             }
         });
-        let mut fixture = Fixture { input: child.stdin.take(), child, lines };
+        let process = Arc::new(Process { input: Mutex::new(child.stdin.take()), child: Mutex::new(child) });
+        let mut fixture = Fixture { process: process.clone(), lines };
         let line = fixture.line(STARTING, "the two computers to start and join");
         let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the two computers didn't start: {line:?}"));
         let side = |name: &str| Side { home: PathBuf::from(ready[name]["home"].as_str().expect("a home")), key: ready[name]["key"].as_str().expect("a key").to_owned() };
@@ -194,7 +342,15 @@ impl TwoComputers {
             timing: Default::default(),
         });
         boxes.start();
-        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, dial, fixture: Mutex::new((fixture, 0)), _one: one };
+        let watched = Arc::new(Watched {
+            doing: Mutex::new(Doing { wait: None, last: ("the two computers started".into(), Instant::now()), between: BETWEEN, stalled: None, over: false }),
+            changed: Condvar::new(),
+        });
+        MINE.set(Arc::downgrade(&watched));
+        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, dial, fixture: Mutex::new((fixture, 0)), process, watched, _one: one };
+        let (watched, process, boxes) = (two.watched.clone(), two.process.clone(), two.boxes.clone());
+        let test = std::thread::current().name().unwrap_or("a two-computer test").to_owned();
+        std::thread::Builder::new().name(test).spawn(move || watched.watch(&process, &boxes)).expect("a thread to watch the test");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let row = two.boxes.rows().into_iter().find(|row| row.key() == two.b.key);
@@ -254,13 +410,27 @@ impl TwoComputers {
         let _ = self.command(on, "box.start", json!([]), RESTARTING);
     }
 
+    /// How long this test may go with no wait or command of its own (`BETWEEN` unless given).
+    pub fn between(&self, most: Duration) {
+        self.watched.change(|doing| doing.between = most);
+    }
+
+    /// The test got on, in a long run of requests with no wait or command between them.
+    pub fn went_on(&self, what: &str) {
+        self.watched.change(|doing| doing.last = (what.to_owned(), Instant::now()));
+    }
+
     fn command(&self, on: &str, call: &str, args: Value, within: Duration) -> Value {
         let mut fixture = self.fixture.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fixture.1 += 1;
         let id = fixture.1;
-        let input = fixture.0.input.as_mut().expect("the fixture's input");
-        writeln!(input, "{}", json!({ "id": id, "on": on, "call": call, "args": args })).expect("told");
+        {
+            let mut input = held(&self.process.input);
+            let Some(input) = input.as_mut() else { panic!("{on}'s {call}: {}", self.watched.stalled().unwrap_or_else(|| "the two computers were stopped".into())) };
+            writeln!(input, "{}", json!({ "id": id, "on": on, "call": call, "args": args })).expect("told");
+        }
         let line = fixture.0.line(within, call);
+        self.watched.change(|doing| doing.last = (format!("{on}'s {call}"), Instant::now()));
         let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the fixture said {line:?}"));
         assert_eq!(answer["id"], id);
         assert_eq!(answer["ok"], true, "{on}'s {call} failed: {}", answer["error"]);
@@ -270,16 +440,29 @@ impl TwoComputers {
 
 impl Drop for TwoComputers {
     fn drop(&mut self) {
-        // The app lets go of them first; then the fixture (dropped after) stops them.
+        // The app lets go of them first; then the fixture stops them.
         self.boxes.stop();
+        self.process.stop();
+        self.watched.change(|doing| doing.over = true);
+        // (A test that took no notice of what it was blocked on being ended fails all the same.)
+        if let Some(why) = self.watched.stalled() && !std::thread::panicking() {
+            panic!("{why}");
+        }
     }
 }
 
-/// Waits for `check` to give something, failing after `within` with what it waited for.
+/// Waits for `check` to give something, failing after `within` with what it waited for. A `check`
+/// that doesn't come back is ended a little after that (`UNANSWERED`), with the two computers.
 pub fn until<T>(what: &str, within: Duration, mut check: impl FnMut() -> Option<T>) -> T {
+    let waiting = Waiting::on(what, within);
     let deadline = Instant::now() + within;
     loop {
-        if let Some(found) = check() {
+        let found = check();
+        // (Nothing it finds once they're stopped counts.)
+        if let Some(why) = waiting.0.as_ref().and_then(|watched| watched.stalled()) {
+            panic!("{why}");
+        }
+        if let Some(found) = found {
             return found;
         }
         assert!(Instant::now() < deadline, "waited {within:?} for {what}");

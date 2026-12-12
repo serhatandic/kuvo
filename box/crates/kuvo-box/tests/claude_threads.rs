@@ -494,7 +494,7 @@ async fn background_scenario(root: PathBuf, native: bool, handover: bool) {
             biased;
             _ = changed.changed() => assert!(store.background().work(false).contains_key(SESSION), "a completed task must hold the conversation open until its next turn"),
             event = events.recv() => match event.unwrap() {
-                InboxEvent::Started { session } if session == SESSION => break,
+                InboxEvent::Started { session, .. } if session == SESSION => break,
                 InboxEvent::Enqueued { session, input } if failed && session == SESSION
                     && input.metadata.as_ref().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) => {
                     panic!("a failed completion must not wait in the routine inbox");
@@ -614,7 +614,7 @@ async fn multiple_background_scenario(root: PathBuf) {
     fs::write(root.join("task-done"), "done").unwrap();
     // Claude starts task B's native turn while A's notification is waiting for a fallback.
     loop {
-        if let InboxEvent::Started { session } = events.recv().await.unwrap()
+        if let InboxEvent::Started { session, .. } = events.recv().await.unwrap()
             && session == SESSION
         {
             break;
@@ -773,7 +773,7 @@ async fn gathered_background_scenario(root: PathBuf) {
                     "a completion was admitted twice"
                 );
             }
-            InboxEvent::Started { session } if session == SESSION => {
+            InboxEvent::Started { session, .. } if session == SESSION => {
                 panic!("a fallback began a turn before its routine admission");
             }
             _ => {}
@@ -863,7 +863,7 @@ async fn gathered_background_scenario(root: PathBuf) {
 
     if late_native {
         loop {
-            if let InboxEvent::Started { session } = events.recv().await.unwrap()
+            if let InboxEvent::Started { session, .. } = events.recv().await.unwrap()
                 && session == SESSION
             {
                 break;

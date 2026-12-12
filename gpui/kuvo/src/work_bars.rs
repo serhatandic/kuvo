@@ -423,7 +423,7 @@ impl WorkBars {
         cx.notify();
         let (client, id) = (self.client.clone(), session.to_owned());
         let stopped = id.clone();
-        self.spawn(cx, move || client.stop_session(&id, &[]), move |this, result, cx| {
+        self.spawn(cx, move || client.stop_session(&id, None, &[]), move |this, result, cx| {
             this.stopping.remove(&stopped);
             if let Err(error) = result {
                 this.failure = Some(format!("It didn’t stop: {}", kuvo_box::accounts::said(&error)));

@@ -593,6 +593,17 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Stop the turn under way only if it's one of `turns`: one begun since goes on.
+    fn interrupt_turns<'a>(&'a self, id: &'a str, _turns: Vec<String>) -> AgentCall<'a, bool> {
+        self.interrupt(id, false)
+    }
+
+    /// The turn under way, one still starting too, by the id of what began it; none where it
+    /// can't be said.
+    fn current_turn<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Whether the conversation's transcript has this message.
     fn has_message<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async { Ok(false) })

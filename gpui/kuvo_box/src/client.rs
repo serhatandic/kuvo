@@ -489,7 +489,7 @@ impl BoxClient {
     /// The conversation's runtime, as the owner reports it.
     pub fn conversation_runtime(&self, session: &str, location: &Location) -> Result<Runtime> {
         match location {
-            Location::Here(runtime) => Ok(*runtime),
+            Location::Here(runtime) => Ok(runtime.clone()),
             Location::Peer { on } => self.get(&messages::peer_route(&on.id, session, "location")),
         }
     }

@@ -977,6 +977,14 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.runs()?.interrupt_and(id.to_owned(), resume).await })
     }
 
+    fn interrupt_turns<'a>(&'a self, id: &'a str, turns: Vec<String>) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.runs()?.interrupt_turns(id.to_owned(), turns).await })
+    }
+
+    fn current_turn<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<String>> {
+        Box::pin(async move { self.runs()?.current_turn(id.to_owned()).await })
+    }
+
     fn asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
         Box::pin(async move {
             let runs = self.runs()?;
@@ -1344,10 +1352,13 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                 .running
                 .as_ref()
                 .map(|runs| {
-                    runs.running()
-                        .iter()
-                        .map(|id| (id.clone(), serde_json::json!({ "type": "busy" })))
-                        .collect()
+                    let running = runs.running();
+                    let turns = runs.turns();
+                    let busy = |id: &String| match turns.get(id) {
+                        Some(turn) => serde_json::json!({ "type": "busy", "turn": turn }),
+                        None => serde_json::json!({ "type": "busy" }),
+                    };
+                    running.iter().map(|id| (id.clone(), busy(id))).collect()
                 })
                 .unwrap_or_default();
             let mut answer = serde_json::json!({ "data": busy });

@@ -224,10 +224,14 @@ pub(crate) async fn own_conversation(
             // as an open on the owner does, not restore the list's old flag.
             let prefix = if place["place"] == "agents" { "kuvo/agents/" } else { "" };
             let active = crate::open::whole(read(format!("{prefix}api/session/active")).await).await;
-            let Some(running) = active.ok().and_then(|active| crate::open::active_session(&active, session)) else {
+            let active = active.ok();
+            let Some(running) = active.as_ref().and_then(|active| crate::open::active_session(active, session)) else {
                 return refused(StatusCode::SERVICE_UNAVAILABLE, "Couldn’t check whether this conversation is working. Try again.");
             };
             place["running"] = running.into();
+            if let Some(turn) = active.as_ref().and_then(|active| crate::open::active_turn(active, session)) {
+                place["turn"] = turn.into();
+            }
             Reply::json(StatusCode::OK, place)
         },
         Resource::Queue => read(format!("kuvo/sessions/{session}/queue?items=1")).await,

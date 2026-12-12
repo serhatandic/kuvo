@@ -15,6 +15,7 @@ case "$lane" in
     rust) workspace=gpui; limit=$((16 * 1024 * 1024)) ;;
     *) exit 64 ;;
 esac
+"$scripts/sccache-server.sh"
 case "${1:-}" in
     build|check|test|run) ;;
     *) exec cargo "$@" ;;

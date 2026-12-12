@@ -32,6 +32,7 @@ const CHOSEN: &str = "vault.run";
 /// A computer that changes or deletes an item it alone keeps when another computer asks it to
 /// (#5646): the item's value never leaves it to do so.
 pub const HOLDER_CHANGES: &str = "vault.holder-changes";
+const HOLDER_CONDITIONAL: &str = "vault.holder-conditional";
 /// How long a change asked of the computer that keeps an item waits for its answer: that computer
 /// has the main accept it first.
 const HOLDER_WAIT: Duration = Duration::from_secs(45);
@@ -265,6 +266,7 @@ enum Message {
     /// A change to an item only the receiving computer keeps (#5646), asked from another computer:
     /// the receiver makes it as its own edit (`given`; none: a removal), and answers with
     /// `request`. New values come sealed in this mail; nothing of the item's goes back.
+    #[serde(alias = "changeIfCurrent")]
     Change {
         request: String,
         id: String,
@@ -546,13 +548,20 @@ impl Fleet {
             return Err(Error::refused(400, format!("Where it’s kept can’t be changed from here: its value stays on {name}.")));
         }
         let away = || Error::refused(503, format!("{name} isn’t answering, so nothing was changed. Try again once it’s back."));
-        if view.lacks(&key, HOLDER_CHANGES) {
+        let conditional = given.as_ref().is_some_and(|body| body.contains_key("expectedChanged"));
+        if view.lacks(&key, HOLDER_CHANGES) || conditional && view.lacks(&key, HOLDER_CONDITIONAL) {
             return Err(Error::refused(409, format!("{name} can take this change once its Kuvo Code updates, which it does by itself.")));
         }
         let host = self.host(&key).ok_or_else(away)?;
+        if conditional && !view.advertises(&key, HOLDER_CONDITIONAL) {
+            return Err(away());
+        }
         let before = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(id).map(|item| item.revision.clone()));
         let request = token()?;
-        let message = json!({"kind":"change","request":request,"id":id,"given":given,"by":by});
+        // Even if the holder rolls back after announcing support, an older
+        // receiver must never interpret a conditional edit as a plain change.
+        let kind = if conditional { "changeIfCurrent" } else { "change" };
+        let message = json!({"kind":kind,"request":request,"id":id,"given":given,"by":by});
         // (Only where it was never reached is nothing changed for sure: once it has the change,
         // it may still save it after this stops waiting.)
         let (tx, rx) = oneshot::channel();
@@ -561,6 +570,8 @@ impl Fleet {
             self.send(host, &message).await.map_err(|_| away())?;
             match tokio::time::timeout(HOLDER_WAIT, rx).await {
                 Ok(Ok((200, _))) => Ok(()),
+                Ok(Ok((409, words))) if conditional && words == crate::config::CHANGED_SINCE =>
+                    Err(Error::refused(409, crate::config::CHANGED_SINCE)),
                 Ok(Ok((status, words))) => Err(Error::refused(status, format!("{name} couldn’t save it. {words}"))),
                 _ => Err(Error::refused(504, format!("{name} has the change but hasn’t said it’s saved yet. Check again in a moment."))),
             }
@@ -1107,6 +1118,17 @@ impl Fleet {
     }
 
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
+        let conditional = matches!(&edit, Edit::Change(_, body) if body.contains_key("expectedChanged"));
+        match self.edit_item(resident, by, edit).await {
+            // A racing proposal was refused by the main (including an older
+            // main). Give Settings the same conflict as a local writer.
+            Err(error) if conditional && error.status == 409 && error.message == conflict().message =>
+                Err(Error::refused(409, crate::config::CHANGED_SINCE)),
+            result => result,
+        }
+    }
+
+    async fn edit_item(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
         // (Said first, before waiting on the main for anything.)

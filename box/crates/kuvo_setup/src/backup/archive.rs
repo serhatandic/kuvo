@@ -354,25 +354,6 @@ pub(super) fn open(
     })
 }
 
-pub(super) fn single_json<T: serde::de::DeserializeOwned>(
-    file: &Path,
-    key: &RecoveryKey,
-    context: &[u8],
-    scratch: &Path,
-    expected: &str,
-) -> Result<T> {
-    let mut read = false;
-    with_entries(file, key, context, scratch, |name, contents| {
-        if name != expected || read {
-            return Err(Error::Message("Unexpected entry in the backup."));
-        }
-        read = true;
-        Ok(serde_json::from_reader(contents)?)
-    })?
-    .pop()
-    .ok_or(Error::Message("The backup entry is missing."))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

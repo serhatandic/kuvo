@@ -71,10 +71,6 @@ impl Roots {
         Self(roots)
     }
 
-    pub fn locations(&self) -> impl Iterator<Item = &Path> {
-        self.0.values().map(PathBuf::as_path)
-    }
-
     pub fn get(&self, root: &str) -> Option<&Path> {
         self.0.get(root).map(PathBuf::as_path)
     }

@@ -102,11 +102,12 @@ impl Work {
         session: &str,
         holds: bool,
         items: Vec<String>,
+        turn: Option<String>,
     ) -> Result<Value, Refusal> {
         self.kept().note_stopped(session);
         self.answer_request(engine, session).await;
         self.end_wake_ups(session);
-        let state = self.list.engine().stop_work(session, holds, items).await?;
+        let state = self.list.engine().stop_work(session, holds, items, turn).await?;
         self.end_background(engine, session).await;
         Ok(state)
     }
@@ -167,17 +168,29 @@ impl Work {
     }
 
     /// Stop on a conversation someone started: as `stop_work`, its lead told the user stopped it.
-    /// None for one that isn't someone's work.
+    /// None for one that isn't someone's work, and for a Stop that comes once another turn than
+    /// the one it's for (`turn`) is under way: its work goes on, so only its queue is held.
     async fn stop_conversation(
         &self,
         session: &str,
         items: Vec<String>,
+        turn: Option<String>,
     ) -> Option<Result<Value, Refusal>> {
         let engine = self.list.engine().work_engine();
         let data = engine.session_data(session).await.ok()?;
         started_by(&data)?;
+        if let Some(turn) = &turn {
+            // (Paused first, so nothing that waits begins meanwhile.)
+            if let Err(refusal) = self.list.engine().pause_for_user(session, false).await {
+                return Some(Err(refusal));
+            }
+            let now = engine.current_turn(session).await;
+            if now.is_some_and(|now| now != *turn && !items.contains(&now)) {
+                return None;
+            }
+        }
         let lead = self.lead_waiting_on(&engine, &data, None).await;
-        let state = self.stop_work(&engine, session, true, items).await;
+        let state = self.stop_work(&engine, session, true, items, turn).await;
         if state.is_ok() {
             if let Some(lead) = lead {
                 self.tell_starters(&[(lead, self.stopped_line(&data))]);
@@ -225,7 +238,7 @@ impl Work {
             // (What waits is held only where a turn stopped: with none running, its next message
             // just goes.)
             if self
-                .stop_work(&engine, id, turn || asking, Vec::new())
+                .stop_work(&engine, id, turn || asking, Vec::new(), None)
                 .await
                 .is_err()
             {
@@ -242,7 +255,7 @@ impl Work {
         self.forget_wakes(own);
         if working.contains(own) {
             let _ = self
-                .stop_work(&engine, own, turns.contains(own), Vec::new())
+                .stop_work(&engine, own, turns.contains(own), Vec::new(), None)
                 .await;
         }
         // Stopped leads hear from their own lead; the bot still hears as it goes on.
@@ -265,8 +278,8 @@ impl Work {
 pub struct Stops(pub Work);
 
 impl WorkStops for Stops {
-    fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a> {
-        Box::pin(self.0.stop_conversation(session, items))
+    fn stop<'a>(&'a self, session: &'a str, items: Vec<String>, turn: Option<String>) -> WorkStopped<'a> {
+        Box::pin(self.0.stop_conversation(session, items, turn))
     }
 
     fn note_changed(&self, bot: &str) {

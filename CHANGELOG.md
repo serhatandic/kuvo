@@ -7,12 +7,28 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
+- Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
+
+- If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
+
+- When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
+
+- When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
+- New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+- Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
+
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
+
+- In narrow conversations, the usage limit label shortens so you can read when work resumes.
+- Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
 - A conversation you start on another computer opens even while the sidebar is catching up.
+- If a computer refuses live updates, the latest messages stay visible alongside the error.
+- A conversation you start on another computer opens even while the sidebar is catching up, and so does a side chat beside one.
 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 - Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
@@ -21,6 +37,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - While a computer's Kuvo is starting, the Work Queue says it's loading instead of showing an older list and counts as current, and the dots in the sidebar's icons show as last checked until Kuvo counts again.
+- Providers you're signed in to with OpenCode stay in place in Accounts after a change or while they're read again. One that takes long says “Checking…” in its row.
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
 - Bots and sessions that list their sessions or the agents they can reach now get a short list: what's working, asking, failed or active in the last day, and a line for the rest. Older ones are still found by name, by asking for all of them a page at a time, or by writing to them by name.
 
@@ -96,6 +113,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo can hold new turns at a share of a plan’s 5-hour or weekly limit, with defaults, account caps and conversation overrides. Waiting messages go on after the reset.
 - Pressing Stop just as an agent finishes no longer says it couldn’t stop. What waits stays paused as usual.
+- Pressing Stop just as an agent finishes no longer stops the message that goes next. If that message had already started, it runs to its end, and the rest of the queue stays paused. The same for conversations on your other computers.
 - Kuvo no longer makes daily backups to another computer. Existing backup files stay where they are, and safety copies before updates or moves remain. The Vault exports readable Bitwarden JSON (except files), and imports sign-ins, notes, API and SSH keys.
 - After Stop and Resume, or rearranging messages during a turn, the agent takes waiting messages in the order shown in the queue.
 

@@ -433,7 +433,7 @@ impl Work {
             Err(said) => return said,
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
-        if let Err(refusal) = self.stop_work(engine, id, false, Vec::new()).await {
+        if let Err(refusal) = self.stop_work(engine, id, false, Vec::new(), None).await {
             let why = refusal_words(refusal).await;
             return refused(format!("Couldn't stop \"{title}\": {why}"));
         }
@@ -966,7 +966,7 @@ impl Work {
                 continue;
             }
             if self
-                .stop_work(engine, id, turn || asking, Vec::new())
+                .stop_work(engine, id, turn || asking, Vec::new(), None)
                 .await
                 .is_ok()
             {

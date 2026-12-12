@@ -38,6 +38,7 @@ use kuvo_ui::{ActiveTheme as _, IconName, TextField, TextFieldEvent};
 use serde_json::Value;
 
 use crate::areas::Reading;
+use crate::new_folder::{MakesFolders, NewFolder};
 use crate::updates::Updates;
 
 pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone, UpdateAct};
@@ -327,14 +328,32 @@ struct Left {
     list_filters: HashMap<String, String>,
 }
 
-/// New Folder…, in a folder chooser: the name being typed in place, and why the computer didn't
-/// make it.
-pub(crate) struct NewFolder {
-    pub(crate) field: Entity<TextField>,
-    pub(crate) focus: bool,
-    pub(crate) making: bool,
-    pub(crate) problem: Option<String>,
-    _events: Subscription,
+impl MakesFolders for SettingsView {
+    fn new_folder(&mut self) -> &mut Option<NewFolder> {
+        &mut self.new_folder
+    }
+
+    /// Made, the chooser opens it, ready for Choose. Refused, it says why in place.
+    fn make_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.folder_picker.as_ref().and_then(|picker| picker.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
+        let Some(name) = self.new_folder.as_mut().and_then(|new| new.ask(cx)) else { return };
+        cx.notify();
+        let shown = path.clone();
+        self.run("settings-new-folder", move |client| client.make_folder(&path, &name), move |this, made, cx| {
+            // (Gone elsewhere meanwhile: nothing to open.)
+            if this.folder_picker.as_ref().is_none_or(|picker| picker.path != shown) {
+                return;
+            }
+            match made {
+                Ok(path) => this.browse_folder(path, cx),
+                Err(error) => {
+                    if let Some(new) = this.new_folder.as_mut() {
+                        new.refused(said(&error));
+                    }
+                }
+            }
+        }, cx);
+    }
 }
 
 #[derive(Clone)]
@@ -2595,57 +2614,13 @@ impl SettingsView {
 
     /// New Folder… in the folder chooser: a name typed in place, in the folder shown.
     pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| TextField::new(cx).placeholder("Folder name"));
-        let events = cx.subscribe(&field, |this: &mut SettingsView, _, event: &TextFieldEvent, cx| {
-            match event {
-                TextFieldEvent::Submit(_) => this.make_new_folder(cx),
-                TextFieldEvent::Cancel => this.new_folder = None,
-                TextFieldEvent::Changed => {
-                    if let Some(new) = this.new_folder.as_mut() {
-                        new.problem = None;
-                    }
-                }
-            }
-            cx.notify();
-        });
-        self.new_folder = Some(NewFolder { field, focus: true, making: false, problem: None, _events: events });
+        self.new_folder = Some(NewFolder::new(cx));
         cx.notify();
     }
 
     /// The name typed in New Folder…, while it's open.
     pub fn new_folder_field(&self) -> Option<&Entity<TextField>> {
-        self.new_folder.as_ref().map(|new| &new.field)
-    }
-
-    /// Asks the computer to make the folder named in New Folder…, in the folder shown; made, the
-    /// chooser opens it, ready for Choose. Refused, it says why in place.
-    pub(crate) fn make_new_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.folder_picker.as_ref().and_then(|picker| picker.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
-        let Some(new) = self.new_folder.as_mut().filter(|new| !new.making) else { return };
-        let name = new.field.read(cx).text().to_owned();
-        if name.trim().is_empty() {
-            return;
-        }
-        new.making = true;
-        new.problem = None;
-        cx.notify();
-        let shown = path.clone();
-        self.run("settings-new-folder", move |client| client.make_folder(&path, &name), move |this, made, cx| {
-            // (Gone elsewhere meanwhile: nothing to open.)
-            if this.folder_picker.as_ref().is_none_or(|picker| picker.path != shown) {
-                return;
-            }
-            match made {
-                Ok(path) => this.browse_folder(path, cx),
-                Err(error) => {
-                    if let Some(new) = this.new_folder.as_mut() {
-                        new.making = false;
-                        new.problem = Some(said(&error));
-                        new.focus = true;
-                    }
-                }
-            }
-        }, cx);
+        self.new_folder.as_ref().map(NewFolder::field)
     }
 
     /// Opens the confirm the box asked for, with its words; `act` is what going ahead does.

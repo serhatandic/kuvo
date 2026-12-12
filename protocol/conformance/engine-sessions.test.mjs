@@ -759,6 +759,56 @@ test("Stop holds a steer ahead of the queue until Resume", { timeout: 45000 }, a
   assert.equal(here.agents.prompts()[1], "Next.");
 });
 
+// Stop names the turn the app showed. Coming as the message that waited begins its own turn, it
+// leaves that one going and holds only what still waits. A session someone started is the same:
+// not noted as stopped, so its lead isn't told it was.
+for (const [whose, metadata] of [["you write to", undefined], ["another session started", { kuvo: { startedBy: "ses_lead" } }]]) {
+  test(`a Stop for a turn that ended leaves the next one running, in a conversation ${whose}`, { timeout: 60000 }, async t => {
+    const session = "ses_stopLate";
+    const { here } = await onAgents(t, "stop-late", [[session, metadata ? { metadata } : {}], "ses_lead"], { start: false });
+    here.agents.script("The first", [said("One."), { until: "end-first" }]);
+    here.agents.script("The second", [said("Two."), { until: "end-second" }, said("Done.")]);
+    const record = await here.start().ready();
+    const base = `kuvo/sessions/${session}`;
+    const call = (method, at, body) => request(record, method, at, body, desktop);
+    const turn = async () => (await call("GET", "kuvo/agents/api/session/active")).json.data[session]?.turn;
+    const told = text => here.agents.prompts().filter(prompt => prompt.includes(text)).length;
+    const marks = path.join(here.home, "run", "work", "stopped.json");
+    const noted = () => fs.existsSync(marks) && session in readJSON(marks);
+    assert.equal((await call("POST", base + "/send", { id: "msg_first", words: "The first", delivery: "steer" })).status, 200);
+    await until(() => told("The first") === 1, "The first turn never started.", 20000);
+    assert.equal(await turn(), "msg_first");
+    assert.equal((await call("GET", base + "/open")).json.turn, "msg_first");
+    for (const [id, words] of [["msg_second", "The second"], ["msg_third", "The third"]]) {
+      assert.equal((await call("POST", base + "/send", { id, words, delivery: "queue" })).status, 200);
+    }
+    here.agents.go("end-first");
+    await until(() => told("The second") === 1, "The message that waited never started.", 20000);
+    assert.equal(await turn(), "msg_second");
+
+    const stopped = await call("POST", base + "/stop", { items: [], turn: "msg_first" });
+    assert.equal(stopped.status, 200, stopped.text);
+    assert.equal(stopped.json.paused, true);
+    assert.equal(await turn(), "msg_second", "The turn under way was stopped.");
+    here.agents.go("end-second");
+    const idles = async () => (await here.agents.rows(record, session)).filter(row => row.type === "idle").map(row => row.outcome);
+    await until(async () => (await idles()).length === 2, "The second turn never ended.", 20000);
+    assert.deepEqual((await idles()), ["succeeded", "succeeded"]);
+    assert.equal(here.agents.sent("session/cancel").length, 0);
+    assert.equal(noted(), false, "It was noted as stopped.");
+    assert.deepEqual((await queueItems(record, session)).map(row => row.id), ["msg_third"]);
+
+    // The turn it names, once that's the one under way, stops as ever.
+    here.agents.script("The third", [said("Three."), "hang"]);
+    assert.equal((await call("POST", base + "/queue/resume")).status, 200);
+    await until(() => told("The third") === 1, "What waited never went once resumed.", 20000);
+    assert.equal((await call("POST", base + "/stop", { turn: "msg_third" })).status, 200);
+    await until(() => here.agents.sent("session/cancel").length === 1, "Stop never stopped its turn.", 20000);
+    assert.equal(noted(), Boolean(metadata));
+    for (const text of ["The first", "The second", "The third"]) assert.equal(told(text), 1, text);
+  });
+}
+
 for (const action of ["Resume", "Steer", "Send Now"]) {
   test(`Stop and ${action} drain several held messages in the displayed order, once each`, { timeout: 60000 }, async t => {
     const session = "ses_stopSeveral";

@@ -1203,7 +1203,7 @@
     },
     "GET kuvo/agents/api/session/active": {
       "area": "sessions",
-      "description": "The coding-agent conversations with a run under way now (`release-switch`: and the turns that follow an engine model through this bridge)."
+      "description": "The coding-agent conversations with a run under way now, each with its `turn` (`release-switch`: and the turns that follow an engine model through this bridge)."
     },
     "PATCH kuvo/agents/api/session/:id/summarize": {
       "description": "Save a conversation's own automatic summary limit on its owning computer. value is text in thousands of tokens (250, 250k or 250000); empty follows its Settings row. Returns the refreshed conversation header, including summarize (text control with value, placeholder, suffix, source, line, can, canFollow, followTitle and effective tokens or null). Changes apply on the next turn."
@@ -1327,11 +1327,11 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
-      "description": "Where the owning computer runs its session (`place`, `running`), read through this box."
+      "description": "Where the owning computer runs its session (`place`, `running`, and the `turn` under way), read through this box."
     },
     "GET kuvo/peer-session/:computer/:session/session": {
       "area": "sessions",
@@ -1477,7 +1477,7 @@
     },
     "POST kuvo/sessions/:id/stop": {
       "area": "sessions",
-      "description": "Stop: hold and pause the queue, then stop the run; `items` holds sends still on their way."
+      "description": "Stop: hold and pause the queue, then stop the run; `items` holds sends still on their way. `turn` names the turn it's for: once another has begun, that one goes on and only the queue is held. Without it, whatever runs is stopped."
     },
     "POST kuvo/sessions/:id/queue/hold": {
       "area": "sessions",
@@ -1661,7 +1661,7 @@
     },
     "PATCH kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Changes an item; a value `null` takes it away. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
+      "description": "Changes an item; a value `null` takes it away. Settings sends `expectedChanged` to refuse an edit if the item’s `changed` stamp has moved (409). Forwarding that edit requires `vault.holder-conditional` on the computer keeping it. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
     },
     "DELETE kuvo/vault/items/:id": {
       "area": "vault",

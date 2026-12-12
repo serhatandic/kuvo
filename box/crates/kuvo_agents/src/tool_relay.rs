@@ -10,6 +10,7 @@
 //! same address with the same key. The next resident keeps the keys of
 //! conversations that still have live holders, and prunes only with a complete inventory.
 
+mod integration_recovery;
 mod integrations;
 mod places;
 mod servers;
@@ -203,8 +204,9 @@ const FORWARDER_WAITS: Duration = Duration::from_secs(80);
 /// the first time; how long an agent's next message waits to hear whether
 /// one that wasn't there answers now (the check goes on without it); how
 /// often one that isn't there is checked, first a few minutes on, then
-/// twice as long each time, up to the most; and how long a command's server
-/// no connection uses runs.
+/// twice as long each time, up to the most; how soon an integration that
+/// couldn't list its tools is asked again (then twice as long each time, up to
+/// the same most); and how long a command's server no connection uses runs.
 #[derive(Clone, Copy, Debug)]
 pub struct RelayTiming {
     pub starts: Duration,
@@ -212,6 +214,7 @@ pub struct RelayTiming {
     pub check: Duration,
     pub check_every: Duration,
     pub check_at_most: Duration,
+    pub list_again: Duration,
     pub idle: Duration,
 }
 
@@ -223,6 +226,7 @@ impl Default for RelayTiming {
             check: Duration::from_secs(1),
             check_every: Duration::from_secs(3 * 60),
             check_at_most: Duration::from_secs(30 * 60),
+            list_again: Duration::from_secs(5),
             idle: Duration::from_secs(60 * 60),
         }
     }
@@ -239,7 +243,7 @@ struct Inner {
     listening: OnceCell<(u16, JoinHandle<()>)>,
     stop: CancellationToken,
     idle_changed: Arc<tokio::sync::Notify>,
-    tools_changed: watch::Sender<()>,
+    tools_changed: watch::Sender<ToolChanges>,
     /// Whether the box can say which tools each conversation has: not from `starting` until
     /// `started`, while its routes, bots and integrations are still being read.
     started: watch::Sender<bool>,
@@ -249,6 +253,32 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) { self.stop.cancel(); }
+}
+
+/// When each conversation's tools last changed, counted: for every one (`all`), or only some.
+#[derive(Default)]
+struct ToolChanges {
+    latest: u64,
+    all: u64,
+    sessions: HashMap<String, u64>,
+}
+
+impl ToolChanges {
+    fn tell_all(&mut self) {
+        self.latest += 1;
+        self.all = self.latest;
+        self.sessions.clear();
+    }
+
+    fn tell(&mut self, sessions: impl Iterator<Item = String>) {
+        self.latest += 1;
+        let latest = self.latest;
+        self.sessions.extend(sessions.map(|session| (session, latest)));
+    }
+
+    fn at(&self, session: &str) -> u64 {
+        self.sessions.get(session).copied().unwrap_or(self.all)
+    }
 }
 
 #[derive(Default)]
@@ -323,7 +353,7 @@ impl ToolRelay {
             listening: OnceCell::new(),
             stop: CancellationToken::new(),
             idle_changed: Arc::default(),
-            tools_changed: watch::channel(()).0,
+            tools_changed: watch::channel(ToolChanges::default()).0,
             started: watch::channel(true).0,
             client,
             host,
@@ -395,7 +425,7 @@ impl ToolRelay {
                     let relay = ToolRelay(inner);
                     let catalog = previous.as_ref().and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok()).unwrap_or_default();
                     relay.state().integrations.retain_current(&catalog);
-                    relay.0.tools_changed.send_replace(());
+                    relay.0.tools_changed.send_modify(ToolChanges::tell_all);
                 }
             }
         });
@@ -404,10 +434,10 @@ impl ToolRelay {
     /// Notify MCP connections that the available tool list has changed.
     pub fn tools_changed(&self) {
         self.state().integrations.clear();
-        self.0.tools_changed.send_replace(());
+        self.0.tools_changed.send_modify(ToolChanges::tell_all);
     }
 
-    fn tool_events(&self) -> Response<Body> {
+    fn tool_events(&self, session: String) -> Response<Body> {
         let receiver = self.0.tools_changed.subscribe();
         let stop = self.0.stop.clone();
         let started = self.0.started.subscribe();
@@ -415,25 +445,25 @@ impl ToolRelay {
         // connecting to the event stream, including a resident update: once the box has
         // started, so the list read then is the conversation's own.
         let stream = futures_util::stream::unfold(
-            (receiver, started, stop, true),
-            |(mut receiver, mut started, stop, first)| async move {
-                if first {
+            (receiver, started, stop, session, None),
+            |(mut receiver, mut started, stop, session, seen)| async move {
+                let seen = if let Some(seen) = seen {
+                    tokio::select! {
+                        () = stop.cancelled() => return None,
+                        changed = receiver.wait_for(|changes| changes.at(&session) > seen) => changed.ok()?.at(&session),
+                    }
+                } else {
                     tokio::select! {
                         () = stop.cancelled() => return None,
                         ready = started.wait_for(|started| *started) => if ready.is_err() { return None },
                     }
                     // (This first notification covers what changed while it waited.)
-                    receiver.mark_unchanged();
-                } else {
-                    tokio::select! {
-                        () = stop.cancelled() => return None,
-                        changed = receiver.changed() => changed.ok()?,
-                    }
-                }
+                    receiver.borrow_and_update().at(&session)
+                };
                 let data = Bytes::from_static(
                     b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
                 );
-                Some((Ok::<_, io::Error>(Frame::data(data)), (receiver, started, stop, false)))
+                Some((Ok::<_, io::Error>(Frame::data(data)), (receiver, started, stop, session, Some(seen))))
             },
         );
         Response::builder()
@@ -828,7 +858,7 @@ impl ToolRelay {
             return text(StatusCode::UNAUTHORIZED, "Not allowed.");
         };
         if request.method() == Method::GET && request.uri().path() == "/mcp" {
-            return self.tool_events();
+            return self.tool_events(session);
         }
         let target = match request.uri().path().strip_prefix("/mcp/") {
             Some(named) => match percent_encoding::percent_decode_str(named).decode_utf8() {

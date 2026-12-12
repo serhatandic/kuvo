@@ -77,6 +77,9 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
         row["notice"] = notice;
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
+    } else if side == "engine" && entry["metadata"]["unchecked"] == true {
+        // (Last confirmed, and being read again: in its row, with nothing to do until then.)
+        row["busy"] = json!("Checking…");
     }
     if version.is_none()
         && entry["metadata"]["versionChecked"].is_boolean()
@@ -152,7 +155,10 @@ pub async fn accounts(ctx: &Context) -> Value {
     if !apart.is_empty() {
         groups.push(card("providers", "Plans and Providers", apart));
     }
-    if let Some(why) = catalog["engineDown"]["message"].as_str() {
+    // (Every provider being read again is in its row, which says so itself.)
+    if catalog["engineDown"]["reason"] != "providersRefreshing"
+        && let Some(why) = catalog["engineDown"]["message"].as_str()
+    {
         groups.push(unavailable("engine", "OpenCode’s Providers", why));
     }
     page("accounts", "Accounts", groups)
@@ -584,6 +590,19 @@ mod tests {
                 "{unusable}"
             );
         }
+    }
+
+    #[test]
+    fn a_provider_being_read_again_says_so_in_its_row_and_offers_nothing() {
+        let mut entry = json!({"id":"openai","name":"OpenCode · OpenAI","side":"engine","state":"signedIn",
+            "line":"API key","metadata":{},"actions":[{"id":"disconnect","label":"Disconnect"}]});
+        let confirmed = account_row(&entry, true, "agents");
+        assert_eq!(confirmed.get("busy"), None);
+        entry["metadata"]["unchecked"] = json!(true);
+        let again = account_row(&entry, true, "agents");
+        assert_eq!((&again["id"], &again["title"], &again["line"]), (&confirmed["id"], &confirmed["title"], &confirmed["line"]));
+        assert_eq!(again["busy"], "Checking…");
+        assert_eq!(again["actions"], json!([]));
     }
 
     #[test]

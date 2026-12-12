@@ -912,7 +912,7 @@ async fn turn_started(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>,
     answered(async {
         while !started || !step {
             match events.recv().await.unwrap() {
-                InboxEvent::Started { session } if session == id => started = true,
+                InboxEvent::Started { session, .. } if session == id => started = true,
                 InboxEvent::Told { session, told: kuvo_agents::turn_told::Told::StepStarted { .. } }
                     if session == id => step = true,
                 _ => {}
@@ -984,6 +984,62 @@ async fn a_stale_stop_does_not_touch_the_next_turn() {
     assert_eq!(case.idles(&id).await.iter().map(|row| row["outcome"].as_str().unwrap()).collect::<Vec<_>>(), ["succeeded", "succeeded"]);
 }
 
+// A Stop names the turn that was on screen, and can reach its computer once the message that
+// waited has begun: that one was never asked to stop. Stopped while still starting, it ended
+// "interrupted" with its message out of the line, so its agent never got it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_for_a_turn_that_ended_leaves_the_next_one_starting_or_running() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_late_stop");
+    let first = case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+
+    // While the next one's agent gets ready.
+    let opening = Arc::new(Notify::new());
+    case.with(|script| script.opening = Some(opening.clone()));
+    let second = case.send(&id, "second", Delivery::Steer).await;
+    assert_eq!(answered(case.runs.current_turn(id.clone())).await.unwrap(), Some(second.clone()));
+    assert!(!answered(case.runs.interrupt_turns(id.clone(), vec![first.clone()])).await.unwrap(), "its own turn had ended");
+    opening.notify_one();
+    until("the second turn", || case.runs().len() == 2).await;
+
+    // While it runs; and with its conversation held by another writer, where a Stop goes ahead.
+    until("the second turn to be said", || case.runs.turns().get(&id) == Some(&second)).await;
+    assert!(!answered(case.runs.interrupt_turns(id.clone(), vec![first.clone()])).await.unwrap());
+    let held = hold(&case, &id);
+    assert!(!answered(case.runs.interrupt_turns(id.clone(), vec![first])).await.unwrap());
+    drop(held);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert_eq!(case.with(|script| script.stops), 0, "its agent was never told to stop");
+    assert_eq!(case.runs(), ["first", "second"], "each message reached its agent once");
+    assert_eq!(case.idles(&id).await.iter().map(|row| row["outcome"].as_str().unwrap()).collect::<Vec<_>>(), ["succeeded", "succeeded"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_for_the_turn_under_way_stops_it() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_named_stop");
+    let mut events = case.runs.events();
+    let turn = case.send(&id, "work", Delivery::Steer).await;
+    let said = answered(async {
+        loop {
+            if let InboxEvent::Started { session, turn } = events.recv().await.unwrap() && session == id {
+                break turn;
+            }
+        }
+    }).await;
+    assert_eq!(said, turn, "a turn goes by the message that began it");
+    until("its turn", || case.runs().len() == 1).await;
+    assert!(answered(case.runs.interrupt_turns(id.clone(), vec![turn])).await.unwrap());
+    case.settled(&id, 1).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "interrupted");
+}
+
 // "Stop holds what waits; steering it starts it"
 #[tokio::test]
 async fn stop_holds_what_waits_and_steering_it_starts_it() {
@@ -1043,7 +1099,7 @@ async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
     case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if matches!(events.recv().await.unwrap(), InboxEvent::Started { session: id } if id == session) { break; }
+            if matches!(events.recv().await.unwrap(), InboxEvent::Started { session: id, .. } if id == session) { break; }
         }
     }).await.unwrap();
     until("the adapter received the message", || case.runs().len() == 1).await;
