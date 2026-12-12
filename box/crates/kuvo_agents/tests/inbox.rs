@@ -2515,7 +2515,7 @@ async fn agent_exit_retry_is_left_to_the_next_resident_and_goes_once() {
 async fn agent_exit_retry_keeps_its_approvals_and_its_limit_under_the_next_resident() {
     let mut case = Case::new().await;
     let id = case.create("ses_exitkeeps");
-    case.waits_to_retry(&id).await;
+    let turn = case.waits_to_retry(&id).await;
     let mut handover = case.hands_over().await;
     let allowed = vec![kuvo_agents::permissions::Allowance {
         action: "edit".into(),
@@ -2523,7 +2523,20 @@ async fn agent_exit_retry_keeps_its_approvals_and_its_limit_under_the_next_resid
     }];
     handover.retries.get_mut(&id).unwrap().always = allowed.clone();
     let _before = case.next(handover).await;
-    until("the turn goes on", || case.runs().len() == 4).await;
+    // The agent sees the prompt before the resident registers its running turn.
+    let mut events = case.runs.events();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let InboxEvent::Started { session, turn: started } = events.recv().await.unwrap() {
+                assert_eq!(session, id);
+                assert_eq!(started, turn);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the next resident registered the retry");
+    assert_eq!(case.runs().len(), 4);
     // The next update, with its agent running: the approvals are still the turn's.
     let held = [id.clone()].into_iter().collect();
     let left = case.runs.hand_over(held).await.unwrap();
