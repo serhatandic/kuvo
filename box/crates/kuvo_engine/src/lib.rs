@@ -89,7 +89,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
 pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
