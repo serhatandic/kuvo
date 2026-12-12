@@ -579,6 +579,12 @@ async fn changed(
         if let Some(why) = why_not(action).or_else(|| action_id.as_deref().and_then(|id| kit::why_not_its_menu(row, id))) {
             return Err(refused(StatusCode::FORBIDDEN, why));
         }
+        // A private, read-only action. Never publish its result on a settings feed.
+        if section == Section::Advanced && id == "logs-folder" && action["id"] == "show" {
+            let mut answer = page;
+            answer["diagnosticLogs"] = json!(advanced::logs(&ctx).await?);
+            return Ok(answer);
+        }
         if action.get("form").is_some() && !given["values"].is_object() {
             return Err(bad("Fill in its form (values)."));
         }

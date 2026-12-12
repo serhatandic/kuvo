@@ -1097,6 +1097,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
+    Screen { slug: "settings-devbox-logs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_devbox_logs) },
     Screen { slug: "settings1205-advanced-copied", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1205_advanced_copied) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
     // #994: a computer's page while it isn't answering: offline (its changes off), a refresh that
@@ -2755,6 +2756,10 @@ settings_shot!(settings5799_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
 settings_shot!(settings1129_this_mac_advanced, "box//advanced", "");
 /// Advanced just after Copy Diagnostics: its button says Copied, with a check (#5111).
+fn settings_devbox_logs(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "box/key_devbox/advanced", window, cx);
+    view.update(cx, |view, cx| view.show_logs_for_shot(cx));
+}
 fn settings1205_advanced_copied(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "box//advanced", window, cx);
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Copy(kuvo::stand_in::settings::DIAGNOSTICS.into()), cx));

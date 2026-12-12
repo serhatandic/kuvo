@@ -152,6 +152,11 @@ impl Settings {
                 if offered["form"].get("revision").unwrap_or(&at["revision"]) != &body["was"] {
                     return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
+                if *section == "advanced" && *id == "logs-folder" && *action == "show" {
+                    let mut page = page;
+                    page["diagnosticLogs"] = json!(format!("serve.log\n09:12:04  {name} connected to the relay\n09:12:05  Settings ready\n\nkeeper.log\n09:12:01  Started Kuvo\n\nkeeper-updates.log\n09:12:07  Kuvo is up to date\n"));
+                    return Some((200, page));
+                }
                 self.act(id, action);
                 (200, self.page(section, name, here)?)
             }
@@ -285,11 +290,10 @@ impl Settings {
 
     /// As a box describes it (`kuvo_services`' Advanced): logs opened here, diagnostics, reset.
     fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
-        let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
         json!({ "id": "advanced", "title": "Advanced", "groups": [
             { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
                 "actions": [{ "id": "copy", "title": "Copy", "copies": DIAGNOSTICS }] })),
-                row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] }))] },
+                row(json!({ "id": "logs-folder", "title": "Logs", "line": "Recent Kuvo logs. Check for private details before sharing.", "kind": "actions", "actions": [{"id": "show", "title": "Show Logs", "busyWords": "Reading logs…"}] }))] },
             { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
                 "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
             if rented { json!({ "id": "cancel-sandbox", "title": "Sandbox", "rows": [row(json!({ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.", "kind": "actions",

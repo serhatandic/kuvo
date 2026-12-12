@@ -3801,3 +3801,34 @@ fn a_restore_with_a_wrong_password_keeps_its_file_then_says_what_it_adds_and_add
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "restored");
     assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, _)| route == "POST kuvo/vault/backup/restore")));
 }
+
+#[gpui::test]
+fn show_logs_saves_the_selected_computers_snapshot_here(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-advanced");
+    click(cx, "row-logs-folder-show-logs");
+    assert!(shown(cx, "settings-logs-save"), "Show Logs should open the viewer");
+    let action = "kuvo/settings/advanced/logs-folder/show";
+    assert_eq!(devbox.seen_at("POST", action).len(), 1);
+    assert!(stand_in.seen_at("POST", action).is_empty());
+
+    let folder = tempfile::tempdir().unwrap();
+    devbox.set_down(true);
+    let copy = folder.path().join("Saved logs.txt");
+    click(cx, "settings-logs-save");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(copy).unwrap();
+    assert!(saved.contains("devbox connected") && saved.contains("keeper-updates.log"), "{saved}");
+    assert_eq!(devbox.seen_at("POST", action).len(), 1, "save the snapshot already shown");
+    click(cx, "settings-logs-done");
+    assert!(!shown(cx, "settings-logs-save"));
+    click(cx, "row-logs-folder-show-logs");
+    assert!(!shown(cx, "settings-logs-save"), "an offline read must not reopen an old snapshot");
+    assert!(settings(&workspace, cx).read_with(cx, |view, _| view.problem().is_some()));
+    assert!(stand_in.seen_at("POST", action).is_empty());
+}
