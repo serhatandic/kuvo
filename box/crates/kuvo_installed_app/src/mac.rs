@@ -543,10 +543,15 @@ fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + S
 /// Opens the app once the version that's chosen is in place, and again where the updater goes back.
 fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle<'_, bool>>) -> i32 {
     let open = || std::process::Command::new("/usr/bin/open").arg(bundle).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|done| done.success());
-    let (began, mut seen) = (Instant::now(), Instant::now());
+    let (mut began, mut seen) = (Instant::now(), Instant::now());
     let mut opened: Option<(String, u32)> = None;
     let finish = |code: i32| code;
     loop {
+        // The scoped thread waits for approval however long it takes. Keep
+        // following it so a late swap still gets an opening and a rollback.
+        if opened.is_none() && asked.is_some_and(|task| !task.is_finished()) {
+            began = Instant::now();
+        }
         let (at, want) = (Info::of(bundle).map(|info| info.version), app.current());
         let running = !app.mac_running().is_empty();
         if running {

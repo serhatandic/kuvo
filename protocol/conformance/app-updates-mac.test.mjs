@@ -354,9 +354,11 @@ test("a Mac app that was moved is updated where it is now", { skip, timeout: 300
 
 const adminSkip = skip || (APPLICATIONS && !REAL_ADMIN) && "an Applications folder that isn't the test's own is never made read-only";
 
-test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: 300000 }, async t => {
-  // The simulated password prompt outlasts the six-second opening deadline.
-  const pc = await macComputer(t, { admin: true, passwordDelay: 9 });
+// The simulated password prompt outlasts the six-second opening deadline. To
+// outlast the restart helper's six-minute deadline too, run with KUVO_TEST_MAC_LONG_PROMPT=1.
+const passwordDelay = !REAL_ADMIN && process.env.KUVO_TEST_MAC_LONG_PROMPT === "1" ? 365 : 9;
+test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: 300000 + passwordDelay * 1000 }, async t => {
+  const pc = await macComputer(t, { admin: true, passwordDelay });
   const old = await pc.open();
   if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o555);
   pc.offerMac("0.8.1");
@@ -374,7 +376,7 @@ test("where only an administrator may change the Mac's app, Restart asks for one
   assert.equal(JSON.parse(pc.read("update.json")).seen, "0.8.0");
   pc.ask(again, "restart");
   if (!REAL_ADMIN) {
-    await until(() => fs.existsSync(path.join(pc.made, "admin.log")) || pc.read("current") === "v_0.8.0", "the administrator should finish", 30000);
+    await until(() => fs.existsSync(path.join(pc.made, "admin.log")) || pc.read("current") === "v_0.8.0", "the administrator should finish", 30000 + passwordDelay * 1000);
     assert.equal(pc.read("current"), "v_0.8.1", "waiting for permission isn't a failed opening");
   }
   await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open once an administrator let it\n${pc.log()}`, 90000);
