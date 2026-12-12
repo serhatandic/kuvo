@@ -1845,26 +1845,38 @@ fn another_macs_open_system_settings_opens_on_that_macs_own_screen(cx: &mut Test
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-screenRecording")).as_deref(), Some("Not allowed. Agents can’t look at the screen."));
 }
 
-/// With nobody signed in on that Mac's screen, the row says so and how to go on; pressed anyway,
-/// the box's words say why nothing opened (#5772).
+/// With nobody signed in on that Mac's screen, System Settings can't open there: each row only
+/// says "Not allowed", as an allowed one says "Allowed", with no warning and no button. Once
+/// someone is back at its screen, Open System Settings is offered again (#5772, Dec 12).
 #[gpui::test]
-fn with_nobody_at_that_macs_screen_the_row_says_how_to_go_on(cx: &mut TestAppContext) {
+fn with_nobody_at_that_macs_screen_a_row_only_says_not_allowed(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     stand_in.set_computer_name("mini-local");
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
-    // (Opened a moment ago; nobody is signed in there now, which is what's said.)
+    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { accessibility: true, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
+    // (Opened a moment ago; nobody is signed in there now.)
     stand_in.set_computer(|computer| {
         computer.nobody_at_screen = true;
         computer.opened_panes = vec!["fullDiskAccess".into()];
     });
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    let nobody = "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.";
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")), Some(format!("Not allowed. Agents may be blocked from opening protected files. {nobody}")));
-    click(cx, "row-allows-fullDiskAccess-open-system-settings");
-    assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some(nobody));
-    assert!(stand_in.computer().opened_panes.is_empty() && cx.opened_url().is_none(), "the refused retry leaves no earlier open");
+    for (row, line) in [("row-allows-screenRecording", "For agents that look at the screen."), ("row-allows-fullDiskAccess", "For agents that work with your files anywhere on this Mac.")] {
+        assert_eq!(view.read_with(cx, |view, _| view.row_detail(row)).as_deref(), Some(line));
+        assert!(!shown(cx, &format!("{row}-open-system-settings")), "{row} has no button that can't open");
+        assert_eq!(view.read_with(cx, |view, _| view.row_why(row)), None);
+    }
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-accessibility")).as_deref(), Some("For agents that click and type in other apps."));
+
+    // Back at its screen (the box forgets the earlier open once nobody was there).
+    stand_in.set_computer(|computer| {
+        computer.nobody_at_screen = false;
+        computer.opened_panes.clear();
+    });
+    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Computer");
+    assert!(shown(cx, "row-allows-fullDiskAccess-open-system-settings"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("Not allowed. Agents may be blocked from opening protected files."));
 }
 
 /// The form open over the page, read for what it shows.
