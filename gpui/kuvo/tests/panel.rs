@@ -938,40 +938,57 @@ fn side_chat_tabs_are_named_after_their_sessions(cx: &mut TestAppContext) {
 }
 
 /// Beside a conversation on another of your computers, a side chat's messages go through this
-/// computer's delivery to it, as a session's there do, and its model's Sign In opens that
-/// computer's Accounts (#5644).
+/// computer's delivery to it, as a session's there do, and its model's Sign In, Install and Add
+/// Key open that computer's Accounts (#5644).
 #[gpui::test]
 fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_signs_in_there(cx: &mut TestAppContext) {
+    // (Accounts reads its page on a thread of its own: what that hands on is let in from the start.)
+    cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     stand_in.enable_delivery();
     let machine = stand_in.peer_box("key_devbox").expect("the machine");
     machine.add_side_chat("ses_releases", "ses_releases_side", "What's the release waiting on?", false, Vec::new(), NOW - 300_000.);
-    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
-    let state = json!({
-        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
-        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
-        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
-    });
-    machine.set_model_state("ses_releases_side", state.clone());
-    stand_in.set_model_state("ses_releases_side", state);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
     workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(Some("ses_releases_side".into())), cx));
     cx.run_until_parked();
-    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
-    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    // (The tab on screen's: opened again, the stand-in's other computer is a new connection, and the
+    // tab is made again for it.)
+    let on_screen = |cx: &mut VisualTestContext| {
+        let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
+        view.read_with(cx, |view, cx| view.composer(cx))
+    };
+    let composer = on_screen(cx);
     assert_eq!(composer.read_with(cx, |composer, _| composer.session_on().map(str::to_owned)).as_deref(), Some("key_devbox"));
 
-    // Its model's Sign In: devbox's accounts, never this computer's.
-    composer.update(cx, |composer, cx| composer.take_model_action(cx));
-    cx.run_until_parked();
-    let place = workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
-        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
-    });
-    assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
+    // Its model's Sign In, Install and Add Key: devbox's accounts, never this computer's.
+    for (action, missing, label) in [("signIn", "signIn", "Sign In"), ("install", "install", "Install"), ("addKey", "key", "Add Key")] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_releases", window, cx));
+        cx.run_until_parked();
+        assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), kuvo::area::Area::Sessions, "{label}: from the conversation");
+        let composer = on_screen(cx);
+        let state = json!({
+            "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": missing,
+            "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": format!("opus can't run there: {label}, or choose another model."),
+            "action": { "do": action, "label": label, "help": format!("{label} for Claude Code") },
+        });
+        machine.set_model_state("ses_releases_side", state);
+        composer.update(cx, |composer, cx| composer.read_at_once(cx));
+        cx.run_until_parked();
+        let offered = composer.read_with(cx, |composer, _| composer.unavailable()).and_then(|unavailable| unavailable.action);
+        assert_eq!(offered.map(|action| action.label).as_deref(), Some(label), "its chip offers it");
+        composer.update(cx, |composer, cx| composer.take_model_action(cx));
+        cx.run_until_parked();
+        let (area, place) = workspace.read_with(cx, |workspace, cx| {
+            let area = workspace.area();
+            (area, workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())))
+        });
+        assert!(matches!(area, kuvo::area::Area::Computers | kuvo::area::Area::Settings), "{label} opened {area:?}");
+        assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "{label}: devbox's accounts, not this computer's");
+    }
 
     // A message: handed to this computer's box, for devbox.
+    let composer = on_screen(cx);
     composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text("And the changelog?", cx)));
     composer.update(cx, |composer, cx| composer.send(cx));
     cx.run_until_parked();
