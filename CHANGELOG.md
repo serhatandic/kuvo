@@ -24,6 +24,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
+- Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

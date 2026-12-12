@@ -389,6 +389,45 @@ fn a_native_thread_still_referenced_by_another_conversation_is_kept_until_the_la
 }
 
 #[test]
+fn deleting_a_session_removes_the_threads_it_had_before_a_fresh_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = home.join("project");
+    fs::create_dir_all(&workspace).unwrap();
+    accounts(&home);
+    for (id, provider, state) in [
+        ("ses_fresh", "codex-cli@fixture", json!({"codexThread": OTHER})),
+        ("ses_neighbor", "claude-code@fixture", json!({"claudeSession": BOT})),
+    ] {
+        seed(&home, id, &workspace, provider, state, None);
+    }
+    let record = home.join("agents/sessions/ses_fresh/agent.json");
+    let mut agent: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    agent["earlierThreads"] = json!([
+        {"provider": "codex-cli@fixture", "id": CODEX},
+        {"provider": "claude-code@fixture", "id": CLAUDE},
+        {"provider": "claude-code@fixture", "id": BOT},
+        {"provider": "claude-code@gone", "id": OTHER},
+    ]);
+    put(&record, agent.to_string());
+    let folder = project(&home, &workspace);
+    let mut removed = vec![rollout(&home, CODEX), rollout(&home, OTHER)];
+    removed.extend(claude_files(&folder, CLAUDE));
+    // Another session's, and one of an account that isn't here anymore.
+    let mut kept = claude_files(&folder, BOT);
+    kept.extend(claude_files(&folder, OTHER));
+    let running = BoxProcess::start(&home);
+    running.delete("kuvo/sessions/ses_fresh");
+    assert!(!home.join("agents/sessions/ses_fresh").exists());
+    for file in removed {
+        assert!(!file.exists(), "left {}", file.display());
+    }
+    for file in kept {
+        assert!(file.exists(), "removed {}", file.display());
+    }
+}
+
+#[test]
 fn deleting_grok_and_antigravity_conversations_leaves_other_conversations_in_the_same_home() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
