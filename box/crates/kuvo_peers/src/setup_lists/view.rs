@@ -673,8 +673,18 @@ impl View {
                     .unwrap_or_default()
                     .total_cmp(&a.facts.updated.as_f64().unwrap_or_default())
             });
-            agents = sessions
+            // (This computer's bots first, the latest first among them: the list is cut from its
+            // end, here, in a full mail and by the computer that takes it, and a bot left out of
+            // it reads there as deleted. One that only works in a bot's folder isn't one.)
+            let (bots, others): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|row| {
+                row.facts.kind == lists::Kind::Bot
+                    && self.local.bots.as_ref().is_none_or(|bots| {
+                        bots.values().any(|bot| bot.session == row.id)
+                    })
+            });
+            agents = bots
                 .into_iter()
+                .chain(others)
                 .filter_map(|row| {
                     // (A bot by its id and what this box has of it: its look and job.)
                     let bot = (row.facts.kind == lists::Kind::Bot)

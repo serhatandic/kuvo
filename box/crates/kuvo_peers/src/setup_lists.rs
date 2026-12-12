@@ -1504,6 +1504,130 @@ mod announced_tests {
         Roster { here: None, name: "Here".into(), main: None, members: vec![other] }
     }
 
+    /// A computer's conversations, as its own list has them: its two bots, one at work and one
+    /// quiet since before every other conversation, and those given (id and facts), each later
+    /// than the one before it.
+    fn with_two_bots(view: &mut View, others: impl IntoIterator<Item = (String, Value)>) {
+        let row = |kind: &str, title: &str, updated: u64, more: Value| {
+            let mut facts = json!({
+                "kind": kind, "directory": "/work/app", "created": 1, "updated": updated, "title": title,
+            });
+            facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            Arc::new(serde_json::from_value::<lists::LocalSession>(json!({"facts": facts, "place": "bridge"})).unwrap())
+        };
+        let mut list = lists::LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+        list.sessions.insert("ses_lead".into(), row("bot", "Lead", 9_000, json!({"running": true})));
+        list.sessions.insert("ses_quiet".into(), row("bot", "Quiet", 2, json!({})));
+        for (n, (id, facts)) in others.into_iter().enumerate() {
+            let kind = facts["kind"].as_str().unwrap_or("chat").to_owned();
+            let title = facts["title"].as_str().unwrap_or("Task").to_owned();
+            list.sessions.insert(id, row(&kind, &title, 100 + n as u64, facts));
+        }
+        let bots = serde_json::from_value(json!({
+            "bot_lead": {"session": "ses_lead", "name": "Lead", "job": "Leads the work.",
+                "now": {"asking": 0, "working": 1, "state": "working", "since": 1}},
+            "bot_quiet": {"session": "ses_quiet", "name": "Quiet", "job": "Keeps watch.",
+                "now": {"asking": 0, "working": 0, "state": "idle", "since": 1}},
+        })).unwrap();
+        hold(view, Local { list: Some(list), bots: Some(bots), ..Local::default() });
+    }
+
+    fn hold(view: &mut View, local: Local) {
+        view.local_lists = local.publication().map(Arc::new);
+        view.local = Arc::new(local);
+    }
+
+    /// `from` tells `to` of its agents, beside `owns`, in one mail: the bots `to` then lists of it.
+    fn tell(from: &View, to: &mut View, owns: &str, at: Millis) -> Vec<String> {
+        let mut state = fit_announcement(json!({
+            "list": from.announced_agents(), "owns": owns, "features": from.features(), "computer": {"working": 1},
+        }));
+        state["at"] = json!(at);
+        let mail = envelope(json!({"at": at, "agents": state}));
+        assert!(mail.encode().len() <= MAX_PLAINTEXT, "it fits in a mail");
+        take(to, mail.0["agents"].clone(), at)
+    }
+
+    fn take(to: &mut View, agents: Value, at: Millis) -> Vec<String> {
+        let peer = to.roster.members[0].clone();
+        let told = to.incoming_announcement(&peer, agents, at).expect("a newer announcement");
+        Arc::make_mut(&mut to.announced).insert(encode(&peer.key), told);
+        let mut bots: Vec<_> = to.bots_told(at).iter()
+            .flat_map(|told| told.bots.iter().map(|bot| bot.session.clone()))
+            .collect();
+        bots.sort();
+        bots
+    }
+
+    /// A bot quiet for hours, on a computer whose other bot starts conversation after
+    /// conversation, stays in the list your other computers have of it. Only the latest 120 were
+    /// told, so it was drawn there as if it had been deleted.
+    #[test]
+    fn a_quiet_bot_stays_listed_on_another_computer_until_its_deleted() {
+        let (run_here, run_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut here = Resident::load(run_here.path().to_owned(), other_computer(), None).view;
+        let mut there = Resident::load(run_there.path().to_owned(), other_computer(), None).view;
+        let tasks = |count: usize| (0..count).map(|n| (format!("ses_task{n}"), json!({"title": format!("Task {n}")})));
+        let both = ["ses_lead", "ses_quiet"];
+
+        with_two_bots(&mut here, tasks(3));
+        assert_eq!(tell(&here, &mut there, "", 1_000), both);
+        // Many newer conversations: both bots, then the latest of the others, latest first.
+        with_two_bots(&mut here, tasks(300));
+        assert_eq!(tell(&here, &mut there, "", 2_000), both);
+        let told = here.announced_agents();
+        assert_eq!(told.len(), 120);
+        assert_eq!(told[2].session, "ses_task299");
+        assert_eq!(told[119].session, "ses_task182");
+        // Its conversations that only work in a bot's folder are no bots of its own.
+        with_two_bots(&mut here, (0..150).map(|n| {
+            (format!("ses_folder{n}"), json!({"kind": "bot", "bot": "bot_lead"}))
+        }));
+        let told = here.announced_agents();
+        assert_eq!([&*told[0].session, &*told[1].session], both);
+        // It starts again: it says so without a list, and what it told before stays.
+        with_two_bots(&mut here, tasks(300));
+        tell(&here, &mut there, "", 3_000);
+        let starting = json!({"at": 4_000, "features": ["sessions.starting"], "computer": {}});
+        assert_eq!(take(&mut there, starting, 4_000), both);
+        assert_eq!(tell(&here, &mut there, "", 5_000), both);
+
+        // Deleted there: gone here with the next list, the other bot as it was.
+        let mut local = (*here.local).clone();
+        local.list.as_mut().unwrap().sessions.remove("ses_quiet");
+        local.bots.as_mut().unwrap().remove("bot_quiet");
+        hold(&mut here, local);
+        assert_eq!(tell(&here, &mut there, "", 6_000), ["ses_lead"]);
+    }
+
+    /// The list is cut too when it doesn't fit in a mail: its conversations go, not its bots.
+    #[test]
+    fn a_quiet_bot_stays_listed_when_the_mail_is_full() {
+        let (run_here, run_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut here = Resident::load(run_here.path().to_owned(), other_computer(), None).view;
+        let mut there = Resident::load(run_there.path().to_owned(), other_computer(), None).view;
+        // (Fewer than 120, so only the mail's size cuts them.)
+        with_two_bots(&mut here, (0..60).map(|n| (format!("ses_task{n}"), json!({"title": "t".repeat(900)}))));
+        let owns = "a".repeat(30_000);
+        assert_eq!(tell(&here, &mut there, &owns, 1_000), ["ses_lead", "ses_quiet"]);
+        let kept = &there.announced[&encode(&[7; 32])];
+        assert!((3..62).contains(&kept.list.len()), "{} listed", kept.list.len());
+        assert_eq!(kept.owns.as_deref(), Some(owns.as_str()));
+        assert_eq!(kept.list[1].about.as_deref(), Some("Keeps watch."));
+
+        // Bots alone too much for it: they're told without their jobs.
+        let bot = |id: &str| json!({
+            "session": format!("ses_{id}"), "name": id, "kind": "bot", "id": format!("bot_{id}"), "about": "j".repeat(20_000),
+        });
+        let mut state = fit_announcement(json!({
+            "at": 2_000, "list": [bot("lead"), bot("quiet")], "owns": owns, "computer": {"working": 1},
+        }));
+        assert!(state["list"][0].get("about").is_none());
+        assert_eq!(state["owns"], json!(owns));
+        state["at"] = json!(2_000);
+        assert_eq!(take(&mut there, state, 2_000), ["ses_lead", "ses_quiet"]);
+    }
+
     /// Mail to a computer that's away comes back unreachable again and again: what's known of
     /// reaching it doesn't change, so that part of the view isn't replaced, and no one is told
     /// (#5276).
