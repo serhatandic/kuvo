@@ -34,6 +34,11 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
+/// Drafts of the caps Kuvo enforces at a share of a plan: Settings, a conversation's own, and a
+/// conversation waiting at one (`caps-*`).
+#[path = "shots/plan_caps.rs"]
+mod plan_caps;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -1640,6 +1645,14 @@ const SCREENS: &[Screen] = &[
     // sidebar beside it, and a bot at work with its row in Bots; no card, count or line.
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    // Drafts: caps Kuvo enforces at a share of a plan, in Settings › Usage, on a bot's Activity card
+    // and over what waits in its conversation (A: typed in place; B: the meter first).
+    Screen { slug: "caps-a-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
+    Screen { slug: "caps-b-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
+    Screen { slug: "caps-a-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_a_card) },
+    Screen { slug: "caps-b-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_b_card) },
+    Screen { slug: "caps-a-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_a_waiting) },
+    Screen { slug: "caps-b-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_b_waiting) },
 ];
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
@@ -1854,6 +1867,11 @@ fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
     workspace.show_more(&website, cx);
 }
+
+fn caps_a_card(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::card(plan_caps::Draft::A, plan_caps::own(), w, window, cx) }
+fn caps_b_card(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::card(plan_caps::Draft::B, plan_caps::own(), w, window, cx) }
+fn caps_a_waiting(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::waiting(plan_caps::Draft::A, w, window, cx) }
+fn caps_b_waiting(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::waiting(plan_caps::Draft::B, w, window, cx) }
 
 /// The Activity column open right of the chat, from its header button.
 fn open_activity(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -5490,6 +5508,7 @@ fn main() -> anyhow::Result<()> {
             cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
+            cx.update(plan_caps::forget);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
             if screen.slug.starts_with("pull-") {
                 stand_in.with_every_pull_state();
@@ -5504,6 +5523,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
+            }
+            if screen.slug.starts_with("caps-") {
+                plan_caps::stand_in(&stand_in, screen.slug, NOW);
             }
             if screen.slug == "settings5799-vault" {
                 stand_in.with_vault(|vault| vault.drawn("three"));
@@ -7681,6 +7703,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
+    plan_caps::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {

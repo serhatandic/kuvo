@@ -2586,6 +2586,7 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
+                activity_draft(cx),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
                 self.pictures(bars, cx).filter(|_| shows(Section::Pictures)),
@@ -2798,6 +2799,24 @@ fn summarize_menu(summarize: Summarize, activity: WeakEntity<WorkBars>, cx: &mut
         }
         menu
     })
+}
+
+/// Shots only: a draft section drawn after Context, so a draft is pictured in the whole window
+/// without the card using it (`bin/shots/plan_caps.rs`).
+#[cfg(feature = "shots")]
+pub struct ActivityDraft(pub Rc<dyn Fn(&App) -> AnyElement>);
+
+#[cfg(feature = "shots")]
+impl gpui::Global for ActivityDraft {}
+
+#[cfg(feature = "shots")]
+fn activity_draft(cx: &App) -> Option<AnyElement> {
+    cx.try_global::<ActivityDraft>().map(|draft| (draft.0)(cx))
+}
+
+#[cfg(not(feature = "shots"))]
+fn activity_draft(_: &App) -> Option<AnyElement> {
+    None
 }
 
 /// "412k of 1M", or "412k used" where its box doesn't know the model's window.

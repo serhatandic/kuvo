@@ -75,6 +75,8 @@ pub struct Settings {
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
     more_sections: Vec<(Value, Value)>,
+    /// Groups a test put after Usage's Notices (the caps the box draws there), as the box sends them.
+    pub usage_groups: Vec<Value>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
@@ -317,6 +319,7 @@ impl Default for Settings {
             new_thinking: "automatic".into(),
             when: BTreeMap::new(),
             more_sections: Vec::new(),
+            usage_groups: Vec::new(),
             activity_card: BTreeMap::new(),
             activity_older: false,
             rented: false,

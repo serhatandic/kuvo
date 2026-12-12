@@ -598,6 +598,11 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
+    pub fn set_usage_groups(&self, groups: Vec<Value>) {
+        self.state().settings.usage_groups = groups;
+    }
+
     /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
     pub fn show_mcp(&self) {
         self.state().settings.mcp.on = true;
