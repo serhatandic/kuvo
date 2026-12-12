@@ -290,7 +290,16 @@ impl Bots {
                 "face": pick(&kit.looks.faces),
             })
         };
-        let given_model = given.get("model").and_then(bot_model);
+        let mut given_model = given.get("model").and_then(bot_model);
+        // The effort it's made at is one of its model's own, as Edit Bot's is, so its first
+        // turn runs at it; none (or "") is the model's own.
+        if let Some(model) = given_model.as_mut() {
+            if let Some(variant) = model.as_object_mut().and_then(|model| model.remove("variant")) {
+                if let Some(effort) = self.effort_of(model, &variant).await? {
+                    model["variant"] = json!(effort);
+                }
+            }
+        }
         // (Its conversation is the coding agents', which run in this box.)
         let engine = self.inner.engine.bot_engine();
         let model = match given_model {

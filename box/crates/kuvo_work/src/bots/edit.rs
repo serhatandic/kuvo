@@ -570,7 +570,8 @@ impl Bots {
     }
 
     /// The effort `given` names for `model`, as its variant: none for null or "" (the model's own).
-    async fn effort_of(
+    /// (New Bot's too: a bot is made at one of its model's own efforts.)
+    pub(super) async fn effort_of(
         &self,
         model: &Value,
         given: &Value,
