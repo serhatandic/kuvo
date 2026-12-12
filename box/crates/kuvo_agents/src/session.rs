@@ -228,6 +228,14 @@ pub struct TurnInput {
     pub bot: bool,
 }
 
+impl TurnInput {
+    /// Another attempt at a turn whose process went: its prompt asks the agent to carry on, under
+    /// an ID of its own, and the turn's message and rows are in the conversation already.
+    pub(crate) fn is_retry(&self) -> bool {
+        matches!(&self.kind, TurnKind::Prompt(prompt) if prompt.id != self.id)
+    }
+}
+
 /// A conversation on an account. Implementations may share a process between
 /// threads. The resident serializes starts on each thread.
 pub trait Thread: Send + Sync {

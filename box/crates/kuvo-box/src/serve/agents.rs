@@ -66,7 +66,7 @@ pub(super) async fn hand_over(
             tokio::time::timeout(std::time::Duration::from_secs(2), runs.hand_over(held))
                 .await
                 .map_err(io::Error::other)??;
-        if handover.sessions.is_empty() && handover.children.is_empty() {
+        if handover.is_empty() {
             return Ok(());
         }
         handover.save(&handover_file(home))

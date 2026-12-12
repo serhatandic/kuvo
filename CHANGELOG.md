@@ -6,7 +6,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If Kuvo loses its connection to Codex, Cursor, Grok or Antigravity for a moment while the agent keeps running, the turn goes on where it was instead of ending with an error.
+
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
+
+- If Codex, Grok or Antigravity stops and starts again partway through a turn, your answer to one approval or question is never used for a different one.
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.

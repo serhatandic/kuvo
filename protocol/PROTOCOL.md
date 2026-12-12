@@ -1006,7 +1006,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   A piece failing three looks rolls the code back (never the data), and that version rests a day.
 - **The coding agents while it works.** Each agent's process runs under a holder that outlives
   the resident. The new resident takes the holders up where they are (`run/agents-handover.json`
-  the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn.
+  the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn. A turn waiting
+  to start its agent again, its process confirmed gone, is left there too: only the new resident starts it, once.
 
 - **The installed app (Windows, Linux).** The computer's updater updates it, after the box ([how](../docs/architecture/updates-unstoppable.md#the-installed-app)).
   `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app
