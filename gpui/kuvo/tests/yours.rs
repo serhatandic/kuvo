@@ -863,7 +863,7 @@ fn an_update_whose_outcome_is_gone_ends_and_whats_over_goes_once_seen(cx: &mut T
 }
 
 /// Update runs on the computer whose notice it is; one this app can't reach now says so. An
-/// older box's update notice, which says nothing of Update, still opens its computer.
+/// older box's update notice, with no destination, offers no action.
 #[gpui::test]
 fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     let (notifier, _desk) = notifier(cx);
@@ -882,7 +882,7 @@ fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     assert_eq!(*asked.borrow(), ["key_devbox"]);
     let act = |id: &str, notifier: &Entity<Notifier>, cx: &mut TestAppContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().find(|each| each.id == id).map(|each| each.act.clone()));
     assert_eq!(act("ntc_out", &notifier, cx), Some(Act::Update(Updating::Failed("Its computer can’t be reached now.".into()))));
-    assert_eq!(act("ntc_older", &notifier, cx), Some(Act::Open));
+    assert_eq!(act("ntc_older", &notifier, cx), Some(Act::Nothing));
 }
 
 /// An agent's update its computer keeps until it's seen (#5176), as the setup's notices tell it.
@@ -938,7 +938,7 @@ fn kept_bell() -> Vec<serde_json::Value> {
         update("ntc_claude", 1.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code"),
         update("ntc_codex", 2.0, "Codex 0.172.0 is available", "You have 0.169.0.", "codex", "codex-cli"),
         json!({ "id": "ntc_reply", "at": 3.0, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Fixer", "body": "Done.", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } }),
-        json!({ "id": "ntc_limit", "at": 4.0, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Claude is at 90% of its weekly limit", "body": "It resets Monday.", "category": "usage", "data": {} } }),
+        json!({ "id": "ntc_limit", "at": 4.0, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Claude is at 90% of its weekly limit", "body": "It resets Monday.", "category": "usage", "data": { "open": "usage:claude#mini-local||account-agents-claude-code" } } }),
     ]
 }
 
@@ -949,6 +949,7 @@ fn kept_bell() -> Vec<serde_json::Value> {
 fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_agent_metadata("claude-code", json!({ "latestVersion": "2.1.333", "outdated": true, "updates": true }));
+    stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::CardsPlans);
     stand_in.keep_bell(kept_bell());
     let (notifier, cx) = home_over(cx, stand_in.clone());
     cx.update(|window, _| window.activate_window());
@@ -1019,7 +1020,7 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
 /// would never make, so what's drawn can only be the box's.
 fn listed_bell() -> Vec<serde_json::Value> {
     vec![
-        json!({ "id": "ntc_limit", "at": 4.0, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "As the box says it.", "seen": false,
+        json!({ "id": "ntc_limit", "at": 4.0, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "As the box says it.", "seen": false, "open": "usage:claude#mini-local||account-agents-claude-code",
                 "action": { "id": "open", "title": "Show Me" } }),
         json!({ "id": "ntc_claude", "at": 1.0, "computer": "here", "title": "Claude Code 2.1.333 is available", "detail": "This Mac · as the box says it", "seen": false,
                 "service": "claude", "provider": "claude-code",
@@ -1035,6 +1036,7 @@ fn listed_bell() -> Vec<serde_json::Value> {
 #[gpui::test]
 fn the_bell_draws_the_rows_its_box_lists_and_words_as_given(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::CardsPlans);
     stand_in.keep_bell(kept_bell());
     stand_in.list_bell(listed_bell());
     let (notifier, cx) = home_over(cx, stand_in.clone());
@@ -1788,4 +1790,86 @@ fn a_file_kinds_source_choice_is_kept_across_app_runs(cx: &mut TestAppContext) {
     assert_eq!(next_run(&path).panel.source_kinds, [yours::FileSourceKind::Markdown]);
     click(cx, "file-rendered");
     assert!(next_run(&path).panel.source_kinds.is_empty(), "switching back clears the saved choice");
+}
+
+#[gpui::test]
+fn usage_notice_in_the_bell_selects_the_warned_plan(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::CardsPlans);
+    stand_in.keep_bell(kept_bell());
+    stand_in.list_bell(listed_bell());
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    let frame = serde_json::from_value(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(BoxClient::new(stand_in)), cx));
+    cx.run_until_parked();
+    click(cx, "notifications");
+    click(cx, "notice-open-ntc_limit");
+    assert!(shown(cx, "ledger-claude-mini-local-selected"));
+    assert!(shown(cx, "card-claude-mini-local-line-five_hour"));
+    assert!(!shown(cx, "notifications-card"));
+    click(cx, "notifications");
+    assert!(!shown(cx, "ring-card"));
+}
+
+#[gpui::test]
+fn usage_notice_from_another_computer_opens_from_the_system_tag(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::CardsPlans);
+    let (notifier, cx) = home_over(cx, stand_in);
+    for (id, computer, plan) in [("ntc_1", "serhat-mbp-key", "serhat-mbp"), ("ntc_2", "", "mini-local")] {
+        cx.deactivate_window();
+        let target = format!("usage:claude#{plan}|{computer}|account-agents-claude-code");
+        let news = serde_json::from_value(json!({ "telling": true, "notices": [
+            { "id": id, "at": 1, "notice": { "title": "Almost Out", "category": "usage", "data": { "open": target } } }
+        ] })).unwrap();
+        notifier.update(cx, |notifier, cx| {
+            notifier.take_notices(computer, told(true, &[]), cx);
+            notifier.take_notices(computer, news, cx);
+        });
+        let tag = cx.shown_system_notifications().last().unwrap().tag.to_string();
+        assert_eq!(tag, format!("{id}|{computer}||{target}"));
+        notifier.update(cx, |notifier, cx| notifier.clicked(&tag, cx));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("ledger-claude-{plan}-selected")));
+        assert!(shown(cx, &format!("card-claude-{plan}-line-five_hour")));
+    }
+}
+
+#[gpui::test]
+fn usage_notice_without_a_destination_has_no_open_button(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(kept_bell());
+    let mut rows = listed_bell();
+    rows[0].as_object_mut().unwrap().remove("open");
+    stand_in.list_bell(rows);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    let frame = serde_json::from_value(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(BoxClient::new(stand_in)), cx));
+    cx.run_until_parked();
+    click(cx, "notifications");
+    assert!(shown(cx, "notice-ntc_limit"));
+    assert!(!shown(cx, "notice-open-ntc_limit"));
+}
+
+#[gpui::test]
+fn usage_notice_for_a_plan_off_the_rail_opens_accounts(cx: &mut TestAppContext) {
+    // A computer's Settings tab answers on its own thread.
+    cx.executor().allow_parking();
+    let (notifier, cx) = home_over(cx, StandIn::at(Replies::Never, NOW));
+    notifier.update(cx, |notifier, cx| notifier.clicked("ntc_1|||usage:claude#gone||account-agents-claude-code", cx));
+    cx.run_until_parked();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !shown(cx, "row-account-agents-claude-code") {
+        assert!(std::time::Instant::now() < deadline, "Accounts never showed Claude");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_refused_queue_edit_opens_the_item(cx: &mut TestAppContext) {
+    let (notifier, cx) = home_over(cx, StandIn::at(Replies::Never, NOW));
+    notifier.update(cx, |notifier, cx| notifier.clicked("ntc_1|key_devbox||item:wqi_231", cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "item-head") && shown(cx, "item-session-ses_signup"));
 }

@@ -266,8 +266,7 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
         (_, true) => (named(body), Some(update_action(label.unwrap_or("Update"))), None),
         // (An agent's update there's nothing to do about: it goes once it's over.)
         (_, false) if update && data(entry, "update").is_some() => (named(body), None, None),
-        // (What couldn't be read is nowhere to open.)
-        (_, false) if data(entry, "request") == Some(VAULT_UNREADABLE) => (named(body), None, None),
+        (_, false) if data(entry, "session").is_none() && data(entry, "open").is_none() => (named(body), None, None),
         (_, false) => (
             named(body),
             Some(BellAction { id: "open".into(), title: "Open".into(), primary: None, busy: None, again: None }),
@@ -775,12 +774,12 @@ mod bell_tests {
             assert_eq!(row.title, "Codex 2.0 is available", "its computer is on its second line, not after its title");
             assert_eq!(row.computer_name.as_deref(), Some("Office"));
         }
-        // COMPAT(2027-03-11): An older box's update, which says nothing of Update: it opens its computer.
+        // COMPAT(2027-03-11): An older box's update, without an action or a destination.
         // Goes when all supported peers, clients and rollback releases use the replacement.
         let older: Merged = serde_json::from_value(serde_json::json!({
             "id": "ntc_2", "at": 1, "computer": {"id": "key_office", "name": "Office"}, "away": false,
             "notice": {"category": "update", "title": "Grok 1.1 is available", "data": {}},
         })).unwrap();
-        assert_eq!(bell_row(&older, 1).action.map(|action| action.id), Some("open".to_owned()));
+        assert!(bell_row(&older, 1).action.is_none());
     }
 }
