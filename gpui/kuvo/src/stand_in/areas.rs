@@ -1296,14 +1296,15 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         row
     };
     let single = |row: &Value| json!({ "key": row["service"], "rows": [row["id"]], "ring": row["id"], "selected": row["id"], "title": row["card"]["title"], "dot": row["card"]["dot"] });
-    let claude_max = || row("claude#max", "claude", "Claude · Max", "Max", "Max 20x", vec![
+    // (Claude's two accounts, named as the box names them: its plan as read now, and whose.)
+    let claude_max = || row("claude#max", "claude", "Claude Code · Ultra · sam@example.com", "Max", "Ultra", vec![
         window("five_hour", "Session", 0.62, 2.5 * HOUR, 300, Some(1.6 * HOUR), true),
         window("seven_day", "Weekly", 0.44, 4.0 * DAY, 10080, None, true),
-    ], json!({ "title": "Claude · Max", "name": "Max" }));
-    let claude_twenty = || row("claude#twenty", "claude", "Claude · $20", "$20", "Pro", vec![
+    ], json!({ "title": "Claude Code · Ultra · sam@example.com", "name": "Ultra · sam@example.com" }));
+    let claude_twenty = || row("claude#twenty", "claude", "Claude Code · Max · sam@studio.example", "$20", "Max", vec![
         window("five_hour", "Session", 1.0, 3.9 * HOUR, 300, None, true),
         window("seven_day", "Weekly", 0.74, 1.5 * DAY, 10080, None, true),
-    ], json!({ "title": "Claude · $20", "name": "$20" }));
+    ], json!({ "title": "Claude Code · Max · sam@studio.example", "name": "Max · sam@studio.example" }));
     let codex = |resets: bool| {
         let mut card = json!({ "title": "Codex", "name": "Pro" });
         let left = 2u32.saturating_sub(resets_used);
@@ -1334,7 +1335,11 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
     // An agent's two or more accounts, one ring (as the box lays them out): the closest to its limit leads.
     let group = |labs: Vec<Value>| {
         let key = labs[0]["service"].clone();
-        let title = labs[0]["card"]["title"].as_str().unwrap_or_default().split(" · ").next().unwrap_or_default().to_owned();
+        // (An agent's many are headed by its plan's maker, as the box heads them: "Claude".)
+        let title = match labs[0]["card"]["title"].as_str().unwrap_or_default().split(" · ").next().unwrap_or_default() {
+            "Claude Code" => "Claude".to_owned(),
+            first => first.to_owned(),
+        };
         let mut strip: Vec<&Value> = labs.iter().collect();
         strip.sort_by(|a, b| {
             let left = |row: &Value| row["card"]["left"].as_f64();

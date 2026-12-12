@@ -35,6 +35,7 @@ use kuvo_box::{
 };
 use kuvo_ui::{
     Button, ButtonSize, PickerItem, PickerList,
+    picker::PICKER_HEADER,
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
@@ -158,17 +159,17 @@ pub struct RailEntry {
 pub struct AccountChoice {
     /// Its provider (`claude-code@w0rk`): its models', and what a model picked under it runs on.
     pub provider: SharedString,
+    /// The box's whole name for it, its plan in it ("Claude Code · Max · sam@studio.example").
     pub name: SharedString,
-    pub plan: Option<SharedString>,
+    /// The same without its agent, for beside its agent's mark ("Max · sam@studio.example"); the
+    /// whole name from a box that offers none.
+    pub short: SharedString,
 }
 
 impl AccountChoice {
-    /// "Work · Max".
+    /// As it's said where its agent isn't: the box's whole name.
     pub fn line(&self) -> String {
-        match &self.plan {
-            Some(plan) => format!("{} · {plan}", self.name),
-            None => self.name.to_string(),
-        }
+        self.name.to_string()
     }
 }
 
@@ -250,30 +251,29 @@ impl Catalog {
         for model in offered.models.iter().filter(|model| model.is_offered() && keep(model)) {
             let provider = offered.providers.iter().find(|each| each.id == model.provider_id);
             let name = provider.map(|each| each.name.clone()).unwrap_or_else(|| model.provider_id.clone());
-            let label = provider.and_then(|each| each.label.clone());
             let (group, mark) = match kuvo_ui::icon::provider_mark(&model.provider_id) {
                 Some((group, path)) => (group.to_owned(), Some(path)),
                 None => (model.provider_id.clone(), None),
             };
+            let account = provider.and_then(|each| each.account.as_ref());
             let rail = match catalog.rails.iter().position(|rail| rail.id.as_ref() == group) {
                 Some(at) => at,
                 None => {
-                    catalog.rails.push(RailEntry { id: group.into(), name: name.clone().into(), mark, color: kuvo_ui::icon::provider_mark_color(&model.provider_id), accounts: Vec::new() });
+                    // (A coding agent's rail is its agent's, not its first account's.)
+                    let rail_name = account.map_or(&name, |account| &account.agent_name).clone();
+                    catalog.rails.push(RailEntry { id: group.into(), name: rail_name.into(), mark, color: kuvo_ui::icon::provider_mark_color(&model.provider_id), accounts: Vec::new() });
                     catalog.rails.len() - 1
                 }
             };
-            let mut line = name.clone();
-            if let Some(label) = &label {
-                line.push_str(" · ");
-                line.push_str(label);
-            }
+            let mut line = provider.map_or(name, kuvo_box::models::Provider::named);
             if model.free {
                 line.push_str(" · Free");
             }
-            if let Some(account) = provider.and_then(|each| each.account.as_ref()) {
+            if let Some(account) = account {
                 let accounts = &mut catalog.rails[rail].accounts;
                 if !accounts.iter().any(|each| each.provider.as_ref() == model.provider_id) {
-                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: account.name.clone().into(), plan: account.plan.clone().map(Into::into) });
+                    let short = account.short_name.clone().filter(|short| !short.is_empty()).unwrap_or_else(|| account.name.clone());
+                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: account.name.clone().into(), short: short.into() });
                 }
             }
             catalog.entries.push(Entry {
@@ -312,14 +312,11 @@ impl Catalog {
             if let Some(account) = rail.accounts.iter().find(|each| each.provider == entry.provider) {
                 entry.line = account.line().into();
                 entry.switched = true;
-                detail = Some(account.line());
+                // (Beside its agent's mark: the short name.)
+                detail = Some(account.short.to_string());
             } else if shared[entry.rail] {
                 let provider = offered.providers.iter().find(|each| each.id == entry.provider.as_ref());
-                let mut named = provider.map(|each| each.name.clone()).unwrap_or_else(|| entry.provider.to_string());
-                if let Some(label) = provider.and_then(|each| each.label.as_ref()) {
-                    named = format!("{named} · {label}");
-                }
-                detail = Some(named);
+                detail = Some(provider.map_or_else(|| entry.provider.to_string(), kuvo_box::models::Provider::named));
             }
             if free {
                 detail = Some(detail.map_or_else(|| "Free".to_owned(), |detail| format!("{detail} · Free")));
@@ -1355,6 +1352,9 @@ impl ModelPicker {
         let switched = self.switch_rail().is_some();
         // (Listed with other providers', a row says its own: OpenAI's and Codex's marks look alike.)
         let mixed = !self.query.trim().is_empty() || self.shown == Shown::Starred;
+        // (Found by a search, a row says where it's from on a line of its own, whole: an account's
+        // short name, a provider.)
+        let searching = !self.query.trim().is_empty();
         range
             .filter_map(|row| {
                 let kind = *self.rows.get(row)?;
@@ -1369,7 +1369,7 @@ impl ModelPicker {
                     );
                 }
                 let number = (row < NUMBERED).then(|| kuvo_ui::button::keys_said(SharedString::from(format!("⌘{}", row + 1))));
-                let (selector, name, detail, mark, current, star) = match kind {
+                let (selector, name, detail, mark, current, star, account) = match kind {
                     Row::Unset => {
                         let unset = self.catalog.unset.as_ref()?;
                         let line = (!unset.line.is_empty()).then(|| unset.line.clone());
@@ -1377,7 +1377,7 @@ impl ModelPicker {
                             let rail = &self.catalog.rails[entry.rail];
                             (rail.mark, rail.color)
                         });
-                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, unset.chosen, None)
+                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, unset.chosen, None, false)
                     }
                     Row::Model(ix) => {
                         let entry = &self.catalog.entries[ix];
@@ -1385,7 +1385,7 @@ impl ModelPicker {
                         let current = self.current.as_ref().is_some_and(|current| entry.is(&current.provider_id, &current.id));
                         let star = stars.then(|| (ix, self.is_starred(entry)));
                         let detail = entry.detail.clone().filter(|_| !(switched && entry.switched)).or_else(|| mixed.then(|| rail.name.clone()));
-                        (format!("model-row-{}/{}", entry.reference.provider_id, entry.reference.id), entry.name.clone(), detail, Some((rail.mark, rail.color)), current, star)
+                        (format!("model-row-{}/{}", entry.reference.provider_id, entry.reference.id), entry.name.clone(), detail, Some((rail.mark, rail.color)), current, star, entry.switched)
                     }
                     Row::More => unreachable!(),
                 };
@@ -1394,6 +1394,7 @@ impl ModelPicker {
                 let on_row = |fg: Hsla, min: f32| row_bg.map_or(fg, |bg| ensure_minimum_contrast(fg, bg, min));
                 let (name_color, muted_color, faint_color) = (on_row(c.text, APCA_BODY), on_row(c.text_muted, APCA_MUTED), on_row(c.text_faint, APCA_FAINT));
                 let star_selector = selector.replacen("model-row-", "model-star-", 1);
+                let item_selector = selector.clone();
                 // (The first row's parts, for tests: what it says, its mark, any line after it.)
                 let unset_row = selector == "model-row-unset";
                 let unset_mark = unset_row && mark.is_some();
@@ -1410,7 +1411,13 @@ impl ModelPicker {
                     .on_hover(Self::follow_pointer(row, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_row(row, window, cx)));
                 let item = if unset_row { item.label_selector(format!("model-unset-says-{name}")) } else { item };
+                // (An account's plan is cut before its login.)
+                let item = if account { item.end_kept() } else { item };
                 let item = match detail {
+                    Some(from) if searching && !unset_row => {
+                        let selector = item_selector.replacen("model-row-", "model-from-", 1);
+                        item.line(from).line_selector(selector)
+                    }
                     Some(detail) => {
                         let item = item.detail(detail);
                         if unset_row { item.detail_selector("model-unset-line") } else { item }
@@ -1473,14 +1480,21 @@ impl ModelPicker {
                 // The provider shown, marked in blue at the rail's edge.
                 .when(on, |d| d.child(div().absolute().right_0().top(px(9.)).w(px(3.)).h(px(16.)).rounded_l(px(2.)).bg(c.accent)))
         };
+        // (Favourites head the rail, as tall as the search and Reasoning beside them: the line
+        // under the three is one.)
+        let header = self.starred.is_some().then(|| {
+            div()
+                .debug_selector(|| "model-rail-header".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .h(scaled(PICKER_HEADER))
+                .border_b_1()
+                .border_color(c.border)
+                .child(button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx))
+        });
         let mut items: Vec<AnyElement> = Vec::new();
-        if self.starred.is_some() {
-            items.push(button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx).into_any_element());
-            if !self.catalog.rails.is_empty() {
-                // (As wide as the rail less its sides: the rail centres what's in it.)
-                items.push(kuvo_ui::Divider::horizontal().strong().w(px(RAIL) - space::S3 * 2.).my(space::S1).into_any_element());
-            }
-        }
         for (ix, rail) in self.catalog.rails.iter().enumerate() {
             let mark = match rail.mark {
                 Some(path) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Medium).color(rail.color.unwrap_or(c.text)).into_any_element(),
@@ -1489,18 +1503,14 @@ impl ModelPicker {
             items.push(button(format!("model-rail-{}", rail.id), Shown::Rail(ix), rail.name.clone(), mark, cx).into_any_element());
         }
         div()
-            .id("model-rail")
             .flex()
             .flex_col()
             .flex_none()
-            .items_center()
-            .gap(space::S1)
             .w(px(RAIL))
-            .py(space::S2)
-            .overflow_y_scroll()
             .border_r_1()
             .border_color(c.border)
-            .children(items)
+            .children(header)
+            .child(div().id("model-rail").flex().flex_col().flex_1().min_h_0().items_center().gap(space::S1).py(space::S2).overflow_y_scroll().children(items))
             .into_any_element()
     }
 
@@ -1516,7 +1526,6 @@ impl ModelPicker {
         let switch_bg = (!open).then(|| c.elevated.blend(c.hover));
         let switch_faint = switch_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
         let switch_text = switch_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-        let switch_muted = switch_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
         let switch_icon = switch_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
         Some(
             div()
@@ -1541,8 +1550,7 @@ impl ModelPicker {
                         .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(format!("Switch between your {count} accounts")).build(cx))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_accounts(window, cx)))
                         .child(div().flex_none().text_ui(TypeSize::Caption).text_color(switch_faint).child("Account"))
-                        .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).medium().text_color(switch_text).child(account.name.clone()))
-                        .children(account.plan.clone().map(|plan| div().flex().flex_none().gap(space::S1_5).text_ui(TypeSize::Caption).child(div().text_color(switch_faint).child("·")).child(div().text_color(switch_muted).child(plan))))
+                        .child(div().min_w_0().text_ui(TypeSize::Caption).medium().text_color(switch_text).child(kuvo_ui::EndKept::new(account.short.clone()).rest_selector("model-account-login")))
                         .child(div().flex_1())
                         .child(kuvo_ui::Disclosure::new(open).vertical().color(switch_icon)),
                 )
@@ -1550,7 +1558,7 @@ impl ModelPicker {
         )
     }
 
-    /// The account switch's list, open over the models: each account by name and plan, the one
+    /// The account switch's list, open over the models: each account by the box's name, the one
     /// shown checked, and a filter from `FILTERED` accounts up.
     fn account_list(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rail = self.switch_rail().filter(|_| self.accounts_open)?;
@@ -1564,7 +1572,8 @@ impl ModelPicker {
         let items = listed.iter().map(|&at| {
             let account = &accounts[at];
             let current = Some(&account.provider) == shown.as_ref();
-            let item = PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.name.clone())
+            PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.short.clone())
+                .end_kept()
                 .checked(current)
                 .highlighted(at == self.account_highlight)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1573,11 +1582,7 @@ impl ModelPicker {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)));
-            match account.plan.clone() {
-                Some(plan) => item.detail(plan),
-                None => item,
-            }
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)))
         });
         // (Over the models, under the switch: as tall as its accounts, up to `MOST_ACCOUNTS`.)
         let picker = PickerList::new("model-account-list")
@@ -1630,11 +1635,13 @@ impl ModelPicker {
                 .border_color(c.border)
                 .child(
                     div()
+                        .debug_selector(|| "model-reasoning-header".into())
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap(space::S2)
-                        .h(px(44.))
-                        .mx(space::S3)
+                        .h(scaled(PICKER_HEADER))
+                        .px(space::S3)
                         .border_b_1()
                         .border_color(c.border)
                         .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning"))
@@ -1851,7 +1858,7 @@ impl Render for ModelPicker {
         };
         let searching = !self.query.trim().is_empty();
         // (The line in the accent while it's searching every provider's.)
-        let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().accented(searching);
+        let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().header().accented(searching);
         let middle = div()
             .flex()
             .flex_col()
@@ -2046,6 +2053,36 @@ mod tests {
         assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["", "", "", "OpenCode Zen · Free", "OpenCode Go", ""]);
         // A model named by another id it's known by is that one.
         assert_eq!(catalog.position(&ModelRef { provider_id: "claude-code".into(), id: "default".into(), variant: None }), Some(5));
+    }
+
+    /// Two accounts of one agent, each named whole by the box (its plan as read now, and whose):
+    /// the rail is the agent's, and each account is said in the box's words, nothing added.
+    #[test]
+    fn two_accounts_of_one_agent_are_drawn_by_the_boxs_names() {
+        let ultra = "Claude Code · Ultra · sam@example.com";
+        let max = "Claude Code · Max · sam@studio.example · Work";
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [
+                { "providerID": "claude-code", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] },
+                { "providerID": "claude-code@w0rk", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] }
+            ],
+            "providers": [
+                { "id": "claude-code", "name": ultra, "account": { "agent": "claude", "id": "default", "agentName": "Claude Code", "name": ultra, "shortName": "Ultra · sam@example.com", "plan": "Ultra" } },
+                { "id": "claude-code@w0rk", "name": max, "label": "Work", "account": { "agent": "claude", "id": "w0rk", "agentName": "Claude Code", "name": max, "plan": "Max" } }
+            ],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let catalog = Catalog::new(&offered, |_| true);
+        assert_eq!(catalog.rails.iter().map(|rail| rail.name.to_string()).collect::<Vec<_>>(), ["Claude Code"]);
+        assert_eq!(catalog.rails[0].accounts.iter().map(AccountChoice::line).collect::<Vec<_>>(), [ultra, max]);
+        assert_eq!(catalog.entries.iter().map(|entry| entry.line.to_string()).collect::<Vec<_>>(), [ultra, max]);
+        // Beside the agent's mark, its short name; from an older box that offers none, the whole.
+        assert_eq!(catalog.rails[0].accounts.iter().map(|account| account.short.to_string()).collect::<Vec<_>>(), ["Ultra · sam@example.com", max]);
+        assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["Ultra · sam@example.com", max]);
+        // One account alone: its line is the box's name, its label not said twice.
+        let one = Catalog::new(&offered, |model| model.provider_id == "claude-code@w0rk");
+        assert_eq!(one.entries.iter().map(|entry| entry.line.to_string()).collect::<Vec<_>>(), [max]);
+        assert_eq!(one.rails[0].name.as_ref(), "Claude Code");
     }
 
     /// An agent not signed in on the conversation's computer (#5579): none of its account's models

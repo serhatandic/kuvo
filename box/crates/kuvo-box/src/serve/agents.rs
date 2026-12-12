@@ -310,6 +310,7 @@ impl AgentModelSource for Models {
                     provider: provider.clone(),
                     kind: row.account.kind.name().into(),
                     id: row.account.id,
+                    short_name: kuvo_agents::accounts::short_account_name(&name).to_owned(),
                     name: name.clone(),
                     label: row.account.label,
                     signed_in_as: status.filter(|status| status.signed_in && !status.unchecked).map(|_| name),
@@ -355,6 +356,7 @@ impl AgentModelSource for Models {
             for account in &mut catalog.accounts {
                 if counts[&account.name] > 1 {
                     account.name.push_str(&format!(" · {}", account.id));
+                    account.short_name = kuvo_agents::accounts::short_account_name(&account.name).to_owned();
                 }
             }
             Ok(catalog)

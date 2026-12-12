@@ -939,7 +939,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     let base = base_title(row);
     let (title, name) = if entry.account.account.is_some() {
         let title = row["title"].as_str().map(str::to_owned).unwrap_or_else(|| entry.display_name(now));
-        let name = title.split_once(" · ").map(|(_, name)| name).unwrap_or(&title).to_owned();
+        let name = kuvo_agents::accounts::short_account_name(&title).to_owned();
         (title, name)
     } else {
         let name = [entry.account.label.as_deref(), entry.facts.plan.as_deref(), entry.account.login.as_deref()]
@@ -1124,6 +1124,9 @@ pub(super) fn named(rows: &mut [Value]) {
         }
     }
     for (row, name) in rows.iter_mut().zip(names) {
+        if row["agent"].is_string() {
+            row["shortName"] = json!(kuvo_agents::accounts::short_account_name(&name));
+        }
         row["title"] = json!(name);
     }
 }

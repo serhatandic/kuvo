@@ -212,6 +212,18 @@ pub struct Provider {
     pub speed: Option<String>,
 }
 
+impl Provider {
+    /// As a picker says it: the box's name, whole. (A box before `models.offered.accounts`' names
+    /// named a coding agent's added account by its agent alone, its label apart: with it.)
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+    pub fn named(&self) -> String {
+        match &self.label {
+            Some(label) if !self.name.contains(label.as_str()) => format!("{} · {label}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
 /// A coding agent's account, as the box names it for a picker (`models.offered.accounts`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,9 +234,15 @@ pub struct ProviderAccount {
     pub id: String,
     /// Its agent's name ("Claude Code").
     pub agent_name: String,
-    /// The account's name to show ("Work", "sam@example.com").
+    /// The account's whole name to show, as the box names it: its agent, its plan as read now,
+    /// and whose ("Claude Code · Ultra · sam@example.com"). Drawn as it is.
     pub name: String,
-    /// Its plan ("Max"), where the box has read it.
+    /// The same name without its agent, for where the agent is already shown ("Ultra ·
+    /// sam@example.com"). An older box names none: `name` stands.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+    #[serde(default)]
+    pub short_name: Option<String>,
+    /// Its plan ("Max"), only where the box read it anew; already in `name`.
     #[serde(default)]
     pub plan: Option<String>,
 }

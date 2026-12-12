@@ -29,7 +29,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - While a computer's Kuvo is starting, the Work Queue says it's loading instead of showing an older list and counts as current, and the dots in the sidebar's icons show as last checked until Kuvo counts again.
-- When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
+- When a sign-in takes too long to check, Accounts says so in one line with the last known login or key, without offering changes. Other accounts stay available while Kuvo checks again.
 - Bots and sessions that list their sessions or the agents they can reach now get a short list: what's working, asking, failed or active in the last day, and a line for the rest. Older ones are still found by name, by asking for all of them a page at a time, or by writing to them by name.
 
 - In Settings › Advanced, Show Logs opens recent Kuvo logs from the selected computer. Save a Copy… saves them on the computer you’re using.
@@ -116,7 +116,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo’s OpenCode servers listen only on the computer they run on. On startup Kuvo clears its interrupted OpenCode sign-in, transfer and compatibility-check servers, without touching OpenCode servers you started yourself.
 - Usage rings keep their colour through normal idle readings: each account is checked on its own 15-minute schedule, and a reading lasts up to 30 minutes unless its limit resets, its sign-in expires, its computer is away, or readings keep failing. A single timeout or rate-limit response no longer turns a current ring grey.
 - Computers now prepare their Settings tabs in one answer, with separate timed-out sections, storage measurements and coding agent version readings that can arrive later.
-- Coding-agent account names follow current plan readings and distinguish sign-ins by login or label.
+- Coding-agent account names follow current plan readings and distinguish sign-ins by login or label. Where the agent is already shown, the shorter account name leaves room for the login, and a name too long for its place loses its plan before its login. A model found by searching the model picker says its account or provider on a second line.
 
 - In the desktop app, loading, couldn’t-load and empty states look and act the same everywhere: one loading line, one **Try Again** (with a spinner while it runs and “Tried just now” after it fails again), and one empty state. The skill editor no longer opens on a blank page, and the Library says it’s loading instead of showing an empty state. Bots, Computers, the Work Queue, Settings, menus, first run, the picture viewer and picture tiles now use them too, and the titles of these states follow one capitals rule.
 - Menus and lists that couldn’t be read (Move to…, Bots, a bot’s sessions, Computers, the Work Queue and its search) have a **Try Again** that reads them again where they are, instead of asking you to reopen them.
