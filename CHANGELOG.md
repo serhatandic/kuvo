@@ -39,6 +39,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
+- Claude Code no longer answers a finished background task a second time when Kuvo updates right after its first answer.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.

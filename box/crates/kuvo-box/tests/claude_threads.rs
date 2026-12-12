@@ -99,6 +99,16 @@ fn background_native_delivery_overtaking_admission_survives_holder_replacement()
     run_private_case("run_claude_gathered_background", Some("late-native"));
 }
 
+#[test]
+fn a_late_task_end_after_replacement_begins_no_second_turn() {
+    run_private("run_claude_late_task_end");
+}
+
+#[test]
+fn a_late_task_end_after_stop_and_replacement_begins_no_turn() {
+    run_private_case("run_claude_late_task_end", Some("stopped"));
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_recovers_after_native_process_dies() {
@@ -932,6 +942,130 @@ async fn gathered_background_scenario(root: PathBuf) {
     }
     assert_eq!(rows.iter().filter(|row| row["type"] == "idle").count(), 3);
     assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_late_task_end() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(40), late_task_end_scenario(root))
+                .await
+                .expect("the late task end did not settle after replacement");
+        });
+}
+
+/// Claude Code gives its model a task's result and that turn ends (or is stopped); the resident
+/// is replaced; only then does Claude Code say the task ended.
+async fn late_task_end_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let stop = env::var("CLAUDE_FIXTURE_CASE").as_deref() == Ok("stopped");
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let mut events = runs.events();
+    async fn ended(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) -> bool {
+        loop {
+            if let InboxEvent::Ended {
+                session, stopped, ..
+            } = events.recv().await.unwrap()
+                && session == SESSION
+            {
+                return stopped;
+            }
+        }
+    }
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_late00000001".into(),
+            "wait for a task that ends late".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!ended(&mut events).await);
+    fs::write(root.join("start-late-native"), "go").unwrap();
+    loop {
+        if let InboxEvent::Started { session, .. } = events.recv().await.unwrap()
+            && session == SESSION
+        {
+            break;
+        }
+    }
+    if stop {
+        assert!(runs.interrupt(SESSION.into()).await.unwrap());
+    } else {
+        fs::write(root.join("finish-late-native"), "done").unwrap();
+    }
+    assert_eq!(ended(&mut events).await, stop);
+    assert!(
+        runtime
+            .sessions()
+            .background()
+            .work(false)
+            .contains_key(SESSION),
+        "Claude Code has not said the task ended"
+    );
+
+    let holder = async |runtime: &Runtime| {
+        runtime
+            .holders()
+            .records()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.child.is_some())
+            .unwrap()
+    };
+    let before = holder(&runtime).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    assert!(agents.prepare_replacement().await.is_empty());
+    let (runtime, agents, runs) = open_resident(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    let after = holder(&runtime).await;
+    assert_eq!((before.pid, before.child), (after.pid, after.child));
+    assert_ne!(before.generation, after.generation);
+    while !store.background().work(false).contains_key(SESSION) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    fs::write(root.join("end-late-task"), "go").unwrap();
+    // A second continuation would hold the work until its own turn ended.
+    while store.background().work(false).contains_key(SESSION) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(&event, InboxEvent::Started { session, .. } | InboxEvent::Enqueued { session, .. }
+                if session == SESSION),
+            "the late task end began another turn"
+        );
+    }
+    assert!(!root.join("late-task-repeated").exists());
+    assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.to_string().contains("late fixture task completed")),
+        "{rows:?}"
+    );
     agents.roster().all()[0].agent.shutdown().await.unwrap();
 }
 
@@ -1980,6 +2114,7 @@ fn claude_wire_fixture() {
     let mut update_approval = false;
     let mut slow = None;
     let mut steered = None;
+    let mut late_task = false;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match message["type"].as_str() {
@@ -2001,6 +2136,13 @@ fn claude_wire_fixture() {
                 if open && message["request"]["subtype"] == "initialize" {
                     emit(json!({"type":"control_cancel_request","request_id":"old-hook"}));
                     emit(ask.clone());
+                }
+                if late_task && message["request"]["subtype"] == "interrupt" {
+                    fs::write(
+                        PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
+                        "stopped",
+                    )
+                    .unwrap();
                 }
                 if open && message["request"]["subtype"] == "interrupt" {
                     open = false;
@@ -2037,6 +2179,58 @@ fn claude_wire_fixture() {
                 took(&message["uuid"]);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
+                    "wait for a task that ends late" => {
+                        late_task = true;
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        emit(
+                            json!({"type":"assistant","message":{"id":"late-start","model":"haiku","content":[{"type":"tool_use","id":"late-call","name":"Bash","input":{"command":"echo late","run_in_background":true}}]}}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"task_started","task_id":"late-task","task_type":"local_bash","tool_use_id":"late-call","description":"late fixture task","is_backgrounded":true}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"late-task","task_type":"local_bash"}]}),
+                        );
+                        assistant("late-waiting", "Waiting for the task.");
+                        result(vec![message["uuid"].clone()]);
+                        std::thread::spawn(|| {
+                            wait_for_file("start-late-native");
+                            emit(
+                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
+                            );
+                            assistant("late-native", "the result is handled");
+                            wait_for_file("finish-late-native");
+                            let stopped = fs::read_to_string(
+                                PathBuf::from(env::var_os("HOME").unwrap())
+                                    .join("finish-late-native"),
+                            )
+                            .unwrap()
+                                == "stopped";
+                            if stopped {
+                                emit(
+                                    json!({"type":"result","subtype":"error_during_execution","is_error":true}),
+                                );
+                            } else {
+                                result(Vec::new());
+                            }
+                            wait_for_file("end-late-task");
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                            );
+                        });
+                    }
+                    notification if notification.contains("late fixture task completed") => {
+                        fs::write(
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("late-task-repeated"),
+                            "repeated",
+                        )
+                        .unwrap();
+                        assistant("late-repeated", "the result is handled again");
+                        result(vec![message["uuid"].clone()]);
+                    }
                     "wait for two background commands" | "wait for two fallback commands" => {
                         let fallback_only = text == "wait for two fallback commands";
                         emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
