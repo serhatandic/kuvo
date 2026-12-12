@@ -189,6 +189,12 @@ pub trait Transport: Send + Sync {
         Err(sockets_not_here(format!("Terminals on {} aren’t available this way yet.", self.describe())))
     }
 
+    /// Last connection generation known without opening a file or a socket.
+    /// Used to retire a displayed answer as soon as its connection changes.
+    fn known_generation(&self) -> u64 {
+        self.refresh()
+    }
+
     /// Looks again where the box is, and says which time it's found it somewhere new: a client
     /// reads a box's `kuvo/info` again once its server started again (another version's, maybe).
     fn refresh(&self) -> u64 {

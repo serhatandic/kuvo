@@ -452,6 +452,10 @@ impl BotsView {
         matches!(act, Act::FormRunsOn(Some(key)) if !self.pickable(key))
     }
 
+    pub(crate) fn new_bot_destination(&self) -> Option<&str> {
+        (self.shown == Shown::New).then_some(self.form.on.as_deref()).flatten()
+    }
+
     /// The box New Bot makes its bot on: the computer picked in Runs on's, else this one's.
     fn form_client(&self) -> BoxClient {
         match self.form.on.as_deref() {
