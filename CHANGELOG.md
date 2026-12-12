@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts keeps account names visible while coding agents restart. If they stop, it shows the reason once and offers Try Again when available.
+
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 

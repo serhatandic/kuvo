@@ -110,7 +110,7 @@ fn tab(id: &str) -> Result<&'static (&'static str, &'static [Section]), Refusal>
 }
 
 async fn read(ctx: &Context, (id, sections): &(&str, &[Section])) -> Value {
-    let sections = parts(sections.iter().copied().map(|section| {
+    let mut sections = parts(sections.iter().copied().map(|section| {
         let mut scoped = ctx.clone();
         // Only these projections have an explicit slot for independent route refusals.
         // Others time out as a whole rather than interpreting a refused read as empty data.
@@ -133,6 +133,9 @@ async fn read(ctx: &Context, (id, sections): &(&str, &[Section])) -> Value {
         })
     }))
     .await;
+    if *id == "accounts" && let [accounts, usage] = sections.as_mut_slice() {
+        model_settings::shared_agent_status(accounts, usage);
+    }
     json!({"id":id,"sections":sections,"retryAfter":if *id == "accounts" {2000} else {10000}})
 }
 

@@ -95,6 +95,55 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     row
 }
 
+const START_AGENTS: &str = "kuvo/agents/start";
+const AGENT_STATUS: &str = "coding-agents-unavailable";
+
+fn agent_status(down: &Value) -> Value {
+    let mut status = json!({"id":AGENT_STATUS,"kind":"status","title":"","line":down["message"]});
+    if down["reason"] != "agentsRestarting" {
+        status["tone"] = json!("warning");
+    }
+    let offer = &down["action"];
+    if down["reason"] == "agentsDown"
+        && offer["route"] == START_AGENTS
+        && let Some(label) = offer["label"].as_str().filter(|label| !label.trim().is_empty())
+    {
+        status["kind"] = json!("actions");
+        status["icon"] = json!("bot");
+        status["actions"] = json!([{"id":"try-again","title":label,"busyWords":"Starting…"}]);
+    }
+    status
+}
+
+// The limits and notices routes can refuse with the same sentence as the catalog.
+// Keep independent problems and every successful part of Usage.
+pub(super) fn shared_agent_status(accounts: &Value, usage: &mut Value) {
+    let Some(reason) = find_row(accounts, AGENT_STATUS).and_then(|s| s["line"].as_str()) else {
+        return;
+    };
+    if let Some(groups) = usage["groups"].as_array_mut() {
+        groups.retain(|group| {
+            !matches!(group["rows"][0]["id"].as_str(), Some("cap-accounts-unavailable" | "notices-unavailable"))
+                || group["rows"][0]["title"] != reason
+        });
+    }
+}
+
+fn last_seen(entry: &Value, account: &Value) -> Value {
+    // Never retain actions, progress or an assertion of current status.
+    let mut identity = json!({"id":account["id"],"title":account["title"],"kind":"status"});
+    if let Some(mark) = account.get("mark") {
+        identity["mark"] = mark.clone();
+    }
+    if entry["state"] == "signedIn"
+        && entry["metadata"]["unchecked"] != true
+        && let Some(line) = entry["line"].as_str().filter(|line| !line.is_empty())
+    {
+        identity["line"] = json!(format!("Last seen · {line}"));
+    }
+    identity
+}
+
 pub async fn accounts(ctx: &Context) -> Value {
     let route = if ctx.searching {
         "kuvo/accounts/catalog?layout=rows&passive=1"
@@ -118,20 +167,37 @@ pub async fn accounts(ctx: &Context) -> Value {
     let here = super::pages::from_here(ctx);
     let agents = catalog["agents"].as_array().into_iter().flatten();
     let mut groups = Vec::new();
-    let rows = agents
-        .clone()
-        .filter(|entry| entry["section"] != "addCodingAgent")
-        .map(|entry| account_row(entry, here, "agents"))
-        .collect::<Vec<_>>();
-    let mut coding = card("coding-agents", "Coding Agents", rows);
-    if let Some(why) = catalog["agentsDown"]["message"].as_str() {
-        coding["rows"].as_array_mut().unwrap().insert(0, row(json!({"id":"coding-agents-unavailable","title":why,"kind":"status","tone":"warning"})));
+    let down = &catalog["agentsDown"];
+    let mut rows = Vec::new();
+    if down["message"].is_string() {
+        rows.push(agent_status(down));
     }
-    groups.push(coding);
-    let removed = agents
-        .filter(|entry| entry["section"] == "addCodingAgent")
-        .map(|entry| account_row(entry, here, "agents"))
-        .collect::<Vec<_>>();
+    // In the rows layout OpenCode providers also appear in "agents". They
+    // remain live during an outage and must never be copied from a prior read.
+    let mut known = Vec::new();
+    if down["reason"] == "agentsRestarting" {
+        let previous = ctx.settings.known_agents.lock().expect("known accounts");
+        rows.extend(previous.iter().cloned());
+    }
+    let mut removed = Vec::new();
+    for entry in agents {
+        if !down.is_null() && entry["side"] != "engine" {
+            continue;
+        }
+        let account = account_row(entry, here, "agents");
+        if entry["section"] == "addCodingAgent" {
+            removed.push(account);
+            continue;
+        }
+        if !ctx.searching && entry["side"] != "engine" && entry["state"] != "notInstalled" {
+            known.push(last_seen(entry, &account));
+        }
+        rows.push(account);
+    }
+    if !ctx.searching && down.is_null() && catalog["agents"].is_array() {
+        *ctx.settings.known_agents.lock().expect("known accounts") = known;
+    }
+    groups.push(card("coding-agents", "Coding Agents", rows));
     if !removed.is_empty() {
         groups.push(card("add-agent", "Add a Coding Agent", removed));
     }
@@ -144,7 +210,9 @@ pub async fn accounts(ctx: &Context) -> Value {
     if !apart.is_empty() {
         groups.push(card("providers", "Plans and Providers", apart));
     }
-    if let Some(why) = catalog["engineDown"]["message"].as_str() {
+    if let Some(why) = catalog["engineDown"]["message"].as_str()
+        && down["message"] != why
+    {
         groups.push(unavailable("engine", "OpenCode’s Providers", why));
     }
     page("accounts", "Accounts", groups)
@@ -436,6 +504,14 @@ pub async fn act_account(
     action: &Value,
     values: &Value,
 ) -> Result<(), Refusal> {
+    if row["id"] == AGENT_STATUS && action["id"] == "try-again" {
+        // The action has just been revalidated. A failed start reports its
+        // latest state on the refreshed page, without a second error above it.
+        return match ctx.ask(Method::POST, START_AGENTS, None).await {
+            Err(error) if error.status() == StatusCode::SERVICE_UNAVAILABLE => Ok(()),
+            result => result.map(|_| ()),
+        };
+    }
     let id = row["value"]["id"].as_str().ok_or_else(no_action)?;
     let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
     let (method, path, body) = match action["id"].as_str() {
