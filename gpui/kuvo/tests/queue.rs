@@ -1447,12 +1447,47 @@ fn a_queue_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_readable(false);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "queue-failed") && !shown(cx, "group-todo") && !shown(cx, "queue-new"));
+    // (`503`: its computer can't say it now. Loading, in its words: never a failure, nor empty.)
+    assert!(shown(cx, "queue-starting") && shown(cx, "queue-loading") && !shown(cx, "queue-failed") && !shown(cx, "queue-empty"));
+    assert!(!shown(cx, "group-todo") && !shown(cx, "queue-new") && !shown(cx, "queue-all"));
     // Read again as the area is shown again.
     stand_in.queue_readable(true);
     click(cx, "rail-bots");
     click(cx, "rail-queue");
     assert!(shown(cx, "group-todo") && !shown(cx, "queue-failed") && shown(cx, "queue-new"));
+}
+
+/// Its computer starts again while the Work Queue is open, and can't say its counts for a moment:
+/// the list and its counts from before aren't drawn as now (nor as none) until it answers, and
+/// then they're the box's again, at once.
+#[gpui::test]
+fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
+
+    // It started again: its counts and its Work Queue can't be read yet (as its follow hears).
+    stand_in.starting(true);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "queue-starting") && shown(cx, "queue-loading"), "loading, as Sessions does while it starts");
+    for before in ["group-todo", "queue-all-open-19", "label-lbl_design-open-5", "queue-chip-todo-count-6", "queue-empty", "queue-all-open-0", "queue-failed"] {
+        assert!(!shown(cx, before), "{before} drawn while its computer starts");
+    }
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.waiting_unconfirmed(Area::Queue, cx)));
+
+    // Still starting when read again: no change, nothing drawn as confirmed meanwhile.
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "queue-starting") && !shown(cx, "queue-all-open-19"));
+
+    // The box answers its counts again: the Work Queue is read again with them, by itself.
+    stand_in.starting(false);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
+    assert!(!shown(cx, "queue-starting") && !shown(cx, "queue-loading"));
+    assert!(!workspace.read_with(cx, |workspace, cx| workspace.waiting_unconfirmed(Area::Queue, cx)));
 }
 
 #[gpui::test]

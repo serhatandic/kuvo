@@ -52,6 +52,8 @@ pub struct Areas {
     pub usage_refresh_completed: bool,
     /// Its list of computers can't be read now (503).
     pub computers_down: bool,
+    /// What waits on you can't be counted now (503, its saved items not open yet as it starts).
+    pub waiting_starting: bool,
     /// The computers it says are away (beside studio-mini, always away), by key.
     pub away: Vec<String>,
     /// Its list of computers has this computer alone (the rest of the sample stays).
@@ -323,6 +325,9 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
     }
     if method != "GET" && !refresh {
         return None;
+    }
+    if matches!(route, "kuvo/waiting" | "kuvo/setup/waiting/counts") && areas.waiting_starting {
+        return Some((503, json!({ "message": "The Work Queue is still starting. Try again in a moment." })));
     }
     if route == "kuvo/computers" && areas.computers_down {
         return Some((503, json!({ "message": "Kuvo on this computer isn’t answering." })));

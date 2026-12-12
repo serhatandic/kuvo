@@ -98,6 +98,42 @@ fn a_question_waiting_shows_blue_over_grey_and_stays_on_the_open_area(cx: &mut T
     assert!(at.bottom_right().x <= icon.bottom_right().x && at.origin.y >= icon.origin.y, "inside its tile: {at:?} on {icon:?}");
 }
 
+/// A computer started again can't count what waits on you for a moment: the dot kept from before
+/// shows as when last checked (quieter, saying so), never as now and never gone as if none; the
+/// box's next count makes it as before.
+#[gpui::test]
+fn a_dot_kept_while_its_computer_starts_shows_as_last_checked_until_it_counts_again(cx: &mut TestAppContext) {
+    let stand_in = quiet();
+    stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+    let (workspace, cx) = open(cx, stand_in.clone(), Area::Sessions);
+    assert_eq!(dot(cx, "bots"), Some("needs-you"));
+    assert!(bounds(cx, "rail-bots-dot-unconfirmed").is_none());
+
+    stand_in.starting(true);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(dot(cx, "bots"), Some("needs-you"), "kept, not gone as if nothing waits");
+    assert!(bounds(cx, "rail-bots-dot-unconfirmed").is_some(), "as last checked");
+
+    stand_in.starting(false);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(dot(cx, "bots"), Some("needs-you"));
+    assert!(bounds(cx, "rail-bots-dot-unconfirmed").is_none(), "confirmed again");
+}
+
+/// Started with nothing counted yet: no dot is made up, and none is marked.
+#[gpui::test]
+fn a_computer_starting_with_nothing_counted_shows_no_dot(cx: &mut TestAppContext) {
+    let stand_in = quiet();
+    stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+    stand_in.starting(true);
+    let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
+    // (Its unread group chat's grey dot is the rows' own, not a count.)
+    assert_ne!(dot(cx, "bots"), Some("needs-you"), "nothing counted, nothing said to wait");
+    assert!(bounds(cx, "rail-bots-dot-unconfirmed").is_none());
+}
+
 /// The rail's Work Queue count is the box's (#5622): it keeps when the Work Queue was last opened
 /// on its computer. Opening it tells the box, and the dot goes once the box counts none.
 #[gpui::test]

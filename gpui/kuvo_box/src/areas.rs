@@ -1708,9 +1708,10 @@ impl BoxClient {
         self.get("kuvo/setup/waiting/counts")
     }
 
-    /// Follows the setup's waiting counts as they change.
+    /// Follows the setup's waiting counts as they change. A box still starting (`503`) is said as
+    /// `Failed`: the counts kept from before aren't confirmed until the next line.
     pub fn follow_waiting(&self) -> Follow<Followed<Waiting>> {
-        follow_lines(self, "kuvo/setup/waiting/counts/events".into())
+        crate::follow::follow_lines_saying_unready(self, "kuvo/setup/waiting/counts/events".into())
     }
 }
 

@@ -1033,8 +1033,19 @@ pub(crate) fn follow_lines_filled<T: serde::de::DeserializeOwned + Send + 'stati
     follow_lines_filter_map(client, events, move |now| Some(fill(now)))
 }
 
+/// The same for counts that must never pass as confirmed while the box can't say them: a box
+/// still starting (`5xx`) is said too, as `Failed`, so the view marks what it kept as unconfirmed
+/// until the next line. (It still tries again by itself.)
+pub(crate) fn follow_lines_saying_unready<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String) -> Follow<Followed<T>> {
+    follow_lines_with(client, events, Some, true)
+}
+
 /// Filter a line before it can replace the latest update waiting for the view.
 pub(crate) fn follow_lines_filter_map<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String, take: impl FnMut(T) -> Option<T> + Send + 'static) -> Follow<Followed<T>> {
+    follow_lines_with(client, events, take, false)
+}
+
+fn follow_lines_with<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String, take: impl FnMut(T) -> Option<T> + Send + 'static, says_unready: bool) -> Follow<Followed<T>> {
     let line = client.line();
     let take = Mutex::new(take);
     on_line(move |latest: Latest<Followed<T>>| {
@@ -1050,7 +1061,7 @@ pub(crate) fn follow_lines_filter_map<T: serde::de::DeserializeOwned + Send + 's
             },
             // (Not ready yet, a box starting again: it tries again by itself, and what was said
             // last stays. Only what it turns down is said.)
-            Said::Refused(refusal) if refusal.status >= 500 => {}
+            Said::Refused(refusal) if refusal.status >= 500 && !says_unready => {}
             Said::Refused(refusal) => latest.put(Followed::Failed(Error::Refused(refusal))),
             // (The next line is the state now.)
             Said::Gap | Said::Fresh => {}

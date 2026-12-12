@@ -42,6 +42,8 @@ struct State {
     restarts: usize,
     session_info: Option<(u16, Value)>,
     blocked_watch: Option<(Sender<()>, Receiver<()>)>,
+    /// Its saved items aren't open yet: the waiting counts' topic is refused (`503`) as it opens.
+    counts_starting: bool,
 }
 
 #[derive(Clone, Default)]
@@ -208,7 +210,10 @@ impl Transport for StandIn {
         }
         let local_waiting = "kuvo/waiting/events";
         let setup_waiting = "kuvo/setup/waiting/counts/events";
-        if let Some(name) = state.names.get(setup_waiting).or_else(|| state.names.get(local_waiting)) {
+        if let Some(name) = state.names.get(setup_waiting).or_else(|| state.names.get(local_waiting)).filter(|_| state.counts_starting) {
+            let refused = json!({ "status": 503, "message": "The Work Queue is still starting. Try again in a moment." });
+            let _ = live.send(format!("{}\n", json!({ "t": name, "refused": refused })).into_bytes());
+        } else if let Some(name) = state.names.get(setup_waiting).or_else(|| state.names.get(local_waiting)) {
             let sessions = usize::from(state.names.contains_key(setup_waiting));
             let _ = live.send(format!("{}\n", json!({ "t": name, "d": { "sessions": sessions, "bots": 0, "queue": 0 } })).into_bytes());
         }
@@ -490,6 +495,33 @@ fn library_follows_a_filtered_setup_topic_on_every_connection() {
         let watch: HashMap<String, String> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(watch.values().map(String::as_str).collect::<Vec<_>>(), [expected]);
     }
+}
+
+/// A box that starts again and can't say its waiting counts yet (`503`, its saved items not open)
+/// says so on the counts' follow, so what was kept isn't drawn as confirmed; the next line it
+/// sends is the counts again.
+#[test]
+fn waiting_counts_say_a_restarted_box_is_still_starting_until_its_next_line() {
+    let box_ = StandIn::default();
+    let client = BoxClient::new(box_.clone());
+    let follow = client.follow_waiting();
+    assert!(matches!(follow.next_blocking(), Some(kuvo_box::follow::Followed::Now(waiting)) if waiting.sessions == 1));
+
+    box_.state().counts_starting = true;
+    box_.restart();
+    until("the restarted box's word on the counts", || !follow.updates().is_empty());
+    match follow.updates().try_recv().ok() {
+        Some(kuvo_box::follow::Followed::Failed(Error::Refused(refusal))) => {
+            assert_eq!(refusal.status, 503);
+            assert_eq!(refusal.message, "The Work Queue is still starting. Try again in a moment.");
+        }
+        other => panic!("the counts unconfirmed while it starts, not {other:?}"),
+    }
+
+    box_.push("kuvo/setup/waiting/counts/events", json!({ "sessions": 4, "bots": 2, "queue": 1 }));
+    assert!(matches!(follow.next_blocking(), Some(kuvo_box::follow::Followed::Now(waiting)) if (waiting.sessions, waiting.bots, waiting.queue) == (4, 2, 1)));
+    follow.stop();
+    box_.drop_stream();
 }
 
 #[test]

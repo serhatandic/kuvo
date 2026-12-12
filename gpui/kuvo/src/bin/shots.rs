@@ -915,6 +915,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_row_hover) },
     Screen { slug: "queue-loading", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_loading) },
+    // Its computer started again while the Work Queue was open: loading, in its words, and the
+    // rail's dots as last checked, until it answers.
+    Screen { slug: "queue-starting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_label) },
     Screen { slug: "queue-label-status", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_label_status) },
@@ -6964,6 +6967,20 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            // Started again after it was read: what it said before is kept, as last checked.
+            if screen.slug == "queue-starting" {
+                agents.starting(true);
+                cx.update_window(any, |root, _, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.read_at_once(cx));
+                })?;
+                cx.run_until_parked();
+                // ("Loading…" is quiet its first moment, on the wall's clock: drawn past it.)
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             // A tab read whole comes on a thread of its own: waited for here; one held back is
             // shown past its quiet moment, at its "Reading…".
             if screen.slug.starts_with("tabs5807-") {

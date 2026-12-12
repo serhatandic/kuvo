@@ -447,6 +447,9 @@ pub struct Workspace {
     /// How many things wait on you in each area, as the box counts them (`kuvo/waiting`): followed
     /// where its box streams, else read again as its session list changes.
     waiting: Waiting,
+    /// The box couldn't say those counts when last asked (a computer still starting): what's
+    /// kept from before shows as unconfirmed until it says them again.
+    waiting_unconfirmed: bool,
     queue_badge_open_pending: bool,
     queue_waiting: Option<usize>,
     queue_badge_loaded: bool,
@@ -770,6 +773,7 @@ impl Workspace {
             import_on_screen: false,
             chat_open: None,
             waiting: Waiting::default(),
+            waiting_unconfirmed: false,
             queue_badge_open_pending: false,
             queue_waiting: None,
             queue_badge_loaded: false,
@@ -3525,6 +3529,15 @@ impl Workspace {
         self.waiting.clone()
     }
 
+    /// Whether what waits on you in an area is only as last checked: the box couldn't say it now
+    /// (counts kept from before a computer started again), or the Work Queue is still starting.
+    pub fn waiting_unconfirmed(&self, area: Area, cx: &App) -> bool {
+        match area {
+            Area::Queue => self.waiting_unconfirmed || self.area_view(Area::Queue).is_some_and(|view| view.read(cx).queue_starting()),
+            _ => self.waiting_unconfirmed,
+        }
+    }
+
     /// Your computers as this app reaches them, for the switcher.
     pub fn switching(&self) -> Option<&crate::home::Switching> {
         self.switching.as_ref()
@@ -4074,16 +4087,33 @@ impl Workspace {
     }
 
     fn take_waiting(&mut self, read: kuvo_box::Result<Waiting>, cx: &mut Context<Self>) {
+        // Couldn't be read now (a computer still starting): what was said stands, as last checked,
+        // never as confirmed, until the box says the counts again. (One that turns the route down,
+        // an older one without it, says nothing more each time: nothing to mark.)
+        let unconfirmed = match &read {
+            Ok(_) => false,
+            Err(error) => error.refusal().is_none_or(|refusal| refusal.status >= 500),
+        };
+        let was = std::mem::replace(&mut self.waiting_unconfirmed, unconfirmed);
+        let recovered = was && !unconfirmed;
+        if was != unconfirmed {
+            // (The Work Queue is read again with it: what it showed isn't drawn as now while its
+            // computer starts, and comes back once it answers.)
+            if let Some(queue) = self.area_view(Area::Queue).cloned() {
+                queue.update(cx, |view, cx| view.counts_unconfirmed(unconfirmed, cx));
+            }
+            cx.notify();
+        }
         if let Ok(waiting) = &read {
             // Waiting has counts, not item stamps. The first delivery is a baseline;
             // only a changed queue count warrants an off-screen read for new items.
             let previous = self.queue_waiting.replace(waiting.queue);
-            // (Where the box keeps the rail's count, it's read at once too.)
-            if previous.is_some_and(|count| count != waiting.queue) || (previous.is_none() && self.client.advertises("work-queue.badge")) {
+            // (Where the box keeps the rail's count, it's read at once too; and again once the box
+            // answers after it couldn't, as what it kept may have changed meanwhile.)
+            if previous.is_some_and(|count| count != waiting.queue) || ((previous.is_none() || recovered) && self.client.advertises("work-queue.badge")) {
                 self.read_queue_badge(cx);
             }
         }
-        // Couldn't be read now: what was said stands until it can.
         if let Ok(waiting) = read
             && self.waiting != waiting
         {
