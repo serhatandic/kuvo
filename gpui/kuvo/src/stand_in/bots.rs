@@ -215,7 +215,7 @@ impl Bots {
 
     /// Its answer to `method route`, if it's one of the bots' routes. `projects`: the box's, as
     /// New Bot offers them (directory and name).
-    pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, projects: &[(String, String)], now: f64) -> Option<(u16, Value)> {
+    pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, projects: &[(String, String)], market: &super::marketplace::Market, now: f64) -> Option<(u16, Value)> {
         let segments: Vec<&str> = route.split('/').collect();
         Some(match (method, segments.as_slice()) {
             ("GET", ["kuvo", "bots"]) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
@@ -231,7 +231,7 @@ impl Bots {
                 (200, said)
             }
             ("GET", ["kuvo", "bots", "templates"]) => {
-                let mut offered = templates(projects);
+                let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality
                     && let Some(custom) = offered["personalities"].as_array_mut().and_then(|options| options.iter_mut().find(|option| option["id"] == edited["id"]))
                 {
@@ -250,7 +250,7 @@ impl Bots {
                     _ => (400, json!({ "message": "A personality needs a name and a description." })),
                 }
             }
-            ("POST", ["kuvo", "bots"]) => self.make(body, projects, now),
+            ("POST", ["kuvo", "bots"]) => self.make(body, projects, market, now),
             ("PATCH", ["kuvo", "bots", id]) => self.change(id, body, now),
             // Seen: what it finished or stopped on is read, so it's idle again (`bots.state`).
             ("POST", ["kuvo", "bots", id, "seen"]) => match self.bots.iter_mut().find(|bot| bot["id"] == json!(id)) {
@@ -328,7 +328,7 @@ impl Bots {
         self.work_overrides.insert(bot.to_owned(), sessions);
     }
 
-    fn make(&mut self, body: &Value, projects: &[(String, String)], now: f64) -> (u16, Value) {
+    fn make(&mut self, body: &Value, projects: &[(String, String)], market: &super::marketplace::Market, now: f64) -> (u16, Value) {
         if let Some(made) = body["request"].as_str().and_then(|request| self.made.get(request)) {
             return (201, made.clone());
         }
@@ -339,7 +339,7 @@ impl Bots {
         if name.is_empty() {
             return (400, json!({ "message": "A bot needs a name." }));
         }
-        let all = templates(projects);
+        let all = templates(projects, market);
         let template = match body["template"].as_str() {
             None => None,
             Some(id) => match all["templates"].as_array().and_then(|list| list.iter().find(|template| template["id"] == json!(id))) {
@@ -350,13 +350,22 @@ impl Bots {
         if let Some(refusal) = unknown(body, projects) {
             return refusal;
         }
+        // Made at one of its model's own efforts, as the box checks it (none: the model's own).
+        let model = match body["model"].get("variant") {
+            Some(effort) => match at_effort(&body["model"], effort) {
+                Ok(model) => model,
+                Err(refused) => return refused,
+            },
+            None if body["model"].is_object() => body["model"].clone(),
+            None => starting(),
+        };
         let short = format!("new{}", self.next);
         self.next += 1;
         let look = if body["look"].is_object() { body["look"].clone() } else { template.as_ref().map(|template| template["look"].clone()).unwrap_or(json!({ "color": "mint", "shape": "round", "face": "calm" })) };
         let mut bot = json!({
             "id": format!("bot_{short}"), "session": format!("ses_{short}"), "name": name, "look": look,
             "job": "", "jobDetails": "", "paused": false, "watching": 0, "agents": false,
-            "model": if body["model"].is_object() { body["model"].clone() } else { starting() },
+            "model": model,
             "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now),
         });
         let of_template = || template.as_ref().and_then(|template| template["personality"].as_str().map(str::to_owned));
@@ -438,18 +447,9 @@ impl Bots {
         // An effort is one of its model's own (the one it has, or the one the change names).
         if let Some(effort) = change.get("effort") {
             let model = change.get("model").unwrap_or(&bot["model"]).clone();
-            let Some((listed, efforts)) = super::models().into_iter().chain(super::agents_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]) else {
-                return (400, json!({ "message": "It has no model to set an effort for." }));
-            };
-            let name = listed["name"].as_str().unwrap_or_default().to_owned();
-            match effort.as_str().filter(|effort| !effort.is_empty()) {
-                Some(effort) if efforts.is_empty() => {
-                    let _ = effort;
-                    return (400, json!({ "message": format!("{name} has no efforts to choose from.") }));
-                }
-                Some(effort) if !efforts.contains(&effort) => return (400, json!({ "message": format!("{name} has no “{effort}” effort: its efforts are {}.", efforts.join(", ")) })),
-                Some(effort) => bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"], "variant": effort }),
-                None => bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"] }),
+            match at_effort(&model, effort) {
+                Ok(model) => bot["model"] = model,
+                Err(refused) => return refused,
             }
         }
         for (field, value) in change {
@@ -568,6 +568,24 @@ fn starting() -> Value {
     json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" })
 }
 
+/// `model` at `effort`, one of its own as the box lists them (null or "": the model's own), or
+/// why not in the box's words.
+fn at_effort(model: &Value, effort: &Value) -> Result<Value, (u16, Value)> {
+    if !effort.is_null() && !effort.is_string() {
+        return Err((400, json!({ "message": "That isn’t an effort." })));
+    }
+    let Some((listed, efforts)) = super::models().into_iter().chain(super::agents_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]) else {
+        return Err((400, json!({ "message": "It has no model to set an effort for." })));
+    };
+    let name = listed["name"].as_str().unwrap_or_default().to_owned();
+    match effort.as_str().filter(|effort| !effort.is_empty()) {
+        Some(_) if efforts.is_empty() => Err((400, json!({ "message": format!("{name} has no efforts to choose from.") }))),
+        Some(effort) if !efforts.contains(&effort) => Err((400, json!({ "message": format!("{name} has no “{effort}” effort: its efforts are {}.", efforts.join(", ")) }))),
+        Some(effort) => Ok(json!({ "providerID": model["providerID"], "id": model["id"], "variant": effort })),
+        None => Ok(json!({ "providerID": model["providerID"], "id": model["id"] })),
+    }
+}
+
 fn personalities() -> Vec<Value> {
     [
         ("preset.straight", "Straight Shooter", "Says it plainly, and says what it would do."),
@@ -581,43 +599,23 @@ fn personalities() -> Vec<Value> {
     .collect()
 }
 
-fn templates(projects: &[(String, String)]) -> Value {
-    let template = |id: &str, name: &str, job: &str, color: &str, shape: &str, personality: Option<&str>, wants: bool| {
-        let mut template = json!({ "id": id, "name": name, "job": job, "instructions": instructions(id), "look": { "color": color, "shape": shape, "face": "calm" }, "wantsProject": wants });
-        if let Some(personality) = personality {
-            template["personality"] = json!(personality);
+fn templates(projects: &[(String, String)], market: &super::marketplace::Market) -> Value {
+    let templates: Vec<Value> = market.agents().into_iter().map(|agent| {
+        let mut template = json!({ "id": agent["id"], "name": agent["title"], "job": agent["summary"], "instructions": agent["instructions"] });
+        for key in ["look", "personality", "wantsProject"] {
+            if let Some(value) = agent.get(key) {
+                template[key] = value.clone();
+            }
         }
         template
-    };
+    }).collect();
     json!({
-        "templates": [
-            template("builder", "Pixel", "Builds apps from an idea", "graphite", "squircle", None, false),
-            template("news", "Herald", "Sends you a morning news digest", "sky", "round", Some("preset.straight"), false),
-            template("brief", "Compass", "Plans your day each morning", "indigo", "round", Some("preset.mentor"), false),
-            template("inbox", "Courier", "Keeps your inbox under control", "orange", "pebble", Some("preset.cheerful"), false),
-            template("research", "Sage", "Researches questions and writes them up", "violet", "bloom", Some("preset.perfectionist"), false),
-            template("ci", "Keeper", "Keeps the build green", "mint", "gem", Some("preset.perfectionist"), true),
-            template("review", "Lens", "Reviews changes before they ship", "lime", "pebble", Some("preset.mentor"), true),
-        ],
+        "templates": templates,
         "personalities": personalities(),
         "looks": { "colors": COLORS, "shapes": SHAPES, "faces": FACES },
         "startingModel": { "mac": starting() },
         "projects": projects.iter().map(|(directory, name)| json!({ "directory": directory, "name": name })).collect::<Vec<_>>(),
     })
-}
-
-/// What a template tells its bot to do, in full (New Bot's job field, picked).
-fn instructions(id: &str) -> &'static str {
-    match id {
-        "builder" => "When I give you an idea, find out what to build: ask me what isn't clear, then plan it with me, sized to the idea. Once I've approved the plan, build it a step at a time and show me as you go.",
-        "news" => "Every morning at 8, read the latest news on the topics I follow, from sources worth trusting. Send me a short digest: the five things that matter most, a line each, with links.",
-        "brief" => "Every weekday at 8, look at today's calendar and the mail that came in since your last brief. Send me a brief: today's meetings with their times and what to prepare for each, then up to five messages that need me, a line each.",
-        "inbox" => "At 9, 13 and 17 on weekdays, go through new mail. Tell me only about what needs me: a line each, who it's from and what they want, with a draft reply for the ones I'd likely answer.",
-        "research" => "When I ask a question, research it on the web: read several good sources, check their claims against each other, and write a short report with what you found, how sure you are and the sources.",
-        "ci" => "Every hour, build this project and run its tests. When something fails, find out why, fix it on a branch of its own, and tell me what broke and what you changed.",
-        "review" => "Review this project's changes before they ship: check what changed against the main branch for bugs, missing tests and anything that doesn't fit the code around it.",
-        _ => "",
-    }
 }
 
 /// A bot's sessions, the latest first: the stand-in's own project sessions, working for it.

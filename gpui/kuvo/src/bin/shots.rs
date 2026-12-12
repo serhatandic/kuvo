@@ -875,6 +875,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot's model picked, at an effort of its own: the picker open on it, and the form after.
+    Screen { slug: "bot-new-model-effort", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_effort) },
+    Screen { slug: "bot-new-effort-chosen", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_effort) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
@@ -1426,6 +1429,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-custom", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skills", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2094,10 +2098,20 @@ fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
     });
 }
-/// New Bot, started from a suggestion (Compass).
+/// New Bot with a model picked, at one of its efforts (made up: GPT-6 at Extra).
+fn bot_new_effort(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        let name = page.new_fields().0.clone();
+        name.update(cx, |field, cx| field.set_text("Watchman", cx));
+        page.act(BotAct::FormModel(Some(kuvo_box::typed::ModelRef { provider_id: "openai".into(), id: "gpt-6".into(), variant: None })), cx);
+        page.act(BotAct::FormEffort(Some("xhigh".into())), cx);
+    });
+}
+/// New Bot, started from a catalog suggestion.
 fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("brief".into())), cx));
+    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("garden-log".into())), cx));
 }
 /// New Bot, turned down by the box (no name).
 fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5864,6 +5878,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "market-servers-sign-in-failed" {
                 stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
             }
+            if matches!(screen.slug, "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker") {
+                stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+            }
             if screen.slug.starts_with("settings-agents") {
                 stand_in.show_agents();
             }
@@ -7292,7 +7309,7 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
             // A click on New Bot's model picker, open over the page.
-            if screen.slug == "bot-new-model-picker" {
+            if matches!(screen.slug, "bot-new-model-picker" | "bot-new-model-effort") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;

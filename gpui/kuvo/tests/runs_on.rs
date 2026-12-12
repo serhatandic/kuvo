@@ -251,6 +251,48 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     assert_eq!(stand_in.seen_at("POST", "kuvo/bots").len(), here_before, "not on this computer");
 }
 
+/// New Bot's effort is the computer's it was picked on: another computer starts again at its own
+/// model, and the bot is made there, at the effort picked there.
+#[gpui::test]
+fn a_new_bots_effort_goes_to_the_computer_its_made_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.catalog_bots(vec![StandIn::catalog_bot()]);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(!shown(cx, "new-suggestions"));
+    let pick = |cx: &mut VisualTestContext, provider: &str, model: &str, effort: &str| {
+        click(cx, "new-model-menu");
+        click(cx, &format!("model-rail-{provider}"));
+        click(cx, &format!("model-row-{provider}/{model}"));
+        click(cx, "new-model-menu");
+        click(cx, &format!("model-effort-{effort}"));
+    };
+    pick(cx, "openai", "gpt-6", "xhigh");
+    assert!(shown(cx, "new-model-value-GPT-6 · Extra"));
+    click(cx, "new-runs-on-menu");
+    click(cx, "menu-item-devbox");
+    assert!(!shown(cx, "new-model-value-GPT-6 · Extra"), "nothing picked here carries over");
+    click(cx, "new-suggestion-garden-log");
+    click(cx, "new-job-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Check the seedlings.");
+    pick(cx, "anthropic", "claude-sonnet-5-5", "low");
+    click(cx, "new-create");
+    let sent = devbox.seen_at("POST", "kuvo/bots").pop().and_then(|seen| seen.body).expect("made on devbox");
+    assert_eq!(sent["model"], json!({ "providerID": "anthropic", "id": "claude-sonnet-5-5", "variant": "low" }));
+    let bots = BoxClient::new(devbox.clone()).bots_said().unwrap();
+    let watcher = bots.bots.iter().find(|bot| bot.name == "Garden Log").expect("made on devbox");
+    assert_eq!(sent["template"], "garden-log");
+    let messages = devbox.messages_of(&watcher.session);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["text"], "Check the seedlings.");
+    assert_eq!(watcher.model.as_ref().and_then(|model| model.variant.as_deref()), Some("low"));
+    assert!(stand_in.seen_at("POST", "kuvo/bots").is_empty(), "not on this computer");
+}
+
 #[gpui::test]
 fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -270,7 +312,7 @@ fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestA
     cx.simulate_input("Check builds");
     cx.run_until_parked();
     let layout = |cx: &mut VisualTestContext| {
-        ["new-face", "new-name-field", "new-job-field", "new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-create", "new-suggestions"].map(|key| bounds(cx, key).unwrap_or_else(|| panic!("missing {key}")))
+        ["new-face", "new-name-field", "new-job-field", "new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-create", "new-marketplace"].map(|key| bounds(cx, key).unwrap_or_else(|| panic!("missing {key}")))
     };
     let before = layout(cx);
     let switch = |cx: &mut VisualTestContext, computer: &str| {
@@ -282,6 +324,7 @@ fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestA
         cx.update(|window, cx| assert!(page.read(cx).new_fields().1.focus_handle(cx).is_focused(window), "job lost focus on {computer}"));
         assert!(shown(cx, &format!("new-runs-on-value-{computer}")));
         assert!(shown(cx, "new-model-value-Reading…"));
+        assert!(shown(cx, "new-catalog-loading") && !shown(cx, "new-suggestions"));
         held
     };
     let [early, old] = switch(cx, "devbox");

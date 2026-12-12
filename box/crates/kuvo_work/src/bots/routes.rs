@@ -2,7 +2,8 @@
 
 use kuvo_protocol::display_words::{Direction, TimestampUnit};
 use kuvo_os::timer_fires::{self, Timer};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use kuvo_services::marketplace::routes::MarketplaceService;
 
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -140,17 +141,29 @@ fn keys_route(path: &str) -> bool {
         && parts.iter().all(|part| !part.is_empty())
 }
 
-fn register_changes(bots: &Bots, routes: &mut Registry) {
+fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
     let here = bots.clone();
+    let market = marketplace.clone();
     routes.register::<templates::Spec, _, _>(Access::Any, move |_| {
         let bots = here.clone();
-        async move { Ok(RouteReply::json::<200>(typed(bots.templates().await?)?)) }
+        let market = market.clone();
+        async move {
+            let market = market.ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Marketplace isn’t ready on this computer yet."))?;
+            Ok(RouteReply::json::<200>(typed(bots.templates(&market.catalog).await?)?))
+        }
     });
     let here = bots.clone();
     routes.register::<make::Spec, _, _>(Access::Any, move |call| {
         let bots = here.clone();
+        let market = marketplace.clone();
         async move {
-            let made = bots.make(body_of(&call)).await.map_err(refused)?;
+            let given = body_of(&call);
+            // A catalog pick can install shared skills, so it requires the same authority
+            // as Add Agent. Making a bot from scratch keeps the released route's access.
+            if given.get("template").is_some_and(|v| !v.is_null()) && !Access::DesktopOrPaired.admits(&call.request.caller) {
+                return Err(Refusal::new(StatusCode::FORBIDDEN, "Add a Marketplace bot from Kuvo Code on your computers or iPhone."));
+            }
+            let made = bots.make(given, market.as_deref()).await.map_err(refused)?;
             Ok(RouteReply::json::<201>(typed(made)?))
         }
     });
@@ -210,8 +223,8 @@ fn register_changes(bots: &Bots, routes: &mut Registry) {
     routes.retire(keys_route, "Bots use this computer's integrations now.");
 }
 
-pub(super) fn register(bots: Bots, routes: &mut Registry) {
-    register_changes(&bots, routes);
+pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
+    register_changes(&bots, routes, marketplace);
     let here = bots.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
         let bots = here.clone();

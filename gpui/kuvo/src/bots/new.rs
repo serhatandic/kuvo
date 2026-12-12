@@ -298,7 +298,13 @@ impl BotsView {
         };
         let model = self.form.model.clone().or_else(|| starting.clone());
         let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
-        let shown = model.as_ref().map(model_name).unwrap_or_else(|| "Picked for you".into());
+        // (An effort picked for it shows beside it, as on a bot's page.)
+        let effort = self.form.model.as_ref().and_then(|model| model.variant.as_deref());
+        let shown = match (model.as_ref().map(model_name), effort) {
+            (Some(name), Some(effort)) => format!("{name} · {}", kuvo_box::models::effort_title(effort)),
+            (Some(name), None) => name,
+            (None, _) => "Picked for you".into(),
+        };
         let mark = model.as_ref().and_then(|model| super::page::model_mark(&model.provider_id, IconSize::XSmall)).unwrap_or_else(icon);
         // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
         let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
@@ -313,8 +319,19 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         let marketplace = self.client.drawn_gate().has("marketplace");
         let total = templates.templates.len();
-        if total == 0 && !marketplace {
-            return None;
+        let market = marketplace.then(|| Button::new("new-marketplace", "Browse Marketplace").ghost().quiet().opens().size(ButtonSize::Small)
+            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Marketplace, cx))));
+        let status = match &self.starting {
+            Reading::NotYet => Some(kuvo_ui::small::LoadingLabel::new("new-catalog-loading", "Loading…").into_any_element()),
+            Reading::Failed(why) => Some(kuvo_ui::CouldntLoad::new("new-catalog-failed", why.clone()).line()
+                .on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element()),
+            Reading::Ready(_) => None,
+        };
+        if let Some(status) = status {
+            return Some(div().flex().flex_col().items_center().gap(space::S2).children(market).child(status).into_any_element());
+        }
+        if total == 0 {
+            return market.map(IntoElement::into_any_element);
         }
         let all = self.form.all_suggestions || total <= FIRST_SUGGESTIONS;
         let shown: Vec<&Template> = templates.templates.iter().take(if all { total } else { FIRST_SUGGESTIONS }).collect();
@@ -348,7 +365,6 @@ impl BotsView {
         let more = (total > FIRST_SUGGESTIONS).then(|| {
             if self.form.all_suggestions { link("new-show-all", "Show Fewer".into(), Act::AllSuggestions(false)) } else { link("new-show-all", format!("Show All ({total})"), Act::AllSuggestions(true)) }
         });
-        let market = marketplace.then(|| link("new-marketplace", "Browse Marketplace".into(), Act::Marketplace).child(kuvo_ui::OpensMark::new().small()));
         let measured = self.suggestions_width.clone();
         Some(
             div()

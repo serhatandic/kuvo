@@ -30,7 +30,7 @@ pub enum Sample {
 }
 
 pub struct Market {
-    catalog: Value,
+    pub(super) catalog: Value,
     /// Apps added, by id: their card fields, and whether connected on this computer.
     apps: Vec<(Value, bool)>,
     /// Skills installed or yours: `{id, title, summary, category, origin, files, version?, source?}`.
@@ -193,7 +193,6 @@ impl Market {
         self.found.push(json!({ "id": "pdf", "title": "pdf", "summary": "Read, fill and merge PDF files.", "category": "Your skills", "origin": "found", "location": "~/.claude/skills/pdf" }));
         self.disabled.insert("pdf".into());
         self.deleted.push(json!({ "id": "1794600000000-meeting-notes", "title": "meeting-notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
-        self.made.insert("coding-reviewer".into(), 1);
         self.other = Some(("mini-key".into(), "Studio Mini".into()));
         self.locals.push(json!({ "computer": "here-key", "server": "filesystem", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
         self.locals.push(json!({ "computer": "mini-key", "server": "postgres", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
@@ -333,7 +332,7 @@ impl Market {
         })
     }
 
-    fn agents(&self) -> Vec<Value> {
+    pub(super) fn agents(&self) -> Vec<Value> {
         let offered: Vec<String> = self.offered_apps().iter().filter_map(|app| app["id"].as_str().map(str::to_owned)).collect();
         self.list("agents").into_iter().filter(|agent| agent["apps"].as_array().is_none_or(|apps| apps.iter().all(|id| id.as_str().is_some_and(|id| offered.iter().any(|each| each == id))))).collect()
     }
@@ -442,7 +441,11 @@ impl Market {
             .into_iter()
             .map(|mut agent| {
                 let id = agent["id"].as_str().unwrap_or_default().to_owned();
-                agent.as_object_mut().map(|agent| agent.remove("instructions"));
+                if let Some(card) = agent.as_object_mut() {
+                    for field in ["instructions", "look", "wantsProject", "personality"] {
+                        card.remove(field);
+                    }
+                }
                 let count = self.made.get(&id).copied().unwrap_or(0);
                 let mut detail: Vec<String> = agent["apps"].as_array().into_iter().flatten().filter_map(|id| self.offered_apps().into_iter().find(|app| &app["id"] == id).and_then(|app| app["title"].as_str().map(str::to_owned))).collect();
                 let skills = agent["skills"].as_array().map_or(0, Vec::len);
@@ -526,11 +529,14 @@ impl Market {
                 "id": id, "title": title, "line": line, "count": items.len(),
                 "categories": categories.into_iter().map(|(title, count)| json!({ "title": title, "count": count })).collect::<Vec<_>>(),
                 "items": shown, "actions": actions,
-                "empty": if words.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
+                "empty": if id == "agents" && items.is_empty() { "No ready-made bots yet." }
+                    else if words.is_empty() { "There’s nothing here yet." }
+                    else if id == "agents" { "No bots match your search." }
+                    else { "No items match your search." },
             });
             if newer && (category.is_some() || added || missing) {
                 let count = shown_count;
-                let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
+                let noun = match id { "apps" => "integration", "agents" => "bot", _ => "skill" };
                 let mut words = format!("{count} {}{noun}{}", if added { "added " } else { "" }, if count == 1 { "" } else { "s" });
                 if missing {
                     words.push_str(" not signed in everywhere");
@@ -569,7 +575,7 @@ impl Market {
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 area("apps", if integrations { "Integrations" } else { "Apps" }, if self.fleet_on() && !self.fleet_before_rows_on() { "Tools your agents can use across your computers." } else { "Connect services once for all your computers." }, apps, custom),
-                area("agents", "Agents", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
+                area("agents", "Bots", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],
         });
@@ -845,7 +851,7 @@ impl Market {
                 shown.as_object_mut().map(|agent| agent.remove("instructions"));
                 let skills: Vec<String> = agent["skills"].as_array().into_iter().flatten().filter_map(|skill| skill.as_str().map(str::to_owned)).collect();
                 shown["bots"] = json!([]);
-                shown["actions"] = json!([{ "id": "add", "title": "Add Agent" }]);
+                shown["actions"] = json!([{ "id": "add", "title": "Add Bot" }]);
                 shown["computers"] = self.computers(name);
                 shown["labels"] = json!({
                     "computer": "Runs on", "model": "Account and model", "routine": "Enable scheduled routines", "name": "Name", "apps": "Needed apps", "routines": "Routines",
@@ -886,10 +892,10 @@ impl Market {
                     return json_answer(400, json!({ "message": "Choose a model and account, and send the original Add request ID." }));
                 }
                 if agent["apps"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).any(|id| !self.connected(id)) {
-                    return json_answer(409, json!({ "message": "Connect the required apps on This Mac before adding this agent." }));
+                    return json_answer(409, json!({ "message": "Connect the required apps on This Mac before adding this bot." }));
                 }
                 let made_name = body["name"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(agent["title"].as_str().unwrap_or_default());
-                let made = bots.answer("POST", "kuvo/bots", &|_| None, &json!({ "name": made_name, "model": body["model"], "request": body["request"] }), &[], now);
+                let made = bots.answer("POST", "kuvo/bots", &|_| None, &json!({ "name": made_name, "model": body["model"], "request": body["request"] }), &[], self, now);
                 let Some((201, made)) = made else { return made.map(|(status, value)| (status, "application/json", value.to_string().into_bytes())) };
                 let paused = body["routines"].as_array().is_none_or(Vec::is_empty) && agent["routines"].as_array().is_some_and(|routines| !routines.is_empty());
                 let bot_id = made["bot"]["id"].clone();

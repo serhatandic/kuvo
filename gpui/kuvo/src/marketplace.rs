@@ -1,7 +1,7 @@
-//! The Marketplace (#750): integrations to connect, ready-made agents and skills, free, for the
+//! The Marketplace (#750): integrations to connect, ready-made bots and skills, free, for the
 //! whole setup. The box serves all of it (`kuvo/marketplace`, PROTOCOL.md "Marketplace"): the
 //! catalog, its categories and counts, what's added and connected, each logo, and the words of every
-//! action and form. This view draws what it says, by area (the sidebar: Integrations, Agents,
+//! action and form. This view draws what it says, by area (the sidebar: Integrations, Bots,
 //! Skills) as a calm two-column list narrowed by filter chips over it (#5311), and sends what you do
 //! from sheets over it: Connect, Add Integration from one field, Add an agent, a skill's preview,
 //! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -61,7 +61,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Apps => "Apps",
-            Section::Agents => "Agents",
+            Section::Agents => "Bots",
             Section::Skills => "Skills",
         }
     }
@@ -69,7 +69,7 @@ impl Section {
     fn icon(self) -> IconName {
         match self {
             Section::Apps => IconName::Grid,
-            Section::Agents => IconName::Bot,
+            Section::Agents => IconName::Bots,
             Section::Skills => IconName::Sparkle,
         }
     }
@@ -427,7 +427,7 @@ impl MarketplaceView {
         if let Some((title, beside)) = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).title(cx)) {
             return (title.into(), Some(beside.into()));
         }
-        (self.section_label(self.section).into(), Some("Marketplace".into()))
+        (self.section_label(self.section).to_owned().into(), Some("Marketplace".into()))
     }
 
     /// The skill page open, if one is.
@@ -490,7 +490,11 @@ impl MarketplaceView {
     }
 
     /// An area's name: Apps are Integrations where the box lists them as one.
-    fn section_label(&self, section: Section) -> &'static str {
+    fn section_label(&self, section: Section) -> &str {
+        if section == Section::Agents && let Reading::Ready(market) = &self.market
+            && let Some(area) = market.area(section.id()) {
+            return &area.title;
+        }
         if section == Section::Apps && self.integrations() { "Integrations" } else { section.label() }
     }
 
@@ -546,7 +550,7 @@ impl MarketplaceView {
         self.section
     }
 
-    /// Opens an area (Agents, from New Bot), from the top.
+    /// Opens an area (Bots, from New Bot), from the top.
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.pick_section(section, cx);
     }
@@ -567,6 +571,11 @@ impl MarketplaceView {
     }
 
     fn read_now(&mut self, cx: &mut Context<Self>) {
+        // A previous search or visit cannot confirm that the bot catalog is empty.
+        if self.section == Section::Agents {
+            self.market = Reading::NotYet;
+            cx.notify();
+        }
         let client = self.client.clone();
         let query = self.query();
         let read = cx.background_executor().spawn(async move { client.marketplace(&query) });
@@ -2126,8 +2135,8 @@ impl MarketplaceView {
         let noun = match (self.section, count == 1) {
             (Section::Apps, true) => "integration",
             (Section::Apps, false) => "integrations",
-            (Section::Agents, true) => "agent",
-            (Section::Agents, false) => "agents",
+            (Section::Agents, true) => "bot",
+            (Section::Agents, false) => "bots",
             (Section::Skills, true) => "skill",
             (Section::Skills, false) => "skills",
         };
@@ -2629,7 +2638,7 @@ impl MarketplaceView {
                     Some(why) => kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element(),
                     None => self.waiting("Loading…", cx),
                 });
-                return Some(self.frame("market-agent-sheet", 600., SheetHead::Title("Add Agent".into()), body, buttons, None, cx));
+                return Some(self.frame("market-agent-sheet", 600., SheetHead::Title("Add Bot".into()), body, buttons, None, cx));
             }
         };
         let labels = details.labels.clone();
@@ -2992,7 +3001,7 @@ impl MarketplaceView {
             "market-connect" => self.open_app("github", None, window, cx),
             "market-5737-sheet-checking" => self.open_app("atlassian", None, window, cx),
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
-            "market-add-agent" => self.open_agent("bug-triager", window, cx),
+            "market-add-agent" => self.open_agent("garden-log", window, cx),
             "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),
             "market-skill-only-here" => self.open_skill("frontend-design", window, cx),
             "market-skill-own-version" => self.open_skill("write-changelog", window, cx),

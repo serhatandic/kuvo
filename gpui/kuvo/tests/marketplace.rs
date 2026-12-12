@@ -145,24 +145,25 @@ fn removing_an_app_from_every_computer_asks_first_in_the_boxs_words(cx: &mut Tes
 #[gpui::test]
 fn adding_an_agent_makes_its_bot_with_the_routines_off(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     click(cx, "rail-marketplace");
     click(cx, "market-section-agents");
-    click(cx, "market-button-coding-reviewer");
+    click(cx, "market-button-garden-log");
     assert!(shown(cx, "market-agent-sheet"));
     // Where it runs, the account and model, and its routine, off.
     assert!(shown(cx, "market-computer") && shown(cx, "market-model") && shown(cx, "market-routine-weekly"));
     click(cx, "market-add-agent");
-    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/agents/coding-reviewer/add");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/agents/garden-log/add");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["routines"], json!([]), "no routine turned on");
     assert_eq!(sent[0]["computer"], json!("here-key"));
-    assert_eq!(sent[0]["name"], json!("Coding Reviewer"));
+    assert_eq!(sent[0]["name"], json!("Garden Log"));
     assert!(sent[0]["model"]["id"].is_string());
     // The bot is made, and its conversation opens, as New Bot's does.
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
     let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned())).expect("its conversation");
     assert!(shown(cx, &format!("bot-{bot}")), "listed in Bots");
-    assert_eq!(title(&workspace, cx).0.as_deref(), Some("Coding Reviewer"));
+    assert_eq!(title(&workspace, cx).0.as_deref(), Some("Garden Log"));
 }
 
 #[gpui::test]
@@ -211,14 +212,16 @@ fn settings_no_longer_has_integrations_or_skills(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_bot_points_to_the_marketplaces_agents(cx: &mut TestAppContext) {
-    let (_, workspace, cx) = open(cx, Sample::Fresh);
+fn new_bot_and_marketplace_show_the_same_catalog_bot(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     click(cx, "rail-bots");
     click(cx, "new-bot");
+    assert!(shown(cx, "new-suggestion-garden-log"));
     click(cx, "new-marketplace");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
-    assert_eq!(title(&workspace, cx), (Some("Agents".into()), Some("Marketplace".into())));
-    assert!(shown(cx, "market-item-coding-reviewer"));
+    assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
+    assert!(shown(cx, "market-item-garden-log"));
 }
 
 #[gpui::test]
@@ -654,7 +657,8 @@ fn a_skill_page_says_which_computer_has_which_version(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
-    let (_, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     click(cx, "rail-marketplace");
     click(cx, "market-section-skills");
     assert!(!shown(cx, "market-categories"));
@@ -664,8 +668,8 @@ fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
     assert_eq!(filters(&workspace, cx), (Some("Your skills".into()), false));
     assert!(shown(cx, "market-item-pr-checklist") && shown(cx, "market-filtered"));
     click(cx, "market-section-agents");
-    assert!(shown(cx, "market-chip-all") && shown(cx, "market-chip-code"));
-    assert_eq!(title(&workspace, cx), (Some("Agents".into()), Some("Marketplace".into())));
+    assert!(shown(cx, "market-chip-all") && shown(cx, "market-chip-personal"));
+    assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
 }
 
 /// An older box keeps today's Marketplace: categories in the sidebar, Your Servers and Add Custom.
@@ -1502,4 +1506,53 @@ fn an_older_box_that_doesnt_say_how_its_list_stands_is_drawn_as_before(cx: &mut 
     assert!(shown(cx, "market-status-notion") && shown(cx, "market-button-atlassian"));
     assert!(!shown(cx, "market-stale-retry"));
     assert_eq!(line(&workspace, cx).as_deref(), Some(USUAL_LINE));
+}
+
+#[gpui::test]
+fn empty_bot_catalog_keeps_scratch_creation_and_browse(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open(cx, Sample::Fresh);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(shown(cx, "new-create") && shown(cx, "new-name-field"));
+    assert!(!shown(cx, "new-suggestions"));
+    click(cx, "new-marketplace");
+    assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
+    assert!(shown(cx, "market-empty"));
+}
+
+#[gpui::test]
+fn refused_bot_catalog_replaces_the_previous_empty_answer(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::Fresh);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-marketplace");
+    assert!(shown(cx, "market-empty"));
+    stand_in.catalog_readable(false);
+    click(cx, "market-section-skills");
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-stale") && !shown(cx, "market-empty"));
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(shown(cx, "new-catalog-failed") && !shown(cx, "new-suggestions"));
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    stand_in.catalog_readable(true);
+    click(cx, "new-catalog-failed-retry");
+    assert!(shown(cx, "new-suggestion-garden-log"));
+}
+
+#[gpui::test]
+fn new_bot_waits_for_the_first_catalog_answer_and_can_retry(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    click(cx, "rail-bots");
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).page().unwrap().clone());
+    let held = page.update(cx, |page, _| page.hold_offers());
+    stand_in.catalog_readable(false);
+    click(cx, "new-bot");
+    assert!(shown(cx, "page-loading") && !shown(cx, "new-create"));
+    drop(held);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-failed") && !shown(cx, "new-create"));
+    stand_in.catalog_readable(true);
+    click(cx, "new-failed-retry");
+    assert!(shown(cx, "new-create") && shown(cx, "new-marketplace") && !shown(cx, "new-suggestions"));
 }

@@ -380,8 +380,9 @@ impl MarketplaceService {
         };
         let list = self.settled_list_state().await;
         let known = list.confirmed();
+        let cat = self.catalog.catalog();
         let mut app_list = state.apps.clone();
-        for a in self.catalog.offered_apps() {
+        for a in cat.apps.iter().filter(|a| a.auth != "broker").cloned() {
             if !app_list.iter().any(|x| x.id == a.id) {
                 app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
             }
@@ -400,7 +401,6 @@ impl MarketplaceService {
         // (Another computer that hasn't said yet how its sign-in stands: read again for it.)
         let late = apps.iter().any(|card| card["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row| row["state"] == "checking")));
 
-        let cat = self.catalog.catalog();
         let cat_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
         let inst_map: HashMap<&str, &InstalledSkill> = state.skills.iter().map(|s| (s.name.as_str(), s)).collect();
         let mut skill_cards: Vec<Value> = cat.skills.iter().map(|s| {
@@ -484,7 +484,7 @@ impl MarketplaceService {
         };
 
         let added_bots = self.all_agent_bots();
-        let agents: Vec<Value> = self.catalog.offered_agents().into_iter().map(|a| {
+        let agents: Vec<Value> = cat.offered_agents().map(|a| {
             let bot_count = added_bots.get(&a.id).map_or(0, Vec::len);
             let mut parts: Vec<String> = a.apps.iter().map(|id| cat.apps.iter().find(|x| x.id == *id).map_or(id.clone(), |x| x.title.clone())).collect();
             parts.push(plural(a.skills.len(), "skill"));
@@ -511,7 +511,7 @@ impl MarketplaceService {
                         { "id": "input", "title": "Link or command", "placeholder": "https://example.com/mcp" },
                     ] }
                 }])),
-                build_area("agents", "Agents", agents, query, json!([])),
+                build_area("agents", "Bots", agents, query, json!([])),
                 skills_area,
             ],
         });
@@ -593,13 +593,13 @@ impl MarketplaceService {
             }
             "agent-skills" => {
                 let (id, ver) = (str_at(body, "id"), str_at(body, "version"));
-                let Some(agent) = self.catalog.offered_agents().into_iter().find(|a| a.id == id && a.version == ver) else {
-                    return Err(no(409, "This agent changed. Read it again before adding it."));
-                };
                 let cat = self.catalog.catalog();
+                let Some(agent) = cat.offered_agents().find(|a| a.id == id && a.version == ver) else {
+                    return Err(no(409, "This bot changed. Read it again before adding it."));
+                };
                 let add: Vec<InstalledSkill> = agent.skills.iter().filter(|sid| !state.skills.iter().any(|s| s.name == **sid))
                     .filter_map(|sid| cat.skills.iter().find(|s| s.id == *sid).map(Self::offer_skill)).collect();
-                if add.iter().any(|s| self.files_on_this_box(&s.name)) { return Err(no(409, "A skill required by this agent already exists as a local skill on the main computer.")); }
+                if add.iter().any(|s| self.files_on_this_box(&s.name)) { return Err(no(409, "A skill required by this bot already exists as a local skill on the main computer.")); }
                 if add.is_empty() { return Err((200, json!({ "installed": true }))); }
                 if let Some(rems) = &mut state.removed_skills { rems.retain(|r| !add.iter().any(|a| a.name == r.name)); }
                 state.skills.extend(add);
@@ -801,7 +801,7 @@ impl MarketplaceService {
         }
         if let Some(id) = act.item.strip_prefix("add-agent/") && act.method == "POST" {
             return match self.catalog.offered_agents().into_iter().find(|a| a.id == id) {
-                Some(a) => self.add_agent_local(&a, &act.body).await,
+                Some(a) => self.add_agent_local(&a, &act.body, false).await,
                 None => no(404, MISSING),
             };
         }
@@ -823,7 +823,36 @@ impl MarketplaceService {
         self.previews.lock().ok()?.get(id).filter(|e| e.expires > Instant::now()).map(|e| e.skill.clone())
     }
 
-    async fn add_agent_local(&self, agent: &CatalogAgent, body: &Value) -> (u16, Value) {
+    /// Released New Bot sends its catalog pick to this computer without the Add sheet's
+    /// version or computer key. It otherwise goes through the same catalog installation.
+    pub async fn add_template(&self, agent: &CatalogAgent, mut body: Value, start_job: bool) -> (u16, Value) {
+        let comps = self.peers.computers(&self.computer_name);
+        let Some(comp) = comps.iter().find(|c| c.here) else { return no(503, "This computer isn’t ready yet."); };
+        body["version"] = json!(agent.version);
+        if body.get("request").is_none() { body["request"] = json!(random_uuid_v4()); }
+        self.add_agent(agent, comp, body, start_job).await
+    }
+
+    /// The one path for installing a catalog bot, independent of which screen started it.
+    async fn add_agent(&self, agent: &CatalogAgent, comp: &MarketplaceComputer, body: Value, start_job: bool) -> (u16, Value) {
+        if opt(&body, "version") != Some(agent.version.as_str()) { return no(409, "Review the current version before adding this bot."); }
+        // Marketplace scopes are private to a bot's workspace, never another project's files.
+        if body.get("project").is_some_and(|p| !p.is_null()) {
+            return no(400, "A Marketplace bot starts in its own folder.");
+        }
+        let saved = self.save("agent-skills", json!({ "id": agent.id, "version": agent.version }), &[]).await;
+        if saved.0 != 200 { return saved; }
+        if comp.here {
+            self.add_agent_local(agent, &body, start_job).await
+        } else {
+            self.peers.forward(&comp.key, PeerAct { method: "POST".into(), item: format!("add-agent/{}", agent.id), body }).await
+        }
+    }
+
+    async fn add_agent_local(&self, agent: &CatalogAgent, body: &Value, start_job: bool) -> (u16, Value) {
+        if body.get("project").is_some_and(|p| !p.is_null()) {
+            return no(400, "A Marketplace bot starts in its own folder.");
+        }
         let problems = self.reconcile(None, &[]).await;
         if !problems.is_empty() { return no(409, &problems[0]); }
         let model = body.get("model").filter(|m| m.get("id").is_some_and(Value::is_string) && m.get("providerID").is_some_and(Value::is_string));
@@ -834,7 +863,7 @@ impl MarketplaceService {
             return no(400, "Choose a model and account, and send the original Add request ID.");
         }
         if opt(body, "version") != Some(agent.version.as_str()) {
-            return no(409, "This agent changed. Open its details and review the new version.");
+            return no(409, "This bot changed. Open its details and review the new version.");
         }
         let Some(bots) = self.agent_bots.get() else {
             return no(503, "This computer’s bots aren’t ready yet. Try again in a moment.");
@@ -845,10 +874,10 @@ impl MarketplaceService {
             .filter(|id| id.starts_with("bot_"))
             .find_map(|id| marketplace_scope(&self.bots_dir.join(&id).join("workspace")).filter(|scope| scope.request == request).map(|scope| (id, scope)));
         if let Some((id, scope)) = made {
-            if scope.agent != agent.id { return no(409, "Use a new request ID for another agent."); }
+            if scope.agent != agent.id { return no(409, "Use a new request ID for another bot."); }
             return match bots.listed(&id) {
                 Some(bot) => (201, json!({ "bot": bot, "firstMessage": null })),
-                None => no(409, "Use a new request ID for another agent."),
+                None => no(409, "Use a new request ID for another bot."),
             };
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
@@ -862,7 +891,7 @@ impl MarketplaceService {
             if !ready { all_ready = false; break; }
         }
         if !all_ready {
-            return no(409, &format!("Connect the required apps on {here} before adding this agent."));
+            return no(409, &format!("Connect the required apps on {here} before adding this bot."));
         }
         if agent.skills.iter().any(|id| !state.skills.iter().any(|s| s.name == *id)) {
             return no(409, "This computer is still receiving the required skills. Try again shortly.");
@@ -896,7 +925,19 @@ impl MarketplaceService {
             Ok(())
         };
         let name = body.get("name").filter(|name| !name.is_null()).cloned().unwrap_or_else(|| json!(agent.title));
-        let given = json!({ "request": request, "name": name, "model": model });
+        let mut given = json!({ "request": request, "name": name, "model": model });
+        if let Some(look) = body.get("look").filter(|look| !look.is_null()) {
+            given["look"] = look.clone();
+        } else if let Some(look) = &agent.look {
+            given["look"] = json!(look);
+        }
+        if let Some(personality) = body.get("personality") {
+            given["personality"] = personality.clone();
+        } else if let Some(personality) = &agent.personality {
+            given["personality"] = json!(personality);
+        }
+        if let Some(job) = body.get("job") { given["job"] = job.clone(); }
+        if start_job { given["startJob"] = json!(true); }
         bots.make(given, AgentSetup { line: agent.summary.clone(), details: agent.instructions.clone(), prepare: Box::new(prepare) }).await
     }
 
@@ -1224,11 +1265,11 @@ fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, 
     let line = match id { "apps" => "Tools your agents can use across your computers.", "agents" => "Ready-made bots, with their instructions, skills and the apps they need.", "skills" => "Instructions that teach an agent a task.", _ => "" };
     let mut out = json!({
         "id": id, "title": title, "line": line, "count": total, "categories": categories, "items": results,
-        "actions": actions, "empty": if search.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
+        "actions": actions, "empty": if id == "agents" && total == 0 { "No ready-made bots yet." } else if search.is_empty() { "There’s nothing here yet." } else if id == "agents" { "No bots match your search." } else { "No items match your search." },
     });
     if cat_f.is_some() || added_filter || missing_filter {
         let count = results.len();
-        let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
+        let noun = match id { "apps" => "integration", "agents" => "bot", _ => "skill" };
         let added = if added_filter { "added " } else { "" };
         let mut words = format!("{count} {added}{noun}{}", if count == 1 { "" } else { "s" });
         if missing_filter { words.push_str(" not signed in everywhere"); }
@@ -1454,7 +1495,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             });
             if !agent.skills.is_empty() { labels["skills"] = json!(format!("Includes {}: {}", plural(agent.skills.len(), "skill"), agent.skills.join(", "))); }
             val["bots"] = json!(s.all_agent_bots().remove(&id).unwrap_or_default());
-            val["actions"] = json!([{ "id": "add", "title": "Add Agent" }]);
+            val["actions"] = json!([{ "id": "add", "title": "Add Bot" }]);
             val["computers"] = Value::Array(s.computers_json());
             val["labels"] = labels;
             (200, val)
@@ -1487,10 +1528,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let agent = s.catalog.offered_agents().into_iter().find(|a| a.id == id).ok_or_else(|| pair_refusal(no(404, MISSING)))?;
                 let comps = s.peers.computers(&s.computer_name);
                 let comp = comps.iter().find(|c| c.key == str_at(&b, "computer")).ok_or_else(|| pair_refusal(no(400, "Choose a computer in your setup.")))?;
-                if opt(&b, "version") != Some(agent.version.as_str()) { return Err(pair_refusal(no(409, "Review the current version before adding this agent."))); }
-                let saved = s.save("agent-skills", json!({ "id": id, "version": agent.version }), &[]).await;
-                if saved.0 != 200 { return Err(pair_refusal(saved)); }
-                let (st, val) = if comp.here { s.add_agent_local(&agent, &b).await } else { s.peers.forward(&comp.key, PeerAct { method: "POST".into(), item: format!("add-agent/{id}"), body: b }).await };
+                let (st, val) = s.add_agent(&agent, comp, b, false).await;
                 if st == 201 { Ok(RouteReply::json_as_kept::<201>(val)) } else { Err(pair_refusal((st, val))) }
             }
         });

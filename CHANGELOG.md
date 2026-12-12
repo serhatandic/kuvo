@@ -25,6 +25,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
 - Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.
+- New Bot’s model picker now has Reasoning, as in a conversation and in a bot’s settings: the bot starts at the level you pick.
 
 - If Kuvo Account refuses to start a checkout, Plans now says why: you already have one open, or you've started too many in the last hour.
 - Linking a conversation to a fourth Work Queue item keeps all its earlier links, even across queues.
@@ -48,6 +49,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
+- New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
+
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.
 
