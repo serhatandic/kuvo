@@ -6,6 +6,7 @@
 pub mod account;
 pub mod card;
 pub mod page;
+mod sign_in;
 
 use gpui::{Context, Task};
 use kuvo_box::BoxClient;
@@ -48,6 +49,12 @@ impl Account {
 
     /// Reads it all again (the box says whether it answers first, once it's connected).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // A previous signed-out answer no longer authorizes showing account entry
+        // while we recheck it, especially just after a successful verification.
+        if !self.signed_in() {
+            self.me = None;
+            self.problem = None;
+        }
         self.supported = self.client.has_plans();
         if !self.supported {
             return cx.notify();
@@ -62,6 +69,7 @@ impl Account {
             let said = read();
             return self.take(said, cx);
         }
+        cx.notify();
         self.reading = Some(cx.spawn(async move |this, cx| {
             let said = cx.background_executor().spawn(async move { read() }).await;
             this.update(cx, |this, cx| this.take(said, cx)).ok();
