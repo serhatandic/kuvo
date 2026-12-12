@@ -47,22 +47,22 @@ pub(super) fn offered(home: &Path) -> Value {
     let list = tool(
         "queue_list",
         "List the Work Queue",
-        "List open items across all Work Queues unless done.",
+        "List open items across Work Queues by status. Use done for closed items too. Follow the next page with the same filters. Use queue_show with an item number, ID or issue reference for details.",
         json!({
             "owner":field(json!("string"),"Filter by session address, group ID, or usr_you."),
             "status":field(json!("string"),"Only this one."),
             "label":field(json!("string"),"Only with this label."),
             "query":field(json!("string"),"Words in it or its notes."),
             "done":field(json!("boolean"),"Done and Canceled too."),
-            "page":field(json!("integer"),"Which page of 200, when it says there are more (from 1)."),
+            "page":field(json!("integer"),"Page number from 1. Page size depends on the items."),
         }),
         &[],
     );
     let show = tool(
         "queue_show",
         "Read a Work Queue item",
-        "Read an item and its history, or its last shared summary if offline.",
-        json!({"item":item}),
+        "Read an item, its notes and history in order, or its last shared summary if offline. Follow the next page with the same item.",
+        json!({"item":item,"page":field(json!("integer"),"Page number from 1. Page size depends on the text.")}),
         &["item"],
     );
     let add = tool(

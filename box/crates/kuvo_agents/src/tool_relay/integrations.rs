@@ -1,7 +1,7 @@
 //! Marketplace MCP tools share Kuvo's one server. The private projection is
 //! read anew for every request; even a client holding an old tool list can't
 //! call a removed or signed-out integration.
-use super::{ComputerServer, ENGINE_SESSION, ServerKind, ToolRelay};
+use super::{ComputerServer, ENGINE_SESSION, ServerKind, ToolRelay, integration_recovery::Recoveries};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,7 @@ type Connection = Arc<Mutex<Option<IntegrationClient>>>;
 #[derive(Default)]
 pub(super) struct IntegrationSessions {
     connections: HashMap<(String, String), (ComputerServer, Connection, Instant)>,
+    pub(super) recoveries: Recoveries,
 }
 impl IntegrationSessions {
     fn connection(&mut self, session: &str, server: &ComputerServer) -> Connection {
@@ -55,22 +56,28 @@ impl IntegrationSessions {
     }
     pub(super) fn forget(&mut self, session: &str) {
         self.connections.retain(|(owner, _), _| owner != session);
+        self.recoveries.forget(session);
     }
     pub(super) fn clear(&mut self) {
         self.connections.clear();
+        self.recoveries.clear();
     }
     pub(super) fn retain_current(&mut self, current: &Value) {
-        self.connections.retain(|(_, name), (server, _, _)| {
-            let ServerKind::Remote { url, headers, .. } = &server.kind else {
-                return false;
-            };
-            let entry = &current[name];
-            entry["url"] == *url
-                && headers
-                    .iter()
-                    .all(|(name, value)| entry["headers"][name] == *value)
-        });
+        self.connections.retain(|_, (server, _, _)| is_current(server, current));
+        self.recoveries.retain_current(current);
     }
+}
+
+/// Whether the connected-app index (`current`) still has `server` as it's set up.
+pub(super) fn is_current(server: &ComputerServer, current: &Value) -> bool {
+    let ServerKind::Remote { url, headers, .. } = &server.kind else {
+        return false;
+    };
+    let entry = &current[&server.name];
+    entry["url"] == *url
+        && headers
+            .iter()
+            .all(|(name, value)| entry["headers"][name] == *value)
 }
 
 fn id(server: &ComputerServer) -> &str {
@@ -158,16 +165,21 @@ impl ToolRelay {
                 .collect::<Vec<_>>();
             let mut incoming = stream::iter(selected)
                 .map(|server| async move {
-                    let tools = self
-                        .list_integration(owner, &server)
-                        .await
-                        .unwrap_or_default();
+                    let tools = self.list_integration(owner, &server).await;
                     (server, tools)
                 })
                 .buffered(8);
             let mut listed = Vec::new();
+            let mut missed = Vec::new();
             let mut bytes = 0;
             while let Some((server, tools)) = incoming.next().await {
+                if method == "tools/list" {
+                    match tools {
+                        Some(_) => self.state().integrations.recoveries.settled(session, &server),
+                        None => missed.push(server.clone()),
+                    }
+                }
+                let tools = tools.unwrap_or_default();
                 let size = serde_json::to_vec(&tools).map_or(MAX_CATALOG, |v| v.len());
                 bytes += size;
                 if bytes > MAX_CATALOG {
@@ -177,6 +189,10 @@ impl ToolRelay {
                 } else {
                     listed.push((server, tools));
                 }
+            }
+            // (Once the list is whole, so the agent isn't told it changed before it has it.)
+            for server in &missed {
+                self.list_again(session, directory.clone(), server);
             }
             if method == "tools/list" {
                 let mut tools = vec![
@@ -265,6 +281,11 @@ impl ToolRelay {
     async fn list_integration(&self, owner: &str, server: &ComputerServer) -> Option<Vec<Value>> {
         let connection = self.state().integrations.connection(owner, server);
         let mut slot = connection.lock().await;
+        self.list_tools(&mut slot, server).await
+    }
+
+    /// `server`'s tools, over the connection in `slot` (made where there's none).
+    pub(super) async fn list_tools(&self, slot: &mut Option<IntegrationClient>, server: &ComputerServer) -> Option<Vec<Value>> {
         let result = tokio::time::timeout(Duration::from_secs(15), async {
             if slot.is_none() {
                 *slot = IntegrationClient::new(&self.0.client, server).await;
@@ -330,7 +351,7 @@ impl ToolRelay {
 
 /// The integration endpoint is private to the resident. Keep the remote
 /// session and protocol headers here, never pass them to the coding agent.
-struct IntegrationClient {
+pub(super) struct IntegrationClient {
     http: reqwest::Client,
     url: String,
     headers: Vec<(String, String)>,

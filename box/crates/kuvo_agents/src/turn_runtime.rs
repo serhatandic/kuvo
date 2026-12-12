@@ -222,6 +222,13 @@ impl RunningTurn {
         turn.steer(prompt).await
     }
 
+    pub(crate) async fn resume_routine(&self, prompt: Prompt, number: u64) -> io::Result<Steer> {
+        let Ok(turn) = self.active(number).await else {
+            return Ok(Steer::Declined);
+        };
+        turn.resume_routine(prompt).await
+    }
+
     pub async fn steer_receipt(&self, prompt: &Prompt, number: u64) -> Option<SteerReceipt> {
         self.active(number).await.ok()?.steer_receipt(prompt)
     }

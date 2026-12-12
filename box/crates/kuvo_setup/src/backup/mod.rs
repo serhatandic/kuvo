@@ -3,7 +3,6 @@
 mod archive;
 mod artifacts;
 mod attachments;
-pub(crate) mod boundary;
 mod destination;
 mod inventory;
 mod pending;

@@ -189,6 +189,7 @@ rm -rf "$NEW" "$OUT/Kuvo-$VERSION.zip"
     cd gpui
     # shellcheck disable=SC2016 # Expand arguments inside the locked shell.
     KUVO_APP_VERSION="$VERSION" ../scripts/heavy.sh rust sh -ec '
+        ../scripts/sccache-server.sh
         cargo build --release --locked -p kuvo --bin kuvo
         target=$(cargo metadata --format-version 1 --no-deps --locked | "$1" -e "$3")
         test -x "$target/release/kuvo" || { echo "No kuvo at $target/release/kuvo" >&2; exit 1; }

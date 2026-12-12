@@ -26,6 +26,7 @@ use gpui::{
 use crate::{
     group::Empty,
     icon::{Icon, IconName},
+    path::EndKept,
     popover::Raised as _,
     small::LoadingLabel,
     state::CouldntLoad,
@@ -37,6 +38,11 @@ type OnHover = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// The height of a choice's row (at the text size picked: [`scaled`]).
 pub const PICKER_ROW: Pixels = px(30.);
+
+/// The height of a picker's header, the line under it at its foot: a search over its choices
+/// ([`crate::SearchField::header`]), or a column's title beside it, so their lines are one
+/// (at the text size picked: [`scaled`]).
+pub const PICKER_HEADER: Pixels = px(44.);
 
 /// One choice in a [`PickerList`], or a row of a list drawn as it scrolls.
 #[derive(IntoElement)]
@@ -50,10 +56,12 @@ pub struct PickerItem {
     checked_selector: Option<SharedString>,
     number: Option<usize>,
     line: Option<SharedString>,
+    line_selector: Option<SharedString>,
     trailing: Vec<AnyElement>,
     label_selector: Option<SharedString>,
     detail_selector: Option<SharedString>,
     highlighted: bool,
+    end_kept: bool,
     on_click: Option<OnClick>,
     on_hover: Option<OnHover>,
 }
@@ -71,10 +79,12 @@ impl PickerItem {
             checked_selector: None,
             number: None,
             line: None,
+            line_selector: None,
             trailing: Vec::new(),
             label_selector: None,
             detail_selector: None,
             highlighted: false,
+            end_kept: false,
             on_click: None,
             on_hover: None,
         }
@@ -130,6 +140,13 @@ impl PickerItem {
         self
     }
 
+    /// The debug selector of the line under its words; where its end is kept ([`PickerItem::end_kept`]),
+    /// `{selector}-first` and `{selector}-rest` are its two parts.
+    pub fn line_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.line_selector = Some(selector.into());
+        self
+    }
+
     /// At its very end: a control of its own (a star), a key that picks it, the mark that it
     /// opens a next step.
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
@@ -153,6 +170,13 @@ impl PickerItem {
     /// it scrolls (too long to draw whole) sets it on each row it draws.
     pub fn highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
+        self
+    }
+
+    /// Its label, detail and line said as "first · rest" (an account's plan and login): the first
+    /// part is cut before the rest ([`EndKept`]).
+    pub fn end_kept(mut self) -> Self {
+        self.end_kept = true;
         self
     }
 
@@ -183,12 +207,30 @@ impl RenderOnce for PickerItem {
         // (Where its owner doesn't move the highlight with the pointer, the pointer gets the wash.)
         let washes = item.on_hover.is_none() && item.on_click.is_some() && !on;
         let two_lines = item.line.is_some();
+        // (As wide as its words, and the room left where there's no detail; beside one, its words
+        // stay whole up to 60% of the row and the detail gives way.)
+        let detailed = item.detail.is_some();
+        let end_kept = item.end_kept;
         let words = div()
-            .flex_1()
+            .flex_initial()
             .min_w_0()
-            .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).child(item.label));
+            .map(|d| if detailed { d.flex_shrink_0().max_w(relative(0.6)) } else { d.flex_grow(1.) })
+            .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).map(|d| if end_kept { d.child(EndKept::new(item.label).size(TypeSize::Small)) } else { d.child(item.label) }));
         let words = match item.line {
-            Some(line) => words.flex().flex_col().child(div().truncate().text_ui(TypeSize::Caption).text_color(muted_color).child(line)),
+            Some(line) => {
+                let selector = item.line_selector;
+                let said = div().truncate().text_ui(TypeSize::Caption).text_color(muted_color);
+                let said = if end_kept {
+                    let mut kept = EndKept::new(line);
+                    if let Some(selector) = &selector {
+                        kept = kept.first_selector(format!("{selector}-first")).rest_selector(format!("{selector}-rest"));
+                    }
+                    said.child(kept)
+                } else {
+                    said.when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).child(line)
+                };
+                words.flex().flex_col().child(said)
+            }
             None => words,
         };
         let row = div()
@@ -213,8 +255,9 @@ impl RenderOnce for PickerItem {
             .child(words)
             .children(item.detail.map(|detail| {
                 let selector = item.detail_selector.clone();
-                // (A long detail gives way before the label: it shrinks and is cut short.)
-                div().flex_shrink(1.).min_w_0().max_w(relative(0.5)).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).child(detail)
+                // (A long detail gives way before the label: it shrinks and is cut short. Up to half
+                // the row, or all the label leaves for one whose end is kept: a plan and its login.)
+                div().ml_auto().flex_shrink(1.).min_w_0().when(!end_kept, |d| d.max_w(relative(0.5))).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).map(|d| if end_kept { d.child(EndKept::new(detail)) } else { d.child(detail) })
             }))
             .when(item.checked, |d| {
                 let selector = item.checked_selector.clone();

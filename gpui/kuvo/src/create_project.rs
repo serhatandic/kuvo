@@ -3,8 +3,9 @@
 //! works only in that computer's folders. So the computer is picked once ("Add a folder on
 //! [this computer ▾]"), every folder is on it, and the pick stays put while any folder is listed.
 //! This computer's folders come through the system's folder picker; another computer's through
-//! its box's folder listing (`kuvo/folders`). Create asks that computer's box to keep it
-//! (`PUT kuvo/projects`): the first folder its `directory`, the others its `folders`.
+//! its box's folder listing (`kuvo/folders`), with New Folder… to make one there. Create asks that
+//! computer's box to keep it (`PUT kuvo/projects`): the first folder its `directory`, the others
+//! its `folders`.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
@@ -23,6 +24,8 @@ use kuvo_ui::{
     theme::space,
 };
 
+use crate::new_folder::{MakesFolders, NewFolder};
+
 /// What the sheet tells the workspace: the project was made (its list is read again), or not.
 pub enum CreateProjectEvent {
     Created,
@@ -35,7 +38,17 @@ struct Browsing {
     back: Option<String>,
     folder: Option<Folder>,
     problem: Option<String>,
-    _read: Option<Task<()>>,
+    /// Whether that computer makes a new folder by its name, as its box said when this was read.
+    makes: bool,
+    /// What's being asked of it: the folder read, or a new one made in it.
+    _asked: Option<Task<()>>,
+}
+
+impl Browsing {
+    /// Whether a new folder can be made in the one shown: it's read, and its computer makes them.
+    fn offers_new(&self) -> bool {
+        self.makes && self.folder.is_some() && self.problem.is_none()
+    }
 }
 
 pub struct CreateProject {
@@ -50,6 +63,8 @@ pub struct CreateProject {
     /// The folders added, in order: the first is the project's own folder.
     folders: Vec<String>,
     browsing: Option<Browsing>,
+    /// New Folder… open in the folder shown.
+    new_folder: Option<NewFolder>,
     creating: bool,
     refused: Option<String>,
     focus: FocusHandle,
@@ -64,6 +79,51 @@ impl EventEmitter<CreateProjectEvent> for CreateProject {}
 impl Focusable for CreateProject {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl MakesFolders for CreateProject {
+    fn new_folder(&mut self) -> &mut Option<NewFolder> {
+        &mut self.new_folder
+    }
+
+    /// Made, the folder is opened, ready for Add This Folder.
+    fn make_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.browsing.as_ref().and_then(|browsing| browsing.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
+        let Some((asked, name)) = self.new_folder.as_mut().and_then(|new| Some((new.id(), new.ask(cx)?))) else { return };
+        let after = move |this: &mut Self, made: Result<String, String>, cx: &mut Context<Self>| {
+            // (Given up, or another folder opened meanwhile: nothing to open.)
+            let Some(new) = this.new_folder.as_mut().filter(|new| new.id() == asked) else { return };
+            match made {
+                Ok(path) => this.browse(path, cx),
+                Err(why) => new.refused(why),
+            }
+            cx.notify();
+        };
+        let Some(client) = self.client() else {
+            let why = format!("{} can’t be reached now.", self.computer_name());
+            after(self, Err(why), cx);
+            return;
+        };
+        let make = move || client.make_folder(&folder, &name).map_err(|error| kuvo_box::accounts::said(&error));
+        if !self.live {
+            after(self, make(), cx);
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let made = cx.background_executor().spawn(async move { make() }).await;
+            this.update(cx, |this, cx| after(this, made, cx)).ok();
+        });
+        if let Some(browsing) = self.browsing.as_mut() {
+            browsing._asked = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn close_new_folder(&mut self, cx: &mut Context<Self>) {
+        // (The keyboard goes back to the project's name, so Escape still closes the sheet.)
+        self.focus_name |= self.new_folder.take().is_some();
+        cx.notify();
     }
 }
 
@@ -86,6 +146,7 @@ impl CreateProject {
             name,
             folders: Vec::new(),
             browsing: None,
+            new_folder: None,
             creating: false,
             refused: None,
             focus: cx.focus_handle(),
@@ -157,7 +218,7 @@ impl CreateProject {
                 .ok();
             }));
         } else {
-            self.browsing = Some(Browsing { path: "~".into(), back: None, folder: None, problem: None, _read: None });
+            self.browsing = Some(Browsing { path: "~".into(), back: None, folder: None, problem: None, makes: false, _asked: None });
             self.browse("~".into(), cx);
         }
     }
@@ -186,6 +247,7 @@ impl CreateProject {
 
     /// Reads another computer's folder at `path` for the listing.
     pub fn browse(&mut self, path: String, cx: &mut Context<Self>) {
+        self.close_new_folder(cx);
         let Some(client) = self.client() else {
             let problem = format!("{} can’t be reached now.", self.computer_name());
             if let Some(browsing) = self.browsing.as_mut() {
@@ -200,8 +262,9 @@ impl CreateProject {
         }
         browsing.path = path.clone();
         browsing.problem = None;
-        let take = move |this: &mut Self, read: Result<Folder, Result<kuvo_box::folders::Unreadable, kuvo_box::Error>>| {
+        let take = move |this: &mut Self, (read, makes): (Result<Folder, Result<kuvo_box::folders::Unreadable, kuvo_box::Error>>, bool)| {
             let Some(browsing) = this.browsing.as_mut().filter(|browsing| browsing.path == path) else { return };
+            browsing.makes = makes;
             match read {
                 Ok(folder) => {
                     browsing.back = folder.parent.clone().filter(|parent| *parent != folder.path);
@@ -213,14 +276,15 @@ impl CreateProject {
             }
         };
         let asked = browsing.path.clone();
+        // (Whether it makes folders is what its box said as this was read.)
+        let read = move || (client.folders_in(&asked), client.makes_folders());
         if !self.live {
-            let read = client.folders_in(&asked);
-            take(self, read);
+            take(self, read());
             cx.notify();
             return;
         }
-        browsing._read = Some(cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { client.folders_in(&asked) }).await;
+        browsing._asked = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { read() }).await;
             this.update(cx, |this, cx| {
                 take(this, read);
                 cx.notify();
@@ -344,8 +408,15 @@ impl CreateProject {
         if name == "this computer" { "This computer".to_owned() } else { name }
     }
 
-    /// Another computer's folders, one folder at a time: up, the folders in it, and Add This Folder.
-    fn browser(&self, browsing: &Browsing, cx: &mut Context<Self>) -> AnyElement {
+    /// New Folder…, in the folder shown: a name typed in place.
+    pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
+        self.new_folder = Some(NewFolder::new(cx));
+        cx.notify();
+    }
+
+    /// Another computer's folders, one folder at a time: up, the folders in it, New Folder…
+    /// (`new_folder`: its row, while it's open) and Add This Folder.
+    fn browser(&self, browsing: &Browsing, new_folder: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let up = browsing.folder.as_ref().and_then(|folder| folder.parent.clone().filter(|parent| *parent != folder.path)).or_else(|| browsing.back.clone());
         let mut up_button = Button::icon_only("create-project-parent", IconName::ArrowUp, "Parent folder").ghost().size(ButtonSize::Small).disabled(up.is_none());
@@ -369,6 +440,8 @@ impl CreateProject {
             list.loading("Reading this folder…")
         };
         let here = browsing.folder.as_ref().map(|folder| folder.path.clone());
+        let new_button = (browsing.offers_new() && new_folder.is_none())
+            .then(|| Button::new("create-project-folder-new", "New Folder…").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx))));
         div()
             .debug_selector(|| "create-project-browser".into())
             .flex()
@@ -384,21 +457,24 @@ impl CreateProject {
                     .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
                     .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(browsing.path.clone()).strong())),
             )
+            .children(new_folder)
             .child(list)
             .child(
                 div()
                     .flex()
-                    .justify_end()
                     .gap(space::S2)
+                    .children(new_button)
+                    .child(div().flex_1())
                     .child(Button::new("create-project-browse-cancel", "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
                         this.browsing = None;
-                        cx.notify();
+                        this.close_new_folder(cx);
                     })))
                     .child(
                         div().debug_selector(|| "create-project-browse-add".into()).child(
                             Button::new("create-project-browse-add", "Add This Folder").size(ButtonSize::Small).disabled(here.is_none()).on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(path) = here.clone() {
                                     this.browsing = None;
+                                    this.close_new_folder(cx);
                                     this.add_folder(path, cx);
                                 }
                             })),
@@ -415,10 +491,12 @@ impl Render for CreateProject {
             window.focus(&self.name.focus_handle(cx), cx);
         }
         let ready = self.ready(cx);
+        let offers_new = self.browsing.as_ref().is_some_and(Browsing::offers_new);
+        let new_folder = self.new_folder.as_mut().filter(|_| offers_new).map(|new| new.row("create-project-new-folder", window, cx));
         // Its source folders' card: each folder a row, then where more are added; or, browsing
         // another computer's folders, the browser in their place.
         let source: Vec<AnyElement> = match &self.browsing {
-            Some(browsing) => vec![self.browser(browsing, cx)],
+            Some(browsing) => vec![self.browser(browsing, new_folder, cx)],
             None => {
                 let mut parts: Vec<AnyElement> = self.folders.clone().iter().enumerate().map(|(ix, path)| self.folder_row(ix, path, cx)).collect();
                 parts.push(

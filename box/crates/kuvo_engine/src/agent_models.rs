@@ -85,6 +85,7 @@ pub struct ModelAccount {
     pub kind: String,
     pub id: String,
     pub name: String,
+    pub short_name: String,
     pub label: Option<String>,
     pub signed_in_as: Option<String>,
     pub plan: Option<String>,
@@ -126,6 +127,7 @@ struct OfferedAccount<'a> {
     id: &'a str,
     agent_name: &'a str,
     name: &'a str,
+    short_name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<&'a str>,
 }
@@ -219,7 +221,7 @@ impl AgentCatalog {
         let named = name.or(known).unwrap_or(&model.id);
         let account = missing.account();
         if let Some(account) = account {
-            answer["account"] = json!({ "id": account.provider, "name": account.name });
+            answer["account"] = json!({ "id": account.provider, "name": account.name, "shortName": account.short_name });
             if let Some(label) = &account.label {
                 answer["account"]["label"] = json!(label);
             }
@@ -269,7 +271,7 @@ impl AgentCatalog {
         let named = known.unwrap_or(&model.id);
         Some(json!({
             "model": model, "runs": false, "missing": "removed",
-            "account": { "id": account.provider, "name": account.name },
+            "account": { "id": account.provider, "name": account.name, "shortName": account.short_name },
             "refusal": format!("{} was removed from this computer: add it back to use {named}, or choose another model.", account.name),
             "action": crate::models::action("add", "Add Back", format!("Add {} back", account.name)),
         }))
@@ -333,7 +335,7 @@ impl AgentCatalog {
         let name = account.name.as_str();
         let mut provider = json!({
             "id": id, "name": account.name,
-            "account": OfferedAccount { agent: &account.kind, id: &account.id, agent_name, name, plan: account.plan.as_deref() },
+            "account": OfferedAccount { agent: &account.kind, id: &account.id, agent_name, name, short_name: &account.short_name, plan: account.plan.as_deref() },
         });
         if let Some(label) = &account.label {
             provider["label"] = json!(label);
@@ -377,7 +379,7 @@ mod tests {
     #[test]
     fn a_removed_agents_model_offers_adding_it_back() {
         let account = |removed: bool| ModelAccount {
-            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(),
+            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
             label: None, signed_in_as: None, plan: None, installed: true, signed_in: !removed, complete: true, removed,
         };
         let model = || AgentModel {
@@ -395,6 +397,7 @@ mod tests {
         let said = removed.readiness(&wanted, None).unwrap();
         assert_eq!(said["runs"], false);
         assert_eq!(said["missing"], "removed");
+        assert_eq!(said["account"], json!({ "id": "grok-cli", "name": "Grok", "shortName": "Grok" }));
         assert_eq!(said["refusal"], "Grok was removed from this computer: add it back to use Grok 5, or choose another model.");
         assert_eq!(said["action"], json!({ "do": "add", "label": "Add Back", "help": "Add Grok back" }));
     }

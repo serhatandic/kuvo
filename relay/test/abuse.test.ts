@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { WebSocket as Client } from 'ws';
 import { addressGroup } from '../src/limits.ts';
 import { addressOf, createRelay } from '../src/relay.ts';
@@ -83,6 +85,38 @@ test('what waits to go out stays within the relay\'s budget: those with the most
     await until('a receiver sees it was cut off', () => pairs.some(pair => outcome.has(pair.receiver)));
     assert.ok(pairs.every(pair => !outcome.has(pair.sender)), 'no sender is cut off');
     for (const pair of pairs) { pair.receiver.terminate(); pair.sender.terminate(); }
+  } finally {
+    await relay.close();
+  }
+});
+
+test('small messages waiting for a stuck device keep only themselves in memory, not what was read with them', { timeout: 20_000 }, async () => {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const { relay, url } = await smallRelay({ holdBytes: 64 * 1024 * 1024, dropBytes: 64 * 1024 * 1024, messagesPerSecond: 10_000 });
+  try {
+    const stuckSecret = randomBytes(32), senderSecret = randomBytes(32);
+    const stuck = new Client(url), sender = new Client(url);
+    await Promise.all([hello(stuck, stuckSecret), hello(sender, senderSecret)]);
+    let echoes = 0;
+    sender.on('message', () => { echoes++; });
+    const large = bytes([2], addressOf(senderSecret), randomBytes(60_000));
+    const small = bytes([2], addressOf(stuckSecret), randomBytes(20));
+    stuck.pause();
+    // More than the system takes in for it: from here on, everything for it waits in the relay.
+    const filling = bytes([2], addressOf(stuckSecret), randomBytes(60_000));
+    for (let i = 0; i < 150; i++) sender.send(filling);
+    sender.send(large);
+    await until('it is filled', () => echoes === 1);
+    collect();
+    const before = process.memoryUsage().arrayBuffers;
+    for (let i = 0; i < 400; i++) { sender.send(small); sender.send(large); }
+    await until('all is passed on', () => echoes === 401);
+    // What nothing holds may take a few collections to go; what waits for the stuck device stays.
+    const kept = () => { collect(); return process.memoryUsage().arrayBuffers - before; };
+    await until('what was read with the waiting messages is let go', () => kept() < 4 * 1024 * 1024);
+    stuck.terminate();
+    sender.terminate();
   } finally {
     await relay.close();
   }

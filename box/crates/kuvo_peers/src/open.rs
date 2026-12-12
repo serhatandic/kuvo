@@ -47,7 +47,8 @@ pub(crate) async fn open(
     let newest = format!("limit={limit}&order=desc");
     let location = {
         let view = reader.view();
-        match crate::routes::location(&view, &reader.run, session, false, reader.now()) {
+        let computer = query_value(query, "computer");
+        match crate::routes::location(&view, &reader.run, session, false, reader.now(), computer.as_deref()) {
             Ok(found) => serde_json::to_value(&found).unwrap_or_default(),
             Err(refusal) => return refusal.reply(),
         }
@@ -110,6 +111,9 @@ pub(crate) async fn open(
                         };
                         answer["place"] = place.into();
                         answer["running"] = running.into();
+                        if let Some(turn) = ran["turn"].as_str() {
+                            answer["turn"] = turn.into();
+                        }
                     }
                     Err(refused) => return refused,
                 }
@@ -138,12 +142,13 @@ pub(crate) async fn open(
             };
             // Whether it runs, as its engine (or bridge) says now (its ids, or a map by id); as
             // its list said, where it can't say.
-            let running = whole(active)
-                .await
-                .ok()
-                .and_then(|active| active_session(&active, session));
+            let active = whole(active).await.ok();
+            let running = active.as_ref().and_then(|active| active_session(active, session));
             answer["place"] = place;
             answer["running"] = running.map_or_else(|| location["running"].clone(), Value::Bool);
+            if let Some(turn) = active.as_ref().and_then(|active| active_turn(active, session)) {
+                answer["turn"] = turn.into();
+            }
             answer
         }
     };
@@ -164,6 +169,11 @@ pub(crate) fn active_session(active: &Value, session: &str) -> Option<bool> {
         Value::Array(ids) => Some(ids.iter().any(|id| id == session)),
         _ => None,
     }
+}
+
+/// The turn it's in, where its runtime says which: what a Stop names.
+pub(crate) fn active_turn<'a>(active: &'a Value, session: &str) -> Option<&'a str> {
+    active["data"][session]["turn"].as_str()
 }
 
 const UNREADABLE: &str = "The conversation’s page couldn’t be read.";

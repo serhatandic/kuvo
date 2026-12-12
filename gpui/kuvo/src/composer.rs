@@ -334,6 +334,9 @@ pub struct Composer {
     field_held: bool,
     /// Whether the conversation has a run under way (Send turns to Stop with nothing written).
     running: bool,
+    /// Which run that is, as its box says: what Stop names, so one pressed as it ends never stops
+    /// the next.
+    turn: Option<String>,
     sending: bool,
     /// What starts a conversation or goes to a group chat now, until its box has it.
     starting: Option<Written>,
@@ -601,7 +604,8 @@ impl Composer {
     fn write_again(&mut self, written: Written, cx: &mut Context<Self>) {
         let Written { words, pasted, files, names, quotes } = written;
         self.put_text(words, pasted.into_iter().map(|(from, to)| from..to).collect(), false, cx);
-        self.attach_as(files.into_iter().filter(|file| file.exists()), names, cx);
+        // A drive can be away. Keep every reference in place until Send or removal.
+        self.attach_as(files, names, cx);
         self.set_quotes(quotes.into_iter().map(|(text, response)| Quote { text, response }).collect(), cx);
         cx.notify();
     }
@@ -721,6 +725,7 @@ impl Composer {
             field,
             field_held: false,
             running: false,
+            turn: None,
             sending: false,
             starting: None,
             on_its_way: None,
@@ -994,7 +999,7 @@ impl Composer {
             .map(|row| {
                 let key = (!row.here).then(|| row.computer.id.clone());
                 let name = self.runs_on_name(key.as_deref());
-                let said = row.away.then(|| if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::ago(seen, self.runs_on_now))).unwrap_or_else(|| "Away".into()) });
+                let said = row.away.then(|| if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::relative(seen, self.runs_on_now, crate::time::Direction::Past).short)).unwrap_or_else(|| "Away".into()) });
                 (key, name, said, row.away)
             })
             .collect();
@@ -1074,6 +1079,11 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// The run under way, as its box names it.
+    pub fn set_turn(&mut self, turn: Option<String>) {
+        self.turn = turn;
     }
 
     pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
@@ -1759,7 +1769,7 @@ impl Composer {
                     cx,
                     move || {
                         // (Its files read first: one that can't go starts nothing.)
-                        draft.files = names::named_files(kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted))?, &paths, &names);
+                        draft.files = message_files(&paths, &names, here, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
                         let sent = (!client.advertises(kuvo_box::queue::DELIVERY_FEATURE))
                             .then(|| client.send_draft(&started.session, &draft, None).map_err(|error| error.to_string()));
@@ -1914,8 +1924,8 @@ impl Composer {
         let work = move || {
             let mut draft = draft;
             if carried.get().is_none() {
-                let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(NotNow::Refused)?;
-                let _ = carried.set(names::named_files(files, &paths, &names));
+                let files = message_files(&paths, &names, here, &pasted).map_err(NotNow::Refused)?;
+                let _ = carried.set(files);
             }
             draft.files = carried.get().cloned().unwrap_or_default();
             let quote = |words: &str| quoting::message(&quotes, words);
@@ -2286,7 +2296,8 @@ impl Composer {
         let client = self.client.clone();
         // (What's still on its way goes with it: its box holds it as it comes.)
         let on_its_way: Vec<String> = self.on_its_way.iter().cloned().collect();
-        self.spawn(cx, move || client.stop_session(&id, &on_its_way), |this, result, cx| {
+        let turn = self.turn.clone();
+        self.spawn(cx, move || client.stop_session(&id, turn.as_deref(), &on_its_way), |this, result, cx| {
             if let Err(error) = result {
                 this.set_note(Note { text: format!("It didn’t stop: {error}").into(), warning: true }, cx);
                 cx.notify();
@@ -2410,15 +2421,17 @@ impl Composer {
     /// send; one already here isn't added twice. The pictures' names among them are in the words
     /// already.
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
-        self.attach_as(paths, Vec::new(), cx);
+        self.attach_as(paths.into_iter().filter(|path| !path.is_dir()), Vec::new(), cx);
     }
 
-    /// The same, each under the name its words already write it as (`names`), where it's free.
+    /// Restore previously attached files under their saved names, even when a path
+    /// no longer resolves to a file. Send checks that it can still be read.
     pub(crate) fn attach_as(&mut self, paths: impl IntoIterator<Item = PathBuf>, names: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
+        self.sync_names();
         self.wanted.extend(names);
         let mut added = Vec::new();
         for path in paths {
-            if !path.is_dir() && !self.attached.contains(&path) {
+            if !self.attached.contains(&path) {
                 self.attached.push(path.clone());
                 added.push(path);
             }
@@ -3335,6 +3348,22 @@ fn mentioned(text: &str, name: &str) -> bool {
         let after = text[at + name.len()..].chars().next();
         after.is_none_or(|c| !c.is_alphanumeric())
     })
+}
+
+/// Runs off the window thread before starting a conversation or sending a message.
+/// Local paths go as references, so check them here. The existing byte transfer
+/// checks pasted pictures and files going to another computer.
+fn message_files(paths: &[PathBuf], names: &[(PathBuf, String)], here: bool, pasted: &Path) -> Result<Vec<File>, String> {
+    if here {
+        for path in paths.iter().filter(|path| !path.starts_with(pasted)) {
+            if !path.is_file() || std::fs::File::open(path).is_err() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Err(format!("“{name}” couldn’t be read."));
+            }
+        }
+    }
+    let files = kuvo_box::parts::carried(paths, here, &|path| path.starts_with(pasted))?;
+    Ok(names::named_files(files, paths, names))
 }
 
 /// A `file://` path's escapes decoded.

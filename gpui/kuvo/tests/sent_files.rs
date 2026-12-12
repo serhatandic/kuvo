@@ -1,7 +1,8 @@
 //! A sent message shows what it carried the way the composer showed it (#5555): one tile each, with
 //! its preview, its name and its kind and size, over the bubble, for a picture, a PDF or any other
-//! file alike; never the folder its box keeps it in, and not its name written in the words (the
-//! agent still gets that). Against the stand-in box, which says tiles as a box with `file.preview`
+//! file alike; never the folder its box keeps it in. Its words keep each file's name where it was
+//! written, drawn as the composer drew it, so what was said about each stays beside it, on its way,
+//! sent, and opened again. Against the stand-in box, which says tiles as a box with `file.preview`
 //! does; a PDF kept in a folder of its own and a picture carried in the message, as a box keeps them.
 
 use base64::Engine as _;
@@ -63,7 +64,7 @@ fn sent(stand_in: &StandIn, words: &str, pdf: &std::path::Path) -> Vec<u8> {
 }
 
 #[gpui::test]
-fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder_and_no_names_in_the_words(cx: &mut TestAppContext) {
+fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder_and_their_names_where_written(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let folder = tempfile::tempdir().unwrap();
     let kept = folder.path().join("dd13b45d");
@@ -80,7 +81,7 @@ fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder
     assert!(bounds(cx, "attached-name-dd13b45d/kasım.pdf").is_none(), "never the folder it is kept in");
     let detail = format!("attached-detail-{}-PDF · 1 page", (ix + 1) * 1000);
     assert!(bounds(cx, &detail).is_some(), "the PDF's kind and pages: {detail}");
-    let detail = format!("attached-detail-{}-PNG · {}", (ix + 1) * 1000 + 1, kuvo_box::attachments::size_words(png.len() as u64));
+    let detail = format!("attached-detail-{}-PNG · {}", (ix + 1) * 1000 + 1, kuvo_box::display_words::file_size(png.len() as u64));
     assert!(bounds(cx, &detail).is_some(), "the picture's kind and size: {detail}");
     assert!(bounds(cx, &format!("tile-picture-{}", (ix + 1) * 1000 + 1)).is_some(), "the picture's preview");
 
@@ -90,12 +91,13 @@ fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder
     let bubble = bounds(cx, &format!("bubble-{ix}")).expect("the bubble");
     assert!(second.bottom() <= bubble.top() + px(0.5), "over the bubble");
 
-    // The bubble says only what was written.
+    // The bubble says what was written, each file's name where it stands.
     let said = view.read_with(cx, |view, _| {
         let entry = &view.entries()[ix];
         kuvo::entries::units(entry, &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>()
     });
-    assert_eq!(said, ["what is in these?"]);
+    assert_eq!(said, ["[kasım.pdf] [Pasted Image 01.22.28.png] what is in these?"]);
+    assert!(bounds(cx, &format!("sent-name-{ix}-kasım.pdf-0")).is_some() && bounds(cx, &format!("sent-name-{ix}-Pasted Image 01.22.28.png-0")).is_some(), "both names drawn as the composer drew them");
 }
 
 /// The same PDF in the composer and sent: the same name, kind and pages.
@@ -180,5 +182,133 @@ fn a_message_whose_box_says_its_files_is_drawn_as_said(cx: &mut TestAppContext) 
     let said = view.read_with(cx, |view, _| {
         kuvo::entries::units(&view.entries()[ix], &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>()
     });
-    assert_eq!(said, ["look at and [Image 3]"], "a name that's no file's stays");
+    assert_eq!(said, ["look at [data.csv] and [Image 3]"], "as written");
+    assert!(bounds(cx, &format!("sent-name-{ix}-data.csv-0")).is_some(), "the file's name, as the composer drew it");
+    assert!(bounds(cx, &format!("sent-name-{ix}-Image 3-0")).is_none(), "a name that's no file's stays as typed");
+}
+
+/// Where row `key`'s words show `needle`'s start, as drawn.
+fn drawn_at(view: &Entity<ConversationView>, key: &str, needle: &str, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    view.read_with(cx, |view, _| {
+        let units = view.units();
+        let (_, units) = units.iter().find(|(row, _)| row.as_ref() == key).expect("the row's words");
+        let offset = units[0].text.find(needle).unwrap_or_else(|| panic!("{needle:?} isn't in {:?}", units[0].text));
+        view.selection().point_for(&kuvo_ui::selection::UnitId::new(key.to_owned(), &[0]), offset).expect("drawn")
+    })
+}
+
+/// The last line's part of `name`'s chip in row `ix` (a long name may wrap).
+fn name_chip(cx: &mut VisualTestContext, ix: usize, name: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    (0..4).rev().find_map(|part| bounds(cx, &format!("sent-name-{ix}-{name}-{part}")))
+}
+
+/// The user's nine pictures alike in name, each written before what was said about it, as the
+/// box of a bot on another computer keeps them (`attachments`, each `[name]`'s place): reopened,
+/// every name shows in the bubble, whole, on the line of its own comment, in order; the tiles stay
+/// over it, nine; a "[name]" typed that's no file's stays as typed. Selecting, Copy and ↑ take the
+/// words as written.
+#[gpui::test]
+fn nine_pictures_alike_keep_their_names_beside_their_comments_when_opened_again(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let names: Vec<String> = (30..39).map(|n| format!("Pasted Image 2026-12-12 at 10.25.{n}.png")).collect();
+    let comments: Vec<String> = (1..=9).map(|n| format!("comment {n} on this one")).collect();
+    let mut words = String::new();
+    let mut said = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let start = words.len();
+        words.push_str(&format!("[{name}] {}\n", comments[n]));
+        said.push(json!({ "name": name, "kind": "picture", "kindLabel": "PNG", "size": 3, "file": n, "uri": null, "written": { "start": start, "end": start + name.len() + 2 } }));
+    }
+    words.push_str("keep [this] as typed");
+    let png = base64::engine::general_purpose::STANDARD.encode(picture());
+    let files: Vec<serde_json::Value> = names.iter().map(|name| json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": format!("data:image/png;base64,{png}") } })).collect();
+    stand_in.add_message("ses_recipes", json!({
+        "type": "user", "id": "msg_sent", "time": { "created": NOW - 60_000.0 }, "text": words, "files": files,
+        "metadata": { "kuvo": { "parts": { "words": words } } }, "attachments": said,
+    }));
+    let (view, cx) = open(cx, stand_in);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    cx.run_until_parked();
+    let ix = row(&view, "msg_sent", cx);
+    let bubble = bounds(cx, &format!("bubble-{ix}")).expect("the bubble");
+
+    // Each name in the bubble, on the line its own comment starts, in order.
+    let mut above = None;
+    for (name, comment) in names.iter().zip(&comments) {
+        let chip = name_chip(cx, ix, name).unwrap_or_else(|| panic!("{name} drawn in the bubble"));
+        assert!(bubble.contains(&chip.origin) && chip.bottom() <= bubble.bottom(), "{name} in the bubble");
+        let said = drawn_at(&view, "msg_sent", comment, cx);
+        assert!(chip.top() <= said.y && said.y <= chip.bottom() && chip.right() <= said.x, "{name} just before {comment:?}: {chip:?} {said:?}");
+        assert!(above.is_none_or(|above: gpui::Bounds<gpui::Pixels>| above.bottom() <= chip.top()), "{name} under the one before");
+        above = Some(chip);
+    }
+    assert!(name_chip(cx, ix, "this").is_none(), "a [name] that's no file's stays as typed");
+    // The nine tiles stay, over the bubble, in order.
+    for n in 0..9 {
+        let tile = bounds(cx, &format!("attached-{}", (ix + 1) * 1000 + n)).unwrap_or_else(|| panic!("tile {n}"));
+        assert!(tile.bottom() <= bubble.top() + px(0.5), "tile {n} over the bubble");
+    }
+
+    // Selected and copied as written, the name with what was said about it.
+    let units = view.read_with(cx, |view, _| kuvo::entries::units(&view.entries()[ix], &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>());
+    assert_eq!(units, [words.clone()]);
+    let copied = view.read_with(cx, |view, _| kuvo::entries::copyable(&view.entries()[ix]).map(|(text, _)| text));
+    assert_eq!(copied.as_deref(), Some(words.as_str()), "Copy takes it as written");
+    let (from, to) = (drawn_at(&view, "msg_sent", &format!("[{}]", names[3]), cx), drawn_at(&view, "msg_sent", &format!("[{}]", names[4]), cx));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    cx.run_until_parked();
+    let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert_eq!(clipboard, format!("[{}] {}\n", names[3], comments[3]), "the name and its comment, selected");
+
+    // ↑ brings it back as written, to edit.
+    let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), words);
+}
+
+/// Yours on its way (here its box turned it down: it stays, as it was): two files of one name
+/// ("notes.md", the second written "[notes (2).md]") each named where it was written, beside what
+/// was said about it, and a "[name]" typed that's no file's as typed.
+#[gpui::test]
+fn names_alike_stay_where_written_while_its_on_its_way(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.refuse_sends("It can't take messages now.");
+    let folder = tempfile::tempdir().unwrap();
+    let (first, second) = (folder.path().join("a/notes.md"), folder.path().join("b/notes.md"));
+    for path in [&first, &second] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"# notes").unwrap();
+    }
+    let (view, cx) = open(cx, stand_in);
+    let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    for (path, said) in [(&first, "the first one"), (&second, "the second one, see [todo]")] {
+        cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([path.clone()].into_iter().collect()))] });
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        cx.simulate_input(said);
+        if path == &first {
+            cx.simulate_keystrokes("shift-enter");
+        }
+    }
+    let written = "[notes.md] the first one\n[notes (2).md] the second one, see [todo]";
+    assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), written);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let ix = view.read_with(cx, |view, _| view.entries().iter().position(|entry| matches!(entry, kuvo::entries::Entry::Outgoing { .. }))).expect("yours, as it was");
+    let key = view.read_with(cx, |view, _| view.entries()[ix].key().to_owned());
+    let units = view.read_with(cx, |view, _| kuvo::entries::units(&view.entries()[ix], &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>());
+    assert_eq!(units, [written]);
+    for (name, said) in [("notes.md", "the first one"), ("notes (2).md", "the second one")] {
+        let chip = name_chip(cx, ix, name).unwrap_or_else(|| panic!("{name} drawn"));
+        let at = drawn_at(&view, &key, said, cx);
+        assert!(chip.top() <= at.y && at.y <= chip.bottom() && chip.right() <= at.x, "{name} just before {said:?}");
+    }
+    assert!(name_chip(cx, ix, "todo").is_none(), "typed brackets stay as typed");
 }

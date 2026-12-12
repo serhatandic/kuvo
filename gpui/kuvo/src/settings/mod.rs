@@ -38,6 +38,7 @@ use kuvo_ui::{ActiveTheme as _, IconName, TextField, TextFieldEvent};
 use serde_json::Value;
 
 use crate::areas::Reading;
+use crate::new_folder::{MakesFolders, NewFolder};
 use crate::updates::Updates;
 
 pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone, UpdateAct};
@@ -257,7 +258,7 @@ pub struct SettingsView {
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
-    /// The Vault's own sheet open (import, backup, restore), and what it says.
+    /// The Vault's own sheet open (import, export), and what it says.
     vault_sheet: Option<Entity<VaultSheet>>,
     vault_sheet_events: Option<Subscription>,
     /// The fields an address is pasted back in under a flow, by row key.
@@ -327,14 +328,32 @@ struct Left {
     list_filters: HashMap<String, String>,
 }
 
-/// New Folder…, in a folder chooser: the name being typed in place, and why the computer didn't
-/// make it.
-pub(crate) struct NewFolder {
-    pub(crate) field: Entity<TextField>,
-    pub(crate) focus: bool,
-    pub(crate) making: bool,
-    pub(crate) problem: Option<String>,
-    _events: Subscription,
+impl MakesFolders for SettingsView {
+    fn new_folder(&mut self) -> &mut Option<NewFolder> {
+        &mut self.new_folder
+    }
+
+    /// Made, the chooser opens it, ready for Choose. Refused, it says why in place.
+    fn make_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.folder_picker.as_ref().and_then(|picker| picker.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
+        let Some(name) = self.new_folder.as_mut().and_then(|new| new.ask(cx)) else { return };
+        cx.notify();
+        let shown = path.clone();
+        self.run("settings-new-folder", move |client| client.make_folder(&path, &name), move |this, made, cx| {
+            // (Gone elsewhere meanwhile: nothing to open.)
+            if this.folder_picker.as_ref().is_none_or(|picker| picker.path != shown) {
+                return;
+            }
+            match made {
+                Ok(path) => this.browse_folder(path, cx),
+                Err(error) => {
+                    if let Some(new) = this.new_folder.as_mut() {
+                        new.refused(said(&error));
+                    }
+                }
+            }
+        }, cx);
+    }
 }
 
 #[derive(Clone)]
@@ -2068,9 +2087,8 @@ impl SettingsView {
         }
         match read {
             Ok(answer) => {
-                self.page_stamp += 1;
                 for page in answer.sections {
-                    self.pages.insert(page.id.clone(), Reading::Ready(page));
+                    self.put_page(page.id.clone(), Reading::Ready(page), cx);
                 }
                 self.tabs_read.insert(tab.to_owned());
                 if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
@@ -2182,16 +2200,25 @@ impl SettingsView {
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, cx| this.take_page(&id, read, cx), cx);
     }
 
-    /// A page as it's read now (its lists are built again from it).
-    fn put_page(&mut self, section: String, page: Reading<Page>) {
+    /// A page as it's read now (its lists are built again from it), read whole with its tab or by
+    /// itself. A sheet open over it keeps no value the page no longer offers: one that only shows
+    /// such a value closes (an integration signed out from another computer).
+    fn put_page(&mut self, section: String, page: Reading<Page>, cx: &mut Context<Self>) {
         self.page_stamp += 1;
+        if let (Some(sheet), Reading::Ready(page)) = (&self.form, &page)
+            && sheet.read(cx).section() == section
+            && sheet.update(cx, |sheet, cx| sheet.page_read(page, cx))
+        {
+            self.form = None;
+            self.form_events = None;
+        }
         self.pages.insert(section, page);
     }
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
         self.heard(&read, cx);
         let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.put_page(section.to_owned(), reading(read, &before));
+        self.put_page(section.to_owned(), reading(read, &before), cx);
     }
 
     // MARK: Changes
@@ -2238,11 +2265,11 @@ impl SettingsView {
                 } else if let Some((_, shown, _)) = self.fields.get_mut(&key) {
                     *shown = None;
                 }
-                self.put_page(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Ok(Changed::Stale { message, page }) => {
                 self.problem = Some(message);
-                self.put_page(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Err(error) => {
                 self.problem = Some(said(&error));
@@ -2595,57 +2622,13 @@ impl SettingsView {
 
     /// New Folder… in the folder chooser: a name typed in place, in the folder shown.
     pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| TextField::new(cx).placeholder("Folder name"));
-        let events = cx.subscribe(&field, |this: &mut SettingsView, _, event: &TextFieldEvent, cx| {
-            match event {
-                TextFieldEvent::Submit(_) => this.make_new_folder(cx),
-                TextFieldEvent::Cancel => this.new_folder = None,
-                TextFieldEvent::Changed => {
-                    if let Some(new) = this.new_folder.as_mut() {
-                        new.problem = None;
-                    }
-                }
-            }
-            cx.notify();
-        });
-        self.new_folder = Some(NewFolder { field, focus: true, making: false, problem: None, _events: events });
+        self.new_folder = Some(NewFolder::new(cx));
         cx.notify();
     }
 
     /// The name typed in New Folder…, while it's open.
     pub fn new_folder_field(&self) -> Option<&Entity<TextField>> {
-        self.new_folder.as_ref().map(|new| &new.field)
-    }
-
-    /// Asks the computer to make the folder named in New Folder…, in the folder shown; made, the
-    /// chooser opens it, ready for Choose. Refused, it says why in place.
-    pub(crate) fn make_new_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.folder_picker.as_ref().and_then(|picker| picker.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
-        let Some(new) = self.new_folder.as_mut().filter(|new| !new.making) else { return };
-        let name = new.field.read(cx).text().to_owned();
-        if name.trim().is_empty() {
-            return;
-        }
-        new.making = true;
-        new.problem = None;
-        cx.notify();
-        let shown = path.clone();
-        self.run("settings-new-folder", move |client| client.make_folder(&path, &name), move |this, made, cx| {
-            // (Gone elsewhere meanwhile: nothing to open.)
-            if this.folder_picker.as_ref().is_none_or(|picker| picker.path != shown) {
-                return;
-            }
-            match made {
-                Ok(path) => this.browse_folder(path, cx),
-                Err(error) => {
-                    if let Some(new) = this.new_folder.as_mut() {
-                        new.making = false;
-                        new.problem = Some(said(&error));
-                        new.focus = true;
-                    }
-                }
-            }
-        }, cx);
+        self.new_folder.as_ref().map(NewFolder::field)
     }
 
     /// Opens the confirm the box asked for, with its words; `act` is what going ahead does.
@@ -2688,22 +2671,22 @@ impl SettingsView {
 
     /// Opens a form the box asked to be filled in: done, the page is the box's answer; a folder
     /// field's Choose… opens the page's picker for it.
-    /// The Vault's own sheet on this computer, by its name. Back Up asks Touch ID first (as showing
-    /// a value does); Restore asks for the file first; nothing opens where either is cancelled.
+    /// The Vault's own sheet on this computer, by its name. Export asks Touch ID first (as showing a
+    /// value does); nothing opens where that's cancelled.
     pub fn open_vault_sheet(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(which) = vault_sheets::Which::of(name) else { return };
         let Some(client) = self.client.clone() else { return };
         match which {
             // (The same check as showing a value: one approval lasts a while; where this computer
             // has no check, it goes on; one that can't ask now says so.)
-            vault_sheets::Which::Backup => {
+            vault_sheets::Which::Export => {
                 use crate::confirm_you::Answer;
                 let seeing = crate::confirm_you::SeeValues::of(cx);
-                let ask = move || seeing.map_or(Answer::NoCheck, |seeing| seeing.check("back up the Vault"));
+                let ask = move || seeing.map_or(Answer::NoCheck, |seeing| seeing.check("export the Vault"));
                 let then = move |this: &mut SettingsView, answer: Answer, cx: &mut Context<SettingsView>| match answer {
-                    Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, None, cx),
+                    Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, cx),
                     Answer::CantAsk => {
-                        this.problem = Some("Couldn’t check that it’s you, so the backup wasn’t started.".into());
+                        this.problem = Some("Couldn’t check that it’s you, so the Vault wasn’t exported.".into());
                         cx.notify();
                     }
                     Answer::No => {}
@@ -2718,29 +2701,14 @@ impl SettingsView {
                 })
                 .detach();
             }
-            vault_sheets::Which::Restore if self.live => {
-                let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
-                cx.spawn(async move |this, cx| {
-                    let Ok(Ok(Some(paths))) = picked.await else { return };
-                    let Some(path) = paths.into_iter().next() else { return };
-                    this.update(cx, |this, cx| this.show_vault_sheet(client, which, Some(path), cx)).ok();
-                })
-                .detach();
-            }
-            _ => self.show_vault_sheet(client, which, None, cx),
+            vault_sheets::Which::Import => self.show_vault_sheet(client, which, cx),
         }
     }
 
-    /// The Vault's sheet shown (a backup to restore already chosen, where it's Restore).
-    pub fn show_vault_sheet(&mut self, client: BoxClient, which: vault_sheets::Which, chosen: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    /// The Vault's sheet shown.
+    pub fn show_vault_sheet(&mut self, client: BoxClient, which: vault_sheets::Which, cx: &mut Context<Self>) {
         let bots = self.vault_bots();
-        let sheet = cx.new(|cx| {
-            let mut sheet = VaultSheet::new(client, self.live, which, bots, cx);
-            if let Some(path) = chosen {
-                sheet.chose_backup(path, cx);
-            }
-            sheet
-        });
+        let sheet = cx.new(|cx| VaultSheet::new(client, self.live, which, bots, cx));
         self.vault_sheet_events = Some(cx.subscribe(&sheet, |this: &mut SettingsView, _, event: &VaultSheetEvent, cx| {
             match event {
                 VaultSheetEvent::Closed => {
@@ -2797,7 +2765,7 @@ impl SettingsView {
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
                 // stays with what was typed, and says so.)
                 FormEvent::Stale(page) => {
-                    this.put_page(at.section.clone(), Reading::Ready(page.clone()));
+                    this.put_page(at.section.clone(), Reading::Ready(page.clone()), cx);
                 }
                 FormEvent::Cancelled => {
                     this.form = None;

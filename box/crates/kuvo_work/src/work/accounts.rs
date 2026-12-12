@@ -20,6 +20,9 @@ struct Account {
     name: String,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "shortName")]
+    short_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
 
@@ -47,7 +50,8 @@ fn names(value: Value) -> HashMap<String, Account> {
                 .map(str::to_owned);
             let title = row.metadata["accountName"].as_str().map(str::to_owned)
                 .unwrap_or_else(|| kuvo_services::account_names::work_title(&row.id, &name, label.as_deref()));
-            Some((row.id, Account { name, title, label }))
+            let short_name = row.metadata["accountShortName"].as_str().map(str::to_owned);
+            Some((row.id, Account { name, title, short_name, label }))
         })
         .collect()
 }

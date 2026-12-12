@@ -21,7 +21,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use listing::search_finds;
+pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;

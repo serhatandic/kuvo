@@ -44,6 +44,7 @@ mod landing;
 pub mod launch;
 pub mod library;
 pub mod marketplace;
+mod new_folder;
 pub mod notifications;
 pub mod overlay;
 pub mod panel;

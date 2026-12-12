@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{
     account_check::{AccountStatus, CheckFailure},
-    accounts::{AgentKind, Provider},
+    accounts::{AgentKind, Provider, short_account_name},
     feed::Feed,
     program_updates::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
@@ -217,6 +217,7 @@ fn distinguish_rows(mut rows: Vec<Value>) -> Vec<Value> {
         if counts.get(name).copied().unwrap_or_default() < 2 { continue; }
         let slot = row["metadata"]["accountID"].as_str().unwrap_or_default();
         let name = format!("{name} · {slot}");
+        row["metadata"]["accountShortName"] = json!(short_account_name(&name));
         row["metadata"]["accountName"] = json!(name);
         if row["metadata"]["account"].is_string() {
             row["metadata"]["account"] = json!(name);
@@ -621,6 +622,7 @@ impl AccountRows {
                     "source":"agent", "agent":kind.name(),
                     "accountID":entry.account.id,
                     "accountName":name,
+                    "accountShortName":short_account_name(&name),
                     "plan":plan,
                     "programOnly":kind == AgentKind::OpenCode,
                     "installed":if kind == AgentKind::OpenCode {
@@ -738,6 +740,7 @@ impl AccountRows {
                 "accountLabel": entry.account.label,
                 "lastAccountName": last_name,
                 "accountName": name,
+                "accountShortName": short_account_name(&name),
                 "plan": plan,
                 "installed": account.installed,
                 "message": account.message,

@@ -183,8 +183,6 @@ pub struct SidePanel {
     next: u64,
     /// How far the strip's tabs are scrolled.
     tab_scroll: gpui::ScrollHandle,
-    /// The clock (tests and shots); the app's own otherwise.
-    now: Option<f64>,
     /// Commands as the Outputs popover had them, for their tabs (by their ids).
     commands: HashMap<String, kuvo_box::background::Command>,
     /// The New tab page's search, and what the box found for it.
@@ -216,7 +214,6 @@ impl SidePanel {
             next: 0,
             tab_scroll: gpui::ScrollHandle::new(),
             commands: HashMap::new(),
-            now: None,
             search,
             found: None,
             focus_search: false,
@@ -691,11 +688,6 @@ impl SidePanel {
         })
     }
 
-    /// The clock its times are said against (tests and shots).
-    pub fn set_now(&mut self, now: f64) {
-        self.now = Some(now);
-    }
-
     /// The browser tab showing.
     pub fn browser(&self) -> Option<Entity<crate::browser_view::BrowserView>> {
         let conversation = self.current()?;
@@ -807,7 +799,7 @@ impl SidePanel {
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         let live = self.live;
         let commands = self.commands.clone();
-        let (key, now) = (self.key.clone(), self.now);
+        let key = self.key.clone();
         let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
         let tab = conversation.strip.active().clone();
         if matches!(tab.kind, Kind::Files | Kind::File(_)) && conversation.files.is_none() {
@@ -840,9 +832,6 @@ impl SidePanel {
                 conversation.subscriptions.push(cx.subscribe(&view, |_, _, event: &subagents::SubagentsEvent, cx| match event {
                     subagents::SubagentsEvent::OpenConversation(session) => cx.emit(PanelEvent::OpenSession(session.clone())),
                 }));
-                if let Some(now) = now {
-                    view.update(cx, |view, _| view.set_now(now));
-                }
                 conversation.views.insert(tab.id, View::Subagents(view));
             }
             Kind::Browser(_) if !conversation.views.contains_key(&tab.id) => {
@@ -872,7 +861,7 @@ impl SidePanel {
             Kind::SideChat(session) if !conversation.views.contains_key(&tab.id) => {
                 let Some(main) = key else { return };
                 let (on_key, on, home) = (conversation.on_key.clone(), conversation.on.clone(), self.client.clone());
-                let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, cx).on(on_key, on, cx));
+                let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, (on_key, on), cx));
                 let id = tab.id;
                 // Its first message started its session: the tab is that session's from now on.
                 conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {

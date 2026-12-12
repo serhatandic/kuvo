@@ -53,10 +53,26 @@ pub enum Location {
     Peer { on: crate::sessions::OnComputer },
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Runtime {
     pub place: Where,
+    #[serde(flatten)]
+    pub run: Run,
+}
+
+/// Whether a turn is under way, and which: its id, where the box says it (`queue.stop.turn`), for
+/// Stop to name the turn that was on screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Run {
     pub running: bool,
+    #[serde(default)]
+    pub turn: Option<String>,
+}
+
+impl From<bool> for Run {
+    fn from(running: bool) -> Run {
+        Run { running, turn: None }
+    }
 }
 
 pub(crate) fn peer_route(computer: &str, session: &str, resource: &str) -> String {
@@ -686,6 +702,8 @@ pub struct Opened {
     #[serde(default)]
     running: Option<bool>,
     #[serde(default)]
+    turn: Option<String>,
+    #[serde(default)]
     on: Option<crate::sessions::OnComputer>,
     #[serde(default)]
     parts: Vec<OpenedParts>,
@@ -708,7 +726,7 @@ impl Opened {
         let place = self.place.filter(|_| self.page.away.is_none())?;
         let location = match &self.on {
             Some(on) => Location::Peer { on: on.clone() },
-            None => Location::Here(Runtime { place, running: self.running.unwrap_or(false) }),
+            None => Location::Here(Runtime { place, run: self.run().unwrap_or_default() }),
         };
         Some((location, place))
     }
@@ -725,6 +743,11 @@ impl Opened {
     /// Whether it runs, while its computer answers.
     pub fn running(&self) -> Option<bool> {
         self.running
+    }
+
+    /// Whether it runs and in which turn, while its computer answers.
+    pub fn run(&self) -> Option<Run> {
+        self.running.map(|running| Run { running, turn: self.turn.clone().filter(|_| running) })
     }
 
     /// The parts its box read, by message id and the text they're of.
@@ -751,6 +774,8 @@ pub struct Conversation {
     /// Oldest first: the newest read, and any earlier pages read before them.
     pub messages: Vec<Message>,
     pub running: bool,
+    /// The turn under way, where the box says which: what Stop names.
+    pub turn: Option<String>,
     /// What its row says while a turn runs, as its box words it (`workingTitle` where it's
     /// opened in one answer, #5615): none from a box that doesn't.
     pub working_title: Option<String>,
@@ -843,6 +868,7 @@ impl Conversation {
             place,
             messages: Vec::new(),
             running: false,
+            turn: None,
             working_title: None,
             earlier: None,
             away: None,
@@ -929,14 +955,17 @@ impl Conversation {
         match kind {
             "session.execution.started" => {
                 self.running = true;
+                self.turn = data.get("turn").and_then(Value::as_str).map(str::to_owned);
                 Applied::Changed
             }
             "session.idle" if self.running => {
                 self.running = false;
+                self.turn = None;
                 Applied::ChangedAndReadAgain
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 self.running = false;
+                self.turn = None;
                 Applied::ChangedAndReadAgain
             }
             // Transcript events can be replayed on top of a newer runtime read. Only the
@@ -1115,8 +1144,8 @@ impl Conversation {
     /// words shown for it where they go on from the read's: the engine keeps a block's words only
     /// once it ends, and the coding agents' bridge keeps some of them, so a read mid-reply has
     /// fewer than what streamed. Pieces for such a block that came meanwhile are in the shown words
-    /// already, and are left out. `running`: whether the box says a run is under way, where it said.
-    pub fn catch_up(&mut self, mut newest_first: Vec<Message>, earlier: Option<String>, during: &[Value], running: Option<bool>) {
+    /// already, and are left out. `run`: whether the box says a run is under way (and which), where it said.
+    pub fn catch_up(&mut self, mut newest_first: Vec<Message>, earlier: Option<String>, during: &[Value], run: Option<impl Into<Run>>) {
         newest_first.reverse();
         // What was shown before the newest read's (earlier pages, and those the newest left
         // behind as more came) stays ahead of it, while it reaches it. After a gap (the read and
@@ -1196,8 +1225,9 @@ impl Conversation {
         for id in changed {
             self.changed(&id);
         }
-        if let Some(running) = running {
+        if let Some(Run { running, turn }) = run.map(Into::into) {
             self.running = running;
+            self.turn = turn.filter(|_| running);
         }
         for event in during {
             let kind = event.get("type").and_then(Value::as_str).unwrap_or("");

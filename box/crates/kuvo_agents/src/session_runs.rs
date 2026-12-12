@@ -93,6 +93,8 @@ pub enum Cancelled {
 }
 
 enum Command {
+    /// The turn under way in a conversation, one still starting too.
+    Turn { session: String, reply: Reply<Option<String>> },
     RentalBusy { reply: Reply<bool> },
     RentalRevoke { reply: Reply<Vec<String>> },
     MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
@@ -153,6 +155,7 @@ enum Command {
     Revoked { session: String },
     /// The first message steered goes now if nothing runs (`Service::wake`).
     Wake { session: String },
+    BetweenTurns { session: String, waiting: std::sync::Weak<()> },
     RoutineAdmitted {
         session: String,
         input: Box<Input>,
@@ -198,6 +201,7 @@ impl Command {
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
+            | Self::BetweenTurns { session, .. }
             | Self::RoutineAdmitted { session, .. }
             | Self::RoutineRetracted { session, .. }
             | Self::RoutineDue { session, .. }
@@ -210,7 +214,9 @@ impl Command {
             | Self::Release { session }
             | Self::Revert { session, .. } => Some((session, Needs::Turn)),
             Self::ChildInputFinished { parent, .. } => Some((parent, Needs::Turn)),
-            Self::RentalBusy { .. }
+            // (Read from the actor's own state: no conversation's lock is waited for.)
+            Self::Turn { .. }
+            | Self::RentalBusy { .. }
             | Self::RentalRevoke { .. }
             | Self::ToolAskSink { .. }
             | Self::HandOver { .. }
@@ -283,6 +289,23 @@ impl Doing {
             _ => None,
         }
     }
+
+    /// The turn under way, one still starting too: the id of what began it.
+    fn turn(&self) -> Option<&str> {
+        match self {
+            Self::Starting { id, .. } => Some(id),
+            _ => self.live().map(|live| live.id.as_str()),
+        }
+    }
+
+    /// Whether a Stop for the turns `only` came too late for them: another is under way since,
+    /// which goes on.
+    fn is_past(&self, only: Option<&[String]>) -> bool {
+        match (only, self.turn()) {
+            (Some(only), Some(turn)) => !only.iter().any(|id| id == turn),
+            _ => false,
+        }
+    }
 }
 
 /// The resident's state of one conversation, beside what's saved of it.
@@ -294,6 +317,7 @@ struct Conversation {
     opencode: bool,
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
+    between_turns: std::sync::Weak<()>,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -350,6 +374,7 @@ pub struct SessionRuns {
     commands: mpsc::Sender<Command>,
     running: watch::Receiver<Arc<BTreeSet<String>>>,
     parents: watch::Receiver<Arc<BTreeSet<String>>>,
+    turns: watch::Receiver<Arc<BTreeMap<String, String>>>,
     events: broadcast::Sender<InboxEvent>,
     restoring: Arc<update::Restorings>,
     said_before: u64,
@@ -414,6 +439,9 @@ impl SessionRuns {
                     return;
                 };
                 let command = match notice {
+                    crate::session::RoutineAdmission::Between { session, waiting } => {
+                        Command::BetweenTurns { session, waiting }
+                    }
                     crate::session::RoutineAdmission::Admitted { session, input } => {
                         Command::RoutineAdmitted {
                             session,
@@ -448,6 +476,7 @@ impl SessionRuns {
             }
         });
         let (identities, parent_watch) = watch::channel(Arc::new(BTreeSet::new()));
+        let (turn_ids, turns) = watch::channel(Arc::new(BTreeMap::new()));
         let mut parents = parent_watch.clone();
         let (active, running) = watch::channel(Arc::new(BTreeSet::new()));
         let background = store.background().clone();
@@ -490,6 +519,7 @@ impl SessionRuns {
             store: store.clone(),
             asks: asks.clone(),
             identities,
+            turn_ids,
             settings: Settings {
                 home: home.clone(),
                 location,
@@ -508,6 +538,7 @@ impl SessionRuns {
             commands,
             running,
             parents: parent_watch,
+            turns,
             events,
             restoring,
             said_before,
@@ -816,6 +847,17 @@ impl SessionRuns {
         }
     }
 
+    /// The turn each running conversation is in, by the id of what began it (a subagent's has
+    /// none): what a Stop names (`interrupt_turns`).
+    pub fn turns(&self) -> Arc<BTreeMap<String, String>> {
+        self.turns.borrow().clone()
+    }
+
+    /// The turn under way in `session` now, one still starting too.
+    pub async fn current_turn(&self, session: String) -> io::Result<Option<String>> {
+        self.call(|reply| Command::Turn { session, reply }).await
+    }
+
     pub fn changes(&self) -> watch::Receiver<Arc<BTreeSet<String>>> {
         let mut watch = self.running.clone();
         watch.mark_unchanged();
@@ -1053,10 +1095,22 @@ impl SessionRuns {
     /// Stop the turn under way. `resume`: what you steered goes next (Send
     /// Now); with nothing running, it starts now.
     pub async fn interrupt_and(&self, session: String, resume: bool) -> io::Result<bool> {
+        self.stop(session, resume, None).await
+    }
+
+    /// Stop the turn under way if it's one of `turns` (those on screen as Stop was pressed):
+    /// another begun since goes on, and false. Looked at as it's stopped, so however late it
+    /// comes it never stops a turn it isn't for.
+    pub async fn interrupt_turns(&self, session: String, turns: Vec<String>) -> io::Result<bool> {
+        self.stop(session, false, Some(turns)).await
+    }
+
+    async fn stop(&self, session: String, resume: bool, only: Option<Vec<String>>) -> io::Result<bool> {
         let stopping = self
             .line(|reply| line::Request::Interrupt {
                 session,
                 resume,
+                only,
                 reply,
             })
             .await?;
@@ -1226,6 +1280,7 @@ struct Service {
     store: SessionStore,
     asks: LiveAsks,
     identities: watch::Sender<Arc<BTreeSet<String>>>,
+    turn_ids: watch::Sender<Arc<BTreeMap<String, String>>>,
     settings: Settings,
     events: broadcast::Sender<InboxEvent>,
     /// The turns' ends, in order: each noted, then said (by this actor only, one at a time).
@@ -1405,8 +1460,8 @@ impl Service {
             return self.run_command(state, command).await;
         }
         match command {
-            Command::Line(line::Request::Interrupt { session, resume: false, reply }) => {
-                self.stop_now(state, session, reply).await;
+            Command::Line(line::Request::Interrupt { session, resume: false, only, reply }) => {
+                self.stop_now(state, session, only, reply).await;
             }
             command => self.park(state, &session, command),
         }
@@ -1506,7 +1561,12 @@ impl Service {
     /// (`Command::Stopped`), so what comes after still sees it done, and what follows the turn's
     /// end comes after it. Until then nothing starts there: what came before it (a message sent
     /// just before) waits in line, as after a Stop, rather than start a turn of its own.
-    async fn stop_now(&self, state: &mut State, session: String, reply: Reply<line::Stopping>) {
+    /// One for another turn than the one under way (`only`) does nothing here.
+    async fn stop_now(&self, state: &mut State, session: String, only: Option<Vec<String>>, reply: Reply<line::Stopping>) {
+        if state.conversation(&session).doing.is_past(only.as_deref()) {
+            let _ = reply.send(Ok(line::Stopping::Nothing));
+            return;
+        }
         let editing = state.parked.get(&session).is_some_and(|parked| {
             parked.commands.iter().any(|command| matches!(command, Command::EditResend { .. }))
         });
@@ -1542,6 +1602,12 @@ impl Service {
                 }
             }
             Command::Wake { session } => self.wake(state, &session).await,
+            Command::BetweenTurns { session, waiting } => {
+                if waiting.upgrade().is_some() {
+                    state.conversation(&session).between_turns = waiting;
+                    self.wake(state, &session).await;
+                }
+            }
             Command::RoutineAdmitted { session, input } => {
                 if let Some(at) = input.routine_at() {
                     self.arm_routine(state, &session, at);
@@ -1610,6 +1676,10 @@ impl Service {
                     self.store.background().stop(&job.id).await;
                 }
                 let _ = reply.send(Ok(ids.into_iter().collect()));
+            }
+            Command::Turn { session, reply } => {
+                let turn = state.conversations.get(&session).and_then(|conversation| conversation.doing.turn());
+                let _ = reply.send(Ok(turn.map(str::to_owned)));
             }
             Command::RentalBusy { reply } => {
                 let busy = !state.preparations.is_empty() || !state.files.is_empty() || !state.turns.is_empty()
@@ -2038,7 +2108,7 @@ impl Service {
             // (What becomes of its message waits for a busy conversation.)
             Err(_) => return Box::pin(self.handle(state, Command::StartFailed { session })).await,
         };
-        let turn = live.turn.clone();
+        let (turn, id) = (live.turn.clone(), live.id.clone());
         state.conversation(&session).doing = if stop {
             let stopping = turn.clone();
             tokio::spawn(async move {
@@ -2055,6 +2125,7 @@ impl Service {
         self.publish(state);
         let _ = self.events.send(InboxEvent::Started {
             session: session.clone(),
+            turn: id,
         });
         // (What was steered meanwhile waits for a busy conversation, before its steps.)
         Box::pin(self.handle(state, Command::Started { session })).await;
@@ -2377,12 +2448,14 @@ impl Service {
     }
 
     fn publish(&self, state: &State) {
-        let running = state
+        let turns: BTreeMap<String, String> = state
             .conversations
             .iter()
-            .filter(|(_, conversation)| conversation.doing.live().is_some())
-            .map(|(session, _)| session.clone())
+            .filter_map(|(session, conversation)| Some((session.clone(), conversation.doing.live()?.id.clone())))
             .collect();
+        let running = turns.keys().cloned().collect();
+        // (First, so a conversation seen running has its turn.)
+        self.turn_ids.send_replace(Arc::new(turns));
         self.identities.send_replace(Arc::new(running));
     }
 
@@ -2751,9 +2824,9 @@ impl Service {
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact);
         // Stop on a command it waits on stops the turn, as Stop does.
-        let (commands, stopped) = (self.commands.clone(), session.to_owned());
+        let (commands, stopped, stopped_turn) = (self.commands.clone(), session.to_owned(), id.clone());
         let stop: crate::foreground::StopTurn = Arc::new(move || {
-            let (commands, session) = (commands.clone(), stopped.clone());
+            let (commands, session, turn) = (commands.clone(), stopped.clone(), stopped_turn.clone());
             Box::pin(async move {
                 let Some(commands) = commands.upgrade() else {
                     return;
@@ -2762,6 +2835,7 @@ impl Service {
                 let request = line::Request::Interrupt {
                     session,
                     resume: false,
+                    only: Some(vec![turn]),
                     reply,
                 };
                 if commands.send(Command::Line(request)).await.is_ok()

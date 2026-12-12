@@ -567,7 +567,7 @@ impl Render for ImageViewer {
             Read::Shown { width, height, .. } => {
                 let dims = format!("{width} \u{00d7} {height}");
                 let meta = match item.byte_size() {
-                    Some(bytes) => format!("{dims} \u{00b7} {}", format_bytes(bytes)),
+                    Some(bytes) => format!("{dims} \u{00b7} {}", kuvo_box::display_words::file_size(bytes as u64)),
                     None => dims,
                 };
                 Some((meta, format!("picture-dimensions-{width}x{height}")))
@@ -1034,19 +1034,6 @@ fn stage_nav(id: &'static str, icon: IconName, tooltip: &'static str, enabled: b
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(Button::icon_only(id, icon, tooltip).style(ButtonStyle::Overlay).pill().size(ButtonSize::Large).icon_size(IconSize::Medium).disabled(!enabled).on_click(on_click))
         .into_any_element()
-}
-
-fn format_bytes(bytes: usize) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    let b = bytes as f64;
-    if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", (b / KB).max(1.0))
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 fn checkerboard_image() -> Arc<Image> {

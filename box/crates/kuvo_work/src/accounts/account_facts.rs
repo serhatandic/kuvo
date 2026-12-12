@@ -138,6 +138,20 @@ pub fn rows(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>, Vec<
     (rows, kuvo)
 }
 
+/// OpenCode's providers as last confirmed (`listed`, the catalog's rows), while they're read again:
+/// only those signed in, each marked `unchecked` with nothing to do to it until it's confirmed.
+/// Whether there are any: with none, there's nothing to say but that they're being read.
+pub fn being_read_again(listed: &mut Vec<Value>) -> bool {
+    listed.retain(|row| row["id"] == WORK_QUEUE || row["state"] != "signedOut");
+    let mut any = false;
+    for row in listed.iter_mut().filter(|row| row["id"] != WORK_QUEUE) {
+        row["actions"] = json!([]);
+        row["metadata"]["unchecked"] = true.into();
+        any = true;
+    }
+    any
+}
+
 /// Where a coding agent removed from this computer is listed, to add it back.
 pub(super) const REMOVED_SECTION: &str = "addCodingAgent";
 
@@ -412,14 +426,17 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
         Standing::Problem => in_use.map(|said| said.trouble.clone()).unwrap_or_default(),
+        // What wasn't checked, then who it was last (`lastAccountName`: the login or key alone).
         Standing::Unchecked => match meta.get("lastAccountName").and_then(Value::as_str) {
-            Some(last) => format!("Last seen · {last}. Couldn’t check just now."),
-            None => "Couldn’t check just now".into(),
+            Some(last) => format!("Couldn’t check the sign-in · last known: {last}"),
+            None => "Couldn’t check the sign-in just now".into(),
         },
         Standing::SignedIn => {
             let said = in_use.expect("signed in with one");
             if agents && flag("unchecked") {
-                "Couldn’t check just now".into()
+                "Couldn’t check the sign-in just now".into()
+            } else if agents && meta.contains_key("accountShortName") {
+                words_of("accountShortName")
             } else if agents && meta.contains_key("accountName") {
                 words_of("accountName")
             } else {
@@ -684,6 +701,18 @@ mod tests {
         assert_eq!(choices[3]["service"], "grok");
     }
 
+    /// OpenCode slow to list its providers again: those signed in stay in their rows, marked and
+    /// with nothing to do, and one that isn't signed in is never offered from an older list.
+    #[test]
+    fn providers_being_read_again_stay_in_their_rows_with_nothing_to_do() {
+        let row = |id: &str, state: &str| json!({"id": id, "name": id, "state": state, "line": "API key", "metadata": {}, "actions": [{"id": "disconnect"}]});
+        let mut listed = vec![row("openai", "signedIn"), row("xai", "signedOut"), row("zai", "ended"), row(WORK_QUEUE, "signedOut")];
+        assert!(being_read_again(&mut listed));
+        let shown: Vec<_> = listed.iter().map(|row| (row["id"].as_str().unwrap(), row["state"].as_str().unwrap(), row["metadata"]["unchecked"] == true, row["actions"].as_array().unwrap().len())).collect();
+        assert_eq!(shown, [("openai", "signedIn", true, 0), ("zai", "ended", true, 0), (WORK_QUEUE, "signedOut", false, 1)]);
+        assert!(!being_read_again(&mut vec![row("xai", "signedOut"), row(WORK_QUEUE, "signedIn")]));
+    }
+
     /// Remove on a coding agent's own row (#993): asked first, in one line (#5569) that says its
     /// program and its own sign-in stay (#5626); once removed, its row is listed last, apart,
     /// with Add.
@@ -806,6 +835,35 @@ mod tests {
             assert_eq!((listed_kind, listed), (case["kind"].as_str().unwrap(), case["listed"] == true), "{}", case["about"]);
             assert_eq!(service(&case["account"], agents), case["service"].as_str(), "{}", case["about"]);
         }
+    }
+
+    #[test]
+    fn a_short_account_line_never_replaces_an_unchecked_sign_in() {
+        let mut account = json!({
+            "id": "claude-code", "name": "Claude Code",
+            "connections": [{"type":"agent","method":"oauth","label":"sam@example.test",
+                "status":{"status":"connected"}}],
+            "metadata":{"source":"agent","agent":"claude","installed":true,
+                "accountName":"Claude Code · Ultra · sam@example.test",
+                "accountShortName":"Ultra · sam@example.test"}
+        });
+        let line = |account: &Value| {
+            let (_, facts) = describe(std::slice::from_ref(account), true, &Default::default(), "Studio", &BTreeSet::new()).remove(0);
+            facts["line"].clone()
+        };
+        assert_eq!(line(&account), "Ultra · sam@example.test");
+        account["metadata"]["unchecked"] = json!(true);
+        assert_eq!(line(&account), "Couldn’t check the sign-in just now");
+        account["metadata"]["unchecked"] = json!(false);
+        account["metadata"].as_object_mut().unwrap().remove("accountShortName");
+        assert_eq!(line(&account), "Claude Code · Ultra · sam@example.test");
+        // Not read this time: what wasn't checked, then only who it was last, said once.
+        account["connections"] = json!([]);
+        account["metadata"]["unchecked"] = json!(true);
+        account["metadata"]["accountShortName"] = json!("Plan not checked · Terminal account");
+        assert_eq!(line(&account), "Couldn’t check the sign-in just now");
+        account["metadata"]["lastAccountName"] = json!("sam@example.test · Work");
+        assert_eq!(line(&account), "Couldn’t check the sign-in · last known: sam@example.test · Work");
     }
 
     #[test]

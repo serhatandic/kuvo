@@ -948,6 +948,9 @@ pub fn register(
                     &call.request.body,
                     "Send its form's values as an object (values).",
                 )?;
+                if section == Section::Vault && vault::only_shows(&decoded(call.param("row")), &decoded(call.param("action"))) {
+                    return Ok(typed(json!({"fields":[],"ready":false})));
+                }
                 let page = ctx.read(section).await;
                 let row = find_row(&page, &decoded(call.param("row")))
                     .ok_or_else(|| missing("That isn't on this page now."))?;

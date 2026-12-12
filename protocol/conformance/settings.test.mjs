@@ -1079,6 +1079,10 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   assert.ok(!added.text.includes(secret));
   const login=row(added.json,"items").items.find(i=>i.title==="Fixture login");
   assert.ok(login);
+  // Export…: the app's own sheet on this computer, once there's something to export.
+  assert.equal(row(page.json,"export"),undefined);
+  assert.equal(action(row(added.json,"export"),"export").sheet,"vault-export");
+  assert.equal(row(added.json,"backup"),undefined);
   const edit=opening(login,"edit");
   assert.equal(edit.password,"");
   const saved=await perform(ask,"vault",login,"edit",{...edit,username:"other"},header);
@@ -2255,6 +2259,44 @@ test("Vault before there's one says where its first item is added, then lists it
   assert.ok(row(await v.page(),"activity").items.some(i=>i.title==="Looked at “GitHub”"));
 });
 
+test("Vault Add sheets leave empty fields unexplained, keep their warnings, and say what's missing when a save is refused", async t => {
+  const v=await vaultBox(t,"Vault Quiet Fields");
+  const github=await v.github();
+  const shown=await v.page();
+  const items=row(shown,"items");
+  for (const [id,filled,words] of [
+    ["add-login",{site:"linear.app"},"Its password."],
+    ["add-login",{},"The site it’s for, like github.com."],
+    ["add-key",{},"Its value."],
+    ["add-ssh",{},"Paste a private key."],
+    ["add-file",{},"Choose the file."],
+    ["add-note",{},"What it says."],
+  ]) {
+    const open=opened(items,id);
+    assert.deepEqual((await v.check(items,id,open)).json,{fields:[],ready:false},`${id} as it opens`);
+    const unnamed=await v.act(items,id,open);
+    assert.equal(unnamed.status,400,unnamed.text);
+    assert.ok(unnamed.json.fields.some(f=>f.id==="name"&&f.words==="Give it a name."),unnamed.text);
+    const named={...open,...filled,name:"Linear"};
+    assert.deepEqual((await v.check(items,id,named)).json,{fields:[],ready:false},`${id} with only a name`);
+    const refused=await v.act(items,id,named);
+    assert.deepEqual([refused.status,refused.json.message],[400,words]);
+  }
+  const key=opened(items,"add-key");
+  assert.deepEqual((await v.check(items,"add-key",{...key,value:masked("abc")})).json,
+    {fields:[{id:"value",words:"A value needs at least 4 characters, so Kuvo can hide it in what commands print.",tone:"warning"}],ready:false});
+  assert.deepEqual((await v.check(items,"add-key",{...key,name:"Linear",value:masked("linear-key"),who:"some",bots:[]})).json,
+    {fields:[{id:"who",words:"Pick the bots that can use it, or choose Nobody for Now.",tone:"quiet"}],ready:false});
+  // The help that says what saving does stays: who can read it, and where it's kept.
+  const lines=Object.fromEntries(action(items,"add-key").form.fields.map(f=>[f.id,f.line]));
+  assert.deepEqual([lines.who,lines.onlyHere],["Bots that can use it can also read it.","Keep the saved value on this computer instead of sharing it with your other computers."]);
+  // In Edit an empty value stays as it was, so a name taken out says why it can't be saved.
+  const edit=item(shown,`item-${github.id}`);
+  assert.deepEqual((await v.check(edit,"edit",{...opened(edit,"edit"),name:""})).json,
+    {fields:[{id:"name",words:"Give it a name.",tone:"quiet"}],ready:false});
+  assert.deepEqual((await v.items()).map(i=>i.name),["GitHub"],"nothing refused was added");
+});
+
 test("Vault Add Item checks without the values themselves, refuses in the same words, and adds sign-ins, keys and files", async t => {
   const v=await vaultBox(t,"Vault Add");
   await v.github();
@@ -2267,7 +2309,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.ok(has(checked,"password","A value needs at least 4 characters, so Kuvo can hide it in what commands print.","warning"));
   checked=(await v.check(items,"add",{...open,name:"Linear",site:"not a site!",password:""})).json;
   assert.ok(has(checked,"site","“site!” isn’t a site.","warning"),JSON.stringify(checked));
-  assert.ok(has(checked,"password","Its password.","quiet"));
+  assert.ok(!checked.fields.some(f=>f.id==="password"),"an empty field isn't explained again");
   assert.deepEqual((await v.check(items,"add",{...open,name:"Linear",site:"linear.app",password:masked("linear-pass")})).json,{fields:[],ready:true});
   const refused=await v.act(items,"add",{...open,name:"Linear",site:"linear.app",password:"abc"});
   assert.equal(refused.status,400);
@@ -2323,6 +2365,55 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   const kept=(await v.items()).find(i=>i.name==="Signing Key");
   assert.deepEqual([kept.fileName,kept.fields],["AuthKey.p8",["file"]]);
   assert.equal(item(file.json,`item-${kept.id}`).line,"File · AuthKey.p8");
+});
+
+test("Vault Edit refuses a secret-only change on check and save, including after a reread", async t => {
+  const v=await vaultBox(t,"Vault collisions");
+  const key=await v.add({kind:"key",name:"Test key",sites:[],values:{value:VAULT_SECRET}});
+  const id=`item-${key.id}`, route=`kuvo/vault/items/${key.id}`;
+  let edit=item(await v.page(),id);
+  const draft={...opened(edit,"edit"),value:VAULT_SECRET+"-draft"};
+  for (const suffix of ["-first","-second"]) {
+    const values={value:VAULT_SECRET+suffix};
+    assert.equal((await v.ask("PATCH",route,{values})).status,200);
+    const check=await v.check(edit,"edit",{...draft,value:masked(draft.value)});
+    const save=await v.act(edit,"edit",draft);
+    for (const reply of [check,save]) {
+      assert.ok(!reply.text.includes(VAULT_SECRET));
+      assert.equal(reply.status,409);
+      const current=item(reply.json.page,id);
+      assert.notEqual(action(current,"edit").form.revision,action(edit,"edit").form.revision);
+    }
+    assert.ok((await v.ask("POST",route+"/same",{values})).json.same);
+    edit=item(save.json.page,id);
+  }
+  await v.add({kind:"note",name:"Unrelated",values:{text:VAULT_SECRET}});
+  assert.equal((await v.act(edit,"edit",draft)).status,200);
+  await v.restart();
+  assert.ok((await v.ask("POST",route+"/same",{values:{value:draft.value}})).json.same);
+});
+
+test("Vault Edit detects password, note, same-name file, extra key field and SSH key replacements", async t => {
+  const v=await vaultBox(t,"Vault values");
+  const ssh=()=>generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"});
+  const file=text=>Buffer.from(text).toString("base64");
+  for (const [metadata,field,initial,next] of [
+    [{kind:"login",sites:["example.com"],username:"test"},"password",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"note"},"text",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"file",fileName:"test.txt"},"file",file("first"),file("other")],
+    [{kind:"key"},"token",VAULT_SECRET,VAULT_SECRET+"2"],
+    [{kind:"key"},"private_key",ssh(),ssh()],
+  ]) {
+    const added=await v.ask("POST","kuvo/vault/items",{...metadata,name:field,values:{[field]:initial}});
+    assert.equal(added.status,200);
+    const id=added.json.item.id;
+    const before=item(await v.page(),`item-${id}`);
+    assert.equal((await v.ask("PATCH",`kuvo/vault/items/${id}`,{values:{[field]:next}})).status,200);
+    const save=await v.act(before,"edit",{...opened(before,"edit"),name:"Renamed"});
+    assert.equal(save.status,409,field);
+    assert.ok(!save.text.includes(VAULT_SECRET) && !save.text.includes("PRIVATE KEY"));
+    assert.ok(item(save.json.page,`item-${id}`));
+  }
 });
 
 test("Vault Edit opens empty for each value, saves only what changed, goes stale, and takes a key's other field away", async t => {
@@ -2993,15 +3084,9 @@ test("auto archive age is off by default and follows setup settings on each owne
   await other.agents.finishTurn("ses_farHelper");
 });
 
-// The native account probe and its name lookup both read Codex's local settings.
-// A pipe holds that file read open until the tab has answered. Only the vendor
-// programs stand in. The resident serves integration, catalog and the whole tab.
-test("Accounts keeps a slow Codex sign-in read-only while other providers stay available", {
-  timeout: 30000,
-  skip: process.platform === "win32" && "The fixture uses a Unix pipe and executable scripts.",
-}, async t => {
-  const { computer } = await bench(t);
-  const box = await computer("This Mac");
+// Codex signed in with an API key, and OpenCode's stand-in answering as the engine.
+// Returns Codex's settings folder.
+function codexWithKey(box) {
   const codex = path.join(box.env.HOME, ".codex");
   Object.assign(box.env, {
     CODEX_HOME: codex, PATH: "/usr/bin:/bin", KUVO_TEST_PRICE_FEEDS: "off",
@@ -3019,6 +3104,22 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     upstream.on("error", () => res.writeHead(502).end());
     res.on("close", () => upstream.destroy());
     req.pipe(upstream);`);
+  return codex;
+}
+// The line an unconfirmed Codex sign-in shows: what couldn't be checked, then
+// only the last known key, never the agent's name or its slot again.
+const UNCONFIRMED_CODEX = "Couldn’t check the sign-in · last known: OpenAI API key";
+
+// The native account probe and its name lookup both read Codex's local settings.
+// A pipe holds that file read open until the tab has answered. Only the vendor
+// programs stand in. The resident serves integration, catalog and the whole tab.
+test("Accounts keeps a slow Codex sign-in read-only while other providers stay available", {
+  timeout: 30000,
+  skip: process.platform === "win32" && "The fixture uses a Unix pipe and executable scripts.",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("This Mac");
+  const codex = codexWithKey(box);
   const record = await box.start().ready();
   const ask = box.connect(record);
   box.engine.integrations = [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }],
@@ -3059,7 +3160,8 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     const pending = (await frames.next()).value;
     assert.equal(pending.retryAfter, 2000);
     const account = row(pending.sections[0], agent);
-    assert.equal(account.line, `Last seen · ${known.line}. Couldn’t check just now.`);
+    assert.match(known.line, /^OpenAI API key/);
+    assert.equal(account.line, UNCONFIRMED_CODEX);
     assert.equal(account.value.state, "unchecked");
     assert.equal(account.tone, "warning");
     assert.deepEqual(account.actions, []);
@@ -3096,6 +3198,80 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     return;
   }
   assert.fail("The Accounts feed ended before the sign-in recovered.");
+});
+
+// Two computers in one setup. Lab, the member, has the slow Codex sign-in; Studio,
+// the main computer, answers its own Accounts as before.
+test("a slow Codex sign-in on another computer says what couldn't be checked, once, and recovers", {
+  timeout: 120000,
+  skip: process.platform === "win32" && "The fixture uses a Unix pipe and executable scripts.",
+}, async t => {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const codex = codexWithKey(lab);
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const done = await lab.join(invite.json.code);
+  assert.equal(done.code, 0, done.log);
+  const record = await lab.start().ready();
+  const member = lab.connect(record);
+  await until(async () => ((await member("GET", "kuvo/setup")).json.computers ?? []).length === 2, "Lab never joined Studio's setup.", 30000);
+  const tab = "kuvo/settings/tabs/accounts";
+  const read = async (ask, route) => {
+    const answer = await ask("GET", route);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const warnings = page => page.sections.flatMap(section => section.groups.flatMap(group =>
+    group.rows.filter(item => item.tone === "warning").map(item => item.id)));
+  const agent = "account-agents-codex-cli";
+  const labBefore = await read(member, tab);
+  const known = row(labBefore.sections[0], agent);
+  assert.equal(known.value.state, "signedIn");
+  const studioBefore = await read(main, tab);
+  const config = path.join(codex, "config.toml");
+  execFileSync("mkfifo", [config]);
+  const held = openSync(config, "r+");
+  let frames;
+  try {
+    const stream = await openLine(record, "", tab + "/events");
+    t.after(() => stream.close());
+    frames = stream.frames();
+    const pending = (await frames.next()).value;
+    const account = row(pending.sections[0], agent);
+    assert.equal(account.value.state, "unchecked");
+    assert.equal(account.line, UNCONFIRMED_CODEX);
+    assert.deepEqual(account.actions, []);
+    // (Lab may still be reading OpenCode's providers, as it was before.)
+    const added = warnings(pending).filter(id => !warnings(labBefore).includes(id));
+    assert.deepEqual(added, [agent], "the one new warning is Codex's");
+    assert.equal(JSON.stringify(pending).split("Couldn’t check the sign-in").length, 2, "said once");
+    // Studio's own Accounts don't take on Lab's delay.
+    const studioDuring = await read(main, tab);
+    assert.deepEqual(warnings(studioDuring), warnings(studioBefore));
+    assert.ok(!JSON.stringify(studioDuring).includes("Couldn’t check the sign-in"));
+  } finally {
+    rmSync(config);
+    closeSync(held);
+  }
+  for await (const after of frames) {
+    const recovered = row(after.sections[0], agent);
+    if (recovered.value.state === "unchecked") {
+      assert.equal(recovered.line, UNCONFIRMED_CODEX);
+      assert.deepEqual(recovered.actions, []);
+      continue;
+    }
+    assert.equal(recovered.value.state, "signedIn");
+    assert.equal(recovered.line, known.line);
+    assert.deepEqual(recovered.actions, known.actions);
+    assert.deepEqual(warnings(after).filter(id => !warnings(labBefore).includes(id)), []);
+    return;
+  }
+  assert.fail("Lab's Accounts feed ended before the sign-in recovered.");
 });
 
 test("a whole Accounts tab returns while OpenCode's providers are still being read", { timeout: 30000 }, async t => {
@@ -3143,6 +3319,152 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
   } finally {
     release();
   }
+});
+
+/** Every read of OpenCode's providers waits for `release`, then answers what was listed when it
+ * asked. `stop` lets later reads through while those already waiting stay held. */
+function holdProviders(engine) {
+  let entered, finish;
+  const asked = new Promise(resolve => { entered = resolve; });
+  const finished = new Promise(resolve => { finish = resolve; });
+  Object.defineProperty(engine, "holdIntegrationRead", { configurable: true, get: () => ({ entered, finish: finished }), set() {} });
+  const stop = () => Object.defineProperty(engine, "holdIntegrationRead", { configurable: true, writable: true, value: null });
+  return { asked, stop, release() { stop(); finish(); } };
+}
+
+/** A computer whose OpenCode, started for it, answers from its stand-in, its list of providers
+ * `delay` ms later, with Accounts read once. */
+async function accountsWithProviders(t, computer, name, providers, delay = 0) {
+  const box = await computer(name);
+  Object.assign(box.env, { PATH: "/usr/bin:/bin", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off" });
+  write(path.join(box.home, settingsFile), "{}");
+  standInOpenCode(box, `
+    setTimeout(() => {
+      const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+        method: req.method, path: req.url, headers: req.headers }, reply => {
+        res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+      });
+      upstream.on("error", () => res.writeHead(502).end());
+      res.on("close", () => upstream.destroy());
+      req.pipe(upstream);
+    }, at === "/api/integration" ? ${delay} : 0);`);
+  const resident = box.start();
+  t.after(() => resident.stop());
+  const record = await resident.ready();
+  const ask = box.connect(record);
+  box.engine.integrations = providers.map(([id, label, signedIn]) => ({ id, name: label, methods: [{ type: "key" }],
+    connections: signedIn ? [{ type: "credential", id: "cred_" + id, method: "key" }] : [] }));
+  box.engine.credentials = providers.filter(([, , signedIn]) => signedIn).map(([id]) => ({ id: "cred_" + id, integrationID: id, active: true, value: { type: "key" } }));
+  const read = async () => {
+    const answer = await ask("GET", "kuvo/settings/tabs/accounts");
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  await until(async () => {
+    const answer = await ask("GET", "kuvo/accounts/catalog");
+    return answer.status === 200 && !answer.json.engineDown;
+  }, "OpenCode's account discovery did not answer", 20000);
+  return { box, record, ask, read };
+}
+const providerRow = (tab, id) => row(tab.sections[0], "account-engine-" + id);
+const providersNotice = tab => tab.sections[0].groups.find(group => group.id === "engine");
+
+test("a signed-in OpenCode provider keeps its row after each change and when several read Accounts at once", {
+  timeout: 60000,
+  skip: process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.",
+}, async t => {
+  const { computer } = await bench(t);
+  const { record, ask, read } = await accountsWithProviders(t, computer, "Overlap", [["openai", "OpenAI", true]], 100);
+  const before = await read();
+  assert.equal(providerRow(before, "openai")?.value.state, "signedIn");
+  const lost = [];
+  const look = (when, tab) => { if (!providerRow(tab, "openai") || providersNotice(tab)) lost.push(when); };
+  for (let i = 0; i < 4; i++) {
+    for (const tab of await Promise.all([read(), read(), read()])) look("read at once", tab);
+  }
+  // The app follows the tab, and asks for it again after each change on it.
+  const line = await openLine(record, "", "kuvo/settings/tabs/accounts/events");
+  t.after(() => line.close());
+  const frames = line.frames();
+  look("followed", (await frames.next()).value);
+  const following = (async () => { try { for await (const tab of frames) look("followed", tab); } catch {} })();
+  for (let i = 0; i < 4; i++) {
+    const usage = row((await read()).sections[1], "underTenPercent");
+    const changed = await ask("PATCH", "kuvo/settings/usage", { row: usage.id, was: usage.revision, value: !usage.value });
+    assert.equal(changed.status, 200, changed.text);
+    look("after a change", await read());
+  }
+  line.close();
+  await following;
+  assert.deepEqual(lost, []);
+});
+
+test("OpenCode's providers being read again stay in their rows, marked, and a sign-out isn't undone by an older read", {
+  timeout: 90000,
+  skip: process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.",
+}, async t => {
+  const { computer } = await bench(t);
+  const studio = await accountsWithProviders(t, computer, "Studio", [["openai", "OpenAI", true], ["xai", "xAI", true]]);
+  const lab = await accountsWithProviders(t, computer, "Lab", [["openai", "OpenAI", false]]);
+  const held = [];
+  const hold = each => { const reading = holdProviders(each.box.engine); held.push(reading); return reading; };
+  t.after(() => held.forEach(reading => reading.release()));
+  const before = await studio.read();
+  const shape = tab => tab.sections[0].groups.map(group => [group.id, group.rows.map(each => each.id)]);
+  const unconfirmed = (tab, id) => {
+    const [now, was] = [providerRow(tab, id), providerRow(before, id)];
+    assert.ok(now, `${id} keeps its row`);
+    assert.deepEqual([now.title, now.line], [was.title, was.line]);
+    assert.equal(now.busy, "Checking…", "It says it's being read again");
+    assert.deepEqual(now.actions, [], "Nothing is offered until it's confirmed");
+  };
+
+  // A slow read: the same rows in the same places, each marked. Another computer's are its own.
+  const older = hold(studio);
+  const slowLab = hold(lab);
+  const [pending, pendingLab] = await Promise.all([studio.read(), lab.read()]);
+  await older.asked;
+  assert.deepEqual(shape(pending), shape(before));
+  unconfirmed(pending, "openai");
+  unconfirmed(pending, "xai");
+  assert.ok(!providerRow(pendingLab, "openai"));
+  assert.match(providersNotice(pendingLab)?.rows[0]?.title ?? "", /Reading/);
+  slowLab.release();
+
+  // Signed out while that read is still held: gone, and its late answer doesn't bring it back.
+  older.stop();
+  const removed = await studio.ask("POST", "kuvo/accounts/openai/forget", {});
+  assert.equal(removed.status, 200, removed.text);
+  const after = await studio.read();
+  assert.ok(!providerRow(after, "openai"));
+  assert.deepEqual(providerRow(after, "xai"), providerRow(before, "xai"));
+  older.release();
+  const again = hold(studio);
+  const later = await studio.read();
+  assert.ok(!providerRow(later, "openai"), "The older answer isn't used");
+  assert.equal(providersNotice(later), undefined);
+  unconfirmed(later, "xai");
+  again.release();
+
+  // Signed in again: until that's read, the page says it's reading rather than leave it out.
+  studio.box.engine.integrationAction = () => {
+    studio.box.engine.integrations.find(each => each.id === "openai").connections = [{ type: "credential", id: "cred_new", method: "key" }];
+    return { data: {} };
+  };
+  const added = await studio.ask("POST", "kuvo/sign-in/action?integration=openai", { action: "addKey", key: "fixture-key" });
+  assert.equal(added.status, 200, added.text);
+  const last = hold(studio);
+  const adding = await studio.read();
+  assert.ok(!providerRow(adding, "openai"));
+  unconfirmed(adding, "xai");
+  assert.match(providersNotice(adding)?.rows[0]?.title ?? "", /Reading/);
+  last.release();
+  const confirmed = await until(async () => {
+    const tab = await studio.read();
+    return !providersNotice(tab) && !providerRow(tab, "xai")?.busy && tab;
+  }, "OpenCode's providers were not read again.", 20000);
+  assert.equal(providerRow(confirmed, "openai")?.value.state, "signedIn");
+  assert.ok(providerRow(confirmed, "openai").actions.length);
 });
 
 test("Models describes the choices, keeps a default and supplies the complete model and thinking label", async t => {

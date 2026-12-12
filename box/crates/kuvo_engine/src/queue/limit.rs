@@ -245,20 +245,9 @@ pub(crate) fn when(home: &Path, at: u64, now: u64) -> String {
     }
 }
 
-/// How long until `at`, by the minute: "in 52 min", "in 2 h 18 min", "in 3 days".
+/// How long until `at`, by the box's countdown rule: "in 52m", "in 2h 18m", "in 3d".
 pub(crate) fn countdown(at: u64, now: u64) -> String {
-    let minutes = at.saturating_sub(now).div_ceil(60_000).max(1);
-    match minutes {
-        ..60 => format!("in {minutes} min"),
-        60..1440 => match minutes % 60 {
-            0 => format!("in {} h", minutes / 60),
-            rest => format!("in {} h {rest} min", minutes / 60),
-        },
-        _ => match minutes / 1440 {
-            1 => "in 1 day".to_owned(),
-            days => format!("in {days} days"),
-        },
-    }
+    kuvo_protocol::display_words::countdown(at as f64, now as f64).map(|time| time.words).unwrap_or_default()
 }
 
 /// Why what waited isn't sent by itself, in words (for clients before `waitsForYou`).
@@ -550,8 +539,11 @@ pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> 
     if deadline <= ms {
         return None;
     }
-    // (The countdown says whole minutes, rounded up: it changes as one more is over.)
-    let minute = ms + (deadline - ms - 1) % 60_000 + 1;
+    // (The countdown's words change when the box's rule says they do.)
+    let minute = kuvo_protocol::display_words::countdown(deadline as f64, ms as f64)
+        .and_then(|time| time.changes_at)
+        .and_then(|at| u64::try_from(at).ok())
+        .unwrap_or(deadline);
     let reset = Timestamp::from_millisecond(i64::try_from(deadline).ok()?)
         .ok()?
         .to_zoned(zone.clone());
@@ -965,12 +957,12 @@ mod tests {
         let said = |status| super::said(home.path(), Some("Claude Code · Max"), status, now);
         use super::Status::{At, You};
         assert_eq!(said(At { at: at(138), tries: false }), json!({ "title": "Usage limit", "account": "Claude Code · Max",
-            "row": "goes on at 14:18", "status": "Goes on at 14:18", "countdown": "in 2 h 18 min" }));
+            "row": "goes on at 14:18", "status": "Goes on at 14:18", "countdown": "in 2h 18m" }));
         assert_eq!(said(At { at: at(17 * 60 + 26), tries: false })["row"], "goes on tomorrow at 05:26");
         assert_eq!(said(At { at: at(3 * 24 * 60), tries: false })["row"], "goes on Friday at 12:00");
         assert_eq!(said(At { at: at(9 * 24 * 60), tries: false })["row"], "goes on Dec 17 at 12:00");
         assert_eq!(said(At { at: at(14), tries: true })["status"], "Tries again at 12:14");
-        assert_eq!(said(At { at: now + 30_000, tries: true })["countdown"], "in 1 min");
+        assert_eq!(said(At { at: now + 30_000, tries: true })["countdown"], "in 1m");
         let you = said(You(None));
         assert_eq!((&you["row"], &you["status"]), (&json!("waits for you"), &json!("Waits for you")));
         assert!(you["countdown"].is_null());

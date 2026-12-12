@@ -780,14 +780,14 @@ fn an_agents_update_is_drawn_by_its_mark_and_one_it_did_itself_isnt_a_notificati
     cx.run_until_parked();
     click(cx, "notifications");
     for id in ["ntc_out", "ntc_itself"] {
-        assert!(shown(cx, &format!("notice-mark-{id}")), "{id} is drawn by its agent's mark");
+        assert!(shown(cx, &format!("notice-{id}-mark")), "{id} is drawn by its agent's mark");
         assert!(!shown(cx, &format!("notice-open-{id}")), "{id} has no Open");
     }
     assert!(shown(cx, "notice-update-ntc_out"));
     assert!(!shown(cx, "notice-update-ntc_itself"));
-    // Update is a button at the size of the app's others, not a small text link.
+    // Update is a button at a row's size, as other rows' buttons are, not a small text link.
     let update = bounds(cx, "notice-update-ntc_out").expect("Update");
-    assert_eq!(update.size.height, px(32.));
+    assert_eq!(update.size.height, kuvo_ui::ButtonSize::Row.height());
 }
 
 /// Update in the bell updates the agent there and then on its computer, says it's under way, then
@@ -976,8 +976,14 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
         assert!((icon.left() - heading.left()).abs() <= px(2.), "{id}'s icon starts with the heading: {:?} vs {:?}", icon.left(), heading.left());
         assert!((icon.center().y - (row.center().y)).abs() <= px(1.), "{id}'s icon is beside both its lines");
     }
-    let mark = bounds(cx, "notice-mark-ntc_claude").expect("Claude Code's mark");
-    assert!((mark.size.height - kuvo_ui::notice::listed_mark_size()).abs() <= px(1.) && (mark.center().x - icons[0].center().x).abs() <= px(1.), "the mark sits in the icon's place, as tall as the two lines");
+    // Every row's slot is as tall as its two lines, with one glyph centred in it at one size, an
+    // agent's mark (Claude Code, Codex) or the info icon (the limit) alike.
+    for (icon, id) in icons.iter().zip(["ntc_claude", "ntc_codex", "ntc_limit"]) {
+        let glyph = bounds(cx, &format!("notice-{id}-glyph")).expect("its glyph");
+        assert!((icon.size.height - kuvo_ui::notice::listed_slot()).abs() <= px(1.), "{id}'s slot is as tall as its two lines");
+        assert!((glyph.size.height - kuvo_ui::notice::LISTED_GLYPH.pixels()).abs() <= px(1.), "{id}'s glyph is the one size: {:?}", glyph.size);
+        assert!((glyph.center() - icon.center()).x.abs() <= px(1.) && (glyph.center() - icon.center()).y.abs() <= px(1.), "{id}'s glyph is centred in its slot");
+    }
     assert_eq!(icons[0].size.width, icons[2].size.width);
     assert!(shown(cx, "notifications-count"));
     // Closed and opened again (and the box saying the same, seen now): all still there.
@@ -1048,7 +1054,7 @@ fn the_bell_draws_the_rows_its_box_lists_and_words_as_given(cx: &mut TestAppCont
     // Opened: what wasn't seen is told seen; the dot goes, the rows stay.
     assert_eq!(stand_in.bell_marks().0, ["ntc_claude", "ntc_limit"]);
     assert!(!shown(cx, "notifications-dot"));
-    assert!(shown(cx, "notice-mark-ntc_claude") && shown(cx, "notice-update-ntc_claude") && shown(cx, "notice-open-ntc_limit"));
+    assert!(shown(cx, "notice-ntc_claude-mark") && shown(cx, "notice-update-ntc_claude") && shown(cx, "notice-open-ntc_limit"));
     notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
     cx.run_until_parked();
     assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 0);
@@ -1146,7 +1152,7 @@ fn the_bell_says_when_each_came_updates_all_at_once_and_clear_all_leaves_what_is
 }
 
 /// A bell row is never more than two lines: its line cut with "…" before when it came, which is
-/// never cut; and its agent's mark is as tall as both lines, beside them.
+/// never cut; and its agent's mark is beside both lines, at the one size every row's icon is.
 #[gpui::test]
 fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1167,8 +1173,8 @@ fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAp
     let at = bounds(cx, "notice-ntc_grok-at").expect("when it came");
     let done = bounds(cx, "notice-updated-ntc_grok").expect("its Updated");
     assert!(at.right() <= done.left() && at.top() >= row.top() + px(7.) + kuvo_ui::TypeSize::Small.line_height(), "on its second line, whole, before Updated: {at:?}");
-    let mark = bounds(cx, "notice-mark-ntc_grok").expect("Grok's mark");
-    assert!((mark.size.height - two_lines).abs() <= px(1.) && (mark.center().y - row.center().y).abs() <= px(1.), "beside both lines: {mark:?} {row:?}");
+    let mark = bounds(cx, "notice-ntc_grok-mark").expect("Grok's mark");
+    assert!((mark.size.height - kuvo_ui::notice::LISTED_GLYPH.pixels()).abs() <= px(1.) && (mark.center().y - row.center().y).abs() <= px(1.), "beside both lines: {mark:?} {row:?}");
 }
 
 /// An update row the box words, for an agent the stand-in doesn't have: Update there fails.

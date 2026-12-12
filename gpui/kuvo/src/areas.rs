@@ -477,7 +477,7 @@ impl AreaView {
         if listed.updating && !listed.away {
             return Some("Updating…".into());
         }
-        listed.away.then(|| listed.last_seen.map(|seen| format!("seen {}", crate::time::ago(seen, self.now()))).unwrap_or_default())
+        listed.away.then(|| listed.last_seen.map(|seen| format!("seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short)).unwrap_or_default())
     }
 
     pub(crate) fn reachability(&self) -> Reachability {
@@ -611,12 +611,6 @@ impl AreaView {
             settings.update(cx, |settings, _| settings.set_now(now));
         }
         if let Some(page) = &self.page {
-            page.update(cx, |page, _| page.set_now(now));
-        }
-        if let Some(groups) = &self.groups {
-            groups.update(cx, |groups, cx| groups.set_now(now, cx));
-        }
-        if let Some(page) = &self.queue_page {
             page.update(cx, |page, _| page.set_now(now));
         }
         if let Some(page) = &self.computers_page {
@@ -1119,10 +1113,9 @@ impl AreaView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::SearchBotsAndSessions)));
         let mut rows = vec![search.into_any_element()];
         let Some(bots) = ready(&self.bots) else { return rows };
-        let now = self.now();
         for bot in &bots.bots {
             let state = self.bot_state(bot);
-            let mark = SidebarMark::of(bot, self.has_fresh_bots(), now);
+            let mark = SidebarMark::of(bot, self.has_fresh_bots());
             let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = crate::bot_face::still_avatar(&bot.id, &bot.look, state, COMPACT_FACE);
@@ -1135,7 +1128,7 @@ impl AreaView {
                 || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
                 |look| crate::bot_face::still_avatar(&there.id, look, state, COMPACT_FACE),
             );
-            let mark = self.elsewhere_mark(listed, &there, now);
+            let mark = self.elsewhere_mark(listed, &there);
             let tooltip = if there.waiting && state == State::Offline {
                 format!("{} · Waiting for {}", there.name, there.computer)
             } else if there.refused && state == State::Offline {
@@ -1216,7 +1209,7 @@ impl AreaView {
     /// Status mark shared by full rows and the compact avatar strip for a bot on another computer.
     /// Offline bots always show the Offline hollow circle; pending/refused remote edits never reuse
     /// the "Waiting on you" blue dot.
-    fn elsewhere_mark(&self, listed: &Elsewhere, there: &There, now: f64) -> Option<SidebarMark> {
+    fn elsewhere_mark(&self, listed: &Elsewhere, there: &There) -> Option<SidebarMark> {
         if self.elsewhere_state(listed) == State::Offline {
             return Some(SidebarMark::Offline);
         }
@@ -1224,7 +1217,7 @@ impl AreaView {
             return Some(SidebarMark::ChangeRefused(format!("Change declined on {}", there.computer)));
         }
         if let Some(activity) = &listed.now
-            && let Some(mark) = SidebarMark::of_activity(activity, listed.paused, listed.wakes, now)
+            && let Some(mark) = SidebarMark::of_activity(activity, listed.paused, listed.wakes_short.as_deref().zip(listed.wakes_words.as_deref()))
         {
             return Some(mark);
         }
@@ -1262,7 +1255,7 @@ impl AreaView {
             let selected = self.is_selected(&key);
             let row_bg = selected.then(|| c.sidebar.blend(c.selected));
             let now = self.now();
-            let status = SidebarMark::of(bot, self.has_fresh_bots(), now);
+            let status = SidebarMark::of(bot, self.has_fresh_bots());
             let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
             let waking = self.has_fresh_bots() && bot.now.waking;
             let detail = if waking && bot.now.asking == 0 && bot.now.state != kuvo_box::areas::BotState::Blocked {
@@ -1360,7 +1353,7 @@ impl AreaView {
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
                     None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
-                let mark = self.elsewhere_mark(listed, &there, self.now());
+                let mark = self.elsewhere_mark(listed, &there);
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
                 let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
@@ -1410,10 +1403,9 @@ impl AreaView {
         if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
             rows.push(CouldntLoad::new("groups-failed", "Group chats couldn’t be read.").then(why.clone()).dense().into_any_element());
         }
-        let now = self.now();
         for group in &bots.groups {
             let key = format!("group:{}", group.id);
-            let when = group.last.as_ref().map(|last| time::ago(last.at_ms(), now)).unwrap_or_default();
+            let when = group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default();
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
             let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
@@ -1730,7 +1722,7 @@ pub(crate) fn doing_parts(now: &BotNow, at: f64) -> Option<Doing> {
         (None, Some(waiting)) => Doing { waiting: Some(0..waiting.len()), words: waiting },
         (Some(at_work), None) => Doing { words: at_work, waiting: None },
         (None, None) => Doing {
-            words: match time::ago(now.finished?, at).as_str() {
+            words: match time::relative(now.finished?, at, time::Direction::Past).short.as_str() {
                 "now" => "Last active just now".to_owned(),
                 ago => format!("Last active {ago} ago"),
             },

@@ -79,8 +79,8 @@ fn safe_field(field: &mut Value) {
     }
 }
 
-fn governed_fields(fields: &[Value]) -> Value {
-    json!(
+fn governed_fields(fields: &[Value], changed: Option<u64>) -> Value {
+    let fields = json!(
         fields
             .iter()
             .map(|field| {
@@ -89,7 +89,18 @@ fn governed_fields(fields: &[Value]) -> Value {
                 fields
             })
             .collect::<Vec<_>>()
-    )
+    );
+    match changed {
+        Some(stamp) => json!({"fields":fields,"changed":stamp}),
+        None => fields,
+    }
+}
+
+/// Recheck a stamped form against the item read to prepare its write.
+pub(super) fn form_still_current(form: &Value, changed: u64) -> bool {
+    form["fields"].as_array().is_some_and(|fields| {
+        form["revision"] == hash(&governed_fields(fields, Some(changed)))
+    })
 }
 
 fn action(action: &mut Value) -> Value {
@@ -100,6 +111,9 @@ fn action(action: &mut Value) -> Value {
     for each in action.get_mut("menu").and_then(Value::as_array_mut).into_iter().flatten() {
         self::action(each);
     }
+    // Only the revision leaves here. A Vault edit includes the item's change
+    // stamp because its stored values never enter the form.
+    let changed = action.as_object_mut().and_then(|a| a.shift_remove("itemChanged")).and_then(|v| v.as_u64());
     if let Some(fields) = action
         .get_mut("form")
         .and_then(|f| f.get_mut("fields"))
@@ -108,7 +122,7 @@ fn action(action: &mut Value) -> Value {
         for field in fields.iter_mut() {
             safe_field(field);
         }
-        let fields = governed_fields(fields);
+        let fields = governed_fields(fields, changed);
         action["form"]["revision"] = json!(hash(&fields));
         governs.insert("form".into(), fields);
     }
@@ -199,12 +213,8 @@ pub fn row(mut row: Value) -> Value {
                 window["words"] = json!(format!("{}% used", (used * 100.).round().max(0.) as u64));
                 window["level"] = json!("calm");
             }
-            if let Some(at) = window["resets"].as_f64() {
-                let minutes = ((at - kuvo_store::now_ms() as f64) / 60_000.).max(0.).ceil() as u64;
-                let time = if minutes < 60 { format!("{} min",minutes.max(1)) }
-                    else if minutes < 1440 { if minutes % 60 == 0 { format!("{} h",minutes/60) } else { format!("{} h {} min",minutes/60, minutes%60) } }
-                    else if minutes < 2880 {"1 day".into()} else {format!("{} days", minutes/1440)};
-                window["resetWords"] = json!(format!("Resets in {time}"));
+            if let Some(time) = window["resets"].as_f64().and_then(|at| kuvo_protocol::display_words::countdown(at, kuvo_store::now_ms() as f64)) {
+                window["resetWords"] = json!(format!("Resets in {}", time.short));
             }
         }
     }

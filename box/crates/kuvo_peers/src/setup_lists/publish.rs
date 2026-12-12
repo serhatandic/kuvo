@@ -534,10 +534,10 @@ async fn publish_round(
 }
 
 /// The release facts must not disappear because the other fields in the
-/// directory exceed the relay's single-mail limit. As in the earlier box,
-/// send fewer directory entries (then fewer ownership digests) if needed.
+/// directory exceed the relay's single-mail limit. Send fewer conversations,
+/// then less detail, and only then fewer bots and ownership digests if needed.
 /// Budget for timestamps and a possible request as well as the state itself.
-fn fit_announcement(mut state: Value) -> Value {
+pub(super) fn fit_announcement(mut state: Value) -> Value {
     let fits = |state: &Value| {
         envelope(json!({"at": i64::MAX, "ask": "agents", "agents": state}))
             .encode().len() <= MAX_PLAINTEXT - 32
@@ -555,6 +555,35 @@ fn fit_announcement(mut state: Value) -> Value {
                 fields.remove("asks");
             }
         }
+    }
+    if fits(&state) {
+        return state;
+    }
+    // Its conversations go before its bots (first in the list, `announced_agents`): a bot missing
+    // from it is drawn as deleted on the computer that takes it.
+    while let Some(list) = state.get_mut("list").and_then(Value::as_array_mut) {
+        let bots = list.iter().take_while(|agent| agent["kind"] == "bot").count();
+        if list.len() == bots {
+            break;
+        }
+        list.truncate((list.len() / 2).max(bots));
+        if fits(&state) {
+            return state;
+        }
+    }
+    // Then what's said beside them: the bots' jobs, and the rows behind the counts of what's at
+    // work and asking (the counts stay).
+    for agent in state.get_mut("list").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(fields) = agent.as_object_mut() {
+            fields.remove("about");
+        }
+    }
+    if fits(&state) {
+        return state;
+    }
+    if let Some(computer) = state["computer"].as_object_mut() {
+        computer.remove("asking");
+        computer.remove("atWork");
     }
     if fits(&state) {
         return state;
@@ -578,12 +607,6 @@ fn fit_announcement(mut state: Value) -> Value {
         if fits(&state) {
             return state;
         }
-    }
-    // Keep the counts and signed facts if the optional detail still will
-    // not fit (for example, many questions with long summaries).
-    if let Some(computer) = state["computer"].as_object_mut() {
-        computer.remove("asking");
-        computer.remove("atWork");
     }
     state
 }

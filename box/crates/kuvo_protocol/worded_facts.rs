@@ -83,6 +83,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     stamp(answer, &["item", key, "*"])?;
                 }
                 add(answer, &["item", "files", "*"], "sizeWords", r#""string""#)?;
+                // When the first of those words changes (ms): a client with the item open reads it again then.
+                add(answer, &["item"], "wordsChangeAt", r#""number""#)?;
             }
             "GET kuvo/box/at-work" | "GET kuvo/box/at-work/events" => {
                 // The same session row type is also used by the Helper.

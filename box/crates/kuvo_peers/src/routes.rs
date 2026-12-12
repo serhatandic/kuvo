@@ -198,14 +198,28 @@ pub fn register(
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, WAITING_NOT_READY, View::waiting_counts);
 
-    let state = peers.clone();
+    let (state, checks) = (peers.clone(), follows.clone());
     registry.register::<get_kuvo_sessions_session_location::Spec, _, _>(Access::Any, move |call| {
-        let id = call.param("session").unwrap_or_default();
-        let with_tools = query(&call.request.path, "tools").as_deref() == Some("1");
-        std::future::ready(
-            location(&state.view(), &state.run, id, with_tools, state.now())
-                .map(RouteReply::json::<200>),
-        )
+        let (state, checks) = (state.clone(), checks.clone());
+        async move {
+            let id = call.param("session").unwrap_or_default().to_owned();
+            let with_tools = query(&call.request.path, "tools").as_deref() == Some("1");
+            let locate = |computer| location(&state.view(), &state.run, &id, with_tools, state.now(), computer);
+            let missing = match locate(None) {
+                Err(error) if error.status() == StatusCode::NOT_FOUND => error,
+                result => return result.map(RouteReply::json::<200>),
+            };
+            // Confirm a negative lookup on the computer named by the caller. Unlike open,
+            // this route has no page read of its own to verify the address.
+            let Some(key) = query(&call.request.path, "computer") else { return Err(missing) };
+            let answer = locate(Some(&key))?;
+            let checked = checks.read(call.dispatcher(), &call.request.caller, &key, &id, Resource::Location, "").await;
+            match checked.status {
+                StatusCode::OK => Ok(RouteReply::json::<200>(answer)),
+                StatusCode::NOT_FOUND => locate(None).map(RouteReply::json::<200>),
+                _ => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CONVERSATION_NOT_READY)),
+            }
+        }
     });
     let (state, opens) = (peers.clone(), follows.clone());
     registry.register::<get_kuvo_sessions_session_open::Spec, _, _>(Access::Any, move |call| {
@@ -516,6 +530,7 @@ pub(crate) fn location(
     id: &str,
     with_tools: bool,
     now: Millis,
+    started_on: Option<&str>,
 ) -> Result<get_kuvo_sessions_session_location::Status200, Refusal> {
     use GetKuvoSessionsSessionLocationStatus200 as Answer;
     if !conversation::valid_session(id) {
@@ -606,11 +621,17 @@ pub(crate) fn location(
             },
         ));
     }
+    // Creation answers directly from the chosen computer before its ownership announcement
+    // or list reaches us. Use that address only after all known locations and
+    // moves. The peer still checks the session locally for both the runtime and the page.
+    let destination = destination.as_deref().or_else(|| {
+        started_on.filter(|_| owner.is_none() && entry.is_none() && !ownership.frozen.contains(id))
+    });
     if let Some(peer) = view
         .roster
         .members
         .iter()
-        .find(|peer| destination.as_ref() == Some(&encode(&peer.key)))
+        .find(|peer| destination == Some(encode(&peer.key).as_str()))
     {
         let computer = peer.computer();
         let away = if view.lists.contains_key(&peer.key) {
@@ -646,11 +667,8 @@ pub(crate) fn location(
             },
         ));
     }
-    if local.is_none_or(|list| {
-        list.pending
-            .as_ref()
-            .is_some_and(|pending| !pending.is_empty())
-    }) || entry.is_some()
+    if !view.local.knows_its_own()
+        || entry.is_some()
         || owner.is_some()
         || journal.is_some()
     {

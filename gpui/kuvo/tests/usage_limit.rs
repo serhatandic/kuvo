@@ -61,21 +61,21 @@ fn limit_row(detail: &str) -> Vec<(String, Option<String>, Option<String>)> {
 fn with_messages_waiting_it_says_when_it_goes_on_and_counts_down_by_itself(cx: &mut TestAppContext) {
     let (workspace, stand_in, cx) = open(cx, "waiting", 1080.);
     assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
-    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 18 min".to_owned(), None)));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2h 18m".to_owned(), None)));
     assert!(bounds(cx, "queue-limit").is_some(), "the header is over the waiting messages");
     assert!(bounds(cx, "queue-send-all").is_some(), "Send All Now is beside it");
     assert!(bounds(cx, "queue-limit-note").is_none());
 
     // A minute on, the box says the countdown again: the header follows, the conversation stays.
     stand_in.queue_limit("ses_dark", Some(json!({ "since": NOW - 559_000., "resetsAt": NOW + 8_220_000., "goesOn": "reset", "scope": "plan", "account": "Claude Code · Max",
-        "said": { "title": "Usage limit", "account": "Claude Code · Max", "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 17 min" } })));
+        "said": { "title": "Usage limit", "account": "Claude Code · Max", "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 17m" } })));
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     let entries = view.read_with(cx, |view, _| view.entries().len());
     let queue = workspace.read_with(cx, |workspace, _| workspace.client().clone()).queue("ses_dark").expect("the queue");
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.entries().len()), entries);
-    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 17 min".to_owned(), None)));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2h 17m".to_owned(), None)));
     assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
 }
 
@@ -105,11 +105,23 @@ fn after_it_went_on_the_row_says_so_quietly_with_no_time(cx: &mut TestAppContext
 #[gpui::test]
 fn a_narrow_window_shortens_the_plan_never_when_it_goes_on(cx: &mut TestAppContext) {
     let (_workspace, _stand_in, cx) = open(cx, "waiting", 1080.);
-    let wide = bounds(cx, "queue-limit-status").expect("the status is drawn").size.width;
-    cx.simulate_resize(size(px(600.), px(1400.)));
-    cx.run_until_parked();
-    let narrow = bounds(cx, "queue-limit-status").expect("the status is drawn").size.width;
-    assert_eq!(narrow, wide, "the time keeps its whole width");
+    let wide = bounds(cx, "queue-limit-status").expect("the status is drawn").size;
+    for width in [600., 480., 400.] {
+        cx.simulate_resize(size(px(width), px(1400.)));
+        cx.run_until_parked();
+        let status = bounds(cx, "queue-limit-status").unwrap();
+        let title = bounds(cx, "queue-limit-title").unwrap();
+        let account = bounds(cx, "queue-limit-account").unwrap();
+        let send = bounds(cx, "queue-send-all").unwrap();
+        if width >= 480. {
+            assert_eq!(status.size.width, wide.width, "the time keeps its whole width");
+        } else {
+            assert!(status.size.width == wide.width || status.size.height > wide.height, "the time stays whole or wraps");
+        }
+        assert!(status.right() < send.left() && send.right() <= bounds(cx, "queue-limit").unwrap().right());
+        assert!(title.bottom() <= status.top() || (title.right() < status.left() && account.right() < status.left()),
+            "at {width}px the label must stop before the time: {title:?} {account:?} {status:?}");
+    }
 }
 
 #[gpui::test]

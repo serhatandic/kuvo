@@ -11,8 +11,9 @@
 //!   turn, over the composer); its line wraps when it's long rather than hiding the box's words.
 //! - [`Notice::listed`]: title over its line, a row in a popover (the title bar's notifications):
 //!   never more than those two lines, each cut with "…", when it happened ([`Notice::at`]) at its
-//!   line's end, never cut; what it's about ([`Notice::leading`], at [`listed_mark_size`]) beside
-//!   both lines.
+//!   line's end, never cut; beside both lines, a slot as tall as them ([`listed_slot`]) with one
+//!   glyph centred in it at [`LISTED_GLYPH`], the same on every row: what it's about
+//!   ([`Notice::mark`], a coding agent's mark) or its tone's icon.
 //! - [`Notice::callout`]: the inline row standing on its own on a page, over or under what it's
 //!   about rather than in a row of it, in a card's frame (no tint: the icon still says how
 //!   serious). A problem with a page as a whole, or what a flow ran into. What it's about can
@@ -82,6 +83,7 @@ pub struct Notice {
     tone: Tone,
     icon: Option<IconName>,
     leading: Option<AnyElement>,
+    mark: Option<crate::icon::Mark>,
     title: SharedString,
     detail: Option<SharedString>,
     action: Option<(SharedString, Handler, bool)>,
@@ -91,11 +93,13 @@ pub struct Notice {
     form: Form,
 }
 
-/// How big what a listed row is about is drawn ([`Notice::leading`], a coding agent's mark): as
-/// tall as its two lines, beside both.
-pub fn listed_mark_size() -> gpui::Pixels {
+/// A listed row's icon slot: as tall as its two lines, beside both.
+pub fn listed_slot() -> gpui::Pixels {
     TypeSize::Small.line_height() + px(1.) + TypeSize::Caption.line_height()
 }
+
+/// The one glyph in a listed row's slot, a mark or an icon alike, so no row's outweighs its words.
+pub const LISTED_GLYPH: IconSize = IconSize::Card;
 
 impl Notice {
     /// One line where it belongs: title, then its muted line, then its action.
@@ -125,7 +129,7 @@ impl Notice {
     }
 
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form }
+        Self { id, tone, icon: None, leading: None, mark: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form }
     }
 
     /// When it happened, in the box's words ("2m ago"), at its line's end (a listed row): never
@@ -141,9 +145,15 @@ impl Notice {
         self
     }
 
-    /// What it's about, drawn in the icon's place (a coding agent's mark, in its tile).
+    /// Drawn in the icon's place as the caller draws it (a spinner, for something under way).
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
         self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    /// What it's about, drawn in the icon's place at the icon's size (a coding agent's mark).
+    pub fn mark(mut self, mark: crate::icon::Mark) -> Self {
+        self.mark = Some(mark);
         self
     }
 
@@ -191,21 +201,29 @@ impl RenderOnce for Notice {
         let action_selector = SharedString::from(format!("{id}-action"));
         let listed = self.form == Form::Listed;
         let two_lines = self.detail.is_some() || self.at.is_some();
-        let slot = if listed { listed_mark_size() } else { px(16.) };
-        // (A listed row's icon box is the mark's slot for every row, so each starts in one place.)
+        let slot = if listed { listed_slot() } else { px(16.) };
+        // (A listed row's icon box is one slot for every row, so each starts in one place, with
+        // one glyph size in it, a mark or an icon.)
         let slot_h = if listed && !two_lines { TypeSize::Small.line_height() } else { slot };
-        let icon = match self.leading {
-            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().w(slot).h(slot_h).flex().items_center().justify_center().child(leading),
-            None => div()
-                .debug_selector(move || icon_selector.to_string())
-                .flex_none()
-                .w(slot)
-                .h(slot_h)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(if listed { IconSize::Large } else { IconSize::Nav }).color(tone)),
+        let glyph_size = if listed { LISTED_GLYPH } else { IconSize::Nav };
+        let glyph_selector = SharedString::from(format!("{id}-glyph"));
+        let glyph = match (self.mark, self.leading) {
+            (Some(mark), _) => {
+                let mark_selector = SharedString::from(format!("{id}-mark"));
+                div().debug_selector(move || mark_selector.to_string()).flex().child(mark.icon_size(glyph_size)).into_any_element()
+            }
+            (None, Some(leading)) => leading,
+            (None, None) => Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(glyph_size).color(tone).into_any_element(),
         };
+        let icon = div()
+            .debug_selector(move || icon_selector.to_string())
+            .flex_none()
+            .w(slot)
+            .h(slot_h)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().debug_selector(move || glyph_selector.to_string()).flex_none().flex().child(glyph));
         let action: Option<AnyElement> = match (self.action, self.trailing) {
             (_, Some(trailing)) => Some(div().flex_none().child(trailing).into_any_element()),
             (Some((label, on_click, disabled)), None) => Some(

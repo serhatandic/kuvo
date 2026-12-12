@@ -13,6 +13,9 @@ export const SECRET_LENGTH = 32;
 export const ADDRESS_LENGTH = 16;
 export const MAX_PAYLOAD = 65_600;
 
+// How many shares the connections are checked and pinged in, one after the other.
+const PING_SHARES = 20;
+
 export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Left: 7 } as const;
 // The retired phone app's push registration (4) and pushes (5, answered by 6): an old phone or
 // box may still send them, so they're read and dropped, never kept or answered.
@@ -69,11 +72,12 @@ export interface RelayOptions {
   log?: (line: string) => void;
 }
 
+// An address as the devices are found by: a character a byte, the cheapest to make for each message.
+const addressKey = (bytes: Buffer, start: number) => bytes.toString('latin1', start, start + ADDRESS_LENGTH);
+
 export function addressOf(secret: Buffer): Buffer {
   return createHash('sha256').update('kuvo-link address v1').update(secret).digest().subarray(0, ADDRESS_LENGTH);
 }
-
-export const base64url = (bytes: Buffer) => bytes.toString('base64url');
 
 interface Device {
   socket: WebSocket;
@@ -102,7 +106,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   // A phone sending a 10 MB file is ~220 messages at once, so the bucket holds a few such bursts.
   const rate = options.messagesPerSecond ?? 500;
   const perAddress = options.connectionsPerAddress ?? 64;
-  const connectionsAtMost = options.maxConnections ?? 10_000;
+  const connectionsAtMost = options.maxConnections ?? 24_000;
   const holdBytes = options.holdBytes ?? 2 * 1024 * 1024;
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
@@ -114,6 +118,10 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     void options.custody!.wakePending().catch(() => {});
   }, 5_000) : undefined;
   custodySweep?.unref();
+  const leaseSweep = options.leases ? setInterval(() => {
+    void options.leases!.settle().catch(() => log('Could not save ended setup leases.'));
+  }, 5_000) : undefined;
+  leaseSweep?.unref();
   const noRefusals = (): Refusals => ({ connections: 0, setups: 0, slow: 0 });
   let refused = noRefusals();
   const devices = new Map<string, Device>();
@@ -196,9 +204,25 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     if (line) line.sent += bytes.length;
     socket.send(bytes);
   };
+  // Each connection is checked once every interval, a share of them at a time, so a check of all
+  // never holds up what's being passed on. A new one joins the smallest share, the one checked
+  // last when there are several.
+  const shares = Array.from({ length: PING_SHARES }, () => new Set<WebSocket>());
+  let turn = 0;
+  function joinShare(socket: WebSocket) {
+    let smallest = shares[(turn + PING_SHARES - 1) % PING_SHARES]!;
+    for (let ahead = PING_SHARES - 2; ahead >= 0; ahead--) {
+      const share = shares[(turn + ahead) % PING_SHARES]!;
+      if (share.size < smallest.size) smallest = share;
+    }
+    smallest.add(socket);
+    socket.on('close', () => smallest.delete(socket));
+  }
   const pinger = setInterval(() => {
     const now = pingClock();
-    for (const socket of sockets.clients) {
+    const share = shares[turn]!;
+    turn = (turn + 1) % PING_SHARES;
+    for (const socket of share) {
       const line = lines.get(socket);
       if (!line) continue;
       // A single late pong or binary heartbeat is not a lost connection. Reading we have
@@ -220,7 +244,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       }
       socket.ping();
     }
-  }, pingInterval);
+  }, pingInterval / PING_SHARES);
   pinger.unref();
 
   function refill(device: Device) {
@@ -292,6 +316,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       return socket.close(Close.TooMany, 'too many connections');
     }
     lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0 });
+    joinShare(socket);
     socket.on('pong', () => noteActivity(socket));
     let device: Device | undefined;
     const helloTimer = setTimeout(() => socket.close(Close.Malformed, 'hello first'), options.helloTimeoutMs ?? 10_000);
@@ -307,7 +332,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         if (message.length !== 1 + SECRET_LENGTH) return socket.close(Close.BadSecret, 'bad secret');
         clearTimeout(helloTimer);
         const addressBytes = addressOf(message.subarray(1));
-        const address = base64url(addressBytes);
+        const address = addressKey(addressBytes, 0);
         // A device that reconnects before its old connection is noticed gone takes over. Those
         // that sent to the old one are told first, in this same pass: before anything from the
         // new one can reach them.
@@ -342,10 +367,15 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       switch (kind) {
         case Kind.Send: {
           if (message.length < 1 + ADDRESS_LENGTH) return socket.close(Close.Malformed, 'short');
-          const to = message.subarray(1, 1 + ADDRESS_LENGTH);
-          const target = devices.get(base64url(to));
+          const target = devices.get(addressKey(message, 1));
           if (target) {
-            deliver(target.socket, Buffer.concat([Buffer.from([Kind.Send]), from.addressBytes, message.subarray(1 + ADDRESS_LENGTH)]));
+            // What goes out is what came in with the sender's address in place of the target's, so
+            // it's written over it. A message that's a small part of what was read with it is
+            // copied first: waiting for a slow device, it would keep all of that in memory, where
+            // only its own size counts against the limits.
+            const out = message.length * 2 < message.buffer.byteLength ? Buffer.from(message) : message;
+            from.addressBytes.copy(out, 1);
+            deliver(target.socket, out);
             // Not to itself: a bridge sends itself one now and then to see it's still connected.
             if (target !== from) heard(from, target);
             const waiting = target.socket.bufferedAmount;
@@ -360,7 +390,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
               }
             }
           } else {
-            deliver(socket, Buffer.concat([Buffer.from([Kind.Unreachable]), to]));
+            deliver(socket, Buffer.concat([Buffer.from([Kind.Unreachable]), message.subarray(1, 1 + ADDRESS_LENGTH)]));
           }
           return;
         }
@@ -396,9 +426,11 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     close: async () => {
       clearInterval(pinger);
       clearInterval(custodySweep);
+      clearInterval(leaseSweep);
       for (const socket of sockets.clients) socket.terminate();
       await new Promise<void>(resolve => sockets.close(() => resolve()));
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await options.leases?.close();
       await options.custody?.close();
     },
   };

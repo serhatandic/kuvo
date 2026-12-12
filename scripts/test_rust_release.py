@@ -125,7 +125,7 @@ class ReleaseBuild(unittest.TestCase):
         self.repo = self.scratch / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "box").mkdir(parents=True)
-        for name in ("rust-release.sh", "cargo-box.sh", "cargo-worktree.sh", "heavy.sh", "release-version.mjs"):
+        for name in ("rust-release.sh", "cargo-box.sh", "cargo-worktree.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         git_env = {
             "HOME": str(self.home),

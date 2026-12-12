@@ -21,6 +21,7 @@ use kuvo_ui::{
     output::{DiffView, OutputWell, parse_patch},
     theme::{radius, space},
 };
+use sha2::{Digest as _, Sha256};
 
 /// How long the card shown stays still before its keys answer.
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(600);
@@ -137,6 +138,18 @@ impl QuestionDraft {
     }
 }
 
+/// Keep the prompt and options out of the file. A replacement can reuse the same ID
+/// and field keys. Position labels, on the other hand, can change while typing.
+fn question_prefix(scope: &str, question: &Question) -> String {
+    let fields: Vec<_> = question.questions.iter().map(|asked| {
+        let options: Vec<_> = asked.options.iter().map(|o| (&o.value, &o.label, &o.description)).collect();
+        (&asked.key, &asked.title, &asked.question, options, asked.multiple, asked.custom, asked.required)
+    }).collect();
+    let identity = (&question.session, &question.id, &question.group, &question.title, fields);
+    let bytes = serde_json::to_vec(&identity).expect("question strings and flags");
+    format!("{scope}{:x}:", Sha256::digest(bytes))
+}
+
 pub struct AskCard {
     client: BoxClient,
     session: String,
@@ -148,6 +161,9 @@ pub struct AskCard {
     /// A question's: which of its questions shows, and what's picked for each (by its key).
     question: usize,
     drafts: HashMap<String, QuestionDraft>,
+    /// Local draft keys for this computer and conversation, then each pending question.
+    scope: Option<String>,
+    prefixes: HashMap<String, String>,
     /// The line for your own words: a permission's "Tell It What to Do Instead…", or a question's
     /// own answer. Open while it shows.
     words: Entity<TextField>,
@@ -181,7 +197,7 @@ impl Focusable for AskCard {
 }
 
 impl AskCard {
-    pub fn new(client: BoxClient, session: String, cx: &mut Context<Self>) -> AskCard {
+    pub fn new(client: BoxClient, session: String, computer: Option<&str>, cx: &mut Context<Self>) -> AskCard {
         let words = cx.new(|cx| TextField::new(cx).within("your answer").in_frame().submits_on_enter(true));
         let subscription = cx.subscribe(&words, |this: &mut AskCard, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.submit_words(cx),
@@ -198,15 +214,28 @@ impl AskCard {
                     let multiple = asked.multiple;
                     let key = asked.key.clone();
                     let draft = this.drafts.entry(key).or_default();
-                    draft.written = this.words.read(cx).text().to_owned();
+                    let text = this.words.read(cx).text();
+                    // set_text also emits Changed on restore and navigation.
+                    if draft.written == text {
+                        return;
+                    }
+                    draft.written = text.to_owned();
                     if !multiple && !draft.written.trim().is_empty() {
                         draft.picked.clear();
                     }
+                    this.keep_words(cx);
                 }
                 cx.notify();
             }
         });
+        // A remote connection without a computer key must never borrow local drafts.
+        let scope = (computer.is_some_and(|key| !key.is_empty()) || (computer.is_none() && client.here())).then(|| {
+            let owner = serde_json::to_vec(&(computer, &session)).expect("computer and session strings");
+            format!("question:{:x}:", Sha256::digest(owner))
+        });
         AskCard {
+            scope,
+            prefixes: HashMap::new(),
             client,
             session,
             asks: Vec::new(),
@@ -231,12 +260,28 @@ impl AskCard {
 
     /// What the box says waits now.
     pub fn take(&mut self, asks: Asks, cx: &mut Context<Self>) {
+        self.take_for(asks, None, cx);
+    }
+
+    pub(crate) fn take_for(&mut self, mut asks: Asks, group: Option<&str>, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
+        let previous = self.shown_prefix().map(str::to_owned);
+        // A group shows only its own turns. Reconcile drafts against the full list first.
+        self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
+            Ask::Question(q) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
+            _ => None,
+        }).collect();
+        if let Some(scope) = &self.scope && !asks.asks.contains(&Ask::Unknown) {
+            crate::unsent::forget_questions(scope, |key| self.prefixes.values().any(|prefix| key.starts_with(prefix)), cx);
+        }
+        if let Some(group) = group {
+            asks.asks.retain(|ask| ask.group() == Some(group));
+        }
         let told = asks.asks.len();
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if self.place.shown() != before.as_deref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() {
             self.reset(cx);
         }
         cx.notify();
@@ -272,15 +317,39 @@ impl AskCard {
         self.failed.as_deref()
     }
 
-    /// A new ask shows: nothing picked, nothing written.
+    fn shown_prefix(&self) -> Option<&str> {
+        let Ask::Question(question) = self.shown()? else { return None };
+        self.prefixes.get(&question.id).map(String::as_str)
+    }
+
+    fn saved_prefix(&self) -> Option<&str> {
+        self.scope.as_ref()?;
+        self.shown_prefix()
+    }
+
+    fn keep_words(&self, cx: &mut App) {
+        let Some(asked) = self.shown_question().filter(|asked| asked.custom) else { return };
+        let Some(prefix) = self.saved_prefix() else { return };
+        let words = self.drafts.get(&asked.key).map_or("", |draft| draft.written.as_str());
+        crate::unsent::keep_question(format!("{prefix}{}", self.question), words, cx);
+    }
+
+    /// Restore only editable text on the same pending question. No choices or actions.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
         self.drafts.clear();
+        if let (Some(Ask::Question(question)), Some(prefix)) = (self.shown(), self.saved_prefix()) {
+            self.drafts = question.questions.iter().enumerate().filter(|(_, asked)| asked.custom).filter_map(|(index, asked)| {
+                let written = crate::unsent::question_words(&format!("{prefix}{index}"), cx)?;
+                Some((asked.key.clone(), QuestionDraft { written, ..Default::default() }))
+            }).collect();
+        }
         self.instead = false;
         self.failed = None;
-        self.words.update(cx, |field, cx| field.set_text("", cx));
+        let written = self.shown_question().and_then(|asked| self.drafts.get(&asked.key)).map(|draft| draft.written.clone()).unwrap_or_default();
+        self.words.update(cx, |field, cx| field.set_text(written, cx));
     }
 
     /// What's shown moved on (another ask, the next question): the line it had isn't drawn the same,
@@ -306,12 +375,21 @@ impl AskCard {
         self.answering = Some(ask.clone());
         self.failed = None;
         cx.notify();
+        let prefix = self.prefixes.get(&ask).cloned();
         let (client, session, id) = (self.client.clone(), self.session.clone(), ask.clone());
         let task = cx.background_executor().spawn(async move { client.answer_ask(&session, &id, &answer) });
         self.tasks.retain(|task| !task.is_ready());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| this.answered(&ask, result, cx)).ok();
+            this.update(cx, |this, cx| {
+                // A late reply must not remove a replacement question's new draft.
+                if this.prefixes.get(&ask) != prefix.as_ref() {
+                    this.answering = None;
+                    cx.notify();
+                    return;
+                }
+                this.answered(&ask, result, cx);
+            }).ok();
         }));
     }
 
@@ -330,6 +408,9 @@ impl AskCard {
     }
 
     fn drop_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
+        if let Some(prefix) = self.prefixes.remove(ask) && self.scope.is_some() {
+            crate::unsent::forget_questions(&prefix, |_| false, cx);
+        }
         let before = self.asks.len();
         self.asks.retain(|each| each.id() != ask);
         self.as_told &= self.asks.len() == before;
@@ -441,6 +522,7 @@ impl AskCard {
         } else {
             draft.picked = vec![value];
             draft.written.clear();
+            self.keep_words(cx);
             self.words.update(cx, |field, cx| field.set_text("", cx));
             if advance {
                 self.next_question(cx);
@@ -463,6 +545,7 @@ impl AskCard {
         }
         let key = asked.key.clone();
         self.drafts.remove(&key);
+        self.keep_words(cx);
         self.words.update(cx, |field, cx| field.set_text("", cx));
         self.advance(cx);
     }
@@ -770,35 +853,6 @@ impl AskCard {
         let Some(asked) = question.questions.get(self.question).cloned() else { return Vec::new() };
         let title = asked.title.clone().unwrap_or_else(|| question.title.clone());
         let mut parts = vec![self.header(IconName::Question, title.into(), true, cx)];
-        // Where it is among its questions, in its box's words ("Question 2 of 3").
-        let of = match &asked.of {
-            Some(of) => Some(of.clone()),
-            // COMPAT(2027-03-11): a box before #5617 doesn't say it, as the app's stand-in plays it. Goes
-            // once every box says `of` and the stand-in does.
-            None => (question.questions.len() > 1).then(|| format!("Question {} of {}", self.question + 1, question.questions.len())),
-        };
-        if let Some(of) = of {
-            let mut pager = div().flex().items_center().flex_wrap().gap(space::S1)
-                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(of));
-            if question.questions.len() > 1 {
-                for (index, page) in question.questions.iter().enumerate() {
-                    let answered = self.answered_question(&page.key);
-                    let number = index + 1;
-                    let state = if answered { "Answered" } else { "Unanswered" };
-                    let mut button = Button::new(SharedString::from(format!("ask-question-{index}")), number.to_string())
-                        .size(ButtonSize::Small)
-                        .selected(index == self.question)
-                        .tooltip(format!("Question {number} · {state}"))
-                        .disabled(self.answering.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index, cx)));
-                    if answered {
-                        button = button.icon(IconName::Check);
-                    }
-                    pager = pager.child(button);
-                }
-            }
-            parts.push(pager.into_any_element());
-        }
         parts.push(div().text_ui(TypeSize::Body).text_color(c.text).child(asked.question.clone()).into_any_element());
         let picked = self.drafts.get(&asked.key).map(|draft| draft.picked.as_slice()).unwrap_or_default();
         let rows: Vec<AnyElement> = asked
@@ -822,18 +876,55 @@ impl AskCard {
             self.words.update(cx, |field, _| field.set_placeholder(placeholder));
             parts.push(kuvo_ui::TextInput::new(&self.words).selector("ask-words").into_any_element());
         }
-        let last = self.question + 1 >= question.questions.len() && self.missing_required(question).is_none_or(|i| i == self.question);
-        let can_go = self.can_go();
-        parts.push(
-            div()
-                .flex()
-                .justify_end()
-                .gap(space::S2)
-                // (A question that needs an answer can't be skipped: × puts it away.)
-                .child(div().debug_selector(|| "ask-skip".into()).child(Button::new("ask-skip", "Skip").size(ButtonSize::Small).disabled(asked.required || self.answering.is_some()).on_click(cx.listener(|this, _, _, cx| this.skip(cx)))))
-                .child(Button::new("ask-next", if last { "Answer" } else { "Next" }).size(ButtonSize::Small).accent().disabled(!can_go || self.answering.is_some()).on_click(cx.listener(|this, _, _, cx| this.next_question(cx))))
-                .into_any_element(),
+        let index = self.question;
+        let count = question.questions.len();
+        let last = index + 1 == count;
+        let busy = self.answering.is_some();
+        let mut footer = div().flex().items_center().gap(space::S2);
+        if count > 1 {
+            // The question icon and heading already give the position its context.
+            // COMPAT(2027-03-11): older boxes and the stand-in omit the position.
+            let position = match &asked.of {
+                Some(of) => of.strip_prefix("Question ").unwrap_or(of).to_owned(),
+                None => format!("{} of {count}", index + 1),
+            };
+            footer = footer.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S0_5)
+                    .child(Button::icon_only("ask-question-back", IconName::ChevronLeft, "Previous Question")
+                        .size(ButtonSize::Small)
+                        .disabled(busy || index == 0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index.saturating_sub(1), cx))))
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(position))
+                    .child(Button::icon_only("ask-question-forward", IconName::ChevronRight, "Next Question")
+                        .size(ButtonSize::Small)
+                        .disabled(busy || last)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index + 1, cx)))),
+            );
+        }
+        footer = footer.child(div().flex_1()).child(
+            Button::new("ask-skip", "Skip")
+                .size(ButtonSize::Small)
+                .disabled(asked.required || busy)
+                .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
         );
+        if last {
+            let (id, label) = if self.missing_required(question).is_some_and(|i| i < index) {
+                ("ask-review", "Review")
+            } else {
+                ("ask-answer", "Answer")
+            };
+            footer = footer.child(
+                Button::new(id, label)
+                    .size(ButtonSize::Small)
+                    .accent()
+                    .disabled(!self.can_go() || busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.next_question(cx))),
+            );
+        }
+        parts.push(footer.into_any_element());
         parts
     }
 }

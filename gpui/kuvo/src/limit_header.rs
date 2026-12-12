@@ -1,13 +1,13 @@
 //! What's said over the messages waiting in a conversation held at its agent's usage limit
 //! (#5631), as its box words it: "Usage limit · Claude Code · Max", how it goes on ("Goes on at
-//! 15:11 · in 2 h 18 min"), Send All Now, and a note where it waits for you. A view of its own, so
+//! 15:11 · in 2h 18m"), Send All Now, and a note where it waits for you. A view of its own, so
 //! that the countdown its box says again each minute draws only this line, not the conversation.
 
 use std::rc::Rc;
 
 use gpui::{App, Context, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder as _};
 use kuvo_box::queue::{Action, LimitSaid};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::space};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRow, TypeSize, theme::space};
 
 pub struct LimitHeader {
     said: Option<LimitSaid>,
@@ -56,6 +56,25 @@ impl Render for LimitHeader {
         let Some(said) = self.said.clone() else { return div().into_any_element() };
         let send_all = self.send_all.clone();
         let go = self.go.clone();
+        let status = status(&said);
+        let label = TextRow::truncated("queue-limit-label", said.title.clone())
+            .text_size(TypeSize::Caption)
+            .gap(space::S1_5)
+            .leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_muted))
+            .body(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S1)
+                    .min_w_0()
+                    .child(div().debug_selector(|| "queue-limit-title".into()).min_w_0().truncate().medium().text_color(c.text_muted).child(said.title))
+                    .children(said.account.map(|account| {
+                        div().debug_selector(|| "queue-limit-account".into()).flex_1().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}"))
+                    })),
+            )
+            .into_div(cx)
+            .flex_1()
+            .min_w(space::S10);
         div()
             .debug_selector(|| "queue-limit".into())
             .flex()
@@ -70,19 +89,19 @@ impl Render for LimitHeader {
                     .items_center()
                     .gap(space::S1_5)
                     .min_w_0()
-                    .child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_muted))
                     .child(
-                        // (A narrow window shortens the plan's name first, never when it goes on.)
+                        // Shorten the account first, then the title. If even the clock and
+                        // an ellipsis won't fit beside the time, give the time its own line.
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1)
+                            .flex_1()
                             .min_w_0()
-                            .child(div().flex_none().medium().text_color(c.text_muted).child(said.title.clone()))
-                            .children(said.account.clone().map(|account| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}")))),
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(space::S1_5)
+                            .items_center()
+                            .child(label)
+                            .child(div().debug_selector(|| "queue-limit-status".into()).min_w_0().text_color(c.text_faint).child(status)),
                     )
-                    .child(div().flex_1())
-                    .child(div().debug_selector(|| "queue-limit-status".into()).flex_none().text_color(c.text_faint).child(status(&said)))
                     .children(go.map(|go| div().flex_none().debug_selector(|| "queue-send-all".into()).child(
                         Button::new("queue-send-all", SharedString::from(go.title))
                             .ghost()

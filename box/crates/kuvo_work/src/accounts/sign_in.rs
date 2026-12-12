@@ -2,16 +2,13 @@
 //! and GitHub for Work Queue (whose own device-code sign-in is the Work Queue's), with the
 //! catalog of them and whether first run is ready.
 
-use super::{account_facts, first_run_agents, providers, returns};
+use super::{account_facts, first_run_agents, provider_reads::{Known, ProviderReads}, providers, returns};
 use crate::queue::{GitHubSignIn, local_work_queue_app};
 use http::{HeaderMap, StatusCode};
 use kuvo_server::{Caller, Refusal};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::{
-    sync::Mutex,
-    time::{Instant, timeout},
-};
+use tokio::time::{Instant, timeout};
 
 const INTEGRATION: &str = account_facts::WORK_QUEUE;
 
@@ -28,12 +25,10 @@ pub struct SignIn {
     run: PathBuf,
     /// GitHub for Work Queue, listed and signed in to here among the rest.
     github: GitHubSignIn,
-    /// An explicit Accounts read can take longer than a client's request. Keep just that read
-    /// until the next request takes its answer, not a provider catalogue on disk.
-    provider_read: Arc<Mutex<Option<ProviderRead>>>,
+    /// An explicit Accounts read can take longer than a client's request: shared by every request,
+    /// with the list last confirmed, in memory only, never a provider catalogue on disk.
+    provider_reads: ProviderReads,
 }
-
-type ProviderRead = tokio::task::JoinHandle<(Instant, Result<Vec<Value>, Value>)>;
 
 impl SignIn {
     pub fn register(&self, registry: &mut kuvo_server::Registry) {
@@ -56,7 +51,10 @@ impl SignIn {
                 });
                 // Even a partial refusal can remove credentials. Don't return an older discovery
                 // of the plan from before Disconnect on the subsequent Accounts read.
-                service.forget_provider_read().await;
+                match &forgotten {
+                    Ok(()) => service.provider_reads.signed_out(&provider),
+                    Err(_) => service.provider_reads.changed(Some(&provider)),
+                }
                 forgotten?;
                 typed(json!({}))
             }
@@ -128,7 +126,7 @@ impl SignIn {
                     let asker = service.asker(&call.request);
                     let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
                     if !side.agents() {
-                        service.forget_provider_read().await;
+                        service.provider_reads.changed(Some(&integration));
                     }
                     return typed(started);
                 }
@@ -155,7 +153,7 @@ impl SignIn {
                     let said = providers::status(&side, &integration, attempt.trim(), wait, &asker, &service.returns, &call.cancel);
                     let progress = said.await?;
                     if !side.agents() && progress["status"] == "complete" {
-                        service.forget_provider_read().await;
+                        service.provider_reads.changed(Some(&integration));
                     }
                     return typed(progress);
                 }
@@ -208,7 +206,7 @@ impl SignIn {
                         if added_key && let Some(engine) = &service.engine {
                             engine.provider_credentials_changed().await;
                         }
-                        service.forget_provider_read().await;
+                        service.provider_reads.changed(Some(&provider));
                     }
                     return typed(answer);
                 }
@@ -233,7 +231,7 @@ impl SignIn {
                 }
                 let answer = service.returns.take(&given, owner.as_deref(), opencode, &agents).await?;
                 if given["agents"] != true {
-                    service.forget_provider_read().await;
+                    service.provider_reads.changed(None);
                 }
                 typed(answer)
             }
@@ -251,7 +249,7 @@ impl SignIn {
             returns: Arc::new(returns::Returns::new(run)),
             run: run.to_owned(),
             github,
-            provider_read: Arc::default(),
+            provider_reads: ProviderReads::default(),
         }
     }
 
@@ -298,7 +296,7 @@ impl SignIn {
         let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
         // Help must not wake OpenCode just to answer a question about the app.
         let passive = query(&asked.path, "passive").as_deref() == Some("1");
-        let (mut engine, agents, computer) = if passive {
+        let (mut engine, known, agents, computer) = if passive {
             let (engine, agents) = tokio::join!(
                 async {
                     if agents_only {
@@ -314,10 +312,17 @@ impl SignIn {
                 },
                 agents_accounts(asked, dispatcher),
             );
-            (engine, agents, self.computer(&asked.caller))
+            (engine, None, agents, self.computer(&asked.caller))
         } else {
             self.sides(asked, dispatcher, agents_only).await
         };
+        // Those last confirmed, while they're read again: shown as that, with nothing to do to them.
+        let mut reading = None;
+        let refreshing = known.is_some();
+        let complete = known.as_ref().is_some_and(|known| known.complete);
+        if let Some(known) = known {
+            reading = std::mem::replace(&mut engine, Ok(known.accounts)).err();
+        }
         let older_error = if !agents_only && !passive
             && let (Some(service), Ok(plans)) = (&self.engine, &mut engine)
             && let Err(error) = service.include_older_sign_ins(plans).await
@@ -355,13 +360,23 @@ impl SignIn {
                 })
                 .collect()
         };
+        let mut providers = engine.is_ok().then(|| rows(&engine, false));
+        if refreshing && let Some(listed) = &mut providers {
+            if account_facts::being_read_again(listed) {
+                if complete && let Some(reading) = &mut reading {
+                    reading["reason"] = "providersRefreshing".into();
+                }
+            } else {
+                providers = None;
+            }
+        }
         let mut answer = if query(&asked.path, "layout").as_deref() == Some("rows") && !agents_only {
-            let (agents, apart) = account_facts::rows(rows(&agents, true), engine.is_ok().then(|| rows(&engine, false)));
+            let (agents, apart) = account_facts::rows(rows(&agents, true), providers);
             json!({ "agents": agents, "engine": apart, "layout": "rows" })
         } else {
-            json!({ "engine": rows(&engine, false), "agents": rows(&agents, true) })
+            json!({ "engine": providers.unwrap_or_default(), "agents": rows(&agents, true) })
         };
-        if let Some(why) = engine.err().or(older_error) {
+        if let Some(why) = engine.err().or(older_error).or(reading) {
             answer["engineDown"] = why;
         }
         if let Err(why) = agents {
@@ -432,22 +447,31 @@ impl SignIn {
         }
     }
 
-    /// Both sides' accounts as listed, each read once, and this computer as named to `asked`.
+    /// Both sides' accounts as listed, each read once, and this computer as named to `asked`. For
+    /// a whole tab (`deferVersions`), OpenCode's still being read come with those last confirmed.
     async fn sides(
         &self,
         asked: &kuvo_server::DispatchRequest,
         dispatcher: kuvo_server::Dispatcher,
         agents_only: bool,
-    ) -> (Result<Vec<Value>, Value>, Result<Vec<Value>, Value>, String) {
+    ) -> (Result<Vec<Value>, Value>, Option<Known>, Result<Vec<Value>, Value>, String) {
         let computer = self.computer(&asked.caller);
-        let (engine, agents) = tokio::join!(
+        let ((engine, known), agents) = tokio::join!(
             async {
-                if agents_only { return Ok(Vec::new()); }
+                if agents_only { return (Ok(Vec::new()), None); }
                 if query(&asked.path, "deferVersions").as_deref() == Some("1") {
                     let service = self.clone();
+                    // (Looked at meanwhile, for the rows last confirmed where OpenCode is slow.)
+                    let github = self.github.clone();
+                    let github = tokio::spawn(async move { github.integration().await });
                     let reading = tokio::spawn(async move { service.engine_accounts_with_wait(Duration::from_millis(1000)).await });
-                    timeout(Duration::from_millis(1150), reading).await.ok().and_then(Result::ok).unwrap_or_else(|| Err(json!({"message":"OpenCode’s providers couldn’t be read in time. Try again.","reason":"timedOut"})))
-                } else { self.engine_accounts().await }
+                    let engine = timeout(Duration::from_millis(1150), reading).await.ok().and_then(Result::ok).unwrap_or_else(|| Err(json!({"message":"OpenCode’s providers couldn’t be read in time. Try again.","reason":"timedOut"})));
+                    let known = match &engine {
+                        Err(why) if why["reason"] == "providersReading" || why["reason"] == "timedOut" => self.known_accounts(github).await,
+                        _ => None,
+                    };
+                    (engine, known)
+                } else { (self.engine_accounts().await, None) }
             },
             async {
                 if query(&asked.path, "deferVersions").as_deref() == Some("1") {
@@ -455,47 +479,29 @@ impl SignIn {
                 } else { agents_accounts(asked, dispatcher).await }
             },
         );
-        (engine, agents, computer)
+        (engine, known, agents, computer)
     }
 
-    /// Only Accounts asks for discovery. A read in flight is shared across requests. If it
-    /// takes longer than an ordinary page read, say so and let it finish; the next request
-    /// takes its answer. A completed answer left unread for over a minute is too old.
+    /// Only Accounts asks for discovery. A read in flight is shared across requests, each waiting
+    /// for it. If it takes longer than an ordinary page read, say so and let it finish; the next
+    /// request takes its answer. A completed answer left unread for over a minute is too old.
     async fn engine_accounts(&self) -> Result<Vec<Value>, Value> { self.engine_accounts_with_wait(Duration::from_secs(2)).await }
 
     async fn engine_accounts_with_wait(&self, wait: Duration) -> Result<Vec<Value>, Value> {
         let mut accounts = if let Some(engine) = &self.engine {
-            let reading = || json!({
-                "message": "Reading OpenCode’s providers. This may take a few seconds.",
-                "reason": "providersReading",
-            });
-            let Ok(mut pending) = self.provider_read.try_lock() else {
-                return Err(reading());
-            };
-            loop {
-                let task = pending.get_or_insert_with(|| {
-                    let engine = engine.clone();
-                    tokio::spawn(async move {
-                        let answer = match engine.opencode_accounts().await {
-                            Ok(accounts) => Ok(accounts),
-                            Err(refusal) => Err(said(refusal.reply()).await.1),
-                        };
-                        (Instant::now(), answer)
-                    })
-                });
-                match timeout(wait, task).await {
-                    Err(_) => return Err(reading()),
-                    Ok(joined) => {
-                        *pending = None;
-                        let (at, answer) = joined.map_err(|_| json!({
-                            "message": "The accounts couldn’t be read. Try again.",
-                        }))?;
-                        if at.elapsed() < Duration::from_secs(60) {
-                            break answer?;
-                        }
+            let read = self.provider_reads.read(wait, || {
+                let engine = engine.clone();
+                async move {
+                    match engine.opencode_accounts().await {
+                        Ok(accounts) => Ok(accounts),
+                        Err(refusal) => Err(said(refusal.reply()).await.1),
                     }
                 }
-            }
+            });
+            read.await.unwrap_or_else(|| Err(json!({
+                "message": "Reading OpenCode’s providers. This may take a few seconds.",
+                "reason": "providersReading",
+            })))?
         } else {
             Vec::new()
         };
@@ -504,6 +510,18 @@ impl SignIn {
             accounts.push(github);
         }
         Ok(accounts)
+    }
+
+    /// The engine's accounts as last confirmed, while OpenCode's are read again, with GitHub for
+    /// Work Queue as it is now (`github`); where that takes too long, the list isn't complete.
+    async fn known_accounts(&self, github: tokio::task::JoinHandle<Value>) -> Option<Known> {
+        let mut known = self.provider_reads.known()?;
+        match timeout(Duration::from_millis(100), github).await {
+            Ok(Ok(github)) if github.is_null() => {}
+            Ok(Ok(github)) => known.accounts.push(github),
+            _ => known.complete = false,
+        }
+        Some(known)
     }
 
     /// The ways in from OpenCode's row: none of its own, its providers to choose from
@@ -523,12 +541,6 @@ impl SignIn {
         let ended = self.ended_sign_ins().await?;
         let described = account_facts::describe(&listed, false, &ended, &self.computer(&asked.caller), &Default::default());
         Ok(json!({ "methods": [], "environment": [], "hint": "", "choices": account_facts::choices(&described) }))
-    }
-
-    /// A sign-in has changed: the page that reads again must not take an older completed
-    /// discovery. Let a task that was still starting OpenCode finish, but forget its answer.
-    async fn forget_provider_read(&self) {
-        self.provider_read.lock().await.take();
     }
 
     /// Where `asked`'s sign-in is: a coding agent's (`agents=1`), else on OpenCode's server.
@@ -581,7 +593,7 @@ pub(crate) fn owner(caller: &Caller, headers: &HeaderMap) -> Option<String> {
 /// Only an account's display fields: its connections and metadata can carry more.
 fn shown_metadata(metadata: &Value) -> Value {
     let mut shown = serde_json::Map::new();
-    for key in ["accountLabel", "version"] {
+    for key in ["accountLabel", "accountName", "accountShortName", "version"] {
         if let Some(text) = metadata[key].as_str() {
             shown.insert(key.into(), text.into());
         }

@@ -176,6 +176,12 @@ impl<'de> Deserialize<'de> for Who {
 pub struct Stamp {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
+    /// The same, short for a row: "3h", "now".
+    #[serde(default, rename = "atShort")]
+    pub at_short: Option<String>,
     #[serde(default)]
     pub by: Who,
 }
@@ -192,6 +198,9 @@ pub struct Note {
     pub number: Option<u64>,
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub by: Who,
     #[serde(default)]
@@ -208,6 +217,9 @@ pub struct Note {
 pub struct Event {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub by: Who,
     #[serde(default)]
@@ -441,6 +453,9 @@ pub struct File {
     pub anchor: Option<String>,
     #[serde(default)]
     pub size: u64,
+    /// Its size as the box words it: "1.3 MB".
+    #[serde(default, rename = "sizeWords")]
+    pub size_words: Option<String>,
     #[serde(default, rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -499,6 +514,9 @@ pub struct Whole {
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// where the box says no such button, or from a box from before it.
     pub finish: Option<Finish>,
+    /// When the first of its ages next reads otherwise, by the box (ms): read again then while
+    /// it's open. None where it has none, or from a box from before it.
+    pub words_change_at: Option<f64>,
 }
 
 /// A line of an item's history, as the box says it: what happened (`words`), or a comment with its
@@ -507,6 +525,9 @@ pub struct Whole {
 pub struct Activity {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub words: Option<String>,
     #[serde(default)]
@@ -842,6 +863,7 @@ impl BoxClient {
             can_edit_notes: said.get("canEditNotes").and_then(Value::as_bool).unwrap_or(false),
             activity: said.get("activity").filter(|activity| activity.is_array()).map(|activity| read_all(Some(activity))),
             finish: said.get("finish").cloned().and_then(|finish| serde_json::from_value(finish).ok()),
+            words_change_at: said.get("wordsChangeAt").and_then(Value::as_f64),
         })
     }
 

@@ -8,6 +8,7 @@
 use kuvo_ui::motion::{MotionExt as _};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -447,11 +448,12 @@ pub fn render(
         Entry::Earlier => own,
         Entry::Outgoing { words, pasted, files, failed, interruption, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
-            // (Its words without the names written for its files; its files as tiles, over them.)
-            let (parts, files) = kuvo_box::attachments::without_names(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
-            let shown = sent_row(ix, &files, looks, cx);
+            // (Its words with the names written for its files, as the composer drew them; its files
+            // as tiles, over them.)
+            let sent = kuvo_box::attachments::named(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
+            let shown = sent_row(ix, &sent.carried, looks, cx);
             let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref() };
-            outgoing(ix, entry.key(), &parts, shown, state, (open, toggle), sel, own, cx)
+            outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
             Message::User(user) if user.is_letter() => {
@@ -518,7 +520,7 @@ pub fn message_body(
                 .collect();
             more.extend(looks.kept.iter().cloned());
             let sent = kuvo_box::attachments::of_message_with(user, more);
-            let words = user_message(ix, key, &sent.parts, open, toggle, sel(&[]), looks, cx);
+            let words = user_message(ix, key, &shown_words(&sent), open, toggle, sel(&[]), looks, cx);
             match sent_row(ix, &sent.carried, looks, cx) {
                 Some(files) => div().w_full().flex().flex_col().items_end().gap(space::S1_5).child(files).child(words).into_any_element(),
                 None => words,
@@ -632,7 +634,8 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
     match entry {
         Entry::Message(message) => match &**message {
             Message::User(user) if !user.is_letter() => {
-                let words = kuvo_box::attachments::of_message(user).parts.words.trim().to_owned();
+                // (As its bubble says it: its files' names where they were written.)
+                let words = shown_words(&kuvo_box::attachments::of_message(user)).0.words.trim().to_owned();
                 (!words.is_empty()).then_some((words, user.time.created))
             }
             _ => None,
@@ -655,8 +658,7 @@ pub fn files_only(entry: &Entry) -> Option<f64> {
     match entry {
         Entry::Message(message) => match &**message {
             Message::User(user) if !user.is_letter() => {
-                let sent = kuvo_box::attachments::of_message(user);
-                (!sent.carried.is_empty() && sent.parts.words.trim().is_empty()).then_some(user.time.created)
+                kuvo_box::attachments::of_message(user).only_files().then_some(user.time.created)
             }
             _ => None,
         },
@@ -744,10 +746,9 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             .filter(|(n, letter)| letter.opens(open, key, *n))
             .flat_map(|(n, letter)| markdown::units(&labeled(items, &letter.said, true), &[n as u32]))
             .collect(),
-        // (As the box's copy will be: what you wrote.)
-        // (As drawn: without the names written for its files.)
+        // (As the box's copy will be: what you wrote, its files' names where they were written.)
         Entry::Outgoing { words, pasted, files, .. } => {
-            let (parts, _) = kuvo_box::attachments::without_names(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
+            let (parts, _) = shown_words(&kuvo_box::attachments::named(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone()));
             said_units(&parts.words, &parts.pasted, None)
         }
         _ => Vec::new(),
@@ -758,7 +759,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
 pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<Unit> {
     match message {
         Message::User(user) => {
-            let parts = kuvo_box::attachments::of_message(user).parts;
+            let (parts, _) = shown_words(&kuvo_box::attachments::of_message(user));
             said_units(&parts.words, &parts.pasted, items)
         }
         Message::Shell(run) => run.output.as_ref().map(|output| well_units(&output.output, Some(&run.command), open.contains(&Fold::Whole(run.id.clone(), 0, 0)), &[0])).unwrap_or_default(),
@@ -833,7 +834,7 @@ struct Waiting<'a> {
 /// Remove) beside it; and, while it hasn't left this computer, its box's line for where it is
 /// (said once: then not "Reaches it after this step").
 #[allow(clippy::too_many_arguments)]
-fn outgoing(ix: usize, key: &str, parts: &Parts, shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
+fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
     let Waiting { failed, interruption, waits, held, editing, delivery_line } = state;
     let c = &cx.theme().colors;
     let sending = failed.is_none() && interruption.is_none() && !waits && !editing;
@@ -881,7 +882,7 @@ fn outgoing(ix: usize, key: &str, parts: &Parts, shown: Option<AnyElement>, stat
         .children(shown)
         // The bubble across the row's width, as a sent one's is: its width (and where its words
         // wrap) the same Sending as Sent, its state on its own line under it.
-        .child(div().w_full().child(user_message(ix, key, parts, open, toggle, sel, &Looks::none(), cx)))
+        .child(div().w_full().child(user_message(ix, key, &(parts.clone(), names.clone()), open, toggle, sel, &Looks::none(), cx)))
         // (Not sent yet, or waiting for its computer to confirm it: the box's words, quietly, as a
         // state and not a failure; gone once it's left.)
         .children(delivery_line.map(|line| div()
@@ -989,19 +990,50 @@ fn with_items(words: Markdown, looks: &Looks) -> Markdown {
     }
 }
 
-/// Plain text `plain` (yours) drawn with the items it names as their chips, their numbers muted.
-fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::InlineItems>, cx: &App) -> SelectableText {
+/// Plain text `plain` (yours) drawn with the items it names as their chips, their numbers muted,
+/// and its files' names (`names`, in row `ix`: each " name " standing for "[name]") as the composer
+/// drew them ([`kuvo_ui::selection::name_chip`]).
+fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::InlineItems>, (ix, names): (usize, &[Range<usize>]), cx: &App) -> SelectableText {
     let c = &cx.theme().colors;
-    let (Some(draw), Some(runs)) = (inline, markdown::item_runs(plain, c.text, c.text_muted)) else { return text };
-    let items = markdown::item_labels(plain).into_iter().filter_map(|label| Some((label.range, draw(label.number, cx)?))).collect();
-    text.runs(runs).items(items)
+    let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, c.text_muted));
+    let mut items: Vec<(Range<usize>, kuvo_ui::selection::ItemOverlay)> = match (inline, &runs) {
+        (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| Some((label.range, draw(label.number, cx)?))).collect(),
+        _ => Vec::new(),
+    };
+    for name in names {
+        let words = name.start + 1..name.end - 1;
+        runs = Some(markdown::recolor(runs.unwrap_or_else(|| markdown::plain_runs(plain, c.text)), words.clone(), c.accent));
+        items.push((words.clone(), kuvo_ui::selection::name_chip(format!("sent-name-{ix}-{}", &plain[words]))));
+    }
+    match runs {
+        Some(runs) => text.runs(runs).items(items),
+        None => text,
+    }
+}
+
+/// What a message of yours says in its bubble, with the names its files are written as there:
+/// its words as written, each file's name where it stands; one with nothing but its files says
+/// nothing there (its tiles say them).
+fn shown_words(sent: &kuvo_box::attachments::Sent) -> (Parts, Vec<String>) {
+    if sent.only_files() { (sent.words_alone(), Vec::new()) } else { (sent.parts.clone(), sent.written()) }
+}
+
+/// `text` as drawn with its files' names (`names`, each "[name]") as chips: " name ", the same
+/// bytes, the gaps either side the pill's.
+fn names_drawn(text: &str, names: &[Range<usize>]) -> String {
+    let mut drawn = text.to_owned();
+    for name in names {
+        drawn.replace_range(name.start..name.start + 1, " ");
+        drawn.replace_range(name.end - 1..name.end, " ");
+    }
+    drawn
 }
 
 /// Your message `key`, in your bubble: what went with it above it (who wrote it, the keyword it was
 /// sent with), its words (what was pasted in them in a folded, monospaced box each; long ones
 /// without folded to their first lines, with Show more), and what it names under it.
 #[allow(clippy::too_many_arguments)]
-fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: Selectable, looks: &Looks, cx: &App) -> AnyElement {
+fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     // What went with it, above it: the keyword it was sent with as typed, who wrote it.
     let mut above: Vec<AnyElement> = Vec::new();
@@ -1045,10 +1077,16 @@ fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggl
                 .text_color(c.text_muted)
                 .child(quote)
                 .into_any_element(),
-            Said::Words { text, unit } => div()
-                .debug_selector(move || format!("said-{ix}-{n}"))
-                .child(item_text(SelectableText::new(("words", ix * 1000 + unit as usize), text.clone()), &text, inline.as_ref(), cx).selectable(Some(sel.unit(&[unit]))))
-                .into_any_element(),
+            Said::Words { text, unit } => {
+                // (Its files' names where they were written, drawn as the composer drew them: the
+                // same bytes, so what's selected and copied is what was written.)
+                let named = kuvo_box::attachments::names_in(&text, names);
+                let drawn = names_drawn(&text, &named);
+                div()
+                    .debug_selector(move || format!("said-{ix}-{n}"))
+                    .child(item_text(SelectableText::new(("words", ix * 1000 + unit as usize), drawn.clone()), &drawn, inline.as_ref(), (ix, &named), cx).selectable(Some(sel.unit(&[unit]))))
+                    .into_any_element()
+            }
             Said::Pasted { text, lines, unit, part } => {
                 let fold = Fold::Said(key.to_owned(), part);
                 let whole = open.contains(&fold);

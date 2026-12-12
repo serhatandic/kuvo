@@ -162,7 +162,7 @@ fn a_switching_computers_conversation_says_its_updating_and_when_its_back(cx: &m
 
     // Its last switch took three minutes, a minute of it gone.
     stand_in.setup_back_at("key_devbox", NOW + 2.0 * MINUTE);
-    assert_eq!(note(cx).as_deref(), Some("devbox is updating · back in about 2 min"));
+    assert_eq!(note(cx).as_deref(), Some("devbox is updating · back in about 2m"));
 
     // Past that: said so, still updating.
     stand_in.setup_back_at("key_devbox", NOW - MINUTE);

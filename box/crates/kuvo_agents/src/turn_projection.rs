@@ -68,11 +68,18 @@ pub(crate) struct Projection {
     /// and before anything else is written (told at once all the same).
     unsaved: BTreeMap<String, Value>,
     unsaved_since: Option<tokio::time::Instant>,
+    /// A subagent's: since when its saves have found its database held by another.
+    held_since: Option<tokio::time::Instant>,
     accepted_start: Option<AcceptedStart>,
 }
 
 /// How often a step that streams is saved, at most (each piece is told as it comes).
 pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long a subagent's saves wait in all for a database another holds, before its turn fails.
+const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How soon its end, which can't go on without its save, tries again.
+const HELD_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Projection {
     pub(crate) fn for_child(mut self) -> Self {
@@ -183,6 +190,7 @@ impl Projection {
             retried: false,
             unsaved: BTreeMap::new(),
             unsaved_since: None,
+            held_since: None,
             accepted_start: None,
         };
         let mut projection = projection;
@@ -339,6 +347,18 @@ impl Projection {
         self.write(Vec::new()).await
     }
 
+    /// `save`, for a writer about to leave its turn to the next resident: tried once, now. What
+    /// another's hold refuses isn't waited for (the next one may be writing by then).
+    pub(crate) async fn save_last(&mut self) -> io::Result<()> {
+        self.unsaved_since = None;
+        self.write(Vec::new()).await?;
+        if self.unsaved.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "something else is using its database"))
+        }
+    }
+
     /// A note in the conversation from Kuvo itself (not the agent), told and saved like any event.
     pub(crate) async fn notice(&mut self, text: String) -> io::Result<()> {
         self.apply(&EventEnvelope {
@@ -352,11 +372,7 @@ impl Projection {
     /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
     /// next write or once `SAVE_EVERY` has gone by.
     async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
-        for row in rows {
-            if let Some(id) = row["id"].as_str() {
-                self.unsaved.insert(id.to_owned(), row);
-            }
-        }
+        self.keep_unsaved(rows);
         let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
         if since.elapsed() >= SAVE_EVERY {
             return self.save().await;
@@ -369,7 +385,16 @@ impl Projection {
         self.write_checkpointed(rows, false).await
     }
 
+    /// A subagent's rows aren't given up because another holds its database: they're kept here,
+    /// told at once, and saved with a later write (`save_at`). Its end (`finished`), which nothing
+    /// is written after, waits until they're saved.
     async fn write_checkpointed(&mut self, rows: Vec<Value>, finished: bool) -> io::Result<()> {
+        // (Each try waits a second itself: not one for every event meanwhile.)
+        if !finished && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
+            self.keep_unsaved(rows);
+            self.tell();
+            return Ok(());
+        }
         // (What streamed first, unless written anew now.)
         self.unsaved_since = None;
         let mut rows = rows;
@@ -378,22 +403,37 @@ impl Projection {
             rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
         let earlier: Vec<Value> = unsaved.into_iter().filter(|(id, _)| !fresh.contains(id)).map(|(_, row)| row).collect();
         rows.splice(0..0, earlier);
-        let written = match rows.is_empty() {
-            true => true,
-            false => {
-                let result = if finished {
-                    self.store.write_messages(&self.session, rows).await
-                } else {
-                    self.store.write_turn_progress(&self.session, rows).await
-                };
-                match result {
-                    Ok(written) => written,
-                    Err(error) => {
+        if self.held_since.is_some() {
+            // (In the turn's order: a new row takes its place in the conversation as it's saved,
+            // and several may be new by now.)
+            rows.sort_by_key(|row| row["id"].as_str().and_then(|id| self.index(id)));
+        }
+        let written = rows.is_empty() || loop {
+            let began = tokio::time::Instant::now();
+            let trying = if self.child { rows.clone() } else { std::mem::take(&mut rows) };
+            let result = if finished {
+                self.store.write_messages(&self.session, trying).await
+            } else {
+                self.store.write_turn_progress(&self.session, trying).await
+            };
+            match result {
+                Ok(written) => {
+                    self.held_since = None;
+                    break written;
+                }
+                Err(error) => {
+                    if let Err(error) = self.still_held(error, began) {
                         self.told.clear();
                         return Err(error);
                     }
                 }
             }
+            if !finished {
+                self.keep_unsaved(rows);
+                self.unsaved_since = Some(tokio::time::Instant::now());
+                break true;
+            }
+            held_again().await;
         };
         if written {
             self.tell();
@@ -406,6 +446,26 @@ impl Projection {
                 "The coding-agent session has ended.",
             ))
         }
+    }
+
+    fn keep_unsaved(&mut self, rows: Vec<Value>) {
+        for row in rows {
+            if let Some(id) = row["id"].as_str() {
+                self.unsaved.insert(id.to_owned(), row);
+            }
+        }
+    }
+
+    /// Ok while a subagent's change refused with `error` can be tried again: only another holds
+    /// its database, and not for `HELD_LIMIT` yet. Any other failure is given back.
+    fn still_held(&mut self, error: io::Error, began: tokio::time::Instant) -> io::Result<()> {
+        if !self.child || !crate::session_store::database_held(&error) {
+            return Err(error);
+        }
+        if self.held_since.get_or_insert(began).elapsed() >= HELD_LIMIT {
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// What was written, told (in the order it was written).
@@ -913,6 +973,11 @@ fn failed(error: &io::Error) -> EventEnvelope {
     }
 }
 
+async fn held_again() {
+    use kuvo_os::timer_fires::{self, Timer};
+    timer_fires::sleep_until(Timer::AgentTranscriptSave, tokio::time::Instant::now() + HELD_AGAIN).await;
+}
+
 fn row_prefix(turn: &str) -> String {
     format!("msg_{turn}_")
 }
@@ -1086,8 +1151,14 @@ impl Projection {
         for id in &stale {
             self.prior.remove(id);
         }
-        self.store.remove_messages(&self.session, stale).await?;
-        Ok(())
+        loop {
+            let began = tokio::time::Instant::now();
+            match self.store.remove_messages(&self.session, stale.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(error) => self.still_held(error, began)?,
+            }
+            held_again().await;
+        }
     }
 }
 

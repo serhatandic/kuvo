@@ -254,7 +254,7 @@ impl Writer {
                 self.list_words(args, owner, visible).await
             }
             "queue_show" => {
-                self.show_words(&args["item"], self.tool_owner(&caller, false)?, visible)
+                self.show_words(&args, self.tool_owner(&caller, false)?, visible)
                     .await
             }
             "queue_remove" => self.remove_words(args, caller, operation).await,

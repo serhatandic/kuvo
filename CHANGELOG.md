@@ -8,10 +8,44 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card. Waiting messages say whose cap paused them, and Send Now still sends one past it.
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+
+- Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
+
+- If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
+
+- When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
+
+- In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
+- When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
+- New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- On an open Work Queue item, how long ago each comment and change was stays right while you read.
+- A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
+- Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+- Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
+
+- In narrow conversations, the usage limit label shortens so you can read when work resumes.
+
+- In narrow conversations, the usage limit label shortens so you can read when work resumes.
+- Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
+
+- A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
+- Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
+- Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
+- A conversation you start on another computer opens even while the sidebar is catching up.
+- If a computer refuses live updates, the latest messages stay visible alongside the error.
+- A conversation you start on another computer opens even while the sidebar is catching up, and so does a side chat beside one.
+
+- Agents get the Work Queue in shorter pages and can open any item for details.
+- Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
+
+- When an agent asks several questions, use the arrows beside the question count to go back and change an answer before sending.
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - While a computer's Kuvo is starting, the Work Queue says it's loading instead of showing an older list and counts as current, and the dots in the sidebar's icons show as last checked until Kuvo counts again.
+- Providers you're signed in to with OpenCode stay in place in Accounts after a change or while they're read again. One that takes long says “Checking…” in its row.
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
+- When a sign-in takes too long to check, Accounts says so in one line with the last known login or key, without offering changes. Other accounts stay available while Kuvo checks again.
 - Bots and sessions that list their sessions or the agents they can reach now get a short list: what's working, asking, failed or active in the last day, and a line for the rest. Older ones are still found by name, by asking for all of them a page at a time, or by writing to them by name.
 
 - In Settings › Advanced, Show Logs opens recent Kuvo logs from the selected computer. Save a Copy… saves them on the computer you’re using.
@@ -25,6 +59,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Pages in the browser panel no longer show green stripes or doubled text.
 - A Work Queue item's page no longer repeats its number above the title (it's in the bar at the top), and the title now starts level with Properties.
 
+- Add forms in the Vault no longer repeat a field’s title under it while it’s empty. Warnings, and help about who can read an item and where it’s kept, stay.
 - When a bot asks the Vault for one kind of item, such as an API key, its card offers only items of that kind, never a website sign-in. If you have none, the card says so and that Give… under Waiting for You in Settings › Vault adds one and gives it to the bot. The bot is never told you gave it nothing while its card is still waiting.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
@@ -60,6 +95,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Each notification in the bell says when it came (“2m ago”). Clear All leaves what still needs your answer and updates that are still running, and Update All at the top starts every available update on every computer at once.
 - Each row in the bell is at most two lines: a long line ends in “…” and its time is never cut, and the agent’s icon stands beside both lines.
+- The bell is calmer: each row's button is outlined and only Update All is filled; every row's icon is the same size; and an update's second line is its computer and when, with the new version in its title and no longer the old one beside it.
 - A computer's Settings tabs no longer shift while they load: each tab appears whole, with a quiet "Reading…" if it takes a moment and Try Again if the computer doesn't answer. Versions and sizes still being checked fill in beside their rows.
 - Settings › Keyboard names the model picker's own keys as the picker's: “Pick the highlighted model” and “Pick row 1–9”, apart from Choose model while writing a message.
 - A computer's Browser, Advanced and Clock settings use curly apostrophes like the rest, and the Clock no longer says “It's  now.” when a time zone's offset isn't known.
@@ -79,12 +115,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.
 - Computers now provide consistent file-size and relative-time wording for the Library, Work Queue, group chats, subagents, wake-ups and file cards.
+- Sizes and times read one way across the app (“2.5 MB”, “3h ago”, “in 3h”). A usage limit counts down in two units from an hour on (“Resets in 2h 30m”, “in 1d 4h”) and in minutes under it (“25m”).
 
 - Using a found OpenCode key now answers if OpenCode is missing or slow to start, instead of leaving the request waiting.
 - A bot’s Vault request stays open when its turn stops waiting or its computer restarts. It can be answered later or withdrawn by the bot; a waiting request no longer drops out of the bell after ten minutes.
 
 - Kuvo can hold new turns at a share of a plan’s 5-hour or weekly limit, with defaults, account caps and conversation overrides. Waiting messages go on after the reset.
 - Pressing Stop just as an agent finishes no longer says it couldn’t stop. What waits stays paused as usual.
+- Pressing Stop just as an agent finishes no longer stops the message that goes next. If that message had already started, it runs to its end, and the rest of the queue stays paused. The same for conversations on your other computers.
 - Kuvo no longer makes daily backups to another computer. Existing backup files stay where they are, and safety copies before updates or moves remain. The Vault exports readable Bitwarden JSON (except files), and imports sign-ins, notes, API and SSH keys.
 - After Stop and Resume, or rearranging messages during a turn, the agent takes waiting messages in the order shown in the queue.
 
@@ -96,7 +134,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo’s OpenCode servers listen only on the computer they run on. On startup Kuvo clears its interrupted OpenCode sign-in, transfer and compatibility-check servers, without touching OpenCode servers you started yourself.
 - Usage rings keep their colour through normal idle readings: each account is checked on its own 15-minute schedule, and a reading lasts up to 30 minutes unless its limit resets, its sign-in expires, its computer is away, or readings keep failing. A single timeout or rate-limit response no longer turns a current ring grey.
 - Computers now prepare their Settings tabs in one answer, with separate timed-out sections, storage measurements and coding agent version readings that can arrive later.
-- Coding-agent account names follow current plan readings and distinguish sign-ins by login or label.
+- Coding-agent account names follow current plan readings and distinguish sign-ins by login or label. Where the agent is already shown, the shorter account name leaves room for the login, and a name too long for its place loses its plan before its login. A model found by searching the model picker says its account or provider on a second line.
 
 - In the desktop app, loading, couldn’t-load and empty states look and act the same everywhere: one loading line, one **Try Again** (with a spinner while it runs and “Tried just now” after it fails again), and one empty state. The skill editor no longer opens on a blank page, and the Library says it’s loading instead of showing an empty state. Bots, Computers, the Work Queue, Settings, menus, first run, the picture viewer and picture tiles now use them too, and the titles of these states follow one capitals rule.
 - Menus and lists that couldn’t be read (Move to…, Bots, a bot’s sessions, Computers, the Work Queue and its search) have a **Try Again** that reads them again where they are, instead of asking you to reopen them.

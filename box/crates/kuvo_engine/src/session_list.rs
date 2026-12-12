@@ -441,7 +441,20 @@ impl LocalSessions {
     /// passes: what's started is on the list when the start answers.
     pub(crate) async fn until_listed(&self, id: &str, most: std::time::Duration) {
         let mut changes = self.snapshot.clone();
-        let listed = changes.wait_for(|now| now.as_ref().is_some_and(|list| list.has_local(id)));
+        let listed = async {
+            if changes.wait_for(|now| now.as_ref().is_some_and(|list| list.has_local(id))).await.is_err() {
+                return;
+            }
+            // The local list is handed to the ownership reader asynchronously. A peer can
+            // open the session as soon as start answers, so include that handoff in the wait.
+            let Some(ownership) = &self.ownership else { return };
+            let Some(mut updates) = ownership.changes() else { return };
+            while let Ok(scope) = ownership.scope(id, None) {
+                if scope.owner.is_some_and(|owner| owner.local) || updates.next().await.is_none() {
+                    break;
+                }
+            }
+        };
         let _ = tokio::time::timeout(most, listed).await;
     }
 

@@ -2,8 +2,8 @@
 //! view draws. Each follow is a topic on the box's one line ([`crate::line`]), which hands what
 //! it says to an [`async_channel`] receiver, which a GPUI view awaits on its executor and a
 //! command-line tool reads with `next_blocking`. Only the latest is kept: a view that reads late
-//! gets the state now, never a backlog. Dropping the [`Follow`] (or calling [`Follow::stop`]) ends
-//! it.
+//! gets the state now, never a backlog. A refusal of a conversation's events can follow that
+//! state. Dropping the [`Follow`] (or calling [`Follow::stop`]) ends it.
 //!
 //! A dropped connection is never handed on: the line opens again and the box sends what was
 //! missed, so a view keeps the last state it received. Only what the box itself turns down is.
@@ -326,8 +326,46 @@ impl<T> Latest<T> {
     }
 }
 
-fn spawn<T: Send + 'static>(name: &str, run: impl FnOnce(&Latest<T>, Arc<Stop>) + Send + 'static) -> Follow<T> {
-    let (sender, updates) = async_channel::bounded(1);
+/// A read and the line can both publish. Serialize them so a later read replaces
+/// both the unread conversation and any error that came after it. Only the line's
+/// refusal needs a second slot: the view shows it alongside the latest messages.
+#[derive(Clone)]
+struct ConversationUpdates {
+    latest: Latest<ConversationUpdate>,
+    last_was_conversation: Arc<Mutex<bool>>,
+}
+
+impl ConversationUpdates {
+    fn put(&self, update: ConversationUpdate) {
+        let mut conversation = self.last_was_conversation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.latest.sender.is_closed() {
+            return;
+        }
+        while self.latest.taken.try_recv().is_ok() {}
+        *conversation = matches!(update, ConversationUpdate::Conversation(_));
+        let gone = matches!(update, ConversationUpdate::Gone(_));
+        let _ = self.latest.sender.try_send(update);
+        if gone {
+            self.latest.close();
+        }
+    }
+
+    fn events_refused(&self, refusal: Refusal) {
+        let mut conversation = self.last_was_conversation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A full channel already has the conversation followed by its refusal.
+        if self.latest.sender.is_closed() || self.latest.sender.is_full() {
+            return;
+        }
+        if !*conversation {
+            let _ = self.latest.taken.try_recv();
+        }
+        *conversation = false;
+        let _ = self.latest.sender.try_send(ConversationUpdate::Failed(Error::Refused(refusal)));
+    }
+}
+
+fn spawn<T: Send + 'static>(name: &str, capacity: usize, run: impl FnOnce(&Latest<T>, Arc<Stop>) + Send + 'static) -> Follow<T> {
+    let (sender, updates) = async_channel::bounded(capacity);
     let latest = Latest { sender, taken: updates.clone() };
     let stop = Arc::new(Stop::default());
     let theirs = stop.clone();
@@ -356,23 +394,30 @@ impl BoxClient {
     /// Follows the box's session lists on the line, across the setup where the box supports it.
     pub fn follow_sessions(&self, timing: Timing) -> Follow<ListUpdate> {
         let client = self.clone();
-        spawn("kuvo-box sessions", move |latest, stop| follow_sessions(client, timing, latest, &stop))
+        spawn("kuvo-box sessions", 1, move |latest, stop| follow_sessions(client, timing, latest, &stop))
     }
 
     /// Follows one conversation: its messages now, the words it streams as they come, and its
     /// messages read again as each step, tool call or turn ends.
     pub fn follow_conversation(&self, session: &str, timing: Timing) -> Follow<ConversationUpdate> {
+        self.follow_conversation_on(session, None, timing)
+    }
+
+    /// Carry the computer from the start or sidebar row through the nearest box's open.
+    pub fn follow_conversation_on(&self, session: &str, computer: Option<&str>, timing: Timing) -> Follow<ConversationUpdate> {
+        let computer = computer.map(str::to_owned);
         let client = self.clone();
         let session = session.to_owned();
         let wants = Arc::new(Wants::default());
         let theirs = wants.clone();
-        let mut follow = spawn("kuvo-box conversation", move |latest, stop| {
+        let mut follow = spawn("kuvo-box conversation", 2, move |latest, stop| {
             stop.wakes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(theirs.clone());
             // (Stopped before it started: it ends at once.)
             if stop.is_stopped() {
                 return;
             }
-            follow_conversation(client, session, timing, latest, &stop, &theirs);
+            let updates = ConversationUpdates { latest: latest.clone(), last_was_conversation: Arc::default() };
+            follow_conversation(client, session, computer.as_deref(), timing, &updates, &stop, &theirs);
         });
         follow.wants = Some(wants);
         follow
@@ -398,21 +443,15 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     }
     // The list as last taken, and whether the next good line is handed on even if unchanged.
     let listing = Arc::new(Mutex::new((Listing::new(), true)));
-    // (Where the box can say only what changed, only that comes: not every session again.)
-    let route_for = |merged, changes| match (merged, changes) {
-        (true, true) => sessions::MERGED_SESSIONS_CHANGES_ROUTE.into(),
-        // COMPAT(2027-03-11): a box before #5346 says the whole merged list on every line, as the
-        // app's stand-in plays it. Goes once every box and the stand-in say
-        // `line.merged-sessions.changes`.
-        (true, false) => sessions::MERGED_SESSIONS_ROUTE.into(),
-        (false, _) => sessions::events_route(None),
-    };
-    let route = route_for(client.advertised(sessions::MERGED_SESSIONS), client.advertised(sessions::MERGED_SESSIONS_CHANGES));
+    // (Only what changed comes, not every session again. A box from before `changes=rows` reads
+    // the route without it and says the whole list on every line, each `full`: taken whole.)
+    let route_for = |merged| if merged { sessions::MERGED_SESSIONS_CHANGES_ROUTE.into() } else { sessions::events_route(None) };
+    let route = route_for(client.advertised(sessions::MERGED_SESSIONS));
     let unconfirmed = client.gate() == Gate::Unknown;
     let box_ = client.clone();
     let theirs = latest.clone();
     let watch = client.line().watch_negotiated(route, unconfirmed, move || {
-        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS), info.has(sessions::MERGED_SESSIONS_CHANGES)))
+        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS)))
     }, move |said| {
         let mut now = listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match said {
@@ -472,6 +511,7 @@ impl ShownLately {
         }
         let mut copy = conversation.clone();
         copy.running = false;
+        copy.turn = None;
         copy.away = None;
         copy.wake = None;
         kept.push(copy);
@@ -600,7 +640,10 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
         conversation.catch_up(page.data, None, &[], Some(false));
     } else {
         let earlier = page.earlier(READ);
-        conversation.catch_up(page.data, earlier, &[], Some(runtime.running));
+        // (Where it's here, only its runtime says which turn it's in.)
+        let asks = runtime.run.running && runtime.run.turn.is_none();
+        let run = asks.then(|| runtime_run(client, &location, place, session)).flatten().unwrap_or(runtime.run);
+        conversation.catch_up(page.data, earlier, &[], Some(run));
     }
     Ok(conversation)
 }
@@ -619,12 +662,12 @@ enum Read {
 /// Reads the conversation, and shows it with what came meanwhile: under the lock, so no older
 /// copy is ever handed on after a newer one. The parts of messages from before are read first, so
 /// the page shows as written.
-fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>) -> Read {
+fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates) -> Read {
     read_with(client, location, shown, latest, None)
 }
 
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
-fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>, opened: Option<messages::Opened>) -> Read {
+fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<messages::Opened>) -> Read {
     let (session, place, known, moved) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
@@ -632,9 +675,13 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     };
     // Where its box opens it in one answer, its page comes with whether it runs and its parts.
     // (One that moved since is read where it was, as before: its box there says where it went.)
+    let computer = match location {
+        messages::Location::Peer { on } => Some(on.id.as_str()),
+        messages::Location::Here(_) => None,
+    };
     let opened = match opened {
         Some(opened) => Some(Ok(opened)),
-        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation(&session, READ) {
+        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer) {
             Ok(opened) if !opened.is_at(location, place) => {
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
@@ -647,7 +694,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     let mut working = None;
     let page = match opened {
         Some(Ok(mut opened)) => {
-            told = Some((opened.running(), opened.take_parts()));
+            told = Some((opened.run(), opened.take_parts()));
             working = opened.working_title.take();
             Ok(opened.page)
         }
@@ -690,19 +737,13 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 let owner = client.conversation_owner(location);
                 owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages))
             });
-            let running = runtime_running(client, location, place, &session);
+            let running = runtime_run(client, location, place, &session);
             (parts.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), running)
         }),
         (Err(_), _) => (Vec::new(), None),
     };
-    // A missing page from one runtime or computer cannot say the setup lost the conversation.
-    let absent = match &read {
-        Err(error) if error.status() == Some(404) => client.where_is(&session).err().and_then(|error| match error {
-            Error::Refused(refusal) if refusal.status == 404 => Some(refusal),
-            _ => None,
-        }),
-        _ => None,
-    };
+    let missing = read.as_ref().is_err_and(|error| error.status() == Some(404));
+    let absent = missing.then(|| confirmed_missing(client, &session, computer)).flatten();
     let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let during = now.during.take().unwrap_or_default();
     match read {
@@ -722,7 +763,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             Read::Shown
         }
         Err(error) => {
-            if let Some(refusal) = absent {
+            if let Some(refusal) = absent.filter(|_| during.is_empty()) {
                 client.shown.forget(&session);
                 latest.put(ConversationUpdate::Gone(refusal));
                 return Read::Gone;
@@ -730,13 +771,13 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             if known.is_some() {
                 now.reconnecting = known;
             }
-            Read::Failed(error)
+            Read::Failed(if missing { checking_location() } else { error })
         }
     }
 }
 
 /// Reads the messages before those shown, and puts them ahead.
-fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>) {
+fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates) {
     let (session, place, cursor) = {
         let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(cursor) = now.conversation.earlier.clone() else { return };
@@ -770,19 +811,20 @@ fn read_parts(client: &BoxClient, shown: &Mutex<Shown>, messages: &[Message]) ->
     }
 }
 
-/// Whether a run is under way in it, as its engine (or bridge) says (`api/session/active`); none
-/// when it couldn't say.
-fn runtime_running(client: &BoxClient, location: &messages::Location, place: Where, session: &str) -> Option<bool> {
+/// Whether a run is under way in it, and which, as its engine (or bridge) says
+/// (`api/session/active`); none when it couldn't say.
+fn runtime_run(client: &BoxClient, location: &messages::Location, place: Where, session: &str) -> Option<messages::Run> {
     if matches!(location, messages::Location::Peer { .. }) {
-        return client.conversation_runtime(session, location).ok().map(|runtime| runtime.running);
+        return client.conversation_runtime(session, location).ok().map(|runtime| runtime.run);
     }
     let active: Value = client.get(&format!("{}api/session/active", place.prefix())).ok()?;
-    Some(active.get("data")?.as_object()?.contains_key(session))
+    let busy = active.get("data")?.as_object()?.get(session);
+    Some(messages::Run { running: busy.is_some(), turn: busy.and_then(|busy| busy["turn"].as_str()).map(str::to_owned) })
 }
 
 /// Reads as it's asked to (and on its timer while one's set), until it's ended or the conversation's
 /// gone. A read that fails is tried again, and said only once it's failed a while.
-fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Wants, timing: Timing) {
+fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, stop: &Stop, wants: &Wants, timing: Timing) {
     let mut backoff = Backoff::new(timing);
     let mut patience = Patience::new(timing);
     while let Some((again, earlier, check_turn)) = wants.next() {
@@ -797,15 +839,17 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
                 continue;
             }
             // A turn can end between opening the page and subscribing, or its end can
-            // go unheard. Ask only for the runtime until it says to catch up the page.
-            let (session, place) = {
+            // go unheard (with another begun since, which Stop must name). Ask only for the
+            // runtime until it says to catch up the page.
+            let (session, place, turn) = {
                 let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if !now.conversation.running {
                     continue;
                 }
-                (now.conversation.session.clone(), now.conversation.place)
+                (now.conversation.session.clone(), now.conversation.place, now.conversation.turn.clone())
             };
-            if runtime_running(client, location, place, &session) != Some(false) {
+            let run = runtime_run(client, location, place, &session);
+            if run.is_none_or(|run| run.running && run.turn == turn) {
                 continue;
             }
         }
@@ -839,7 +883,20 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
     }
 }
 
-fn follow_conversation(client: BoxClient, session: String, timing: Timing, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Arc<Wants>) {
+// A missing page alone cannot end a follow. Confirm with the setup, including the
+// computer the box named, in case the local list still predates the start.
+fn confirmed_missing(client: &BoxClient, session: &str, computer: Option<&str>) -> Option<Refusal> {
+    match client.where_is_on(session, computer) {
+        Err(Error::Refused(refusal)) if refusal.status == 404 => Some(refusal),
+        _ => None,
+    }
+}
+
+fn checking_location() -> Error {
+    Error::Unreachable("Still checking where this conversation is.".into())
+}
+
+fn follow_conversation(client: BoxClient, session: String, computer: Option<&str>, timing: Timing, latest: &ConversationUpdates, stop: &Stop, wants: &Arc<Wants>) {
     let mut backoff = Backoff::new(timing);
     let mut patience = Patience::new(timing);
     // Shown here lately: that at once, as its box is read again.
@@ -854,7 +911,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
     let (location, place, opened) = loop {
         let found = if opens {
-            match client.open_conversation(&session, READ) {
+            match client.open_conversation_on(&session, READ, computer) {
                 Ok(opened) => match opened.found() {
                     Some((location, place)) => Ok((location, place, Some(opened))),
                     // Its computer not answering: the last copy its nearest box kept, meanwhile.
@@ -867,23 +924,21 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                     }
                     None => Err(Error::BadAnswer("The box didn't say where the conversation runs.".into())),
                 },
-                // (Only the setup's lookup can say a conversation is gone: one missing on its
-                // computer may only have moved.)
-                Err(error) if error.status() == Some(404) => match client.where_is(&session) {
-                    Err(Error::Refused(refusal)) if refusal.status == 404 => {
+                Err(error) if error.status() == Some(404) => {
+                    if let Some(refusal) = confirmed_missing(&client, &session, computer) {
                         client.shown.forget(&session);
                         latest.put(ConversationUpdate::Gone(refusal));
                         return;
                     }
-                    _ => Err(Error::Unreachable(error.to_string())),
-                },
+                    Err(checking_location())
+                }
                 Err(error) => Err(error),
             }
         } else {
             // Only the setup's lookup can say a conversation is gone.
-            match client.where_is(&session) {
+            match client.where_is_on(&session, computer) {
                 Ok(location) => client.conversation_runtime(&session, &location).map(|runtime| (location, runtime.place, None)).map_err(|error| {
-                    if error.status() == Some(404) { Error::Unreachable(error.to_string()) } else { error }
+                    if error.status() == Some(404) { checking_location() } else { error }
                 }),
                 Err(Error::Refused(refusal)) if refusal.status == 404 => {
                     client.shown.forget(&session);
@@ -980,7 +1035,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                 true
             }
             Said::Refused(refusal) => {
-                told.put(ConversationUpdate::Failed(Error::Refused(refusal)));
+                told.events_refused(refusal);
                 false
             }
         };

@@ -40,6 +40,7 @@ pub mod queue;
 pub mod settings;
 pub mod terminals;
 pub mod work_bars;
+mod worded;
 
 use kuvo_box::Result;
 use kuvo_box::transport::{Closer, Request, Response, Socket, SocketMessage, SocketOut, Stream, Transport};
@@ -102,6 +103,9 @@ struct State {
     peers: HashMap<String, StandIn>,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
+    /// Its lists are behind your other computers': it finds a conversation there only where it's
+    /// told which computer to ask (`StandIn::setup_lists_behind`).
+    setup_lists_behind: bool,
     /// Test fixture: the computer names the unread targets in the merged list.
     names_unread_targets: bool,
     delivery_enabled: bool,
@@ -161,6 +165,8 @@ struct State {
     /// Each conversation's engine messages, oldest first.
     messages: HashMap<String, Vec<Value>>,
     running: HashSet<String>,
+    /// The turn each is in, where the box says it (`queue.stop.turn`).
+    turns: HashMap<String, String>,
     models: HashMap<String, Value>,
     /// Open followed routes: the session list's and the engine's events, by an id of their own.
     lists: HashMap<u64, Sender<String>>,
@@ -380,6 +386,12 @@ impl StandIn {
     /// release does: its own rows, and its other computers'.
     pub fn share_setup_lists(&self) {
         self.state().setup_lists = true;
+    }
+
+    /// Its lists are behind your other computers' from here on: where a conversation there is, it
+    /// says only to one naming that computer (`location?computer=`), and else that it's gone.
+    pub fn setup_lists_behind(&self) {
+        self.state().setup_lists_behind = true;
     }
 
     /// The stand-in names the unread root sessions in its merged list, as the new box does.
@@ -1539,15 +1551,10 @@ impl StandIn {
         self.state().areas.attention_route = has;
     }
 
-    /// How this computer's backups stand, as its box says its row; none: a box without backup
-    /// status.
+    /// A computer from before backups to another computer were retired, still saying its backup row (none: one
+    /// from after, which says nothing of backups). The app never draws it.
     pub fn set_backup_sample(&self, sample: Option<areas::BackupSample>) {
         self.state().areas.backup = sample;
-    }
-
-    /// How this computer's backups stand now (after Back Up Now: running).
-    pub fn backup_sample(&self) -> Option<areas::BackupSample> {
-        self.state().areas.backup
     }
 
     /// A ↻ the box is still reading after it answered (`refreshPending`), as Antigravity opened
@@ -2481,7 +2488,7 @@ impl StandIn {
                 "note": "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready." })),
             "folder" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
                 "note": "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them." })),
-            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" })),
+            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 18m" })),
         };
         stand_in.pause_queue(session, true);
         stand_in.queue_line(session, Some("You've hit your limit. It resets at 3:11 PM."));
@@ -2551,6 +2558,13 @@ impl StandIn {
             facts["running"] = json!(running);
         }
         state.list_changed();
+    }
+
+    /// The turn `session` is in from now on, by the message that began it, told as a box tells it.
+    pub fn begin_turn(&self, session: &str, turn: &str) {
+        self.state().turns.insert(session.to_owned(), turn.to_owned());
+        self.set_running(session, true);
+        self.state().emit("session.execution.started", json!({ "sessionID": session, "turn": turn }));
     }
 
     /// Steer and Send Now as they were asked of its queue (`steer <id>`, `now <id>`), in order.
@@ -3521,12 +3535,19 @@ fn claude_accounts(accounts: &[(String, Option<String>)]) -> Vec<(String, Value)
         .enumerate()
         .map(|(ix, (name, plan))| {
             let (provider, id) = if ix == 0 { ("claude-code".to_owned(), "default".to_owned()) } else { (format!("claude-code@account{ix}"), format!("account{ix}")) };
-            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": name });
+            // (Named whole, as the box names them: its agent, its plan as read now, and whose: a
+            // login, or the label you gave one you added.)
+            let whole = format!("Claude Code · {} · {name}", plan.as_deref().unwrap_or("Plan not checked"));
+            let short = whole.split_once(" · ").map_or(whole.as_str(), |(_, short)| short);
+            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": whole, "shortName": short });
             if let Some(plan) = plan {
                 account["plan"] = json!(plan);
             }
-            let title = if ix == 0 { "Claude Code".to_owned() } else { format!("Claude Code · {name}") };
-            (provider.clone(), json!({ "id": provider, "name": title, "account": account }))
+            let mut said = json!({ "id": provider, "name": whole, "account": account });
+            if ix > 0 && !name.contains('@') {
+                said["label"] = json!(name);
+            }
+            (provider.clone(), said)
         })
         .collect()
 }
@@ -3832,14 +3853,6 @@ impl StandIn {
             state.areas.ring_pins_version += 1;
             let (_, limits) = state.area("GET", "kuvo/agents/api/kuvo/limits").unwrap_or((200, json!({})));
             return answer(200, limits);
-        }
-        // Back Up Now, as a computer's row offers it: started, and its row says so.
-        if (method, route) == ("POST", "kuvo/box/backups/now") && state.areas.backup.is_some() {
-            let started = state.areas.backup != Some(areas::BackupSample::Off);
-            if started {
-                state.areas.backup = Some(areas::BackupSample::Running);
-            }
-            return answer(200, json!({ "started": started }));
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") && !state.areas.usage_refresh_failed {
             state.areas.usage_refresh_pending = state.areas.usage_refresh_delayed;
@@ -4150,12 +4163,12 @@ impl StandIn {
                 features.push(kuvo_box::attachments::PREVIEW_FEATURE);
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
                 if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
-                if state.areas.backup.is_some() { features.extend([kuvo_box::backups::BACKUP_STATUS, "box.backups"]); }
+                if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
-                if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
+                if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
@@ -4960,8 +4973,10 @@ impl StandIn {
                 // Another computer's, as the setup's lists say it: on that computer, as it stands.
                 let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
                 let standing = state.setup_standing.clone();
+                let behind = state.setup_lists_behind;
                 drop(state);
                 for (key, peer) in peers {
+                    if behind && query(path, "computer") != Some(key.as_str()) { continue; }
                     let (has, name) = { let there = peer.state(); (there.sessions.contains_key(*session), there.name()) };
                     if !has { continue; }
                     let mut on = json!({ "id": key, "name": name, "away": false, "actions": ["open", "manage"] });
@@ -4990,7 +5005,11 @@ impl StandIn {
                 }
             }
             ("GET", ["api", "session", "active"]) => {
-                let active: serde_json::Map<String, Value> = state.running.iter().map(|session| (session.clone(), json!({}))).collect();
+                let active: serde_json::Map<String, Value> = state
+                    .running
+                    .iter()
+                    .map(|session| (session.clone(), state.turns.get(session).map_or_else(|| json!({}), |turn| json!({ "turn": turn }))))
+                    .collect();
                 answer(200, json!({ "data": active }))
             }
             ("GET", ["kuvo", "agents", "api", "session", session]) |
@@ -5220,7 +5239,7 @@ impl Transport for StandIn {
         if let Some(strict) = held {
             contract::request(request, strict);
         }
-        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request));
+        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request)).map(|response| self.worded(request, response));
         if let (Some(strict), Ok(response)) = (held, &answer) {
             contract::answer(request, response, strict);
         }
@@ -5280,9 +5299,13 @@ impl Transport for StandIn {
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
-        let Some(strict) = self.held() else { return self.open_route(request, hold) };
-        contract::request(request, strict);
-        self.open_route(request, hold).map(|stream| contract::stream(request, stream, strict))
+        let held = self.held();
+        if let Some(strict) = held {
+            contract::request(request, strict);
+        }
+        let opened = self.open_route(request, hold).map(|stream| self.worded_lines(request, stream));
+        let Some(strict) = held else { return opened };
+        opened.map(|stream| contract::stream(request, stream, strict))
     }
 
     fn streams(&self) -> bool {
@@ -5295,6 +5318,28 @@ impl Transport for StandIn {
 }
 
 impl StandIn {
+    /// An answer with the words its box puts beside its sizes and times.
+    fn worded(&self, request: &Request, mut response: Response) -> Response {
+        let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
+        if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
+            worded::word(request.route(), &mut value, self.state().made.unwrap_or_else(now_ms));
+            response.body = value.to_string().into_bytes();
+        }
+        response
+    }
+
+    /// A followed route's lines (or events), each with the words its box puts beside its sizes and
+    /// times.
+    fn worded_lines(&self, request: &Request, stream: Stream) -> Stream {
+        let Stream { status, content_type, reader, closer } = stream;
+        if status >= 300 {
+            return Stream { status, content_type, reader, closer };
+        }
+        let (route, now) = (request.route().to_owned(), self.state().made.unwrap_or_else(now_ms));
+        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| worded::word(&route, value, now)));
+        Stream { status, content_type, reader, closer }
+    }
+
     /// A followed route, answered as a box answers it.
     fn open_route(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
         // The one line, carrying the routes below as a box's does.
@@ -5308,6 +5353,15 @@ impl StandIn {
         let route = request.route();
         // A conversation's asks or queue, followed: as it is now, then a line as it changes.
         let parts: Vec<&str> = route.split('/').collect();
+        // Another computer's conversation followed through this box: as that computer says it.
+        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue"), rest @ ..] = parts.as_slice()
+            && (*what == "events" && rest.is_empty() || *what != "events" && rest == ["events"])
+            && let Some(peer) = self.peer_box(computer)
+        {
+            self.state().seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+            let there = if *what == "events" { "api/event".to_owned() } else { format!("kuvo/sessions/{session}/{what}/events") };
+            return peer.open(&Request::get(there), hold);
+        }
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),

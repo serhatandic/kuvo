@@ -152,8 +152,8 @@ pub enum Act {
     Expand(String),
     /// Shows only a list's items under one of its filters (by the list's key; `all`: every one).
     Narrow { key: String, filter: String },
-    /// One of this app's own sheets a row offers, by its name (the Vault's import, backup and
-    /// restore), for the computer shown.
+    /// One of this app's own sheets a row offers, by its name (the Vault's import and export),
+    /// for the computer shown.
     Sheet(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),
@@ -834,7 +834,7 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
         Can::Update if facts.busy => "An update is under way.".to_owned(),
         // (Sparkle couldn't start: it said why once, in its own window.)
         Can::Update if !facts.can_check => "Kuvo can’t check for updates now.".to_owned(),
-        Can::Update => crate::time::last_checked(facts.checked, yours.now),
+        Can::Update => facts.checked.map_or_else(|| "Not checked yet.".to_owned(), |checked| format!("Last checked {}.", crate::time::relative(checked, yours.now, crate::time::Direction::Past).words)),
     };
     let control = if !facts.updates() {
         Control::None

@@ -30,7 +30,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights). `selectable_column_row` for a list where one row is picked to show more of it (an agent's plans in its usage card): the selected one keeps its fill. Shown on the gallery's Tables page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
-- `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list).
+- `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns heads each at `PICKER_HEADER`, its search with `SearchField::header`, so their lines are one.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here.
 - `Card`: a card of parts under its header.
@@ -63,7 +63,8 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `count_badge`: a count in a pill.
 - `status_words`: a status line where only what waits on you is coloured.
 - `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
-- `PathLine`, `middle_cut`: a path on one line, cut in its middle.
+- `PathLine`, `middle_cut`: a path on one line, cut in its middle; `middle_cut_to_fit` cuts a name once to the width it has (a tile's caption).
+- `EndKept`: a name said "plan · login" on one line, its first part cut before the rest (an account beside its agent's mark); `PickerItem::end_kept` for a picker's.
 - `picture`: a picture people bring (pasted, sent, an agent's, the Library's, a file's preview), never GPUI's `img`: it gives its memory back once off screen and over the budget, and shows a quiet tile while it's decoded again. `img` is only for the app's own marks and icons.
 - `ViewerPill`: the picture viewer's pills.
 - `FileCard`: one file as a card.
@@ -76,7 +77,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `LoadingLabel`: quiet progress for something being read.
 - `CouldntLoad`: what couldn't be read, why, and Try Again.
-- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer.
+- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon.
 
 ## Content
 
@@ -85,5 +86,5 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes.
 - `ChatListState`, `chat_list`: a conversation's list of messages, following its end.
-- `SelectableText`, `SelectionArea`: text that can be selected and copied across rows.
+- `SelectableText`, `SelectionArea`: text that can be selected and copied across rows; `selection::name_chip` draws a file's name in sent words as the composer drew it.
 - `backdrop`: the dotted backdrop.

@@ -39,6 +39,10 @@ mod usage_card;
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
 
+/// The Vault over two real boxes, asked for by name (`joined-vault-token`).
+#[path = "shots/joined.rs"]
+mod joined;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -271,6 +275,63 @@ fn sent_files_both(workspace: &mut Workspace, _window: &mut Window, cx: &mut Con
 
 fn sent_files_many(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     sent_files_composer("many", workspace, cx);
+}
+
+/// Nine pictures alike in name ("sent-files-named*", #5956), each written before what was said
+/// of it.
+fn named_pictures() -> Vec<(String, &'static str)> {
+    let said = [
+        "this warning message does not help, whatever it is for.",
+        "these warnings are way too long; plain fields would say it's not changeable from here.",
+        "B is the right direction but still too wordy.",
+        "a back and forth button with the current question would be better",
+        "this one should be in chat, but the form feels off",
+        "I don't like this empty state at all",
+        "does this loading state look right to you?",
+        "B is better here, but again too crowded.",
+        "this is good.",
+    ];
+    said.into_iter().enumerate().map(|(n, said)| (format!("Pasted Image 2026-12-12 at 10.25.{}.png", 30 + n), said)).collect()
+}
+
+/// One of yours with the nine pictures, each named before what was said of it, as the box of a bot
+/// on another computer keeps it: the pictures carried in the message, and where each one's
+/// `[name]` stands (`attachments`).
+fn sent_named_message(stand_in: &StandIn) {
+    use base64::Engine as _;
+    let (mut words, mut carried, mut said) = (String::new(), Vec::new(), Vec::new());
+    for (n, (name, comment)) in named_pictures().into_iter().enumerate() {
+        let bytes = encode_png(checkout_desktop_image(n % 2 == 1));
+        let start = words.len();
+        words.push_str(&format!("[{name}] {comment}\n"));
+        carried.push(serde_json::json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) } }));
+        said.push(serde_json::json!({ "name": name, "kind": "picture", "kindLabel": "PNG", "size": bytes.len(), "file": n, "uri": null, "written": { "start": start, "end": start + name.len() + 2 } }));
+    }
+    let words = words.trim_end().to_owned();
+    stand_in.add_message("ses_recipes", serde_json::json!({
+        "type": "user", "id": "msg_files", "time": { "created": NOW - 60_000. }, "text": words, "files": carried,
+        "metadata": { "kuvo": { "parts": { "words": words } } }, "attachments": said,
+    }));
+}
+
+/// Two of the same pictures in the composer, each named before what's said of it: the names as
+/// they're written, beside the same names sent.
+fn sent_named_composer(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation().cloned() else { return };
+    let composer = view.read(cx).composer().clone();
+    let field = composer.read(cx).field().clone();
+    let dir = sent_files_dir();
+    std::fs::create_dir_all(&dir).ok();
+    let (mut paths, mut words) = (Vec::new(), Vec::new());
+    for (n, (name, comment)) in named_pictures().into_iter().take(2).enumerate() {
+        let path = dir.join(&name);
+        std::fs::write(&path, encode_png(checkout_desktop_image(n % 2 == 1))).ok();
+        paths.push(path);
+        words.push(format!("[{name}] {comment}"));
+    }
+    // (Attached with the words that name them, as a draft comes back.)
+    composer.update(cx, |composer, cx| composer.attach(paths, cx));
+    field.update(cx, |field, cx| field.set_text(&words.join("\n"), cx));
 }
 
 /// Two pictures pasted while writing: their names chips in the words.
@@ -597,6 +658,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "limit5631-folder", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "limit5631-went", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "limit5631-narrow", width: 600., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-400", width: 400., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-480", width: 480., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(limit_opened) },
     Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -622,6 +685,10 @@ const SCREENS: &[Screen] = &[
     // A sent file that's gone says so on its tile (#5557).
     Screen { slug: "sent-files-gone", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "sent-files-many", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_many) },
+    // Nine pictures alike in name, each named before what was said of it, sent and in the composer:
+    // every name beside its comment (#5956); wide and narrow.
+    Screen { slug: "sent-files-named", width: 1280., height: 1000., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_named_composer) },
+    Screen { slug: "sent-files-named-narrow", width: 760., height: 1000., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_named_composer) },
     // Quote's reply box under the selection, a picture pasted in it (#5123, #5156).
     Screen { slug: "quote-reply-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quote_reply) },
     // Ask in side chat: a new side chat with the words quoted (#5123).
@@ -719,6 +786,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-first", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-middle", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-back", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1040,12 +1109,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    // A computer's backups, one row on its page as its box says them (#5067): backed up, the last
-    // try failed, never set up.
-    Screen { slug: "computer-backup-healthy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-due", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-off", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    // A computer from before backups to another computer were retired, still saying its backup row: not drawn.
+    Screen { slug: "computer-backups-retired", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
@@ -1264,6 +1329,12 @@ const SCREENS: &[Screen] = &[
     // From a Vault row in a short window: the sheet scrolled to that computer's row.
     Screen { slug: "settings-vault-integration-tokens-open-sentry-short", width: 1280., height: 420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
     Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // A row's own sheet over the Vault (#5961): the token here, hidden and shown, one kept on
+    // hetzner, and a sign-in.
+    Screen { slug: "settings-vault-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token) },
+    Screen { slug: "settings-vault-token-shown", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_shown) },
+    Screen { slug: "settings-vault-token-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_elsewhere) },
+    Screen { slug: "settings-vault-token-sign-in", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_sign_in) },
     // An item only another computer holds (#5646): edited from here; refused while that computer
     // isn't answering; and its row while it's away.
     // Show on a saved value (#5588): before the check, after it's cancelled (nothing shown, nothing
@@ -1301,19 +1372,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-11-import-pick", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-12-import-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-13-import-encrypted", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-14-backup-password", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-15-backup-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-16-restore-password-wrong", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-17-restore-preview", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-18-restore-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-14-export", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-15-export-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-two-hundred", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-narrow", width: 760.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-long-names", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-file-too-big", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-x-backup-shown", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-x-mismatch", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-import-kinds", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
@@ -2999,7 +3066,7 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
         notifier
     });
     cx.set_global(Shared(notifier.clone()));
-    let update = serde_json::json!({ "id": "update", "title": "Update", "primary": true, "busy": "Updating…", "again": "Try Again" });
+    let update = serde_json::json!({ "id": "update", "title": "Update", "primary": false, "busy": "Updating…", "again": "Try Again" });
     let row = |id: &str, computer: &str, name: Option<&str>, (title, detail, at): (&str, &str, &str), service: Option<(&str, &str)>, end: (&str, serde_json::Value), seen: bool| {
         let mut row = serde_json::json!({ "id": id, "at": 1, "computer": computer, "title": title, "detail": detail, "atWords": at, "seen": seen });
         row[end.0] = end.1;
@@ -3009,14 +3076,14 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
     };
     let open = ("action", serde_json::json!({ "id": "open", "title": "Open" }));
     let ask = row("ntc_ask", "here", None, ("Rate limits per API key · API", "May it run npm install?", "just now"), None, open.clone(), false);
-    let work = row("ntc_work", "key_hetzner", Some("hetzner"), ("Codex 0.175.0 is available", "hetzner · You have 0.174.0.", "2m ago"), Some(("codex", "codex-cli")), ("progress", serde_json::json!({ "state": "updating", "title": "Updating…" })), false);
+    let work = row("ntc_work", "key_hetzner", Some("hetzner"), ("Codex 0.175.0 is available", "hetzner", "2m ago"), Some(("codex", "codex-cli")), ("progress", serde_json::json!({ "state": "updating", "title": "Updating…" })), false);
     let rows = if cleared { vec![ask, work] } else { vec![
         ask,
         work,
-        row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local · You have 2.4.2.", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
-        row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum · You have 0.173.0.", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
-        row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac · You have 2.1.336.", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
-        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro · It was 1.0.104.", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
+        row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
+        row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
+        row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
+        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
         row("ntc_usage", "here", None, ("Claude Code is at 90% of its weekly limit", "It resets Monday at 09:00.", "2d ago"), Some(("claude", "claude-code")), open, true),
     ] };
     let mut told = serde_json::json!({
@@ -3269,6 +3336,28 @@ fn vault_tokens_open(w: &mut Workspace, app: &str, computer: &str, window: &mut 
 }
 fn vault_tokens_open_github(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "github", "hetzner-key", window, cx); }
 fn vault_tokens_open_sentry(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "sentry", "lokum-key", window, cx); }
+/// A token's row pressed: its own sheet over the Vault, scrolled to the row.
+fn vault_token_sheet(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
+    let view = settings(w, "vault", window, cx);
+    let row = w.client().settings_page("vault").ok()?.row(row)?.clone();
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| {
+        view.act(kuvo::settings::Act::Found { place, row: Some(format!("row-{}", row.id)) }, cx);
+        let Some(form) = row.actions.first().and_then(|action| action.form.clone()) else { return };
+        view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: "show".into(), form: form.into() }, cx);
+    });
+    view.read(cx).form().cloned()
+}
+fn vault_token(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-github-here-key", window, cx); }
+/// Show pressed, the system's check answered by a stand-in (no prompt here).
+fn vault_token_shown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.set_global(kuvo::confirm_you::SeeValues::new(|_: &str| kuvo::confirm_you::Answer::Yes, std::time::Instant::now));
+    if let Some(form) = vault_token_sheet(w, "integration-github-here-key", window, cx) {
+        form.update(cx, |form, cx| form.show_or_hide("token", cx));
+    }
+}
+fn vault_token_elsewhere(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-github-hetzner-key", window, cx); }
+fn vault_token_sign_in(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-linear-here-key", window, cx); }
 /// The same integration's sheet opened from Integrations (its row's button), as it always was.
 fn vault_tokens_open_from_integrations(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     w.marketplace().update(cx, |view, cx| view.open_integration("github", None, window, cx));
@@ -3337,21 +3426,12 @@ fn vault6_form(w: &mut Workspace, row: &str, action: &str, window: &mut Window, 
     view.read(cx).form().cloned()
 }
 
-/// The Vault's own sheet, opened on this computer (import, backup, restore).
+/// The Vault's own sheet, opened on this computer (import, export).
 fn vault6_sheet(w: &mut Workspace, which: Option<kuvo::settings::vault_sheets::Which>, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::vault_sheets::VaultSheet>> {
     let view = settings(w, "vault", window, cx);
     if let Some(which) = which {
         let client = view.read(cx).client().cloned()?;
-        // (A made-up backup of 24 KB in a Documents folder of the shots' own, read for its size.)
-        let chosen = matches!(which, kuvo::settings::vault_sheets::Which::Restore).then(|| {
-            let path = std::env::temp_dir().join("kuvo-shots-vault6/Documents/kuvo-vault-2026-12-07.kuvobackup");
-            if let Some(folder) = path.parent() {
-                let _ = std::fs::create_dir_all(folder);
-            }
-            let _ = std::fs::write(&path, vec![7u8; 24 * 1024]);
-            path
-        });
-        view.update(cx, |view, cx| view.show_vault_sheet(client, which, chosen, cx));
+        view.update(cx, |view, cx| view.show_vault_sheet(client, which, cx));
     }
     view.read(cx).vault_sheet().cloned()
 }
@@ -3401,7 +3481,7 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             }
             false
         }
-        ("10" | "11" | "12" | "13" | "x", 1) if !matches!(shot, "x-two-hundred" | "x-narrow" | "x-long-names" | "x-mismatch" | "x-backup-shown") => {
+        ("10" | "11" | "12" | "13" | "x", 1) if !matches!(shot, "x-two-hundred" | "x-narrow" | "x-long-names") => {
             vault6_sheet(w, Some(Which::Import), window, cx);
             shot != "10-import-choose"
         }
@@ -3409,6 +3489,7 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             let path = match shot {
                 "13-import-encrypted" => "/made-up/bitwarden-encrypted.json",
                 "x-import-refused" => "/made-up/broken-export.txt",
+                "x-import-kinds" => "/made-up/bitwarden-export.json",
                 _ => "/made-up/1Password-export.1pux",
             };
             if let Some(sheet) = vault6_sheet(w, None, window, cx) {
@@ -3432,44 +3513,13 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             }
             false
         }
-        ("14" | "15" | "x", 1) if matches!(shot, "14-backup-password" | "15-backup-done" | "x-mismatch" | "x-backup-shown") => {
-            if let Some(sheet) = vault6_sheet(w, Some(Which::Backup), window, cx) {
-                sheet.update(cx, |sheet, cx| {
-                    sheet.type_in("password", "made-up horse battery", cx);
-                    sheet.type_in("confirm", if shot == "x-mismatch" { "made-up horse batter" } else { "made-up horse battery" }, cx);
-                    if shot == "x-mismatch" {
-                        sheet.press(cx);
-                    }
-                    if shot == "x-backup-shown" {
-                        sheet.show_or_hide(cx);
-                    }
-                });
-            }
+        ("14" | "15", 1) => {
+            vault6_sheet(w, Some(Which::Export), window, cx);
             n == "15"
         }
         ("15", 2) => {
             if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                sheet.update(cx, |sheet, cx| sheet.save_at("/made-up/Documents/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up horse battery".into(), cx));
-            }
-            false
-        }
-        ("16" | "17" | "18", 1) => {
-            vault6_sheet(w, Some(Which::Restore), window, cx);
-            true
-        }
-        ("16" | "17" | "18", 2) => {
-            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                let password = if n == "16" { "made-up horse batery" } else { kuvo::stand_in::settings::vault::BACKUP_PASSWORD };
-                sheet.update(cx, |sheet, cx| {
-                    sheet.type_in("password", password, cx);
-                    sheet.press(cx);
-                });
-            }
-            n == "18"
-        }
-        ("18", 3) => {
-            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                sheet.update(cx, |sheet, cx| sheet.press(cx));
+                sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/kuvo-vault-2026-12-11.json".into(), cx));
             }
             false
         }
@@ -5671,7 +5721,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_sign_in_return_port(port);
             }
             if let Some(kind) = screen.slug.strip_prefix("sent-files-") {
-                sent_files_message(&stand_in, kind);
+                if kind.starts_with("named") { sent_named_message(&stand_in) } else { sent_files_message(&stand_in, kind) }
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
@@ -5887,7 +5937,7 @@ fn main() -> anyhow::Result<()> {
             match screen.slug {
                 "model-picker-claude-code" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
                 "model-picker-accounts-one" => stand_in.claude_accounts(&[("sam@example.com", Some("Max"))]),
-                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
+                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]),
                 "model-picker-accounts-ten-open" => stand_in.claude_accounts(&[
                     ("sam@example.com", Some("Max")), ("Work", Some("Team")), ("Personal", Some("Pro")), ("Client A", Some("Team")), ("Client B", Some("Pro")),
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),
@@ -5912,6 +5962,9 @@ fn main() -> anyhow::Result<()> {
                 // What the Integration Tokens rows open (#5638): Integrations across This Mac,
                 // hetzner, lokum and two more; GitHub's token on This Mac and hetzner, Sentry's
                 // refused on lokum, as the Vault's rows say.
+                if screen.slug.starts_with("settings-vault-token") {
+                    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+                }
                 if screen.slug.starts_with("settings-vault-integration-tokens-open") {
                     use kuvo::stand_in::marketplace::{Layout, Sample};
                     stand_in.marketplace_sample(Sample::InUse);
@@ -6010,7 +6063,7 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
-            if matches!(screen.slug, "questions" | "questions-back") {
+            if matches!(screen.slug, "questions-first" | "questions-middle" | "questions" | "questions-back") {
                 use serde_json::json;
                 let mut form = kuvo::stand_in::cms_question();
                 form["questions"].as_array_mut().unwrap().extend([
@@ -6032,6 +6085,9 @@ fn main() -> anyhow::Result<()> {
                         "multiple": false, "custom": true, "required": true
                     })
                 ]);
+                for (index, question) in form["questions"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    question["of"] = json!(format!("Question {} of 3", index + 1));
+                }
                 stand_in.set_asks("ses_cms", vec![form]);
             }
             // The rate limits' conversation waits on a permission; another one waits behind it.
@@ -6178,15 +6234,8 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "computers-alone" {
                 stand_in.computers_alone();
             }
-            let backup = match screen.slug {
-                "computer-backup-healthy" => Some(kuvo::stand_in::areas::BackupSample::Healthy),
-                "computer-backup-due" => Some(kuvo::stand_in::areas::BackupSample::Due),
-                "computer-backup-failed" => Some(kuvo::stand_in::areas::BackupSample::Failed),
-                "computer-backup-off" => Some(kuvo::stand_in::areas::BackupSample::Off),
-                _ => None,
-            };
-            if backup.is_some() {
-                stand_in.set_backup_sample(backup);
+            if screen.slug == "computer-backups-retired" {
+                stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed));
             }
             if matches!(screen.slug, "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed") {
                 stand_in.setup_roles();
@@ -7000,13 +7049,17 @@ fn main() -> anyhow::Result<()> {
                         workspace.open_read_at_once(session, window, cx);
                     }
                     if let Some(view) = workspace.conversation() {
-                        if matches!(screen.slug, "questions" | "questions-back") {
+                        if matches!(screen.slug, "questions-middle" | "questions" | "questions-back") {
                             let card = view.read(cx).asks().clone();
                             card.update(cx, |card, cx| {
                                 card.pick(0, cx);
                                 card.pick(1, cx);
-                                card.next_question(cx);
+                                if screen.slug != "questions-middle" {
+                                    card.next_question(cx);
+                                    card.pick(1, cx);
+                                }
                                 if screen.slug == "questions-back" {
+                                    card.show_question(1, cx);
                                     card.show_question(0, cx);
                                 }
                             });
@@ -7030,7 +7083,7 @@ fn main() -> anyhow::Result<()> {
                         workspace.insights_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("library-") {
-                        workspace.library_sample(screen.slug, NOW, window, cx);
+                        workspace.library_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("market-") {
                         workspace.marketplace_sample(screen.slug.trim_end_matches("-picker"), window, cx);
@@ -7701,6 +7754,7 @@ fn main() -> anyhow::Result<()> {
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
+    joined::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {

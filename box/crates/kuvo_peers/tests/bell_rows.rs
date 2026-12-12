@@ -53,7 +53,8 @@ async fn the_bell_lists_its_own_rows_newest_first_each_worded_with_where_it_open
     assert!(update["detail"].as_str().unwrap().starts_with("Office"), "{update}");
     assert_eq!(update["service"], "codex");
     assert_eq!(update["provider"], "codex-cli");
-    assert_eq!(update["action"], json!({ "id": "update", "title": "Update", "primary": true, "busy": "Updating…", "again": "Try Again" }));
+    // (Outlined like every row's: only Update All, over the rows, is the main action.)
+    assert_eq!(update["action"], json!({ "id": "update", "title": "Update", "primary": false, "busy": "Updating…", "again": "Try Again" }));
     assert_eq!(update["seen"], false);
     // A question names its conversation after its title, and opens it.
     let ask = &rows[2];
@@ -134,6 +135,12 @@ async fn clear_all_keeps_the_asks_and_the_updates_still_at_work_and_update_all_o
         "title": "2 updates available", "detail": "On Office", "button": "Update All",
         "ids": ids(&before, &["OpenCode 2.5.0 is available", "Claude Code 2.1.340 is available"]),
     }));
+    // An update's second line is its computer alone: no "You have 0.174.0." waiting, no "It was
+    // 1.0.104." once it's done; the new version is in its title.
+    let detail = |title: &str| before["bell"].as_array().unwrap().iter().find(|row| row["title"] == title).unwrap()["detail"].clone();
+    for title in ["Grok updated to 1.0.106", "Codex 0.175.0 is available", "OpenCode 2.5.0 is available", "Claude Code 2.1.340 is available"] {
+        assert_eq!(detail(title), "Office", "{title}");
+    }
 
     let mut registry = kuvo_server::Registry::new();
     peers.register_bell(&mut registry);

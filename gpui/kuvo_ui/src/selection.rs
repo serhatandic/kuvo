@@ -677,6 +677,35 @@ type LinkClick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// wraps is drawn as one element on each line it's on.
 pub type ItemOverlay = Rc<dyn Fn(Bounds<Pixels>, ItemPart, &mut Window, &mut App) -> AnyElement>;
 
+/// An attachment's name in words already sent, drawn as a message's field drew it while it was
+/// written (`TextField::set_atoms`): on the accent's pill, reaching into the gap either side. Its
+/// stretch is the name's words alone (" crash.log " drawn for "[crash.log]": its words, not the
+/// gaps), and they're the text's own, in the accent (`markdown::recolor`): selected and copied with
+/// it. It takes no pointer. `selector` names each line's part for tests (`{selector}-{part}`).
+pub fn name_chip(selector: impl Into<SharedString>) -> ItemOverlay {
+    let selector: SharedString = selector.into();
+    Rc::new(move |words: Bounds<Pixels>, part: ItemPart, _: &mut Window, cx: &mut App| {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        let pill = crate::text_field::name_pill::around(Bounds::new(point(px(0.), px(-1.)), size(words.size.width, words.size.height + px(2.))));
+        let selector = format!("{selector}-{}", part.index);
+        gpui::div()
+            .debug_selector(move || selector)
+            .relative()
+            .size_full()
+            .child(
+                gpui::div()
+                    .absolute()
+                    .left(pill.origin.x)
+                    .top(pill.origin.y)
+                    .w(pill.size.width)
+                    .h(pill.size.height)
+                    .rounded(crate::text_field::name_pill::RADIUS)
+                    .bg(crate::text_field::name_pill::fill(&cx.theme().colors)),
+            )
+            .into_any_element()
+    })
+}
+
 /// Which part of a stretch an [`ItemOverlay`] draws: its first line's (where the item's mark goes),
 /// and whether the stretch goes on to the next line, or came from the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

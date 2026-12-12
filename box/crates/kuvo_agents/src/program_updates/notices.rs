@@ -499,24 +499,16 @@ impl UpdateNotices {
             progress: notice.progress.clone(),
         };
         if notice.kind == Kind::Updated {
+            // (Its title says the version it has now; the one it had isn't said, so its row's
+            // second line stays short.)
             served.title = format!("{name} updated to {}", notice.version);
-            // (An update run from Kuvo says nothing more: its title says the version it has now.)
-            served.body = match (&notice.progress, &notice.from) {
-                (Some(Progress::Updated), _) | (_, None) => String::new(),
-                (_, Some(from)) => format!("It was {from}."),
-            };
             return served;
         }
-        let installed = notice.from.as_deref();
-        let have = installed
-            .map(|installed| format!("You have {installed}."))
-            .unwrap_or_default();
+        // (Nor the version it has while one's waiting: the title says the new one.)
         if matches!(notice.progress, Some(Progress::Updating)) {
-            served.body = have;
             return served;
         }
         if notice.updates == Some(true) {
-            served.body = have;
             served.action = Some(Action {
                 id: "update",
                 label: "Update",
@@ -526,18 +518,13 @@ impl UpdateNotices {
         // A notice from an older build did not keep its updater metadata. Don't give
         // misleading manual-update advice until that program is read again.
         if notice.updates.is_none() {
-            served.body = have;
             return served;
         }
         let how = match notice.shown.as_deref() {
             Some(shown) => format!("Update it with “{shown}”."),
             None => format!("Update {name} the way you installed it."),
         };
-        served.body = [have, how]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        served.body = how;
         served
     }
 }
@@ -595,7 +582,7 @@ mod tests {
         let notices = UpdateNotices::new(&home.path().join("agents"));
         notices.note(codex("0.173.0", "0.174.0"), false);
         let offered = notices.bell_list();
-        assert_eq!((offered[0].title.as_str(), offered[0].body.as_str()), ("Codex 0.174.0 is available", "You have 0.173.0."));
+        assert_eq!((offered[0].title.as_str(), offered[0].body.as_str()), ("Codex 0.174.0 is available", ""), "the title says the new version; the old one isn't said");
         assert!(notices.progress("codex", None));
         assert_eq!(notices.bell_list()[0].progress, Some(Progress::Updating));
         let done = UpdateResult { updated: true, target: Some("0.174.0".into()), version: Some("0.174.0".into()), message: None, reason: None };
@@ -607,9 +594,9 @@ mod tests {
         assert_eq!(updated[0].progress, Some(Progress::Updated));
     }
 
-    /// One the agent did on its own still says what it was.
+    /// One the agent did on its own says only what it has now, in its title, as one run from Kuvo does.
     #[test]
-    fn an_agent_that_updated_itself_says_what_it_was() {
+    fn an_agent_that_updated_itself_says_only_what_it_has_now() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
         std::fs::write(home.path().join("box/agents-update-themselves.json"), "true").unwrap();
@@ -617,6 +604,6 @@ mod tests {
         notices.note(codex("0.173.0", "0.173.0"), true);
         notices.note(codex("0.174.0", "0.174.0"), true);
         let updated = notices.bell_list();
-        assert_eq!((updated[0].title.as_str(), updated[0].body.as_str()), ("Codex updated to 0.174.0", "It was 0.173.0."));
+        assert_eq!((updated[0].title.as_str(), updated[0].body.as_str()), ("Codex updated to 0.174.0", ""));
     }
 }

@@ -42,8 +42,6 @@ mod joining;
 mod manage;
 #[path = "computers_rental.rs"]
 pub mod rental;
-#[path = "computers_backup.rs"]
-mod backup;
 use manage::Sheet;
 
 /// The widest the page's cards grow (Settings' width).
@@ -149,9 +147,6 @@ enum Item {
     Note { key: String, words: String, busy: bool },
     /// What couldn't be read, and why: [`kuvo_ui::CouldntLoad`], in a page's line.
     Failed { key: String, words: String },
-    /// Its backups, in one row as its own box says them (`key`: the computer's), over Settings;
-    /// `busy`: Back Up Now asked.
-    Backup { key: String, row: kuvo_box::backups::BackupRow, busy: bool },
     /// Its settings, kept on it by its box: the row that opens them (`place`, the settings' key),
     /// over Details.
     Settings { place: String },
@@ -348,8 +343,6 @@ pub struct ComputersView {
     offer_sandbox: bool,
     /// Details open on a computer's page.
     details: bool,
-    /// Each computer's backup row as its box said it (by key, the page's), and its reads.
-    backups: backup::Backups,
     /// The sandbox whose page is shown: its key then, and its id, kept across the key it joins as.
     shown_sandbox: Option<(String, String)>,
     /// Where billing opens, as the box said it, until it's opened.
@@ -421,7 +414,6 @@ impl ComputersView {
             main_key: None,
             offer_sandbox: false,
             details: false,
-            backups: backup::Backups::default(),
             shown_sandbox: None,
             portal: Default::default(),
             opened: None,
@@ -487,7 +479,6 @@ impl ComputersView {
             Item::Note { key: at, words, .. } if at == key => Some((words.clone(), String::new())),
             Item::Failed { key: at, words } if at == key => Some((words.clone(), String::new())),
             Item::Work { key: at, title, line, .. } if at == key => Some((title.clone(), line.clone())),
-            Item::Backup { row, .. } if key == "computer-backup" => Some(self.backup_said(row)),
             Item::Head { line, .. } if key == "computer-head-line" => Some((line.clone(), String::new())),
             Item::Update { title, words, .. } if key == "setup-update" => Some((title.clone(), words.clone())),
             Item::Plan { title, words, .. } if key == "sandbox-plan" => Some((title.clone(), words.clone())),
@@ -736,7 +727,6 @@ impl ComputersView {
             }
             self.shown = shown;
             self.details = false;
-            self.backups.page_changed();
             self.confirm = None;
             self.sheet = None;
             self.sheet_problem = None;
@@ -938,8 +928,6 @@ impl ComputersView {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        // (The shown computer's backup row, asked of its box once a page; read at once in tests.)
-        self.read_backup_shown(cx);
         let mut items = match self.shown.clone() {
             Shown::All => self.all_items(cx),
             Shown::This => self.page_items(self.this(), cx),
@@ -1164,8 +1152,8 @@ impl ComputersView {
             return format!("Connected · the {} you’re on", title.strip_prefix("This ").unwrap_or(&title));
         }
         let words = if computer.title.is_empty() { computer.reach_title(&computer.reach) } else { computer.title.clone() };
-        match (computer.reach.as_str(), computer.last_seen) {
-            ("away", Some(seen)) => format!("{words} · last seen {}", seen_ago(seen as f64, self.now.unwrap_or_else(crate::time::now_ms))),
+        match (computer.reach.as_str(), &computer.last_seen_words) {
+            ("away", Some(seen)) => format!("{words} · last seen {seen}"),
             _ => words,
         }
     }
@@ -1217,13 +1205,12 @@ impl ComputersView {
         }
         // What's at work there, each opening it; on one that's away, what waits for it.
         let away = computer.reach == "away" && !computer.here;
-        let now = self.now.unwrap_or_else(crate::time::now_ms);
         let work: Vec<&kuvo_box::areas::AtWork> = computer.at_work.iter().collect();
         if !work.is_empty() {
             items.push(Item::Group(if away { "Waiting".into() } else { "At Work".into() }));
             let count = work.len();
             items.extend(work.iter().enumerate().map(|(ix, at)| {
-                let ago = at.since.map(|since| crate::time::ago(since as f64, now)).filter(|ago| ago != "now");
+                let ago = at.since_short.clone().filter(|ago| ago != "now");
                 let (title, first) = match (&at.bot, &at.title) {
                     (Some(bot), title) => (bot.clone(), title.clone().or_else(|| at.project.clone())),
                     (None, Some(title)) => (title.clone(), at.agent.clone().or_else(|| at.project.clone())),
@@ -1259,7 +1246,6 @@ impl ComputersView {
         // Its settings, kept on it (not yet where it's a sandbox still being made), and Details.
         let key = if computer.here { String::new() } else { computer.key.clone() };
         items.push(Item::Top);
-        items.extend(self.backup_item(&computer));
         if !computer.key.starts_with("sandbox:") {
             items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         }
@@ -1822,14 +1808,13 @@ impl ComputersView {
                     div().debug_selector(move || key.into()).child(div().debug_selector(move || button_key).child(button))
                 }))
                 .into_any_element(),
-            Item::Backup { key, row, busy } => self.backup_row(key, row, busy, cx),
             Item::Settings { place } => ListRow::new("computer-settings", "Settings")
                 .selector("computer-settings")
-                .in_card(!matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Backup { .. })), false)
+                .in_card(true, false)
                 .opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(place.clone())))))
                 .into_any_element(),
             Item::Details { open } => {
-                let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. } | Item::Backup { .. }));
+                let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. }));
                 ListRow::new("computer-details", "Details")
                     .selector("computer-details")
                     .in_card(alone, !open)
@@ -2158,18 +2143,6 @@ pub(crate) fn state_word(computer: &Computer) -> String {
 /// How an away computer stands, in the box's words.
 fn away_words(computer: &Computer) -> String {
     [computer.title.clone(), computer.reach_title("away")].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
-}
-
-/// When an away computer was last heard from: "just now", "5 minutes ago", "3 hours ago".
-fn seen_ago(then: f64, now: f64) -> String {
-    let minutes = ((now - then) / 60_000.).max(0.) as u64;
-    let (count, unit) = match minutes {
-        0 => return "just now".into(),
-        1..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 /// A word with its first letter capitalised (a plan's id where its name isn't read yet).

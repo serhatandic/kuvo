@@ -2,80 +2,26 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kuvo_box::display_words::{self, TimeWords};
+pub use kuvo_box::display_words::Direction;
+
 /// Now, in ms since 1970.
 pub fn now_ms() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64)
 }
 
-/// How long ago `then` was, at `now` (both ms since 1970), as a sidebar row says it: "now", "5m",
-/// "3h", "2d", "1w", "1mo", "1y".
-pub fn ago(then: f64, now: f64) -> String {
-    let seconds = ((now - then) / 1000.0).max(0.0);
-    let minutes = seconds / 60.0;
-    let hours = minutes / 60.0;
-    let days = hours / 24.0;
-    if minutes < 1.0 {
-        "now".into()
-    } else if hours < 1.0 {
-        format!("{}m", minutes as u64)
-    } else if days < 1.0 {
-        format!("{}h", hours as u64)
-    } else if days < 7.0 {
-        format!("{}d", days as u64)
-    } else if days < 30.0 {
-        format!("{}w", (days / 7.0) as u64)
-    } else if days < 365.0 {
-        format!("{}mo", (days / 30.0) as u64)
-    } else {
-        format!("{}y", (days / 365.0) as u64)
+/// How long ago (`Past`) or until (`Future`) `at` is, at `now` (both ms since 1970), by the box's
+/// one rule: `short` "3h" ("now"), `words` "3h ago" ("just now"); a future time is a countdown
+/// someone waits on, "2h 30m" and "in 2h 30m" ("due now"). Both empty for a time that isn't known.
+/// The one relative time this app words itself: for a time its box doesn't word yet, or one that
+/// has to tick on screen between the box's answers (how long a computer has been away, a usage
+/// window's reset).
+pub fn relative(at: f64, now: f64, direction: Direction) -> TimeWords {
+    match direction {
+        Direction::Past => display_words::age(at, now),
+        Direction::Future => display_words::countdown(at, now),
     }
-}
-
-/// When something last looked (the app for an update), at `now`: "Last checked 5 minutes ago."
-pub fn last_checked(checked: Option<f64>, now: f64) -> String {
-    let Some(checked) = checked else { return "Not checked yet.".into() };
-    let minutes = ((now - checked) / 60_000.0).max(0.0) as u64;
-    let (count, unit) = match minutes {
-        0 => return "Last checked just now.".into(),
-        1..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("Last checked {count} {unit}{} ago.", if count == 1 { "" } else { "s" })
-}
-
-/// How long until `then`, at `now`: "52 min", "3 h 40 min", "4 days".
-pub fn until(then: f64, now: f64) -> String {
-    let minutes = (((then - now) / 60_000.0).max(0.0)).ceil() as u64;
-    if minutes < 60 {
-        format!("{} min", minutes.max(1))
-    } else if minutes < 24 * 60 {
-        match minutes % 60 {
-            0 => format!("{} h", minutes / 60),
-            rest => format!("{} h {rest} min", minutes / 60),
-        }
-    } else {
-        let days = minutes / (24 * 60);
-        if days == 1 { "1 day".into() } else { format!("{days} days") }
-    }
-}
-
-/// A scheduled time for the sidebar. Times more than a day away use the viewer's local clock.
-pub fn next_wake(due: f64, now: f64) -> Option<String> {
-    const DAY: f64 = 86_400_000.;
-    let ahead = due - now;
-    if !ahead.is_finite() || ahead <= 0. {
-        return None;
-    }
-    if ahead <= DAY {
-        // Keep the relative form even when rounding the final minute up to 24 hours.
-        let soon = if ahead > DAY - 60_000. { "24 h".into() } else { until(due, now) };
-        return Some(format!("in {soon}"));
-    }
-    let seconds = (due / 1000.) as i64;
-    let local_day = (seconds + crate::pasted::utc_offset(seconds)).div_euclid(86_400);
-    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][local_day.rem_euclid(7) as usize];
-    Some(format!("{weekday} {}", clock(due)))
+    .unwrap_or(TimeWords { short: String::new(), words: String::new(), changes_at: None })
 }
 
 /// The days from 1970-01-01 to a day of the calendar.
@@ -147,50 +93,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_last_check_is_said_in_words() {
-        let now = 1_000_000_000_000.0;
-        assert_eq!(last_checked(None, now), "Not checked yet.");
-        assert_eq!(last_checked(Some(now - 20_000.0), now), "Last checked just now.");
-        assert_eq!(last_checked(Some(now - 60_000.0), now), "Last checked 1 minute ago.");
-        assert_eq!(last_checked(Some(now - 5.0 * 3_600_000.0), now), "Last checked 5 hours ago.");
-        assert_eq!(last_checked(Some(now - 3.0 * 86_400_000.0), now), "Last checked 3 days ago.");
-    }
-
-    #[test]
-    fn times_read_as_a_sidebar_says_them() {
-        let now = 1_000_000_000_000.0;
-        let ago_ = |ms: f64| ago(now - ms, now);
-        assert_eq!(ago_(10_000.0), "now");
-        assert_eq!(ago_(5.0 * 60_000.0), "5m");
-        assert_eq!(ago_(3.0 * 3_600_000.0), "3h");
-        assert_eq!(ago_(2.0 * 86_400_000.0), "2d");
-        assert_eq!(ago_(8.0 * 86_400_000.0), "1w");
-        assert_eq!(ago_(45.0 * 86_400_000.0), "1mo");
-    }
-
-    #[test]
-    fn next_wake_reads_as_a_future_time() {
-        let now = 1_794_622_400_000.;
-        assert_eq!(next_wake(now - 1., now), None);
-        assert_eq!(next_wake(now, now), None);
-        assert_eq!(next_wake(now + 180_000., now).as_deref(), Some("in 3 min"));
-        assert_eq!(next_wake(now + 7_200_000., now).as_deref(), Some("in 2 h"));
-        assert_eq!(next_wake(now + 86_400_000., now).as_deref(), Some("in 24 h"));
-        let due = now + 2. * 86_400_000.;
-        let seconds = due as i64 / 1000;
-        let day = (seconds + crate::pasted::utc_offset(seconds)).div_euclid(86_400);
-        let weekday = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][(day + 3).rem_euclid(7) as usize];
-        assert_eq!(next_wake(due, now).unwrap(), format!("{weekday} {}", clock(due)));
-    }
-
-    #[test]
-    fn a_reset_reads_as_how_long_until_it() {
-        let now = 1_794_622_400_000.;
-        let at = |minutes: f64| span(now + minutes * 60_000., now);
-        assert_eq!([at(-1.), at(0.), at(0.5), at(45.), at(60.), at(130.), at(4. * 1440. + 600.)], ["now", "now", "1m", "45m", "1h", "2h 10m", "4d"]);
-    }
-
-    #[test]
     fn a_due_day_reads_from_today() {
         // 2026-11-14T02:13:20Z; a clock three hours behind UTC still shows the 13th.
         let ms = 1_794_622_400_000.0;
@@ -245,31 +147,7 @@ pub fn moment(ms: f64, now: f64) -> String {
     format!("{}, {}", date(ms, now), clock(ms))
 }
 
-/// How long until `ms`, as a usage card's last column writes it: "45m", "2h 10m", "4d"; "now" once
-/// it's come.
-pub fn span(ms: f64, now: f64) -> String {
-    let minutes = ((ms - now) / 60_000.).ceil();
-    if !minutes.is_finite() || minutes <= 0. {
-        return "now".into();
-    }
-    let minutes = minutes as u64;
-    match minutes {
-        ..60 => format!("{minutes}m"),
-        60..1440 if minutes % 60 == 0 => format!("{}h", minutes / 60),
-        60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
-        _ => format!("{}d", minutes / 1440),
-    }
-}
-
-/// How long ago `ms` was, after "Updated ": "just now", "3m ago", "2h ago", "4d ago".
-pub fn ago_words(ms: f64, now: f64) -> String {
-    match ago(ms, now).as_str() {
-        "now" => "just now".into(),
-        ago => format!("{ago} ago"),
-    }
-}
-
-/// A day and its time, as a backup row says when it ran: "Today at 04:00", "Yesterday at 04:00",
+/// A day and its time, as a box's `day` word says it: "Today at 04:00", "Yesterday at 04:00",
 /// else its date ("Dec 3 at 04:00").
 pub fn day_at(ms: f64, now: f64) -> String {
     let local = |ms: f64| {

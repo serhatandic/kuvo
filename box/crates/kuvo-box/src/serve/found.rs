@@ -105,6 +105,9 @@ async fn list(rows: Option<&AccountRows>, engine: &kuvo_engine::Engine) -> Value
             let signed_in = row["connections"].as_array().is_some_and(|all| !all.is_empty());
             let mut agent = json!({"id": row["id"], "name": row["metadata"]["accountName"].as_str().or(row["name"].as_str()).or(row["id"].as_str()),
                 "installed": row["metadata"]["installed"] != false, "signedIn": signed_in});
+            if let Some(short) = row["metadata"]["accountShortName"].as_str() {
+                agent["shortName"] = json!(short);
+            }
             if let Some(label) = row["metadata"]["account"].as_str().filter(|label| signed_in && !label.is_empty()) {
                 agent["label"] = json!(label);
             }

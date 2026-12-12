@@ -68,10 +68,20 @@ workspace wrapper keeps its compiled-in source paths correct. Removing a checkou
 directory after the job finishes is safe. Plain Cargo, Clippy, other Cargo subcommands, release/cross builds, target/build
 directories and custom workspace wrappers set through arguments or environment stay isolated.
 The shared intermediate directories are private to the lane wrappers; do not point plain Cargo at them. Set `KUVO_SHARED_CARGO=0` to opt out.
-Before and after a shared build its lane prunes its intermediate cache if it exceeds 40 GiB
-(desktop) or 32 GiB (box), or disk space is below 20 GiB; it refuses to start if pruning cannot
+Shared development and test builds omit debug info to fit more builds in the cache. Debug
+assertions and overflow checks stay on. For source locations in backtraces or a debugger,
+prefix the wrapper command with `CARGO_PROFILE_DEV_DEBUG=2`, or use `CARGO_PROFILE_TEST_DEBUG=2`
+for tests alone. Switching settings can recompile dependencies.
+
+Before and after a shared build its lane prunes its intermediate cache if it exceeds 16 GiB
+(desktop) or 20 GiB (box), or disk space is below 20 GiB; it refuses to start if pruning cannot
 restore 20 GiB of headroom. This is a cache bound between jobs, not a hard filesystem quota;
 other processes and a build in progress can consume space.
+
+If Cargo is set up to compile through sccache, these wrappers and the app's build first make sure
+its shared server runs, with the system's temporary folder (`scripts/sccache-server.sh`). A server
+keeps the `TMPDIR` it started with, and a session's is deleted. One already running is left alone,
+and the build keeps its own `TMPDIR`.
 
 The build scheduler gives desktop Rust (`rust`) and box Rust (`rust-box`) one slot
 each, and gives `mac-build` and `box` two slots each. Waiting jobs take turns in ticket order

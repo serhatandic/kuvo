@@ -15,6 +15,7 @@ case "$lane" in
     rust) workspace=gpui; limit=$((16 * 1024 * 1024)) ;;
     *) exit 64 ;;
 esac
+"$scripts/sccache-server.sh"
 case "${1:-}" in
     build|check|test|run) ;;
     *) exec cargo "$@" ;;
@@ -64,6 +65,13 @@ export RUSTC_WORKSPACE_WRAPPER="$scripts/rustc-worktree.sh"
 # Incremental caches are large and tied to individual checkouts; dependencies
 # and unchanged workspace crates are already reused by Cargo.
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+# On macOS, debug info leaves object files beside each checkout's test binaries.
+# Keep more builds between prunes. The test profile inherits dev, including
+# explicit requests for debug info. Assertions and overflow checks stay on.
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+# Cargo otherwise strips binaries after linking at debug=0. Avoid that extra
+# pass (and rust-objcopy's missing libLLVM on the Mini's pinned toolchain).
+export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-none}"
 # Half the compile jobs and test threads when memory is already tight as the job starts (user 12-01:
 # the Mini froze for ten minutes with a box build at full width beside nine agent sessions). With
 # room, a job keeps every core, so it isn't slower. KUVO_HEAVY_TIGHT sets the threshold (% free).

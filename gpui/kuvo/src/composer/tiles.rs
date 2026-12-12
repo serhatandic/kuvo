@@ -236,9 +236,10 @@ fn open_pictures(gallery: &[PathBuf], at: usize, client: &BoxClient, return_focu
     crate::image_viewer::open(crate::image_viewer::OpenRequest { items, active: at, return_focus: Some(return_focus.clone()), on_change: None }, window, cx);
 }
 
-/// A name cut in its middle to fit a tile ("Pasted….46.png"); whole where it fits.
-pub fn short_name(name: &str) -> String {
-    kuvo_ui::middle_cut(name, 14)
+/// A name as a tile's caption says it: cut once, in its middle, to what fits the tile's width
+/// ("Pasted….46.png"), so its end isn't cut again; whole where it fits. Its tooltip says it whole.
+pub fn caption(name: &str, cx: &App) -> String {
+    kuvo_ui::middle_cut_to_fit(name, px(TILE), TypeSize::Caption.size(), cx)
 }
 
 /// What a tile draws: its place among the tiles around it (`at`, the number its parts' selectors
@@ -311,7 +312,7 @@ pub fn tile(face: Face, open: Option<Open>, remove: Option<Open>, cx: &App) -> A
         .when_some(open, |d, open| d.cursor_pointer().on_click(open))
         .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
         .child(preview)
-        .child(div().debug_selector(move || named).pt(px(1.)).truncate().text_ui(TypeSize::Caption).text_color(c.text).child(short_name(&name)))
+        .child(div().debug_selector(move || named).pt(px(1.)).truncate().text_ui(TypeSize::Caption).text_color(c.text).child(caption(&name, cx)))
         .children(detail.map(|detail| {
             let selector = format!("attached-detail-{at}-{detail}");
             div().debug_selector(move || selector).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)
@@ -507,9 +508,20 @@ pub fn previews(cx: &mut App) -> Entity<Previews> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_long_name_is_cut_in_its_middle() {
-        assert_eq!(short_name("crash-1130.log"), "crash-1130.log");
-        assert_eq!(short_name("Pasted Image 2026-11-30 at 15.02.46.png"), "Pasted….46.png");
+    /// A tile's caption is cut once, in its middle, to what fits its width: never cut again at its
+    /// end ("Pasted….36…"), and names alike stay apart by their ends.
+    #[gpui::test]
+    fn a_long_name_is_cut_once_in_its_middle_to_fit_its_tile(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(caption("crash.log", cx), "crash.log");
+            let names = ["Pasted Image 2026-12-12 at 10.25.36.png", "Pasted Image 2026-12-12 at 10.25.54.png"];
+            let shown: Vec<String> = names.iter().map(|name| caption(name, cx)).collect();
+            for (name, shown) in names.iter().zip(&shown) {
+                assert!(kuvo_ui::path::text_width(shown, TypeSize::Caption.size(), cx) <= px(TILE), "{shown:?} fits its tile");
+                assert_eq!(shown.matches('…').count(), 1, "cut once: {shown:?}");
+                assert!(shown.ends_with(&name[name.len() - 6..]), "its end kept: {shown:?}");
+            }
+            assert_ne!(shown[0], shown[1], "told apart");
+        });
     }
 }

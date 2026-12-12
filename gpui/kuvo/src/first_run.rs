@@ -38,6 +38,7 @@ use kuvo_ui::{
 
 use crate::agent_rows::{self, Pressed};
 use crate::areas::Reading;
+use crate::new_folder::{MakesFolders, NewFolder};
 use crate::settings::sign_in::{self, SignIn};
 use crate::workspace::{BoxState, held_words};
 use crate::{ToggleAppearance, computers, time, title_bar};
@@ -149,6 +150,8 @@ pub struct FirstRun {
     /// opened from, to go back up to where the box couldn't list this one.
     browsing: Option<(String, Listed)>,
     browsed_from: Option<String>,
+    /// New Folder… open in the folder being looked through.
+    new_folder: Option<NewFolder>,
     /// Which read of the accounts is the latest asked for: an older one's answer is dropped.
     accounts_asked: u64,
     /// How many times in a row the box said it's still reading its providers.
@@ -239,6 +242,7 @@ impl FirstRun {
             chosen: None,
             browsing: None,
             browsed_from: None,
+            new_folder: None,
             accounts_asked: 0,
             providers_tries: 0,
             starting_agents: false,
@@ -801,6 +805,7 @@ impl FirstRun {
 
     fn show(&mut self, step: Step, cx: &mut Context<Self>) {
         self.step = step;
+        self.new_folder = None;
         self.allow_shown |= step == Step::Allow;
         self.wants_focus = true;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -1089,6 +1094,7 @@ impl FirstRun {
 
     /// Looks through the computer's folders, from `path` (none: its home folder).
     pub fn browse(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.close_new_folder(cx);
         let path = path.unwrap_or_else(|| match &self.folders {
             Reading::Ready(suggested) if !suggested.home.is_empty() => suggested.home.clone(),
             _ => "~/".into(),
@@ -1129,6 +1135,14 @@ impl FirstRun {
         cx.notify();
     }
 
+    /// New Folder…, in the folder looked at: a name typed in place.
+    pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
+        self.new_folder = Some(NewFolder::new(cx));
+        // (It's over the folders, in view however far down they were scrolled.)
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     /// The folder looked at is the one to start in.
     fn use_browsed(&mut self, cx: &mut Context<Self>) {
         let Some((path, Listed::Ready(_))) = self.browsing.clone() else { return };
@@ -1137,6 +1151,38 @@ impl FirstRun {
         self.chosen = (!suggested).then(|| path.clone());
         self.place = Some(StartIn::Project(path));
         self.show(Step::Where, cx);
+    }
+}
+
+impl MakesFolders for FirstRun {
+    fn new_folder(&mut self) -> &mut Option<NewFolder> {
+        &mut self.new_folder
+    }
+
+    /// Made, the folder is opened, ready for Use This Folder.
+    fn make_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Listed::Ready(folder))) = &self.browsing else { return };
+        let folder = folder.path.clone();
+        let Some((asked, name)) = self.new_folder.as_mut().and_then(|new| Some((new.id(), new.ask(cx)?))) else { return };
+        self.run(
+            move |client| client.make_folder(&folder, &name),
+            move |this, made, cx| {
+                // (Given up, or another folder opened meanwhile: nothing to open.)
+                let Some(new) = this.new_folder.as_mut().filter(|new| new.id() == asked) else { return };
+                match made {
+                    Ok(path) => this.browse(Some(path), cx),
+                    Err(error) => new.refused(said(&error)),
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn close_new_folder(&mut self, cx: &mut Context<Self>) {
+        // (The keyboard goes back to the card: Return uses the folder shown, Escape goes back.)
+        self.wants_focus |= self.new_folder.take().is_some();
+        cx.notify();
     }
 }
 
@@ -1225,6 +1271,11 @@ impl FirstRun {
 
     /// The same, the way on in the box's words (`quiet`: a quiet button, as Skip for now is).
     fn foot_as(&self, back: bool, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
+        self.foot_with(back, None, next, quiet, cx)
+    }
+
+    /// The same, with something more (`start`) after Back.
+    fn foot_with(&self, back: bool, start: Option<AnyElement>, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("first-run-next", next).size(ButtonSize::Medium).loading(self.settling()).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
         div()
             .flex()
@@ -1232,6 +1283,7 @@ impl FirstRun {
             .items_center()
             .pt(space::S1)
             .when(back, |d| d.child(Button::new("first-run-back", "Back").icon(IconName::ArrowLeft).ghost().on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))))
+            .children(start)
             .child(div().flex_1())
             .child(div().debug_selector(move || format!("first-run-next-{}", if quiet { "quiet" } else { "primary" })).child(if quiet { button.ghost().quiet() } else { button.primary().shortcut("↵") }))
             .into_any_element()
@@ -1813,7 +1865,7 @@ impl FirstRun {
             for (ix, folder) in suggested.iter().enumerate() {
                 let path = from_home(&folder.path, &home);
                 let detail = match folder.seen {
-                    Some(seen) => match time::ago(seen as f64, now).as_str() {
+                    Some(seen) => match time::relative(seen as f64, now, time::Direction::Past).short.as_str() {
                         "now" => format!("{path} · just now"),
                         ago => format!("{path} · {ago} ago"),
                     },
@@ -1831,7 +1883,7 @@ impl FirstRun {
         vec![heading("Where to work", None, cx), self.body(body), self.foot(true, "Continue", cx)]
     }
 
-    fn browse_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn browse_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let Some((path, listed)) = self.browsing.clone() else { return Vec::new() };
         let home = match &self.folders {
@@ -1862,6 +1914,9 @@ impl FirstRun {
                 .child(div().debug_selector(|| "first-run-browse-path".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(from_home(&path, &home)))
                 .into_any_element(),
         ];
+        // New Folder…: where the computer makes one by its name, once the folder's read.
+        let offers_new = matches!(listed, Listed::Ready(_)) && self.client.makes_folders();
+        body.extend(self.new_folder.as_mut().filter(|_| offers_new).map(|new| new.row("first-run-new-folder", window, cx)));
         // The folders in it, a pick list in the card: each opens the next folder down. (The list
         // is "first-run-browse", so its empty line is "first-run-browse-empty".)
         let folders = PickerList::new("first-run-browse").inline().max_height(px(f32::MAX));
@@ -1887,7 +1942,9 @@ impl FirstRun {
                     .into_any_element(),
             ),
         }
-        vec![heading("Choose a folder", Some(&format!("On {}.", Self::in_a_sentence(&self.computer_name()))), cx), self.body(body), self.foot(true, "Use This Folder", cx)]
+        let new_button = (offers_new && self.new_folder.is_none())
+            .then(|| Button::new("first-run-folder-new", "New Folder…").ghost().on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx))).into_any_element());
+        vec![heading("Choose a folder", Some(&format!("On {}.", Self::in_a_sentence(&self.computer_name()))), cx), self.body(body), self.foot_with(true, new_button, "Use This Folder".into(), false, cx)]
     }
 
     /// The box is older than this app needs: said in the window's own words, with nothing to go
@@ -1930,7 +1987,7 @@ impl Render for FirstRun {
                 Step::Keys => self.keys_step(cx),
                 Step::Allow => self.allow_step(cx),
                 Step::Where => self.where_step(cx),
-                Step::Browse => self.browse_step(cx),
+                Step::Browse => self.browse_step(window, cx),
             }
         };
         let allows = self.allows(cx);

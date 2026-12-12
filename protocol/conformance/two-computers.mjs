@@ -19,7 +19,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { until } from "./adapter.mjs";
+import { relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { standInAcp } from "./acp.mjs";
 
@@ -93,6 +93,9 @@ try {
   }
   clearTimeout(starting);
   const computers = { A: a, B: b };
+  const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
+  const held = [];
+  let resume;
   console.log(JSON.stringify({ relay: relay.url, A: { home: a.home, key: key.A }, B: { home: b.home, key: key.B } }));
   for (;;) {
     if (!commands.length) await new Promise((resolve) => { heard = resolve; });
@@ -101,7 +104,16 @@ try {
     try {
       const [object, method] = call.split(".");
       assert.ok(computers[on], `There's no computer ${on}.`);
-      if (object === "box") {
+      if (object === "relay") {
+        // Only B's mail to A. The app on A can still reach B over its own paired connection.
+        if (method === "pause") {
+          resume = relay.intercept(address(b), address(a), packet => { held.push(packet); return true; });
+        } else {
+          assert.equal(method, "resume");
+          resume();
+          for (const packet of held.splice(0)) relay.replay(packet);
+        }
+      } else if (object === "box") {
         assert.ok(["stop", "start"].includes(method), `A box only stops and starts, not ${call}.`);
         if (method === "stop") { await running[on]?.stop(); running[on] = null; }
         else {

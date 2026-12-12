@@ -1,8 +1,15 @@
 // One small record per setup. Only its holder can replace the authorized roster.
+//
+// What a computer may rely on later (who holds the lease, its term, the roster, the number floor)
+// is on disk before it's answered, written off the event loop. A renewal that changes none of
+// those only moves the time, and stays in memory: losing it in a crash grants nobody else the
+// lease, because after a start nobody may take over until every lease the last run could have
+// granted has ended (`RESTART_GRACE_MS`), and each is taken to last as long as it could (`floor`).
 import { createPublicKey, verify } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { open, rename, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const KEY = /^[\w-]{43}$/;
 const SETUP = /^set_[\w-]{22}$/;
@@ -10,10 +17,22 @@ const DOMAIN = 'kuvo-link setup lease v1\0';
 const LEASE_MS = 60_000;
 const RESTART_GRACE_MS = 120_000;
 const MAX_REQUEST = 24_000;
+// Saves under way or waiting, of all setups; changes waiting behind one setup's save; and setups
+// whose last save may or may not have reached the disk. Past any, a change is refused (503) and
+// its computer asks again; routine renewals of other setups go on.
+const MAX_SAVES = 128;
+const MAX_WAITING = 8;
+const MAX_IN_DOUBT = 1024;
+// Fewer than Node's four file threads, so a slow disk leaves one for everything else.
+const WRITERS = 3;
+const SETTLE_AT_ONCE = 32;
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 
 type Roster = Record<string, string>;
 type Lease = { holder: string; term: number; starts: number; expires: number; high: number; roster: Roster; lastWrite: number; relayHost: boolean };
+// What a routine renewal moved, over the setup's record on disk.
+type Renewal = Pick<Lease, 'term' | 'expires' | 'lastWrite' | 'relayHost'>;
+type Outcome = { status: number; lease?: Lease; now?: number };
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): value is ObjectValue => typeof value === 'object' && value !== null && !Array.isArray(value);
 const key = (value: unknown): value is string => typeof value === 'string' && KEY.test(value);
@@ -26,16 +45,61 @@ function authorizedRoster(value: unknown, computer: string, sign: string): Roste
   return undefined;
 }
 
+function sameRoster(a: Roster, b: Roster): boolean {
+  const computers = Object.keys(a);
+  return computers.length === Object.keys(b).length && computers.every(computer => a[computer] === b[computer]);
+}
+
+function syncFolder(folder: string) {
+  const handle = openSync(folder, 'r');
+  try { fsyncSync(handle); } finally { closeSync(handle); }
+}
+
+// A save in its two steps: until `publish` begins, the record on disk is the old one for certain.
+export interface Disk {
+  stage(file: string, text: string): Promise<void>;
+  publish(staged: string, file: string): Promise<void>;
+}
+
+export const durable: Disk = {
+  stage: (file, text) => writeFile(file, text, { mode: 0o600, flush: true }),
+  async publish(staged, file) {
+    await rename(staged, file);
+    const folder = await open(dirname(file), 'r');
+    try { await folder.sync(); } finally { await folder.close(); }
+  },
+};
+
 export interface SetupLeaseOptions {
   // How many setups it keeps; past that, new ones are refused (each is a small file, kept for
   // good: its roster and number floor matter whenever its computers come back).
   max?: number;
   // Where it says it's full (once, until it has room again).
   log?: (line: string) => void;
+  // How records are saved (the tests make it slow or failing).
+  disk?: Disk;
 }
 
 export class SetupLeases {
   private readonly graceUntil: number;
+  private readonly disk: Disk;
+  // Routine renewals not on disk, the one renewed longest ago first.
+  private readonly renewals = new Map<string, Renewal>();
+  // While a setup's record is being saved, and after a save that may or may not have reached the
+  // disk: what's certain (undefined: no lease). Reads answer from it, and nothing more is granted
+  // until a save succeeds.
+  private readonly inDoubt = new Map<string, Lease | undefined>();
+  // Setups with a save under way: their other changes wait, in order.
+  private readonly turns = new Map<string, { tail: Promise<unknown>; waiting: number }>();
+  private saving = 0;
+  private writers = WRITERS;
+  private readonly waitingToWrite: (() => void)[] = [];
+  // No lease ends before this: what a run that ended without `close` may have granted. Never
+  // reported earlier again, as computers refuse a lease that goes back in time.
+  private floor: number;
+  // Whether a routine renewal may stay in memory.
+  private defer = true;
+  private closing: Promise<void> | undefined;
   private readonly max: number;
   private readonly log: (line: string) => void;
   private kept: number;
@@ -47,19 +111,148 @@ export class SetupLeases {
     this.graceUntil = now() + RESTART_GRACE_MS;
     this.max = options.max ?? 100_000;
     this.log = options.log ?? (() => {});
+    this.disk = options.disk ?? durable;
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     this.kept = readdirSync(this.folder).filter(name => name.endsWith('.json')).length;
+    this.left = join(privateFolder, 'setup-lease-renewals.json');
+    this.floor = now() + LEASE_MS;
+    try {
+      this.takeUp();
+      // Gone for certain before anything is renewed: found again after a crash, it would pass for
+      // the renewals of the run that crashed. What the last run renamed is for certain, too.
+      rmSync(this.left, { force: true });
+      syncFolder(privateFolder);
+      syncFolder(this.folder);
+    } catch {
+      this.defer = false;
+      this.log('Could not prepare the setup leases folder: every renewal is saved as it comes.');
+    }
   }
 
   private readonly folder: string;
+  private readonly left: string;
   private readonly now: () => number;
+
+  // What the last run left as it closed: its renewals, and its floor. Without it (a crash, or an
+  // earlier relay), the floor is what that run could have granted at most.
+  private takeUp() {
+    let left: unknown;
+    try { left = JSON.parse(readFileSync(this.left, 'utf8')); } catch { return; }
+    if (!object(left) || left.v !== 1 || !counter(left.floor) || !Array.isArray(left.renewals)) return;
+    for (const row of left.renewals) {
+      if (!Array.isArray(row)) continue;
+      const [setup, term, expires, lastWrite, relayHost] = row;
+      if (typeof setup === 'string' && SETUP.test(setup) && counter(term) && counter(expires) && counter(lastWrite))
+        this.renewals.set(setup, { term, expires, lastWrite, relayHost: relayHost === true });
+    }
+    this.floor = Math.min(this.floor, left.floor);
+  }
+
+  // The lease as it's known for certain. One small file read; undefined when there's none.
+  private load(setup: string): Lease | undefined {
+    if (this.inDoubt.has(setup)) return this.inDoubt.get(setup);
+    let lease: Lease;
+    try { lease = JSON.parse(readFileSync(join(this.folder, setup + '.json'), 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      this.renewals.delete(setup);
+      return undefined;
+    }
+    const renewal = this.renewals.get(setup);
+    // Renewals left by an earlier run may be older than the record (another relay ran between).
+    if (renewal && renewal.term === lease.term && renewal.expires >= lease.expires)
+      lease = { ...lease, ...renewal, lastWrite: Math.max(lease.lastWrite, renewal.lastWrite) };
+    else if (renewal) this.renewals.delete(setup);
+    return { ...lease, expires: Math.max(lease.expires, this.floor) };
+  }
+
+  private roomToSave(setup: string): boolean {
+    return this.saving < MAX_SAVES && (this.inDoubt.has(setup) || this.inDoubt.size < MAX_SAVES + MAX_IN_DOUBT);
+  }
+
+  // Puts a record on disk for certain, or throws. Only within the setup's turn.
+  private async save(setup: string, certain: Lease | undefined, updated: Lease) {
+    const doubted = this.inDoubt.has(setup);
+    const first = !certain && !doubted;
+    this.inDoubt.set(setup, certain);
+    if (first) this.kept += 1;
+    this.saving += 1;
+    let published = false;
+    try {
+      if (this.writers > 0) this.writers -= 1;
+      else await new Promise<void>(resolve => this.waitingToWrite.push(resolve));
+      try {
+        const file = join(this.folder, setup + '.json');
+        await this.disk.stage(file + '.tmp', JSON.stringify(updated));
+        published = true;
+        await this.disk.publish(file + '.tmp', file);
+      } finally {
+        const next = this.waitingToWrite.shift();
+        if (next) next(); else this.writers += 1;
+      }
+      this.inDoubt.delete(setup);
+      this.renewals.delete(setup);
+    } catch (error) {
+      if (!published && !doubted) {
+        this.inDoubt.delete(setup);
+        if (first) this.kept -= 1;
+      }
+      throw error;
+    } finally {
+      this.saving -= 1;
+    }
+  }
+
+  // Runs a change now, or after the setup's save under way and those waiting for it.
+  private async inTurn(setup: string, change: () => Outcome | Promise<Outcome>): Promise<Outcome> {
+    const turn = this.turns.get(setup);
+    if (turn && turn.waiting >= MAX_WAITING) return { status: 503 };
+    const outcome = turn ? turn.tail.then(change, change) : change();
+    if (!(outcome instanceof Promise)) return outcome;
+    const mine = turn ?? { tail: outcome, waiting: 0 };
+    mine.tail = outcome;
+    mine.waiting += 1;
+    this.turns.set(setup, mine);
+    try { return await outcome; }
+    finally {
+      mine.waiting -= 1;
+      if (mine.waiting === 0) this.turns.delete(setup);
+    }
+  }
+
+  /** Saves the renewals of leases that ended a while ago, a few at a time: only leases in use
+      stay in memory, and an earlier relay finds the others as they were. */
+  async settle() {
+    const before = this.now() - 2 * LEASE_MS;
+    const ended: string[] = [];
+    for (const [setup, renewal] of this.renewals) {
+      if (renewal.expires > before || ended.length === SETTLE_AT_ONCE) break;
+      ended.push(setup);
+    }
+    await Promise.all(ended.map(setup => this.inTurn(setup, () => {
+      const lease = this.load(setup);
+      if (this.closing || !lease || lease.expires > before || !this.roomToSave(setup)) return { status: 503 };
+      return this.save(setup, lease, lease).then(() => ({ status: 200 }));
+    })));
+  }
+
+  /** Takes no more changes, and leaves the renewals only memory has for the next run. */
+  close(): Promise<void> {
+    return this.closing ??= (async () => {
+      while (this.turns.size > 0) await Promise.allSettled([...this.turns.values()].map(turn => turn.tail));
+      const renewals = [...this.renewals].map(([setup, { term, expires, lastWrite, relayHost }]) => [setup, term, expires, lastWrite, relayHost]);
+      try {
+        await this.disk.stage(this.left + '.tmp', JSON.stringify({ v: 1, floor: this.floor, renewals }));
+        await this.disk.publish(this.left + '.tmp', this.left);
+      } catch { this.log('Could not save the setup leases\' renewals: the next start waits for them to end.'); }
+    })();
+  }
 
   /** The persisted roster, even when its main/sleeping peer is not connected. */
   signingKey(setup: string, computer: string): string | undefined {
     if (!SETUP.test(setup) || !KEY.test(computer)) return undefined;
     try {
-      const lease: Lease = JSON.parse(readFileSync(join(this.folder, setup + '.json'), 'utf8'));
-      const sign = lease.roster[computer];
+      const sign = this.load(setup)?.roster[computer];
       return key(sign) ? sign : undefined;
     } catch { return undefined; }
   }
@@ -88,7 +281,7 @@ export class SetupLeases {
     let body: unknown;
     try { body = JSON.parse(bytes.toString()); } catch { return reply(400, {}); }
     if (!object(body)) return reply(400, {});
-    const { action, setup, computer, sign, at, term, high, target } = body;
+    const { action, setup, computer, sign, at, term, high } = body;
     const now = this.now();
     if (typeof setup !== 'string' || !SETUP.test(setup) || !key(computer) || !key(sign) ||
         !counter(at) || Math.abs(at - now) > 30_000 ||
@@ -98,26 +291,50 @@ export class SetupLeases {
     if (!verify(null, Buffer.concat([Buffer.from(DOMAIN), bytes]), publicKey, Buffer.from(envelope.signature, 'base64url')))
       return reply(403, {});
 
-    const file = join(this.folder, setup + '.json');
-    let lease: Lease | undefined;
-    try { lease = JSON.parse(readFileSync(file, 'utf8')); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    if (lease && lease.roster[computer] !== sign) return reply(403, {});
+    const { status, lease, now: decided = now } = await (action === 'read' ? this.read(setup, computer, sign)
+      : this.inTurn(setup, () => this.change(body, { action, setup, computer, sign, at }, relayHost, mayStart)));
+    if (status !== 200) return reply(status, {});
+    if (!lease) return reply(200, { lease: null });
+    return reply(200, {
+      lease: { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, expires: lease.expires, high: lease.high },
+      remaining: Math.max(0, lease.expires - decided),
+      startsIn: Math.max(0, lease.starts - decided),
+      takeoverIn: Math.max(0, this.takeoverAt(lease, body.alwaysOn === true) - decided),
+      relayHost: lease.relayHost,
+    });
+  }
+
+  private takeoverAt(lease: Lease, alwaysOn: boolean): number {
+    return Math.max(this.graceUntil, lease.expires + (alwaysOn ? 0 : LEASE_MS));
+  }
+
+  private read(setup: string, computer: string, sign: string): Outcome {
+    const lease = this.load(setup);
+    return lease && lease.roster[computer] !== sign ? { status: 403 } : { status: 200, lease };
+  }
+
+  // One signed change, in its setup's turn: the lease as it is after it (or as it was, when the
+  // change isn't this computer's to make).
+  private change(body: ObjectValue, { action, setup, computer, sign, at }: { action: string; setup: string; computer: string; sign: string; at: number },
+    relayHost: boolean, mayStart: () => boolean): Outcome | Promise<Outcome> {
+    const { term, high, target } = body;
+    const now = this.now();
+    const lease = this.load(setup);
+    if (lease && lease.roster[computer] !== sign) return { status: 403 };
+    if (this.closing) return { status: 503 };
     const roster = authorizedRoster(body.roster, computer, sign);
-    const takeoverAt = (extra: number) => Math.max(this.graceUntil, (lease?.expires ?? 0) + extra);
     let updated: Lease | undefined;
     if (!lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
-      if (this.kept >= this.max) {
+      if (this.kept >= this.max && !this.inDoubt.has(setup)) {
         if (!this.saidFull) this.log(`Setup leases are full (${this.max}): new setups are refused.`);
         this.saidFull = true;
-        return reply(503, {});
+        return { status: 503 };
       }
-      if (!mayStart()) return reply(429, {});
+      if (!this.roomToSave(setup)) return { status: 503 };
+      if (!mayStart()) return { status: 429 };
       updated = { holder: computer, term: 1, starts: now, expires: now + LEASE_MS, high, roster, lastWrite: at, relayHost };
     } else if (lease && lease.term === term && counter(high)) {
-      if (action === 'claim' && now >= takeoverAt(body.alwaysOn === true ? 0 : LEASE_MS)) {
+      if (action === 'claim' && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
         updated = { ...lease, holder: computer, term: lease.term + 1, starts: now, expires: now + LEASE_MS,
           high: Math.max(lease.high, high), lastWrite: 0, relayHost };
       } else if (lease.holder === computer && at > lease.lastWrite && roster) {
@@ -129,21 +346,15 @@ export class SetupLeases {
         }
       }
     }
-    if (updated) {
-      writeFileSync(file + '.tmp', JSON.stringify(updated), { mode: 0o600, flush: true });
-      renameSync(file + '.tmp', file);
-      const folder = openSync(this.folder, 'r');
-      try { fsyncSync(folder); } finally { closeSync(folder); }
-      if (!lease) this.kept += 1;
-      lease = updated;
+    if (!updated) return { status: 200, lease, now };
+    if (lease && this.defer && !this.inDoubt.has(setup) && updated.term === lease.term && updated.high === lease.high && sameRoster(updated.roster, lease.roster)) {
+      const { term, expires, lastWrite, relayHost } = updated;
+      this.renewals.delete(setup);
+      this.renewals.set(setup, { term, expires, lastWrite, relayHost });
+      return { status: 200, lease: updated, now };
     }
-    if (!lease) return reply(200, { lease: null });
-    return reply(200, {
-      lease: { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, expires: lease.expires, high: lease.high },
-      remaining: Math.max(0, lease.expires - now),
-      startsIn: Math.max(0, lease.starts - now),
-      takeoverIn: Math.max(0, takeoverAt(body.alwaysOn === true ? 0 : LEASE_MS) - now),
-      relayHost: lease.relayHost,
-    });
+    if (!this.roomToSave(setup)) return { status: 503 };
+    const saved = updated;
+    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now }));
   }
 }

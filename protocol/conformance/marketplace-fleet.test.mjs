@@ -310,7 +310,7 @@ const offersAdd = (answer, id) => (lists(answer, id)?.actions ?? []).some(action
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function twoComputers(t) {
-  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const { computer, leases, relay } = await bench(t, { presenceEvents: true });
   const studio = await computer("Studio"), desk = await computer("Desk");
   for (const box of [studio, desk]) write(path.join(box.home, "box/opencode.json"), "{}");
   const mainProc = studio.start();
@@ -321,7 +321,7 @@ async function twoComputers(t) {
   await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
   const joined = await desk.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const pair = { studio, desk, main, deskProc: desk.start() };
+  const pair = { studio, desk, main, relay, deskProc: desk.start() };
   pair.member = desk.connect(await pair.deskProc.ready());
   const added = await main("POST", "kuvo/marketplace/apps/custom", { title: "Example", url: "https://example.test/mcp", auth: "open" }, fromApp);
   assert.equal(added.status, 200, added.text);
@@ -450,4 +450,100 @@ test("Connect on an added integration opens it, and one removed goes on the othe
   assert.equal((await pair.main("DELETE", "kuvo/marketplace/apps/example", undefined, fromApp)).status, 200);
   await until(async () => !lists(await pair.member("GET", page, undefined, fromApp)), "Desk still lists the removed integration.", 30000);
   await until(() => pair.deskTools().length === 0, "Desk kept the removed integration's tools.", 30000);
+});
+
+// One read of Desk's `route`, with the main's answer to Desk's check arriving in the middle of it:
+// Desk starts with a list from before the main's changes, the relay keeps all the main sends it,
+// the read is under way, and only then is what was kept handed over.
+async function readAsMainAnswers(pair, route) {
+  const boxes = readJSON(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
+  const [studio, desk] = ["Studio", "Desk"].map(name => Buffer.from(boxes.find(box => box.name === name).address, "base64url"));
+  const kept = [];
+  const stop = pair.relay.intercept(studio, desk, packet => kept.push(packet));
+  try {
+    pair.deskProc = pair.desk.start();
+    pair.member = pair.desk.connect(await pair.deskProc.ready());
+    await until(() => kept.length, "The main never answered Desk.", 20000);
+    const reading = pair.member("GET", route, undefined, fromApp, 30000);
+    // (Desk answers others meanwhile: by then the read has begun and waits for the check.)
+    for (let i = 0; i < 2; i++) assert.equal((await pair.member("GET", "kuvo/setup")).status, 200);
+    await delay(100);
+    stop();
+    for (const packet of kept) pair.relay.replay(packet);
+    return await reading;
+  } finally { stop(); }
+}
+
+test("a read under way as the main confirms the list answers from the confirmed list", holdable, async t => {
+  const pair = await twoComputers(t);
+  const own = (id, auth = "open") => ({ title: id, url: `https://${id}.example.test/mcp`, auth });
+  const change = async (method, route, body) => {
+    const answer = await pair.main(method, "kuvo/marketplace/apps/" + route, body, fromApp, 30000);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  const isConfirmed = answer => answer.json.listState === "confirmed";
+  await change("POST", "custom", own("signed-in", "token"));
+  await change("POST", "custom", own("leaving"));
+  await watchDesk(pair, answer => isConfirmed(answer) && listedAdded(answer, "signed-in") && listedAdded(answer, "leaving"),
+    "Desk never listed what the main added.", 30000);
+  const signedIn = await pair.member("POST", "kuvo/marketplace/apps/signed-in/connect", { token: "dummy-token" }, fromApp, 30000);
+  assert.equal(signedIn.json?.connection, "ready", signedIn.text);
+
+  // Each gives whether its one answer was from a confirmed list; whatever it says has to be true.
+  const reads = {
+    [page]: answer => {
+      const shown = apps(answer).items.filter(row => row.added).map(row => row.id).sort();
+      const count = apps(answer).filters.find(filter => filter.id === "added").count;
+      assert.equal(lists(answer, "signed-in").connection, "ready", answer.text);
+      assert.ok(!offersAdd(answer, "cloudflare-docs"), `Desk offered to add Cloudflare Docs, which is added (${answer.json.listState}, Added ${count})`);
+      if (!isConfirmed(answer)) {
+        assert.equal(count, undefined, "an Added count from an unconfirmed list");
+        assert.equal(typeof answer.json.readAgainIn, "number", "the page follows by itself");
+        return false;
+      }
+      assert.deepEqual(shown, ["cloudflare-docs", "example", "late-custom", "signed-in"]);
+      assert.equal(count, 4);
+      return true;
+    },
+    "kuvo/marketplace/apps/cloudflare-docs": answer => {
+      assert.equal(answer.status, 200, answer.text);
+      assert.ok(!answer.json.actions.some(action => action.id === "add" && action.enabled !== false), `The sheet offered to add what's added: ${answer.text}`);
+      if (!answer.json.installed) assert.equal(typeof answer.json.readAgainIn, "number", "the sheet follows by itself");
+      return answer.json.installed;
+    },
+    "kuvo/marketplace/apps/late-custom": answer => {
+      assert.notEqual(answer.status, 404, `The sheet said an added integration is gone: ${answer.text}`);
+      if (answer.status === 503) return false;
+      assert.equal(answer.json.installed, true, answer.text);
+      return true;
+    },
+  };
+  for (const [route, check] of Object.entries(reads)) {
+    await t.test(route, async t => {
+      // (On a busy computer the main's answer can come after the read stopped waiting for it, and
+      // the read says it's still checking: right too, but not the moment meant, so once more.)
+      for (let round = 1; ; round++) {
+        await pair.deskProc.stop();
+        await change("POST", "cloudflare-docs/add", {});
+        await change("POST", "custom", own("late-custom"));
+        await change("DELETE", "leaving");
+        let met;
+        try {
+          met = check(await readAsMainAnswers(pair, route));
+        } finally {
+          // As before the changes, for the next read.
+          await change("DELETE", "cloudflare-docs");
+          await change("DELETE", "late-custom");
+          await change("POST", "custom", own("leaving"));
+          await until(async () => {
+            const answer = await pair.member("GET", page, undefined, fromApp);
+            return isConfirmed(answer) && listedAdded(answer, "leaving") && !listedAdded(answer, "cloudflare-docs") && !lists(answer, "late-custom");
+          }, "Desk never followed the main back.", 40000);
+        }
+        t.diagnostic(`round ${round}: ${met ? "answered from the confirmed list" : "still checking"}`);
+        if (met) return;
+        assert.ok(round < 4, "The main's answer never arrived during the read.");
+      }
+    });
+  }
 });

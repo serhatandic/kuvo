@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 /// A day, in milliseconds: what's been active within it is recent.
 pub(super) const DAY_MS: i64 = 86_400_000;
 /// About how much of a list one answer holds (characters, about 1,500 tokens); more come as pages.
-pub(super) const PAGE_CHARS: usize = 6_000;
+pub(crate) const PAGE_CHARS: usize = 6_000;
 
 /// What a list is asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -91,7 +91,7 @@ pub(crate) fn search_finds(search: &str, row: &Value) -> bool {
 /// `items` in pages of about `PAGE_CHARS` each (each item at least, however long), as `size`
 /// measures them: the page asked for (from 1), and how many there are; or, past the last, how
 /// many there are.
-pub(super) fn page_of<T>(
+pub(crate) fn page_of<T>(
     items: Vec<T>,
     size: impl Fn(&T) -> usize,
     page: usize,

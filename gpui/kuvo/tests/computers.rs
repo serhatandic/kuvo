@@ -792,79 +792,16 @@ fn a_refused_try_again_says_why_on_the_computers_page(cx: &mut TestAppContext) {
     assert_eq!(said(&page, cx, "manage-problem").map(|(_, words)| words).as_deref(), Some("That isn’t a computer this one set up over SSH."));
 }
 
-/// #5067: a computer's page says its backups in one row, as its box words them: when the last ran,
-/// encrypted and where, with a quiet Back Up Now where the box can start one; amber with a plain reason where the last try
-/// failed; one muted line where they're off; and nothing from a box without backup status.
+/// Backups to another computer are retired: a computer's page has no backup row, even where
+/// its box is from before and still says one, and the page never asks for it.
 #[gpui::test]
-fn a_computers_page_says_its_backups_in_one_row_as_its_box_does(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_backup_sample(Some(BackupSample::Healthy));
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "computers-row-this");
-    let (words, tone) = said(&page, cx, "computer-backup").expect("its backup row");
-    assert!(words.starts_with("Backup · ") && words.ends_with(" at 04:00 (encrypted, on studio-mini)"), "{words}");
-    assert_eq!(tone, "calm");
-    assert!(shown(cx, "computer-backup-calm") && !shown(cx, "computer-backup-action"), "today's is made: nothing to start");
-
-    // Last made yesterday: Back Up Now, as the box offers it.
-    stand_in.set_backup_sample(Some(BackupSample::Due));
-    click(cx, "computer-key_devbox");
-    click(cx, "computer-this");
-    let (due, _) = said(&page, cx, "computer-backup").expect("its backup row");
-    assert!(due != words && due.ends_with(" at 04:00 (encrypted, on studio-mini)"), "{due}");
-    assert!(shown(cx, "computer-backup-action"));
-    let (row, settings) = (bounds(cx, "computer-backup").unwrap(), bounds(cx, "computer-settings").unwrap());
-    assert!(row.bottom() <= settings.top() + px(1.), "one row, over Settings");
-
-    // Back Up Now: asked of its box, which starts it; the row says it's under way.
-    click(cx, "computer-backup-action");
-    assert_eq!(stand_in.backup_sample(), Some(BackupSample::Running));
-    assert_eq!(said(&page, cx, "computer-backup").map(|(words, _)| words).as_deref(), Some("Backing up now…"));
-    assert!(shown(cx, "computer-backup-spin") && !shown(cx, "computer-backup-action"));
-}
-
-#[gpui::test]
-fn a_failed_backup_is_amber_with_its_reason_and_one_never_set_up_is_one_muted_line(cx: &mut TestAppContext) {
-    for (sample, words, tone, action) in [
-        (BackupSample::Failed, "Backup failed · disk full", "warning", true),
-        (BackupSample::Off, "Backups are off.", "off", false),
-    ] {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.computers_alone();
-        stand_in.set_backup_sample(Some(sample));
-        let (_workspace, page, cx) = open(cx, stand_in);
-        click(cx, "computers-row-this");
-        assert_eq!(said(&page, cx, "computer-backup"), Some((words.to_owned(), tone.to_owned())));
-        assert!(shown(cx, &format!("computer-backup-{tone}")));
-        assert_eq!(shown(cx, "computer-backup-action"), action, "{words}");
-    }
-    // A box without backup status: no row.
+fn a_computers_page_has_no_backup_row_even_from_a_computer_that_still_says_one(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.computers_alone();
-    let (_workspace, page, cx) = open(cx, stand_in);
-    click(cx, "computers-row-this");
-    assert!(said(&page, cx, "computer-backup").is_none() && !shown(cx, "computer-backup"));
-    assert!(shown(cx, "computer-settings"));
-}
-
-/// #5067: in the app (reading off its thread), a row that says a backup is under way is read
-/// again shortly, until the box says how it ended.
-#[gpui::test]
-fn a_running_backup_is_read_again_until_it_ends(cx: &mut TestAppContext) {
-    cx.update(|cx| Theme::init(Appearance::Light, cx));
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_backup_sample(Some(BackupSample::Running));
-    let client = BoxClient::new(stand_in.clone());
-    let window = cx.add_window(move |_, cx| ComputersView::new(client, true, true, cx));
-    let page = window.root(cx).unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    page.update(cx, |page, cx| page.show(Some("this"), cx));
-    cx.run_until_parked();
-    assert_eq!(said(&page, cx, "computer-backup").map(|(words, _)| words).as_deref(), Some("Backing up now…"));
-
-    // It ends: the next read, a moment later, says so.
     stand_in.set_backup_sample(Some(BackupSample::Failed));
-    cx.executor().advance_clock(std::time::Duration::from_secs(4));
-    cx.run_until_parked();
-    assert_eq!(said(&page, cx, "computer-backup"), Some(("Backup failed · disk full".into(), "warning".into())));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "computers-row-this");
+    assert!(shown(cx, "computer-settings"), "its page is drawn");
+    assert!(said(&page, cx, "computer-backup").is_none() && !shown(cx, "computer-backup") && !shown(cx, "computer-backup-action"));
+    assert!(stand_in.seen_at("GET", "kuvo/box/backups/status").is_empty(), "never asked");
 }

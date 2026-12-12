@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, IconName, IconSize, Meter, PathLine, ScrollFade,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
     QuoteChip, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs,
     bot::{Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
@@ -360,6 +360,20 @@ fn tabs(cx: &App) -> impl IntoElement {
                     .child(PathLine::new("/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work"))
                     .child(PathLine::new(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work").most(40).faint())
                     .child(PathLine::new("/Users/sam/Projects/kuvo/gpui/kuvo/src/settings").strong()),
+            )
+            .into_any_element(),
+        line()
+            .child(label("Names cut first in their plan", cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text)
+                    .child(div().w(px(320.)).child(EndKept::new("Ultra · sam.reyes@studio-example.com")))
+                    .child(div().w(px(200.)).child(EndKept::new("Ultra · sam.reyes@studio-example.com")))
+                    .child(div().w(px(140.)).child(EndKept::new("Max · sam@studio.example · Work"))),
             )
             .into_any_element(),
     ])

@@ -552,7 +552,7 @@ impl Element for TextElement {
             }).collect::<Vec<_>>();
             let tops = layout.tops.clone();
             let chips = atoms.iter().flat_map(|atom| layout.rects_for(&pill_of(atom))).map(|rect| {
-                Bounds::new(point(origin.x + rect.origin.x - px(4.), origin.y + rect.origin.y + px(1.)), size(rect.size.width + px(8.), rect.size.height - px(2.)))
+                super::name_pill::around(Bounds::new(point(origin.x + rect.origin.x, origin.y + rect.origin.y), rect.size))
             }).collect();
             field.layout = Some(layout);
             (Prepainted { selection, caret, origin, placeholder, line_height, tops, blocks: Vec::new(), chips }, overlays)
@@ -598,7 +598,7 @@ impl Element for TextElement {
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for pill in prepainted.chips.drain(..) {
-                window.paint_quad(fill(pill, colors.accent.opacity(0.12)).corner_radii(px(5.)));
+                window.paint_quad(fill(pill, super::name_pill::fill(&colors)).corner_radii(super::name_pill::RADIUS));
             }
             for rect in prepainted.selection.drain(..) {
                 window.paint_quad(fill(rect, selection_color));
