@@ -298,6 +298,15 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn owns_native_opencode<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            match &self.opencode {
+                Some(history) => history.owns_native(id).await,
+                None => Ok(false),
+            }
+        })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
             let active = self.running.as_ref().map(SessionRuns::running);

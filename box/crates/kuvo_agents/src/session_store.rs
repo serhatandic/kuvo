@@ -27,6 +27,7 @@ mod line;
 mod listed;
 mod metadata;
 mod native_delete;
+mod native_owned;
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;

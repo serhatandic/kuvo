@@ -324,6 +324,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(BTreeSet::new()) })
     }
 
+    /// Whether `id` is one of `native_opencode_ids`, where a request names only it.
+    fn owns_native_opencode<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.native_opencode_ids().await?.contains(id)) })
+    }
+
     /// The inventory for the session list: the same rows, their headers shared rather than
     /// copied (`AgentListedRow`).
     fn listing(&self) -> AgentListingRead<'_> {
