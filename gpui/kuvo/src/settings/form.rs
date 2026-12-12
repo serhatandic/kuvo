@@ -1281,7 +1281,8 @@ impl FormSheet {
                     // (Only where there's something to show: a kept value, or what's typed. A field
                     // whose value is kept on another computer has nothing until something's typed.)
                     let typed = !entity.read(cx).text().is_empty();
-                    let eye = !disabled && if field.multi { field.shows.is_some() && !typed } else { field.shows.is_some() || typed };
+                    // (One that can't be changed here is only looked at: its eye reads it, and hides it.)
+                    let eye = if disabled { field.shows.is_some() } else if field.multi { field.shows.is_some() && !typed } else { field.shows.is_some() || typed };
                     let (icon, label) = if revealed { (IconName::EyeOff, "Hide") } else { (IconName::Eye, "Show") };
                     let id = id.clone();
                     div()

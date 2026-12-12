@@ -326,8 +326,9 @@ impl MarketplaceService {
                 // nothing kept, or a sign-in again under way over one kept, is said by its state.)
                 if row.connection.removed || row.connection.signed_in_at.is_none() { continue; }
                 let refused = row.connection.state == ConnectionState::Refused;
-                let mut token = json!({"app":app.id,"title":app.title,"auth":app.auth,"computer":row.key,"computerName":row.name,
-                    "here":roster.iter().any(|c| c.key == row.key && c.here)});
+                let here = roster.iter().any(|c| c.key == row.key && c.here);
+                let mut token = json!({"app":app.id,"title":app.title,"auth":app.auth,"computer":row.key,"computerName":row.name,"here":here});
+                if here && let Some(item) = self.connections.kept_token_item(app).await { token["item"] = json!(item); }
                 if refused { token["refused"] = json!(true); }
                 if let Some(logo) = self.logo_route(app) { token["logo"] = json!(logo); }
                 tokens.push(token);

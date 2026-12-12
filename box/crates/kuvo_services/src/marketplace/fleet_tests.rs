@@ -1777,9 +1777,21 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
     assert_eq!(status, 200, "{saved}");
     assert!(studio_page.has_changed().unwrap() && desk_page.has_changed().unwrap(), "each Vault page reads again");
     // Listed on every computer that keeps it, and on the others: this computer's first.
-    let entry = json!({"app":"token-example","title":"Token example","auth":"token","computer":"Studio","computerName":"Studio","here":true});
+    // With the vault item that keeps it on the computer that answers, and never another's.
+    let item_on = |vault: Arc<VaultResident>| {
+        let name = crate::marketplace::connections::credentials_name(&app);
+        async move { vault.with_vault(move |v| Ok(v.named(&name)?.unwrap().id)).await.unwrap() }
+    };
+    let (studio_item, desk_item) = (item_on(a_vault.clone()).await, item_on(b_vault.clone()).await);
+    assert_ne!(studio_item, desk_item);
+    let entry = json!({"app":"token-example","title":"Token example","auth":"token","computer":"Studio","computerName":"Studio","here":true,"item":studio_item});
     let on_studio = listed(a.clone()).await;
     assert_eq!(on_studio["tokens"][0], entry);
+    assert!(on_studio["tokens"][1].get("item").is_none() && !on_studio.to_string().contains(&desk_item), "{on_studio}");
+    let on_desk = listed(b.clone()).await;
+    assert_eq!(on_desk["tokens"][0]["item"], json!(desk_item));
+    assert!(on_desk["tokens"][1].get("item").is_none() && !on_desk.to_string().contains(&studio_item), "{on_desk}");
+    assert!(!listed(c.clone()).await.to_string().contains("\"item\""), "Lab keeps none");
     assert_eq!(rows(&on_studio), [("Token example".into(), "Studio".into(), true), ("Token example".into(), "Desk".into(), false)]);
     assert_eq!(rows(&listed(b.clone()).await), [("Token example".into(), "Desk".into(), true), ("Token example".into(), "Studio".into(), false)]);
     assert_eq!(rows(&listed(c.clone()).await), [("Token example".into(), "Studio".into(), false), ("Token example".into(), "Desk".into(), false)]);
