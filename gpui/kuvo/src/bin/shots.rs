@@ -34,6 +34,10 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
+/// The Vault over two real boxes, asked for by name (`joined-vault-token`).
+#[path = "shots/joined.rs"]
+mod joined;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -7784,6 +7788,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
+    joined::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {

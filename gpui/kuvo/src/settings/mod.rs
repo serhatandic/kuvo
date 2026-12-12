@@ -2087,9 +2087,8 @@ impl SettingsView {
         }
         match read {
             Ok(answer) => {
-                self.page_stamp += 1;
                 for page in answer.sections {
-                    self.pages.insert(page.id.clone(), Reading::Ready(page));
+                    self.put_page(page.id.clone(), Reading::Ready(page), cx);
                 }
                 self.tabs_read.insert(tab.to_owned());
                 if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
@@ -2201,16 +2200,25 @@ impl SettingsView {
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, cx| this.take_page(&id, read, cx), cx);
     }
 
-    /// A page as it's read now (its lists are built again from it).
-    fn put_page(&mut self, section: String, page: Reading<Page>) {
+    /// A page as it's read now (its lists are built again from it), read whole with its tab or by
+    /// itself. A sheet open over it keeps no value the page no longer offers: one that only shows
+    /// such a value closes (an integration signed out from another computer).
+    fn put_page(&mut self, section: String, page: Reading<Page>, cx: &mut Context<Self>) {
         self.page_stamp += 1;
+        if let (Some(sheet), Reading::Ready(page)) = (&self.form, &page)
+            && sheet.read(cx).section() == section
+            && sheet.update(cx, |sheet, cx| sheet.page_read(page, cx))
+        {
+            self.form = None;
+            self.form_events = None;
+        }
         self.pages.insert(section, page);
     }
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
         self.heard(&read, cx);
         let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.put_page(section.to_owned(), reading(read, &before));
+        self.put_page(section.to_owned(), reading(read, &before), cx);
     }
 
     // MARK: Changes
@@ -2257,11 +2265,11 @@ impl SettingsView {
                 } else if let Some((_, shown, _)) = self.fields.get_mut(&key) {
                     *shown = None;
                 }
-                self.put_page(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Ok(Changed::Stale { message, page }) => {
                 self.problem = Some(message);
-                self.put_page(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Err(error) => {
                 self.problem = Some(said(&error));
@@ -2772,7 +2780,7 @@ impl SettingsView {
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
                 // stays with what was typed, and says so.)
                 FormEvent::Stale(page) => {
-                    this.put_page(at.section.clone(), Reading::Ready(page.clone()));
+                    this.put_page(at.section.clone(), Reading::Ready(page.clone()), cx);
                 }
                 FormEvent::Cancelled => {
                     this.form = None;

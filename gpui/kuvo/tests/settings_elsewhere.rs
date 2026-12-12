@@ -1,19 +1,30 @@
 //! Settings in the app on A, with B another of your computers: two real boxes joined as a real setup
 //! joins (`kuvo_box/tests/two_computers/harness.rs`), B's reached over the relay as Settings reaches
-//! it. Its search finding what's only on B (#5285), and each computer's integration token (#5961).
+//! it. Its search finding what's only on B (#5285), and each computer's integration token, which goes
+//! from an open sheet once it's signed out elsewhere (#5961).
 //!
 //! Needs `node` and the box built (`scripts/cargo-box.sh build -p kuvo-box`), as `two_computers`.
 
 #[path = "../../kuvo_box/tests/two_computers/harness.rs"]
 mod harness;
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px, size};
 use harness::TwoComputers;
 use kuvo::areas::Reading;
-use kuvo::settings::{Pick, SettingsView};
+use kuvo::confirm_you::{Answer, SeeValues};
+use kuvo::settings::form::FormEvent;
+use kuvo::settings::{Act, At, Pick, SettingsView};
+use kuvo_box::BoxClient;
+use kuvo_box::areas::Computer;
+use kuvo_box::local::{LocalServer, Speaker};
+use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
 
 struct Host {
     settings: Entity<SettingsView>,
@@ -117,46 +128,65 @@ fn open_tokens(view: &Entity<SettingsView>, cx: &mut VisualTestContext, row: &st
     until(cx, "the tokens' line open", Duration::from_secs(10), |cx| drawn(cx, row));
 }
 
-/// The same integration with a token of its own on A and on B. The app on A shows A's over the Vault
-/// page after the check; B's has nothing to show, from A's page or from B's own. Turned to B, or to
-/// B's row, while A's token is being read: the late answer shows nowhere.
-#[gpui::test]
-fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_switch(cx: &mut TestAppContext) {
-    use kuvo::confirm_you::{Answer, SeeValues};
-    use kuvo::settings::{Act, At};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    cx.executor().allow_parking();
-    let two = TwoComputers::start();
-    let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
-    let app = two.integration_tokens(on_a, on_b);
-    let (row_a, row_b) = (format!("row-integration-{app}-{}", two.a.key), format!("row-integration-{app}-{}", two.b.key));
+/// The rows of `app`'s tokens on A and on B, once A's page lists both (A's with a value to show),
+/// and your computers.
+fn both_listed(two: &TwoComputers, app: &str) -> (String, String, Vec<Computer>) {
     let client = two.app();
+    let (row_a, row_b) = (format!("row-integration-{app}-{}", two.a.key), format!("row-integration-{app}-{}", two.b.key));
     let computers = harness::until("both tokens on A's page", Duration::from_secs(60), || {
         let page = client.settings_page("vault").ok()?;
         let kept = page.rows().filter(|row| row.integration.as_deref() == Some(app)).count() == 2 && page.row(&row_a["row-".len()..])?.actions.first()?.form.as_ref()?.fields[0].shows.is_some();
         kept.then(|| client.computers().ok()).flatten()
     });
-    let b_row = client.settings_page("vault").unwrap().row(&row_b["row-".len()..]).cloned().unwrap();
+    (row_a, row_b, computers)
+}
+
+/// A's Vault in the app on A, reaching its box through `client`.
+fn vault_on_a(cx: &mut TestAppContext, client: BoxClient, computers: Vec<Computer>) -> (Entity<SettingsView>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
+        // Touch ID's stand-in: never the system's.
+        cx.set_global(SeeValues::new(|_: &str| Answer::Yes, Instant::now));
     });
+    let (host, cx) = cx.add_window_view(|_, cx| Host { settings: cx.new(|cx| SettingsView::new(client, true, cx)) });
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    let view = host.read_with(cx, |host, _| host.settings.clone());
+    view.update(cx, |view, cx| {
+        view.set_computers(Reading::Ready(computers), cx);
+        view.set_place("box//vault", cx);
+        view.shown(cx);
+    });
+    (view, cx)
+}
+
+/// Signed out on A, from the app on B.
+fn signs_out_from_b(b: &BoxClient, app: &str, a_key: &str) {
+    let out = b.send(&Request::post(format!("kuvo/marketplace/apps/{app}/sign-out"), json!({ "computer": a_key }))).expect("B asks A to sign out");
+    assert!(out.is_success(), "{}", out.status);
+}
+
+/// The same integration with a token of its own on A and on B. The app on A shows A's over the Vault
+/// page after the check; B's has nothing to show, from A's page or from B's own. Turned to B, or to
+/// B's row, while A's token is being read: the late answer shows nowhere.
+#[gpui::test]
+fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_switch(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let two = TwoComputers::start();
+    let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
+    let app = two.integration_tokens(on_a, on_b);
+    let (row_a, row_b, computers) = both_listed(&two, app);
+    let client = two.app();
+    let page = client.settings_page("vault").unwrap();
+    let [a_row, b_row] = [&row_a, &row_b].map(|row| page.row(&row["row-".len()..]).cloned().unwrap());
     // Touch ID's stand-in: never the system's. Each is a fresh check, counted as it's asked.
     let asked = Arc::new(AtomicUsize::new(0));
     let check = |cx: &mut VisualTestContext| {
         let count = asked.clone();
         cx.update(|_, cx| cx.set_global(SeeValues::new(move |_: &str| { count.fetch_add(1, Ordering::SeqCst); Answer::Yes }, Instant::now)));
     };
-    let (host, cx) = cx.add_window_view(|_, cx| Host { settings: cx.new(|cx| SettingsView::new(client, true, cx)) });
-    cx.simulate_resize(size(px(1280.), px(2400.)));
-    let view = host.read_with(cx, |host, _| host.settings.clone());
+    let (view, cx) = vault_on_a(cx, client, computers);
     check(cx);
-    view.update(cx, |view, cx| {
-        view.set_computers(Reading::Ready(computers), cx);
-        view.set_place("box//vault", cx);
-        view.shown(cx);
-    });
     open_tokens(&view, cx, &row_a);
     click(cx, &row_a);
     assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(""), "nothing read as it opens");
@@ -193,6 +223,17 @@ fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_swit
     on_its_way(cx);
     until(cx, "the answer on its way", Duration::from_secs(10), |cx| in_the_sheet(&view, cx).as_deref() == Some(on_a));
     click(cx, "settings-form-cancel");
+    // Closed and opened again at once: the same token's new sheet takes no answer but its own.
+    on_its_way(cx);
+    view.read_with(cx, |view, _| view.form().expect("A's sheet").clone()).update(cx, |_, cx| cx.emit(FormEvent::Cancelled));
+    assert!(in_the_sheet(&view, cx).is_none(), "closed");
+    view.update(cx, |view, cx| view.act(Act::Form { at: At::of("vault", &a_row), action: "show".into(), form: a_row.actions[0].form.clone().unwrap().into() }, cx));
+    nothing_shows(cx);
+    assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(""), "open again, with nothing in it");
+    click(cx, "settings-form-token-show");
+    until(cx, "its own answer", Duration::from_secs(10), |cx| in_the_sheet(&view, cx).as_deref() == Some(on_a));
+    click(cx, "settings-form-cancel");
+
     on_its_way(cx);
     view.update(cx, |view, cx| view.act(Act::Form { at: At::of("vault", &b_row), action: "show".into(), form: b_row.actions[0].form.clone().unwrap().into() }, cx));
     nothing_shows(cx);
@@ -214,4 +255,174 @@ fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_swit
     view.update(cx, |view, cx| view.set_place("box//vault", cx));
     nothing_shows(cx);
     assert!(in_the_sheet(&view, cx).is_none(), "nor is it there on the way back");
+}
+
+/// A's token shown in the app on A: it stays through an ordinary change to the Vault, and goes with
+/// its sheet once it's signed out from B.
+#[gpui::test]
+fn a_shown_token_goes_once_its_signed_out_from_another_computer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let two = TwoComputers::start();
+    let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
+    let app = two.integration_tokens(on_a, on_b);
+    let (row_a, row_b, computers) = both_listed(&two, app);
+    let client = two.app();
+    let (view, cx) = vault_on_a(cx, client.clone(), computers);
+    open_tokens(&view, cx, &row_a);
+    click(cx, &row_a);
+    click(cx, "settings-form-token-show");
+    until(cx, "A's token", Duration::from_secs(30), |cx| in_the_sheet(&view, cx).as_deref() == Some(on_a));
+
+    // A key added meanwhile: the page under the sheet is read again, its row and value as they were.
+    let page = client.settings_page("vault").expect("A's Vault");
+    let items = page.row("items").expect("its items");
+    let was = items.find_action("add-key").and_then(|add| add.form.as_ref()?.revision.clone()).unwrap_or_else(|| items.revision.clone());
+    let key = json!({ "name": "ORDINARY_KEY", "value": "dummy-key-only-for-this-test", "who": "nobody" });
+    let added = client.setting_form_at("vault", "items", &was, "add-key", key.as_object().unwrap()).expect("a key added");
+    assert!(matches!(added, kuvo_box::settings_pages::Sent::Changed(kuvo_box::settings_pages::Changed::Done(_))), "a key added");
+    until(cx, "the key on the page", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.page_words()).contains("ORDINARY_KEY"));
+    assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(on_a), "an ordinary change takes nothing away");
+
+    signs_out_from_b(&two.on_b(), app, &two.a.key);
+    until(cx, "the sheet gone", Duration::from_secs(90), |cx| in_the_sheet(&view, cx).is_none());
+    assert!(!drawn(cx, "settings-form"), "nor is it drawn");
+    let rows = view.read_with(cx, |view, _| view.page_rows());
+    assert!(!rows.contains(&row_a) && rows.contains(&row_b), "B's own is still listed: {rows:?}");
+}
+
+/// The Vault's tab as the app asks for it whole.
+const VAULT_TAB: &str = "kuvo/settings/tabs/vault";
+
+/// A's box as the app on A reaches it, asked rather than followed. The Vault's tab can be held back,
+/// and something can happen between a value's being read and its answer's reaching the app.
+#[derive(Clone)]
+struct Held(Arc<Holding>);
+
+struct Holding {
+    a: LocalServer,
+    held: Mutex<bool>,
+    let_go: Condvar,
+    /// The tab's reads begun, and those whose threads have ended: each has handed its answer on.
+    begun: AtomicUsize,
+    ended: AtomicUsize,
+    once_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// Dropped as its thread ends.
+struct Ends(Arc<Holding>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.ended.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    static ENDS: RefCell<Option<Ends>> = const { RefCell::new(None) };
+}
+
+impl Held {
+    fn hold(&self) {
+        *self.0.held.lock().unwrap() = true;
+    }
+
+    /// Lets the tab's reads go on, and waits until the app has their answers.
+    fn release(&self) {
+        *self.0.held.lock().unwrap() = false;
+        self.0.let_go.notify_all();
+        harness::until("the tab's answer", Duration::from_secs(30), || (self.0.ended.load(Ordering::SeqCst) == self.0.begun.load(Ordering::SeqCst)).then_some(()));
+    }
+}
+
+impl Transport for Held {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        if request.route() == VAULT_TAB {
+            ENDS.with(|ends| *ends.borrow_mut() = Some(Ends(self.0.clone())));
+            self.0.begun.fetch_add(1, Ordering::SeqCst);
+            let held = self.0.held.lock().unwrap();
+            drop(self.0.let_go.wait_while(held, |held| *held).unwrap());
+        }
+        let answer = self.0.a.send(request)?;
+        if kuvo_box::settings_pages::is_values_route(request.route()) {
+            let then = self.0.once_read.lock().unwrap().take();
+            if let Some(then) = then {
+                then();
+            }
+        }
+        Ok(answer)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.0.a.open(request, hold)
+    }
+
+    fn streams(&self) -> bool {
+        false
+    }
+
+    fn here(&self) -> bool {
+        true
+    }
+
+    fn describe(&self) -> String {
+        "A".into()
+    }
+}
+
+/// A's token read for the app on A, its answer held until the page has been read again. The page as
+/// it was: the answer lands. Signed out from B meanwhile: the sheet goes, and the answer lands nowhere.
+#[gpui::test]
+fn a_token_on_its_way_never_lands_once_its_signed_out_from_another_computer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let two = TwoComputers::start();
+    let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
+    let app = two.integration_tokens(on_a, on_b);
+    let (row_a, row_b, computers) = both_listed(&two, app);
+    let held = Held(Arc::new(Holding { a: LocalServer::recorded(two.a.home.clone(), Speaker::App, "A"), held: Mutex::default(), let_go: Condvar::new(), begun: AtomicUsize::new(0), ended: AtomicUsize::new(0), once_read: Mutex::default() }));
+    let (view, cx) = vault_on_a(cx, BoxClient::new(held.clone()), computers);
+    open_tokens(&view, cx, &row_a);
+
+    // Show pressed with the page being read again: the token's read, `meanwhile` happens, then the
+    // page's answer reaches the app, and the token's after it.
+    let show = |cx: &mut VisualTestContext, meanwhile: Box<dyn FnOnce() + Send>| {
+        click(cx, &row_a);
+        until(cx, "no tab on its way", Duration::from_secs(30), |cx| !view.read_with(cx, |view, _| view.tabs_on_their_way()));
+        let begun = held.0.begun.load(Ordering::SeqCst);
+        held.hold();
+        view.update(cx, |view, cx| view.try_again_tab(cx));
+        harness::until("the page asked for again", Duration::from_secs(10), || (held.0.begun.load(Ordering::SeqCst) > begun).then_some(()));
+        let page = held.clone();
+        *held.0.once_read.lock().unwrap() = Some(Box::new(move || {
+            meanwhile();
+            page.release();
+        }));
+        view.update(cx, |view, cx| view.form().expect("A's sheet").clone().update(cx, |form, cx| form.show_or_hide("token", cx)));
+        while held.0.once_read.lock().unwrap().is_some() {
+            assert!(cx.executor().tick(), "the token is read");
+        }
+        assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(""), "not in the sheet yet");
+    };
+    show(cx, Box::new(|| {}));
+    until(cx, "the answer on its way", Duration::from_secs(10), |cx| in_the_sheet(&view, cx).as_deref() == Some(on_a));
+    click(cx, "settings-form-cancel");
+
+    let (b, a, a_key, listed) = (two.on_b(), two.app(), two.a.key.clone(), row_a["row-".len()..].to_owned());
+    show(cx, Box::new(move || {
+        signs_out_from_b(&b, app, &a_key);
+        harness::until("A's row gone from its tab", Duration::from_secs(90), || {
+            let tab = a.settings_tab("vault").ok()?;
+            tab.sections.iter().all(|page| page.row(&listed).is_none()).then_some(())
+        });
+    }));
+    // Everything that's left goes on, a step at a time: the token is in a sheet at none of them.
+    for _ in 0..20_000 {
+        assert!(in_the_sheet(&view, cx).is_none_or(|token| token.is_empty()), "a late token shows");
+        if !cx.executor().tick() {
+            break;
+        }
+    }
+    cx.run_until_parked();
+    assert!(in_the_sheet(&view, cx).is_none() && !drawn(cx, "settings-form"), "its sheet went with its row");
+    let rows = view.read_with(cx, |view, _| view.page_rows());
+    assert!(!rows.contains(&row_a) && rows.contains(&row_b), "B's own is still listed: {rows:?}");
 }

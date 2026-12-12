@@ -215,6 +215,21 @@ impl Vault {
         });
     }
 
+    /// The integration token's row `id` is signed out elsewhere: its row goes.
+    pub fn token_signed_out(&mut self, id: &str) {
+        self.take_out(id);
+    }
+
+    /// The integration token's row `id` is kept as another item now (`item`): signed out, and
+    /// signed in again with another.
+    pub fn token_kept_as(&mut self, id: &str, item: &str) {
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] == json!(id) {
+                row["actions"][0]["form"]["fields"][0]["shows"]["route"] = json!(format!("kuvo/vault/items/{item}/values"));
+            }
+        });
+    }
+
     /// The vault holds nothing yet, as a new one reads.
     pub fn empty(&mut self) {
         let page = &mut self.page;

@@ -111,6 +111,11 @@ Where the computer has no check, the value is read as it would be without one. A
 item without showing its old value, a bot's use of an item, and a sign-in filled in the browser ask
 nothing. The check is the app's (`gpui/kuvo/src/confirm_you.rs`).
 
+A value stays shown only while the page still offers it from the same place. Each time the page is read
+again, one whose row is gone (signed out or deleted from another computer) or is kept as another item
+goes from the open sheet, a read still under way is dropped, and a sheet that only showed it closes
+(`FormSheet::page_read`).
+
 ## Vault settings page
 
 `GET kuvo/settings/vault` is a settings-page description; the client draws it and never infers
