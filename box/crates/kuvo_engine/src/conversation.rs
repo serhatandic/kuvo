@@ -2,6 +2,7 @@
 
 mod moments;
 mod reasoning;
+pub(crate) mod step_groups;
 pub(crate) mod tool_words;
 pub(crate) mod turn_words;
 
@@ -91,21 +92,21 @@ pub(crate) fn moments(
 
 impl crate::Engine {
     /// Rows of a conversation (a page's `data`) as clients are shown them: its summaries titled
-    /// and each step in words, as the engine's pages are.
-    pub async fn shown_rows(&self, session: &str, mut rows: Vec<Value>) -> Vec<Value> {
+    /// and each step in words, as the engine's pages are. (A whole page for a client: `shown_page`.)
+    pub async fn shown_rows(&self, session: &str, rows: Vec<Value>) -> Vec<Value> {
+        let mut page = self.page_of(session, rows).await;
+        turn_words::fill(&mut page);
+        self.limit_words(session, &mut page).await;
+        step_groups::rows_of(page)
+    }
+
+    /// A page of these rows, with the words each says on its own.
+    async fn page_of(&self, session: &str, mut rows: Vec<Value>) -> Value {
         // (Each of yours says the files it carries: the box decides which `[name]` is one.)
         for row in &mut rows {
             crate::parts::mark_files(&self.home, row).await;
         }
-        let mut page = json!({ "data": rows });
-        compaction_page(&mut page);
-        self.tool_words.fill_page(self, Some(session), &mut page).await;
-        turn_words::fill(&mut page);
-        self.limit_words(session, &mut page).await;
-        match page["data"].take() {
-            Value::Array(rows) => rows,
-            _ => Vec::new(),
-        }
+        self.worded(session, rows).await
     }
 }
 

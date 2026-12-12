@@ -1010,7 +1010,7 @@
     },
     "GET kuvo/agents/api/event": {
       "area": "misc",
-      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns."
+      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment."
     },
     "POST kuvo/agents/api/kuvo/updates": {
       "area": "misc",
@@ -1181,7 +1181,7 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups` (PROTOCOL.md, “Words are the box's”); none from a box before #5615."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"

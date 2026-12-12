@@ -469,7 +469,7 @@ pub async fn run(
             }
         });
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), engine.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         if let Some(readers) = &standalone_plans {

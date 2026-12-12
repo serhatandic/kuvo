@@ -84,6 +84,7 @@ pub(crate) fn register(
     rows: AccountRows,
     runs: Option<SessionRuns>,
     store: SessionStore,
+    engine: kuvo_engine::Engine,
     peers: kuvo_peers::setup_lists::Reader,
     routes: &mut Registry,
 ) {
@@ -206,6 +207,7 @@ pub(crate) fn register(
         let mut feed = rows.feed().subscribe();
         let mut turns = runs.as_ref().map(SessionRuns::events);
         let store = store.clone();
+        let engine = engine.clone();
         async move {
             Ok(RouteReply::stream::<200>(
                 "text/event-stream",
@@ -224,13 +226,18 @@ pub(crate) fn register(
                             // One that fell behind ends: its client follows it again and reads what
                             // it missed, rather than showing a run that ended as still running.
                             event = feed.recv() => match event {
-                                Ok(FeedEvent { kind, data, directory }) => Some(said(&kind, data, directory)),
+                                // (A subagent's turn is told here.)
+                                Ok(FeedEvent { kind, mut data, directory }) => {
+                                    mark_step_groups(&engine, &kind, &mut data).await;
+                                    Some(said(&kind, data, directory))
+                                }
                                 Err(_) => break,
                             },
                             event = async { turns.as_mut()?.recv().await.ok() }, if turns.is_some() => {
                                 match event {
                                     Some(event) => {
-                                        let (session, kind, data) = event.engine_words();
+                                        let (session, kind, mut data) = event.engine_words();
+                                        mark_step_groups(&engine, kind, &mut data).await;
                                         let folder = match folders.get(session) {
                                             Some(folder) => folder.clone(),
                                             None => {
@@ -253,6 +260,25 @@ pub(crate) fn register(
             ))
         }
     });
+}
+
+/// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says
+/// them): a client draws it in its group before the page is read again.
+async fn mark_step_groups(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
+    let Some(session) = data["sessionID"].as_str() else { return };
+    match kind {
+        // (A row marked since it was written; a message edited, its turn done again under the same
+        // ids.)
+        "session.message.updated" | "session.execution.started" => engine.forget_step_groups(session),
+        "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
+            let Some(row) = data["assistantMessageID"].as_str() else { return };
+            let groups = engine.live_step_groups(session, row).await;
+            if let Some(groups) = groups {
+                data["stepGroups"] = groups;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// How often a feed with nothing to say says it's there.

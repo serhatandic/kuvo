@@ -679,12 +679,16 @@ that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's 
 thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
 done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
 (`done` counts the finished steps, for while one is under way); a failed step still shows. A row
-read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
-on from before the page, and its key and count are the page's. A client draws it as the page says;
-one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
-turn's row. A client draws these; where a box sends none (before #5615), the steps between two
-blocks of agent words form one group, and a group of two or more tool steps folds to a counted
-line.
+read alone carries no groups. A group a page cuts has the same `key` on every page it reaches and
+is counted whole, so a client joins pages by `key`; its newest row's marks are the latest. A step
+heard live says the same as `data.stepGroups` (its row's groups) on `session.reasoning.started`,
+`session.tool.input.started`, `session.tool.called`, `session.tool.success` and
+`session.tool.failed` in `kuvo/agents/api/event`; an event without it takes its group from the next
+read. A group that may hold steps the box didn't read says `partial`: its key and count are only
+what was read (one too long to follow, and every cut group from an older box).
+`kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. A client draws these;
+where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
+words form one group, and a group of two or more tool steps folds to a counted line.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer

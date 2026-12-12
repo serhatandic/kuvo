@@ -10,11 +10,16 @@ use serde_json::{Map, Value, json};
 /// Adds the page's words: its rows (`data`) as a page has them, newest first or oldest first. A
 /// single row read alone (not a page) gets its own words, but no groups: a group can reach past it.
 pub(crate) fn fill(page: &mut Value) {
+    fill_within(page, Around::default());
+}
+
+/// The same for a page whose groups are whole: with what's `around` it in its conversation.
+pub(super) fn fill_within(page: &mut Value, around: Around) {
     match page.get_mut("data") {
         Some(Value::Array(rows)) => {
             rows.iter_mut().for_each(row_words);
             limits(rows);
-            groups(rows);
+            groups(rows, around);
         }
         Some(row) if row.is_object() => row_words(row),
         _ => {}
@@ -51,7 +56,7 @@ fn row_words(row: &mut Value) {
 /// The page in its own order, oldest first: its rows' indexes. (Which it is, by its first and last
 /// messages that say when they were made, and by their ids, which go up, where they were made in
 /// the same moment.)
-fn oldest_first(rows: &[Value]) -> Vec<usize> {
+pub(super) fn oldest_first(rows: &[Value]) -> Vec<usize> {
     let at = |row: &Value| row["time"]["created"].as_f64();
     let first = rows.iter().find(|row| at(row).is_some());
     let last = rows.iter().rev().find(|row| at(row).is_some());
@@ -165,110 +170,233 @@ fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
     marks.as_object_mut().expect("made an object above")
 }
 
-/// One group of tool steps: its key (its first step's row id, and `#n` past the row's first
-/// part), and each step in it as (row, part).
-struct Group {
+/// What's around a page in its conversation, as far as its groups of steps go
+/// (`super::step_groups` reads it).
+#[derive(Default)]
+pub(super) struct Around {
+    pub(super) before: Before,
+    /// The steps after the page that go on in its newest group.
+    pub(super) after: Vec<Step>,
+    /// There may be more of them than were read.
+    pub(super) cut: bool,
+}
+
+#[derive(Default)]
+pub(super) enum Before {
+    /// Not read: the page's oldest group may go on from before it.
+    #[default]
+    Unknown,
+    /// Nothing before the page goes on into it.
+    Nothing,
+    /// The group of steps that goes on into the page.
+    Group(Group),
+}
+
+/// What one part of a row is to the groups of steps.
+pub(super) enum Seen {
+    Step(Step),
+    /// Something shown that ends the group before it.
+    Break,
+}
+
+/// One step of a group, without what it read or printed.
+pub(super) struct Step {
+    /// Its row's id, and `#n` past the row's first part.
     key: String,
+    /// A tool step its group counts (not thinking, a file shown in the flow or a refused message).
+    counted: bool,
+    under_way: bool,
+    failed: bool,
+    kind: Kind,
+    /// The file it read or changed.
+    file: Option<String>,
+    /// Its kind as runs of failed steps tell them apart.
+    run: String,
+}
+
+impl Step {
+    fn of(id: &str, n: usize, part: &Value) -> Step {
+        let (kind, file) = kind_and_file(part);
+        Step {
+            key: if n == 0 { id.to_owned() } else { format!("{id}#{n}") },
+            counted: part["type"] == "tool" && !shown_in_flow(part) && !refused(part),
+            under_way: under_way(part),
+            failed: matches!(part["state"]["status"].as_str(), Some("error" | "failed")),
+            kind,
+            file,
+            run: run_kind(part),
+        }
+    }
+
+    pub(super) fn under_way(&self) -> bool {
+        self.under_way
+    }
+}
+
+/// What `row` holds for the groups of steps, in order, each with the part it is. The steps between
+/// two blocks of the agent's words (or anything else the conversation shows) form one group. A
+/// message the agent sends to another session stands on its own; a step's error ends its group.
+pub(super) fn seen(row: &Value) -> Vec<(usize, Seen)> {
+    if row["type"] != "assistant" {
+        return if breaks(row) { vec![(0, Seen::Break)] } else { Vec::new() };
+    }
+    let content = row["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // (Posted to a group chat, as a client reads the mark: its group and its name then.)
+    let posted = &row["metadata"]["kuvo"]["posted"];
+    let posted = posted["group"].is_string() && posted["title"].is_string();
+    let id = row["id"].as_str().unwrap_or_default();
+    let mut found: Vec<(usize, Seen)> = content
+        .iter()
+        .enumerate()
+        .filter_map(|(n, part)| match part["type"].as_str() {
+            Some("text") if !posted && !blank(&part["text"]) => Some((n, Seen::Break)),
+            Some("tool") if sends(part) => Some((n, Seen::Break)),
+            Some("reasoning" | "tool") => Some((n, Seen::Step(Step::of(id, n, part)))),
+            _ => None,
+        })
+        .collect();
+    if !row["error"].is_null() {
+        found.push((content.len(), Seen::Break));
+    }
+    found
+}
+
+/// One group of tool steps: its key (its first step's), what it counts, and each of its steps on
+/// the page as (row, part).
+#[derive(Clone)]
+pub(super) struct Group {
+    key: String,
+    all: Tally,
+    /// Those finished.
+    done: Tally,
+    runs: Vec<FailedRun>,
+    /// The kind of the last run, while nothing has ended it.
+    failing: Option<String>,
     members: Vec<(usize, usize)>,
-    /// Nothing on the page before it ends a group: it may go on from before the page.
+    /// It may hold steps that weren't read.
     partial: bool,
 }
 
-/// Groups the page's tool steps, oldest first: the steps between two blocks of the agent's words
-/// (or anything else the conversation shows) form one group. A message the agent sends to another
-/// session stands on its own; a step's error ends its group. Each group says, on every row it
-/// reaches, which of the row's parts are in it and, where it holds more than one tool step, its
-/// counted line (`line`: all of them; `done`: those finished). A group nothing on the page comes
-/// before may reach past the page's oldest message: it says `partial`, its key and count the page's.
-fn groups(rows: &mut [Value]) {
-    // In the page's own order, oldest first: a page newest first the other way round.
-    let order = oldest_first(rows);
-    let mut made: Vec<Group> = Vec::new();
-    let mut open: Option<usize> = None;
-    // (Whether anything on the page has ended a group yet: before it, one may go on from earlier.)
-    let mut ended = false;
-    for at in order {
-        let row = &rows[at];
-        if row["type"] != "assistant" {
-            if breaks(row) {
-                open = None;
-                ended = true;
-            }
-            continue;
+/// Failed steps of one kind, one after another in a group: one row a client draws for them all,
+/// with its counted line, that opens to each step and its reason. Two or more are a run.
+#[derive(Clone)]
+struct FailedRun {
+    key: String,
+    tally: Tally,
+    members: Vec<(usize, usize)>,
+}
+
+impl Group {
+    /// A group that starts at `step` (which is still to be added).
+    pub(super) fn new(step: &Step, partial: bool) -> Group {
+        Group { key: step.key.clone(), all: Tally::default(), done: Tally::default(), runs: Vec::new(), failing: None, members: Vec::new(), partial }
+    }
+
+    /// Its next step, at `place` on the page where it's on it.
+    pub(super) fn add(&mut self, step: &Step, place: Option<(usize, usize)>) {
+        self.members.extend(place);
+        if !step.counted {
+            return;
         }
-        let content = row["content"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if !shows(row, content) {
-            continue;
+        self.all.add(step);
+        if !step.under_way {
+            self.done.add(step);
         }
-        // (Posted to a group chat, as a client reads the mark: its group and its name then.)
-        let posted = &row["metadata"]["kuvo"]["posted"];
-        let posted = posted["group"].is_string() && posted["title"].is_string();
-        let id = row["id"].as_str().unwrap_or_default();
-        for (n, part) in content.iter().enumerate() {
-            match part["type"].as_str() {
-                Some("text") if !blank(&part["text"]) => {
-                    if !posted {
-                        open = None;
-                        ended = true;
-                    }
-                }
-                Some("tool") if sends(part) => {
-                    open = None;
-                    ended = true;
-                }
-                Some("reasoning" | "tool") => match open {
-                    Some(group) => made[group].members.push((at, n)),
-                    None => {
-                        open = Some(made.len());
-                        let key = if n == 0 { id.to_owned() } else { format!("{id}#{n}") };
-                        made.push(Group { key, members: vec![(at, n)], partial: !ended });
-                    }
-                },
-                _ => {}
-            }
+        if !step.failed {
+            self.failing = None;
+            return;
         }
-        if !row["error"].is_null() {
-            open = None;
-            ended = true;
+        if self.failing.as_ref() != Some(&step.run) {
+            self.failing = Some(step.run.clone());
+            self.runs.push(FailedRun { key: step.key.clone(), tally: Tally::default(), members: Vec::new() });
+        }
+        if let Some(run) = self.runs.last_mut() {
+            run.tally.add(step);
+            run.members.extend(place);
         }
     }
+
+    /// The group so far as a later page goes on from it: its counts, and the run still open.
+    pub(super) fn so_far(&self) -> Group {
+        let open = self.failing.as_ref().and(self.runs.last()).cloned();
+        Group {
+            key: self.key.clone(),
+            all: self.all.clone(),
+            done: self.done.clone(),
+            runs: open.into_iter().collect(),
+            failing: self.failing.clone(),
+            members: Vec::new(),
+            partial: self.partial,
+        }
+    }
+}
+
+/// Groups the page's tool steps, oldest first. Each group says, on every row it reaches, which of
+/// the row's parts are in it and, where it holds more than one tool step, its counted line (`line`:
+/// all of them; `done`: those finished). With what's `around` the page, a group it cuts is keyed
+/// and counted whole; one that may hold steps that weren't read says `partial`.
+fn groups(rows: &mut [Value], around: Around) {
+    // In the page's own order, oldest first: a page newest first the other way round.
+    let order = oldest_first(rows);
+    let Around { before, after, cut } = around;
+    // (Whether a group the page starts with may go on from earlier.)
+    let mut unknown = matches!(before, Before::Unknown);
+    let mut made: Vec<Group> = match before {
+        Before::Group(group) => vec![group],
+        Before::Unknown | Before::Nothing => Vec::new(),
+    };
+    let mut open = !made.is_empty();
+    for at in order {
+        for (n, seen) in seen(&rows[at]) {
+            match seen {
+                Seen::Break => {
+                    open = false;
+                    unknown = false;
+                }
+                Seen::Step(step) => {
+                    if !open {
+                        made.push(Group::new(&step, unknown));
+                        open = true;
+                    }
+                    if let Some(group) = made.last_mut() {
+                        group.add(&step, Some((at, n)));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(group) = made.last_mut().filter(|_| open) {
+        for step in &after {
+            group.add(step, None);
+        }
+        group.partial |= cut;
+    }
     for group in made {
-        let counted: Vec<(usize, usize)> = group
-            .members
-            .iter()
-            .copied()
-            .filter(|(row, n)| {
-                let part = &rows[*row]["content"][*n];
-                part["type"] == "tool" && !shown_in_flow(part) && !refused(part)
-            })
-            .collect();
-        let calls: Vec<&Value> = counted.iter().map(|(row, n)| &rows[*row]["content"][*n]).collect();
-        let runs = failed_runs(rows, &counted);
         let mut said = json!({ "key": group.key });
         if group.partial {
             said["partial"] = json!(true);
         }
-        if calls.len() > 1 {
-            said["line"] = json!(summary(&calls));
-            let done: Vec<&Value> = calls.iter().copied().filter(|call| !under_way(call)).collect();
-            if !done.is_empty() {
-                said["done"] = json!(summary(&done));
+        if group.all.count() > 1 {
+            said["line"] = json!(group.all.line());
+            if group.done.count() > 0 {
+                said["done"] = json!(group.done.line());
             }
         }
+        let on = |members: &[(usize, usize)], row: usize| -> Vec<usize> { members.iter().filter(|(each, _)| *each == row).map(|(_, n)| *n).collect() };
         let mut reached: Vec<usize> = group.members.iter().map(|(row, _)| *row).collect();
         reached.dedup();
         for row in reached {
             let mut own = said.clone();
-            own["parts"] = group.members.iter().filter(|(each, _)| *each == row).map(|(_, n)| json!(n)).collect();
+            own["parts"] = json!(on(&group.members, row));
             // (Each run of failed steps that reaches this row: its parts here.)
-            let failed: Vec<Value> = runs
+            let failed: Vec<Value> = group
+                .runs
                 .iter()
-                .filter(|run| run.members.iter().any(|(each, _)| *each == row))
-                .map(|run| json!({
-                    "key": run.key,
-                    "line": run.line,
-                    "parts": run.members.iter().filter(|(each, _)| *each == row).map(|(_, n)| *n).collect::<Vec<_>>(),
-                }))
+                .filter(|run| run.tally.count() > 1)
+                .filter_map(|run| {
+                    let parts = on(&run.members, row);
+                    (!parts.is_empty()).then(|| json!({ "key": run.key, "line": run.tally.line(), "parts": parts }))
+                })
                 .collect();
             if !failed.is_empty() {
                 own["failed"] = json!(failed);
@@ -284,42 +412,8 @@ fn groups(rows: &mut [Value]) {
     }
 }
 
-/// Failed steps of one kind, one after another in a group: one row a client draws for them all,
-/// with its counted line, that opens to each step and its reason (#5631).
-struct FailedRun {
-    key: String,
-    line: String,
-    members: Vec<(usize, usize)>,
-}
-
-/// The runs of two or more failed steps of one kind among a group's counted steps, in order.
-fn failed_runs(rows: &[Value], counted: &[(usize, usize)]) -> Vec<FailedRun> {
-    let failed = |part: &Value| matches!(part["state"]["status"].as_str(), Some("error" | "failed"));
-    let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut open: Option<String> = None;
-    for &(row, n) in counted {
-        let part = &rows[row]["content"][n];
-        let kind = failed(part).then(|| kind_of(part));
-        match (&kind, &open) {
-            (Some(kind), Some(was)) if kind == was => runs.last_mut().expect("an open run").push((row, n)),
-            (Some(_), _) => runs.push(vec![(row, n)]),
-            (None, _) => {}
-        }
-        open = kind;
-    }
-    runs.into_iter()
-        .filter(|members| members.len() > 1)
-        .map(|members| {
-            let (row, n) = members[0];
-            let id = rows[row]["id"].as_str().unwrap_or_default();
-            let calls: Vec<&Value> = members.iter().map(|(row, n)| &rows[*row]["content"][*n]).collect();
-            FailedRun { key: if n == 0 { id.to_owned() } else { format!("{id}#{n}") }, line: summary(&calls), members }
-        })
-        .collect()
-}
-
-/// A step's kind, as its group's line counts it: its tool, or the title it has.
-fn kind_of(call: &Value) -> String {
+/// A step's kind, as runs of failed steps tell them apart: its tool, or the title it has.
+fn run_kind(call: &Value) -> String {
     let name = match call["name"].as_str().unwrap_or_default() {
         "bash" => "shell",
         name => name,
@@ -356,19 +450,10 @@ fn breaks(row: &Value) -> bool {
         }
         Some("system") => !blank(&row["text"]),
         Some("shell" | "compaction") => true,
-        Some("idle") => matches!(row["outcome"].as_str(), Some("failed" | "interrupted")),
+        // (Each turn's steps are its own, even where its end shows nothing: a client draws them so.)
+        Some("idle") => true,
         _ => false,
     }
-}
-
-/// Whether one of the agent's steps shows anything: words, thinking, a tool step, or an error.
-fn shows(row: &Value, content: &[Value]) -> bool {
-    !row["error"].is_null()
-        || content.iter().any(|part| match part["type"].as_str() {
-            Some("text") => !blank(&part["text"]),
-            Some("reasoning" | "tool") => true,
-            _ => false,
-        })
 }
 
 fn named(part: &Value, field: &str) -> bool {
@@ -401,56 +486,68 @@ fn under_way(part: &Value) -> bool {
     matches!(part["state"]["status"].as_str(), Some("running" | "streaming" | "pending"))
 }
 
-/// What a group of tool steps did, in a line: each kind once, in the order it first came, counted
-/// ("Read 4 files, ran 2 commands, searched twice"); files counted once however often they were
-/// read or edited. Past four kinds, how many more steps there were.
-fn summary(calls: &[&Value]) -> String {
-    #[derive(PartialEq)]
-    enum Kind<'a> {
-        Read,
-        Edited,
-        Ran,
-        Searched,
-        Fetched,
-        Asked,
-        Planned,
-        Titled(&'a str),
-        Other,
+#[derive(Clone, PartialEq)]
+enum Kind {
+    Read,
+    Edited,
+    Ran,
+    Searched,
+    Fetched,
+    Asked,
+    Planned,
+    Titled(String),
+    Other,
+}
+
+/// A step's kind as its group's line counts it, and the file it read or changed.
+fn kind_and_file(call: &Value) -> (Kind, Option<String>) {
+    let title = call["title"].as_str().filter(|title| !title.trim().is_empty());
+    let input = &call["state"]["input"];
+    let text = |field: &str| input[field].as_str().filter(|text| !text.trim().is_empty());
+    let file = || text("filePath").or_else(|| text("path")).map(short_path);
+    match call["name"].as_str().unwrap_or_default() {
+        "read" => (Kind::Read, file()),
+        "edit" | "multiedit" | "patch" | "apply_patch" | "write" => (Kind::Edited, file()),
+        // (As the engine named `shell` before.)
+        "shell" | "bash" => (Kind::Ran, None),
+        "grep" | "glob" | "list" | "ls" | "websearch" => (Kind::Searched, None),
+        "webfetch" => (Kind::Fetched, None),
+        "task" | "subagent" => (Kind::Asked, None),
+        "todowrite" | "todoread" => (Kind::Planned, None),
+        _ => (title.map_or(Kind::Other, |title| Kind::Titled(title.to_owned())), None),
     }
-    let mut kinds: Vec<(Kind, usize, HashSet<String>)> = Vec::new();
-    for call in calls {
-        let name = match call["name"].as_str().unwrap_or_default() {
-            // (As the engine named `shell` before.)
-            "bash" => "shell",
-            name => name,
-        };
-        let title = call["title"].as_str().filter(|title| !title.trim().is_empty());
-        let input = &call["state"]["input"];
-        let text = |field: &str| input[field].as_str().filter(|text| !text.trim().is_empty());
-        let file = || text("filePath").or_else(|| text("path")).map(short_path);
-        let (kind, target) = match name {
-            "read" => (Kind::Read, file()),
-            "edit" | "multiedit" | "patch" | "apply_patch" | "write" => (Kind::Edited, file()),
-            "shell" => (Kind::Ran, None),
-            "grep" | "glob" | "list" | "ls" | "websearch" => (Kind::Searched, None),
-            "webfetch" => (Kind::Fetched, None),
-            "task" | "subagent" => (Kind::Asked, None),
-            "todowrite" | "todoread" => (Kind::Planned, None),
-            _ => (title.map_or(Kind::Other, Kind::Titled), None),
-        };
-        let at = match kinds.iter().position(|(each, _, _)| *each == kind) {
+}
+
+/// Tool steps counted by kind, in the order each kind first came, with the files of each.
+#[derive(Clone, Default)]
+struct Tally(Vec<(Kind, usize, HashSet<String>)>);
+
+impl Tally {
+    fn add(&mut self, step: &Step) {
+        let at = match self.0.iter().position(|(kind, _, _)| *kind == step.kind) {
             Some(at) => at,
             None => {
-                kinds.push((kind, 0, HashSet::new()));
-                kinds.len() - 1
+                self.0.push((step.kind.clone(), 0, HashSet::new()));
+                self.0.len() - 1
             }
         };
-        let (_, count, targets) = &mut kinds[at];
+        let (_, count, files) = &mut self.0[at];
         *count += 1;
-        if let Some(target) = target {
-            targets.insert(target);
-        }
+        files.extend(step.file.clone());
     }
+
+    fn count(&self) -> usize {
+        self.0.iter().map(|(_, count, _)| count).sum()
+    }
+
+    /// What they did, in a line ("Read 4 files, ran 2 commands, searched twice"): files counted
+    /// once however often they were read or edited. Past four kinds, how many more steps there were.
+    fn line(&self) -> String {
+        summary(&self.0)
+    }
+}
+
+fn summary(kinds: &[(Kind, usize, HashSet<String>)]) -> String {
     let plural = |count: usize, one: &str, many: &str| if count == 1 { format!("1 {one}") } else { format!("{count} {many}") };
     let mut said: Vec<String> = kinds
         .iter()
