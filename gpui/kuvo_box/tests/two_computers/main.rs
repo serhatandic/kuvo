@@ -1419,6 +1419,14 @@ fn a_message_sent_to_b_with_a_picture_and_a_file_says_where_each_opens_from_a() 
     let back = kuvo_box::recall::of_message(&user).expect("yours to bring back");
     let files: Vec<(Option<&str>, &str)> = back.files.iter().map(|file| (file.name.as_deref(), file.uri.as_str())).collect();
     assert_eq!(files, vec![(Some("shot.png"), addresses[0].as_str()), (Some("bundle.zip"), addresses[1].as_str())]);
+
+    // The file's tile opens it from A by that same address, on B (#5608).
+    let carried = kuvo_box::attachments::of_message(&user).carried;
+    let tile = carried.iter().find(|each| each.name == "bundle.zip").expect("its tile");
+    let kuvo_box::attachments::How::Path(path) = &tile.how else { panic!("on B's disk: {tile:?}") };
+    let shown = kuvo_box::attachments::sent_file(path, tile.uri.as_deref()).in_conversation(session, Some(&two.b.key));
+    assert_eq!((shown.uri.as_str(), shown.computer.as_deref()), (addresses[1].as_str(), Some(two.b.key.as_str())));
+    assert_eq!(b.file_for_open(&shown.uri).expect("opened from A").0, bundle);
 }
 
 // The side panel uses these same routes for text and pictures, even when the panel is on A.

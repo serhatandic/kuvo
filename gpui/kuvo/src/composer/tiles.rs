@@ -466,8 +466,8 @@ pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Opti
                     // (Its computer didn't answer: a click tries again.)
                     Some(Trouble::Failed { why, again: true }) => {
                         face.trouble = Some(("Try Again".into(), why.clone().into()));
-                        let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
-                        Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                        let (path, uri, open) = (path.to_string_lossy().into_owned(), each.uri.clone(), looks.file_actions.open_path.clone());
+                        Some(Box::new(move |_, window, cx| open(&path, uri.as_deref(), window, cx)))
                     }
                     // (Nothing here opens it: it says so, as a picture that can't be shown does.)
                     Some(Trouble::Failed { why, again: false }) => {
@@ -479,8 +479,8 @@ pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Opti
                         Some(Box::new(move |_, _, cx| cx.reveal_path(&path)))
                     }
                     None => {
-                        let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
-                        Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                        let (path, uri, open) = (path.to_string_lossy().into_owned(), each.uri.clone(), looks.file_actions.open_path.clone());
+                        Some(Box::new(move |_, window, cx| open(&path, uri.as_deref(), window, cx)))
                     }
                 }
             }
