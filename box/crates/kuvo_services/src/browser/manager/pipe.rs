@@ -1,5 +1,7 @@
 //! DevTools' NUL-delimited pipe. The one reader owns response routing and the
 //! browser process. No TCP debugging port, and no task while Chrome is stopped.
+mod desktop;
+use desktop::Desktop;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -51,6 +53,7 @@ pub(super) struct Pipe {
     pid: u32,
     finished: watch::Receiver<bool>,
     identity: Option<Arc<Identity>>,
+    desktop: Desktop,
 }
 impl Pipe {
     /// How this browser names itself, from the version it reported at launch.
@@ -92,7 +95,7 @@ impl Pipe {
             )
             .await?;
         }
-        Ok(())
+        self.work_area(session).await
     }
     pub async fn call(
         &self,
@@ -197,6 +200,7 @@ mod platform {
             .ok_or_else(|| io::Error::other("The browser on this machine isn't whole."))?;
         let mut spawn = Spawn::new(&binary, std::env::vars_os().collect());
         spawn.cwd = Some(own_home.clone());
+        let desktop = Desktop::current().await;
         let mut args = vec![
             "--headless".into(),
             "--enable-unsafe-swiftshader".into(),
@@ -206,8 +210,7 @@ mod platform {
             "--disable-backgrounding-occluded-windows".into(),
             "--remote-debugging-pipe".into(),
             format!("--user-data-dir={}", profile.display()).into(),
-            "--window-size=1280,800".into(),
-            "--force-device-scale-factor=2".into(),
+            "--disable-blink-features=AutomationControlled".into(),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             "--disable-dev-shm-usage".into(),
@@ -215,6 +218,7 @@ mod platform {
             "--mute-audio".into(),
             "--disable-smooth-scrolling".into(),
         ];
+        args.extend(desktop.arguments().map(std::ffi::OsString::from));
         if ON_MAC {
             args.extend([
                 "--use-mock-keychain".into(),
@@ -316,6 +320,7 @@ mod platform {
             pid,
             finished: done,
             identity: None,
+            desktop,
         };
         tokio::spawn(run(child, input, output, commands, events, stop, finished));
         let version = pipe

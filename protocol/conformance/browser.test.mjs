@@ -337,6 +337,65 @@ async function webPage(t,requests=[]){
 // The Chrome executable is a read-only fixture. The profile, downloads,
 // temporary files and every user setting it sees live in the scratch home.
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
+test("real Chrome reports a desktop window before and after a viewer resizes it",{timeout:60000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t), fs=await import("node:fs"), http=await import("node:http");
+  const {once}=await import("node:events"), {until}=await import("./adapter.mjs");
+  const reports=[];
+  const server=http.createServer((req,res)=>{
+    if(req.url.startsWith("/report?")){
+      reports.push(JSON.parse(decodeURIComponent(req.url.slice(8))));
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(200,{"content-type":"text/html"});
+    res.end(`<!doctype html><title>Desktop</title><script>
+      function report(){
+        const {width,height,availWidth,availHeight}=screen;
+        fetch('/report?'+encodeURIComponent(JSON.stringify({width,height,availWidth,availHeight,
+          innerWidth,innerHeight,outerWidth,outerHeight,webdriver:navigator.webdriver,permission:Notification.permission})));
+      }
+      // Chrome reports zero outer dimensions while parsing the head.
+      onload=()=>requestAnimationFrame(()=>{
+        report();
+        onresize=()=>requestAnimationFrame(report);
+      });
+    </script>`);
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const box=await computer("Desktop");
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  const view=await openView(record);
+  try{
+    const pages=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.length);
+    const targetId=pages.params.active||pages.params.pages[0].targetId;
+    view.send({id:1,method:"Kuvo.go",params:{targetId,input:`http://127.0.0.1:${server.address().port}/`}});
+    assert.ok((await view.until(m=>m.id===1)).result);
+    function check(r){
+      const detail=JSON.stringify(r);
+      assert.equal(r.webdriver,false,detail);
+      assert.equal(r.permission,"default",detail);
+      assert.ok(r.width>=r.availWidth&&r.availWidth>=r.outerWidth&&r.outerWidth>=r.innerWidth,detail);
+      assert.ok(r.height>=r.availHeight&&r.availHeight>=r.outerHeight&&r.outerHeight>r.innerHeight,detail);
+    }
+    const initial=await until(()=>reports[0],"Missing initial window size",10000);
+    check(initial);
+    for(const [id,width,height,scale] of [[2,900,640,1],[3,1600,1000,2]]){
+      view.send({id,method:"Kuvo.view",params:{targetId,width,height,scale,maxFps:5}});
+      assert.ok((await view.until(m=>m.id===id)).result);
+      const resized=await until(()=>reports.find(r=>r.innerWidth===width&&r.innerHeight===height),
+        ()=>`Missing ${width}x${height} window in ${JSON.stringify(reports)}`,10000);
+      check(resized);
+      assert.equal(resized.width-resized.availWidth,initial.width-initial.availWidth);
+      assert.equal(resized.height-resized.availHeight,initial.height-initial.availHeight);
+    }
+    t.diagnostic(JSON.stringify(reports));
+  }finally{await view.close();}
+});
+
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t);const fs=await import("node:fs");const {write,until}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);
@@ -1022,7 +1081,7 @@ const answer=async({id,method,params,sessionId})=>{
     case "Browser.setDownloadBehavior":
       fs.writeFileSync("download-fixture.json",JSON.stringify(params));break;
     case "Page.navigate":
-      if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Sensitive permissions were not denied before navigation");
+      if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Permissions were not set before navigation");
       url=params.url;loader++;manualPassword="";submitBinding="";
       const body=await (await fetch(url)).text();
       title=/<title>([^<]*)/.exec(body)?.[1]||"";
@@ -1159,7 +1218,7 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser in 
     assert.doesNotMatch(execFileSync("/usr/bin/xattr",["-lr",build],{encoding:"utf8"}),/com\.apple\.quarantine/);
     assert.ok(fs.existsSync(path.join(build,executable)));
     const permissions=fs.readFileSync(path.join(browser,"home","permission-fixture.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
-    assert.deepEqual(permissions.sort((a,b)=>a.permission.name.localeCompare(b.permission.name)),["camera","geolocation","microphone","notifications"].map(name=>({permission:{name},setting:"denied"})));
+    assert.deepEqual(permissions.sort((a,b)=>a.permission.name.localeCompare(b.permission.name)),["camera","geolocation","microphone","notifications"].map(name=>({permission:{name},setting:name==="notifications"?"prompt":"denied"})));
     assert.equal(JSON.parse(fs.readFileSync(path.join(browser,"home","download-fixture.json"),"utf8")).downloadPath,path.join(browser,"downloads"));
     const view=await openView(record);
     try{

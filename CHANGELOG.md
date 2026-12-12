@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The built-in browser reports your computer’s screen size and Chrome’s default notification setting to help sites recognize it during sign-in.
+
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.

@@ -122,7 +122,7 @@ impl Living {
         if by == "viewer" && self.tabs.lock().await.working.contains_key(&p.target) {
             return Ok(());
         }
-        self.pipe.call("Emulation.setDeviceMetricsOverride",json!({"width":size.width,"height":size.height,"deviceScaleFactor":size.scale,"mobile":false}),Some(&p.session)).await?;
+        self.pipe.set_viewport(&p.session, size).await?;
         self.pipe
             .call(
                 "Emulation.setPageScaleFactor",

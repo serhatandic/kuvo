@@ -260,13 +260,18 @@ impl Living {
                 ));
             }
         }
-        // Reject sensitive permissions for all origins in the default browser
-        // context, before opening any of the user's saved pages.
-        for name in ["camera", "microphone", "geolocation", "notifications"] {
+        // Set permissions before restoring pages. Notifications stay at Chrome's
+        // default (ask), without granting any site access.
+        for (name, setting) in [
+            ("camera", "denied"),
+            ("microphone", "denied"),
+            ("geolocation", "denied"),
+            ("notifications", "prompt"),
+        ] {
             if let Err(error) = pipe
                 .call(
                     "Browser.setPermission",
-                    json!({"permission":{"name":name},"setting":"denied"}),
+                    json!({"permission":{"name":name},"setting":setting}),
                     None,
                 )
                 .await
