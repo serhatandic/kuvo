@@ -770,35 +770,6 @@ impl AskCard {
         let Some(asked) = question.questions.get(self.question).cloned() else { return Vec::new() };
         let title = asked.title.clone().unwrap_or_else(|| question.title.clone());
         let mut parts = vec![self.header(IconName::Question, title.into(), true, cx)];
-        // Where it is among its questions, in its box's words ("Question 2 of 3").
-        let of = match &asked.of {
-            Some(of) => Some(of.clone()),
-            // COMPAT(2027-03-11): a box before #5617 doesn't say it, as the app's stand-in plays it. Goes
-            // once every box says `of` and the stand-in does.
-            None => (question.questions.len() > 1).then(|| format!("Question {} of {}", self.question + 1, question.questions.len())),
-        };
-        if let Some(of) = of {
-            let mut pager = div().flex().items_center().flex_wrap().gap(space::S1)
-                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(of));
-            if question.questions.len() > 1 {
-                for (index, page) in question.questions.iter().enumerate() {
-                    let answered = self.answered_question(&page.key);
-                    let number = index + 1;
-                    let state = if answered { "Answered" } else { "Unanswered" };
-                    let mut button = Button::new(SharedString::from(format!("ask-question-{index}")), number.to_string())
-                        .size(ButtonSize::Small)
-                        .selected(index == self.question)
-                        .tooltip(format!("Question {number} · {state}"))
-                        .disabled(self.answering.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index, cx)));
-                    if answered {
-                        button = button.icon(IconName::Check);
-                    }
-                    pager = pager.child(button);
-                }
-            }
-            parts.push(pager.into_any_element());
-        }
         parts.push(div().text_ui(TypeSize::Body).text_color(c.text).child(asked.question.clone()).into_any_element());
         let picked = self.drafts.get(&asked.key).map(|draft| draft.picked.as_slice()).unwrap_or_default();
         let rows: Vec<AnyElement> = asked
@@ -822,18 +793,55 @@ impl AskCard {
             self.words.update(cx, |field, _| field.set_placeholder(placeholder));
             parts.push(kuvo_ui::TextInput::new(&self.words).selector("ask-words").into_any_element());
         }
-        let last = self.question + 1 >= question.questions.len() && self.missing_required(question).is_none_or(|i| i == self.question);
-        let can_go = self.can_go();
-        parts.push(
-            div()
-                .flex()
-                .justify_end()
-                .gap(space::S2)
-                // (A question that needs an answer can't be skipped: × puts it away.)
-                .child(div().debug_selector(|| "ask-skip".into()).child(Button::new("ask-skip", "Skip").size(ButtonSize::Small).disabled(asked.required || self.answering.is_some()).on_click(cx.listener(|this, _, _, cx| this.skip(cx)))))
-                .child(Button::new("ask-next", if last { "Answer" } else { "Next" }).size(ButtonSize::Small).accent().disabled(!can_go || self.answering.is_some()).on_click(cx.listener(|this, _, _, cx| this.next_question(cx))))
-                .into_any_element(),
+        let index = self.question;
+        let count = question.questions.len();
+        let last = index + 1 == count;
+        let busy = self.answering.is_some();
+        let mut footer = div().flex().items_center().gap(space::S2);
+        if count > 1 {
+            // The question icon and heading already give the position its context.
+            // COMPAT(2027-03-11): older boxes and the stand-in omit the position.
+            let position = match &asked.of {
+                Some(of) => of.strip_prefix("Question ").unwrap_or(of).to_owned(),
+                None => format!("{} of {count}", index + 1),
+            };
+            footer = footer.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S0_5)
+                    .child(Button::icon_only("ask-question-back", IconName::ChevronLeft, "Previous Question")
+                        .size(ButtonSize::Small)
+                        .disabled(busy || index == 0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index.saturating_sub(1), cx))))
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(position))
+                    .child(Button::icon_only("ask-question-forward", IconName::ChevronRight, "Next Question")
+                        .size(ButtonSize::Small)
+                        .disabled(busy || last)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index + 1, cx)))),
+            );
+        }
+        footer = footer.child(div().flex_1()).child(
+            Button::new("ask-skip", "Skip")
+                .size(ButtonSize::Small)
+                .disabled(asked.required || busy)
+                .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
         );
+        if last {
+            let (id, label) = if self.missing_required(question).is_some_and(|i| i < index) {
+                ("ask-review", "Review")
+            } else {
+                ("ask-answer", "Answer")
+            };
+            footer = footer.child(
+                Button::new(id, label)
+                    .size(ButtonSize::Small)
+                    .accent()
+                    .disabled(!self.can_go() || busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.next_question(cx))),
+            );
+        }
+        parts.push(footer.into_any_element());
         parts
     }
 }

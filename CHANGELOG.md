@@ -13,7 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 - Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
 
-- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- When an agent asks several questions, use the arrows beside the question count to go back and change an answer before sending.
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - While a computer's Kuvo is starting, the Work Queue says it's loading instead of showing an older list and counts as current, and the dots in the sidebar's icons show as last checked until Kuvo counts again.
