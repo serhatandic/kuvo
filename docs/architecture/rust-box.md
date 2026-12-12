@@ -78,6 +78,17 @@ turn result can acknowledge several user UUIDs; `/clear` emits `conversation_res
 reference's frame and reply fields for local-command output, notices, hook and plugin failures, refusals,
 memory recall and session-scoped permission updates.
 
+Claude Code decides when it continues after a background task. Its public SDK types (0.3.303) have no
+frame that says a task's continuation is queued or about to start, and no request that cancels one:
+`task_notification` says only that the task ended, a result's `queued_turn_count` leaves such entries
+out, and `interrupt` with `cancel_queued` drops them all without naming them, so never use it for this.
+A named native turn withdraws Kuvo's own notice of that task only while the notice still waits alone in
+the line. Once it's selected or merged, both turns stay: a result told twice is better than one lost.
+`cancel_async_message` can withdraw a prompt Kuvo sent, by its UUID, until Claude Code takes it. It needs
+the native turn's exact task first, and must never be used on a prompt that carries anything else. A
+result's `origin.runId` may name the task's run, but only as that turn ends, and the types don't say
+which results carry it: check it on real output before relying on it.
+
 **Cursor sidecar.** One JSON object per line. Requests `{id, method, params}`: `create {options, resume?}`
 returns `{agentId}` (null for a missing resume; store options carry `local.store.root`); `send {agent,
 run, message, options}`, `cancel {run}` and `close {agent}` return `{}`. Notifications: `delta {run,
