@@ -49,8 +49,35 @@ failed says it again with the next. One made while the bot is at work counts as 
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
 Codex's memories (`features.memories`, `memories.use_memories` and `memories.generate_memories`
-false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor and
-Antigravity have no switch, and OpenCode keeps no memory of its own.
+false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor has no
+switch, Antigravity no documented one (below), and OpenCode keeps no memory of its own.
+
+### Antigravity's own memory stays on
+
+A bot on Antigravity gets and writes its `MEMORY.md` as with any agent, but `agy` may also keep
+notes of its own. They'd be in its profile, which every conversation on that account shares, so
+something a bot learned could reach another bot or an ordinary session, and the other way round.
+
+Kuvo doesn't turn it off because `agy` 1.5.27 documents no way to. What was read, in the installed
+program's own text (macOS, without running it), and its `--help` before that:
+
+- `--settings` takes `settings.json` keys for one run, which is how a bot alone could be given one,
+  but no memory or knowledge key was found among the settings' names, its changelog names none, and
+  `--help` has no flag for it;
+- its guide to JSON configuration (`agy-customizations/docs/json_configs.md`) covers only
+  `skills.json` and `plugins.json`;
+- it does carry instructions for a memory across sessions (a `global` and a `project` one, with
+  `memory_read`, `memory_search` and `memory_write`), and internal names such as
+  `enable-native-memory` and `disable_auto_generate_memories`. None is documented as something a
+  person can set, and they look like Google's own switches, so Kuvo doesn't pass them: a key `agy`
+  ignores would only look like it's off.
+
+Not known: whether `agy acp` has that memory on for a given account (reading the program can't
+say), and whether Google's online settings list, which `agy`'s guide points to for every key
+(`https://antigravity.google/docs/cli/reference.md`), names one; it wasn't read. Once a documented
+key or flag exists, give it to bots only: have `launch` and `launch_key` in `acp/antigravity.rs`
+read `mode.bot` (neither does now), as `acp/grok.rs` does, so a bot never shares a process with an
+ordinary session.
 
 ## Bringing over what Claude Code saved
 
