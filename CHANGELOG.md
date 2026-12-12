@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Antigravity no longer lists skills an earlier Kuvo release copied in from other tools. Copies you changed, and skills you added yourself, stay.
+- Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

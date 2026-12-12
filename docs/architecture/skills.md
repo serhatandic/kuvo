@@ -45,23 +45,20 @@ delivery copies separate from the originals:
 | Antigravity | Generated, marked copies in its managed profile's `config/skills`; existing native files are not claimed. The account profile is shared across conversations, so it reflects the computer's switch, not an individual turn's narrower permission list. |
 | OpenCode | The Kuvo skill store and settings in its launch configuration; a quiet restart refreshes a changed skill generation. |
 
-Earlier releases copied skills into Antigravity's `config/skills` without a mark, those in the
-user's other tools too (Claude's synced ones), and listed them in its `.kuvo-code`. They also
-listed a folder that already had the name without writing to it, so an entry isn't proof of whose
-it is. A listed folder is taken for Kuvo's old copy only with the same files as its source, or, if
-the source has changed or gone, with the number of files and the size the entry says, and all its
-times within seconds of when the folder was made. It then moves, whole, to `retired-skills` beside
-the profile, where `agy` doesn't look. Kuvo never deletes it there; moved back, it counts as the
-profile's own. A folder that was edited or added to, has a link in it, has an entry that can't be
-read, or is on a disk that doesn't say when folders were made stays where it is.
+In Antigravity's `config/skills` only a folder with Kuvo's mark (`.kuvo-delivered-skill`) is
+Kuvo's: those are replaced and removed as the skills change. Earlier releases copied skills there
+without a mark and listed them in its `.kuvo-code`, but listed a folder that already had the name
+in the same way. So neither an entry there nor the same files as its source shows whose a folder
+is. Unmarked folders and that record are never marked, moved, changed or removed. Where one has
+the name of a skill Kuvo delivers, Kuvo's goes beside it under another (`<name>-kuvo-2`). Copies
+from those releases therefore stay, and `agy` still lists them, until the user removes them.
 
 A skill removed in Marketplace is no longer delivered to any agent. Claude Code also leaves out
 its own copy by that name: it is started with `--settings {"skillOverrides": …}` turning off the name and
 `anthropic-skills:<name>` (its built-in skills and `~/.claude/skills` are found by Claude Code
-itself). Its files stay where they are. Antigravity can still find a skill of its own by a removed
-name (in `config/skills` or `antigravity-cli/skills` in its profile, or a project's): Kuvo knows no
-documented setting of `agy` that turns off one skill, and neither moves nor changes a folder it
-can't show to be its own copy. A change of the removed names starts the next turn's
+itself). Its files stay where they are. Antigravity can still find a separate copy by that name
+(an unmarked one in its profile, or a project's): Google documents no setting that turns off one
+skill. A change of the removed names starts the next turn's
 Claude Code process again.
 
 Where agents here may use any of Kuvo's skills, every agent is told one sentence with its

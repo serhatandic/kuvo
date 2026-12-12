@@ -472,7 +472,9 @@ impl SkillSet {
     }
 
     /// Antigravity reads the managed profile's config/skills. Only generated
-    /// copies with an ownership marker belong to us. The profile is shared by
+    /// copies with an ownership marker belong to us. An older bridge's `.kuvo-code`
+    /// there also lists folders it found and left, so it never says whose a folder
+    /// is, whatever is in it: neither is read, marked, moved or removed. The profile is shared by
     /// concurrent conversations: project only the computer-wide switch, never
     /// remove another conversation’s skills because a turn restricts its own tools.
     /// Even after an interrupted
@@ -493,11 +495,6 @@ impl SkillSet {
             return Err(io::Error::other("Skill profile isn't managed by Kuvo."));
         }
         let _guard = kuvo_store::locks::file_lock(&folder.join(".kuvo-skills.lock"))?;
-        // Beside the profile, so `agy` doesn't look there.
-        let retired = profile.with_file_name("retired-skills");
-        if kuvo_store::skills::plain_store_root(home.root(), &retired) {
-            retire_legacy_projection(&folder, &retired)?;
-        }
         let mut wanted = BTreeMap::new();
         for skill in &self.global_enabled {
             // Never overwrite a same-named native skill. Pick a distinct
@@ -558,169 +555,6 @@ fn generated_stamp(path: &Path) -> Option<String> {
     fs::read_to_string(marker)
         .ok()
         .filter(|stamp| stamp.len() == 64 && stamp.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
-/// COMPAT(2027-03-11): Older bridges copied skills here unmarked and kept a directory-name ->
-/// source and stamp map. They listed a folder that already had the name without copying over it,
-/// so an entry alone doesn't say whose the folder is. One that is shown to be their copy (the
-/// same files as its source, or unchanged since it was copied) moves to `retired`, whole and
-/// never deleted; moving it back makes it the profile's own. Any other stays, with its entry.
-/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-fn retire_legacy_projection(folder: &Path, retired: &Path) -> io::Result<()> {
-    let record = folder.join(".kuvo-code");
-    if !record
-        .symlink_metadata()
-        .is_ok_and(|meta| kuvo_store::skills::real_file(&meta) && meta.len() < 1024 * 1024)
-    {
-        return Ok(());
-    }
-    let Ok(before) = fs::read(&record).and_then(|bytes| {
-        serde_json::from_slice::<BTreeMap<String, String>>(&bytes).map_err(Into::into)
-    }) else {
-        // COMPAT(2027-03-11): A corrupt/unreadable legacy record must not prevent a new, verified
-        // projection. Leave the unverified entries and record untouched.
-        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-        return Ok(());
-    };
-    let mut kept = before.clone();
-    for (name, descriptor) in &before {
-        // Only names the older bridges could have written.
-        if !safe_name(name)
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        {
-            continue;
-        }
-        let Some((source, stamp)) = descriptor.split_once('\0') else {
-            continue;
-        };
-        let source = Path::new(source);
-        let target = folder.join(name);
-        match target.symlink_metadata() {
-            Ok(meta) if kuvo_store::skills::real_directory(&meta) => {}
-            Err(error) if error.kind() != io::ErrorKind::NotFound => continue,
-            _ => {
-                kept.remove(name);
-                continue;
-            }
-        }
-        if generated_stamp(&target).is_some() {
-            kept.remove(name);
-            continue;
-        }
-        if !source.is_absolute() || source.starts_with(folder) {
-            continue;
-        }
-        if !same_files(source, &target) && !unchanged_since_copied(&target, stamp).unwrap_or(false)
-        {
-            continue;
-        }
-        // One that can't move now (a file in it open, on Windows) is tried again next turn.
-        match retire_copy(&target, retired, name) {
-            Ok(()) => {
-                kept.remove(name);
-            }
-            Err(error) => eprintln!("{} isn't retired yet: {error}", target.display()),
-        }
-    }
-    if kept.is_empty() {
-        fs::remove_file(record)?;
-    } else if kept != before {
-        files::write_atomic(&record, &serde_json::to_vec(&kept)?)?;
-    }
-    Ok(())
-}
-
-fn same_files(source: &Path, copy: &Path) -> bool {
-    source.join("SKILL.md").is_file()
-        && matches!(
-            (read_files(source), read_files(copy)),
-            (Ok(source), Ok(copy)) if fingerprint(&source) == fingerprint(&copy)
-        )
-}
-
-/// How far apart the times within one copied folder may be.
-const COPIED_WITHIN_MS: u128 = 10_000;
-
-/// Whether `folder` is still what an older bridge copied, for a source that has changed or gone
-/// since. Its stamp is the source's number of files, their size, and when the newest entry
-/// changed (ms). The copy must have the same files and size, and everything in it must date from
-/// one moment after that, the moment the folder itself was made: a later edit, addition or
-/// removal has a later time. Where the disk doesn't say when a folder was made, it isn't shown.
-fn unchanged_since_copied(folder: &Path, stamp: &str) -> io::Result<bool> {
-    struct Seen {
-        files: u64,
-        size: u64,
-        times: Vec<u128>,
-    }
-    fn at(time: io::Result<std::time::SystemTime>) -> io::Result<u128> {
-        time?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_millis())
-            .map_err(io::Error::other)
-    }
-    /// False for a link, a special file, or more than a copy could hold.
-    fn visit(folder: &Path, depth: usize, seen: &mut Seen) -> io::Result<bool> {
-        for entry in fs::read_dir(folder)? {
-            let path = entry?.path();
-            let meta = path.symlink_metadata()?;
-            seen.times.push(at(meta.modified())?);
-            if kuvo_store::skills::real_directory(&meta) {
-                // (The older bridges counted no deeper.)
-                if depth >= 8 || !visit(&path, depth + 1, seen)? {
-                    return Ok(false);
-                }
-            } else if kuvo_store::skills::real_file(&meta) {
-                seen.files += 1;
-                seen.size = seen.size.saturating_add(meta.len());
-                if seen.files > MAX_FILES as u64 || seen.size > MAX_BYTES as u64 {
-                    return Ok(false);
-                }
-            } else {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-    let numbers: Result<Vec<u64>, _> = stamp.split(':').map(str::parse).collect();
-    let Ok(&[files, size, changed]) = numbers.as_deref() else {
-        return Ok(false);
-    };
-    let mut seen = Seen {
-        files: 0,
-        size: 0,
-        times: Vec::new(),
-    };
-    if files == 0 || !visit(folder, 0, &mut seen)? || (seen.files, seen.size) != (files, size) {
-        return Ok(false);
-    }
-    let meta = folder.symlink_metadata()?;
-    let made = at(meta.created())?;
-    let changed = u128::from(changed) + 1; // (It was rounded.)
-    if made <= changed {
-        return Ok(false);
-    }
-    // A large file can keep its source's time when it's copied.
-    seen.times.retain(|time| *time > changed);
-    seen.times.extend([made, at(meta.modified())?]);
-    let (first, last) = seen
-        .times
-        .iter()
-        .fold((made, made), |(first, last), time| (first.min(*time), last.max(*time)));
-    Ok(last - first <= COPIED_WITHIN_MS)
-}
-
-/// Moves a copy out of the agent's skills under a name not taken there.
-fn retire_copy(copy: &Path, retired: &Path, name: &str) -> io::Result<()> {
-    files::create_private_dirs(retired)?;
-    let mut to = retired.join(name);
-    let mut n = 2;
-    while to.symlink_metadata().is_ok() {
-        to = retired.join(format!("{name}-{n}"));
-        n += 1;
-    }
-    files::replace_synced(copy, &to)
 }
 
 fn reuse_snapshot(folder: &Path) -> io::Result<bool> {
@@ -918,20 +752,17 @@ mod plugin_tests {
 }
 
 #[cfg(test)]
-mod retired_copy_tests {
+mod antigravity_tests {
     use super::*;
     use std::time::{Duration, SystemTime};
 
-    const DAY: Duration = Duration::from_secs(86_400);
-
-    /// A computer whose Antigravity profile an older bridge copied skills into.
+    /// A computer with an Antigravity profile an older bridge delivered skills into.
     struct Computer {
         _temp: tempfile::TempDir,
         home: Home,
         /// Claude's synced skills, in the user's own folder.
         synced: PathBuf,
         profile: PathBuf,
-        record: BTreeMap<String, String>,
     }
 
     impl Computer {
@@ -942,21 +773,13 @@ mod retired_copy_tests {
             let home = Home::new(root.join("kuvo")).unwrap();
             let profile = home.root().join("agents/antigravity/profile");
             fs::create_dir_all(profile.join("config/skills")).unwrap();
-            Self {
-                synced: root.join("user/.claude/skills/synced"),
-                _temp: temp,
-                home,
-                profile,
-                record: BTreeMap::new(),
-            }
+            let synced = root.join("user/.claude/skills/synced");
+            fs::create_dir_all(&synced).unwrap();
+            Self { _temp: temp, home, synced, profile }
         }
 
         fn native(&self, name: &str) -> PathBuf {
             self.profile.join("config/skills").join(name)
-        }
-
-        fn retired(&self) -> PathBuf {
-            self.home.root().join("agents/antigravity/retired-skills")
         }
 
         fn own(&self, name: &str, text: &str) -> PathBuf {
@@ -965,51 +788,66 @@ mod retired_copy_tests {
             folder
         }
 
-        /// What an older bridge noted for a source changed a day ago.
-        fn note(&mut self, name: &str, source: &Path) {
-            let changed = (SystemTime::now() - DAY)
+        /// The older bridge's entry: it wrote the same one whether it copied the folder or found
+        /// the name taken and left it.
+        fn list(&self, name: &str, source: &Path) {
+            let files: Vec<Vec<u8>> = tree(&source.canonicalize().unwrap())
+                .into_values()
+                .flatten()
+                .collect();
+            let size: usize = files.iter().map(Vec::len).sum();
+            let changed = (SystemTime::now() - Duration::from_secs(86_400))
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis();
-            let files = read_files(source).unwrap();
-            let size: usize = files.values().map(|file| file.bytes.len()).sum();
-            let stamp = format!("{}:{size}:{changed}", files.len());
-            self.record
-                .insert(name.into(), format!("{}\0{stamp}", source.display()));
-            self.write_record();
-        }
-
-        fn write_record(&self) {
-            fs::write(self.native(".kuvo-code"), serde_json::to_vec(&self.record).unwrap()).unwrap();
-        }
-
-        /// A skill of Claude's, as an older bridge copied it into the profile.
-        fn copied(&mut self, name: &str) -> PathBuf {
-            let source = self.synced.join(name);
-            put(&source, name, "synced");
-            put(&self.native(name), name, "synced");
-            self.note(name, &source);
-            source
+            let entry = format!("{}\0{}:{size}:{changed}", source.display(), files.len());
+            let record = BTreeMap::from([(name, entry)]);
+            fs::write(self.native(".kuvo-code"), serde_json::to_vec(&record).unwrap()).unwrap();
         }
 
         /// A turn's delivery, as the box makes it after each start too.
         fn deliver(&self) {
             let set = SkillSet {
                 global_enabled: discover(self.home.root()).unwrap(),
-                removed: removed_names(self.home.root()).unwrap(),
                 ..SkillSet::default()
             };
             set.antigravity(&self.home, &self.profile).unwrap();
         }
 
-        fn recorded(&self) -> Vec<String> {
-            fs::read(self.native(".kuvo-code")).map_or_else(
-                |_| Vec::new(),
-                |bytes| {
-                    let record: BTreeMap<String, String> = serde_json::from_slice(&bytes).unwrap();
-                    record.into_keys().collect()
-                },
-            )
+        /// The profile's unmarked folder and the old record stay as they are while Kuvo delivers a
+        /// skill of its own by that name, changes it and removes it.
+        fn keeps(&self, name: &str) {
+            let before = tree(&self.native(name));
+            let record = fs::read(self.native(".kuvo-code")).unwrap();
+            let unchanged = |when: &str| {
+                assert_eq!(tree(&self.native(name)), before, "{name} {when}");
+                assert_eq!(fs::read(self.native(".kuvo-code")).unwrap(), record, "{name} {when}");
+                let beside: Vec<_> = fs::read_dir(self.profile.parent().unwrap())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                assert_eq!(beside, ["profile"], "{name} {when}");
+            };
+            for _ in 0..3 {
+                self.deliver();
+                unchanged("with nothing of Kuvo's by that name");
+            }
+            let other = self.native(&format!("{name}-kuvo-2"));
+            let mut own = PathBuf::new();
+            for words_now in ["Kuvo's words", "Kuvo's words, changed"] {
+                own = self.own(name, words_now);
+                for _ in 0..3 {
+                    self.deliver();
+                    unchanged("beside Kuvo's");
+                    assert_eq!(text(&other), words(name, words_now));
+                }
+            }
+            fs::remove_dir_all(own).unwrap();
+            for _ in 0..3 {
+                self.deliver();
+                unchanged("after Kuvo's is removed");
+                assert!(!other.exists());
+            }
         }
     }
 
@@ -1027,180 +865,170 @@ mod retired_copy_tests {
         fs::read_to_string(folder.join("SKILL.md")).unwrap()
     }
 
-    /// Same length as before, saved an hour after the copy.
-    fn edit_later(file: &Path, text: &str) {
-        fs::write(file, text).unwrap();
+    /// Everything in a folder, hidden too: a file's bytes, a link's target, none for a folder.
+    fn tree(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn visit(root: &Path, folder: &Path, found: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = path.symlink_metadata().unwrap();
+                let held = if meta.is_dir() {
+                    visit(root, &path, found);
+                    None
+                } else if meta.is_symlink() {
+                    let target = fs::read_link(&path).unwrap();
+                    Some(format!("link to {}", target.display()).into_bytes())
+                } else {
+                    Some(fs::read(&path).unwrap())
+                };
+                found.insert(path.strip_prefix(root).unwrap().to_owned(), held);
+            }
+        }
+        let mut found = BTreeMap::new();
+        visit(folder, folder, &mut found);
+        found
+    }
+
+    fn date(file: &Path, at: SystemTime) {
         fs::File::options()
             .write(true)
             .open(file)
             .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(3_600))
+            .set_modified(at)
             .unwrap();
     }
 
     #[test]
-    fn untouched_copies_of_changed_gone_and_unchanged_sources_are_retired_whole() {
-        let mut computer = Computer::new();
-        let gone = computer.copied("pdf");
-        fs::remove_dir_all(gone).unwrap();
-        let changed = computer.copied("docx");
-        fs::write(changed.join("SKILL.md"), "A newer version, synced since.").unwrap();
-        let same = computer.copied("pptx");
-        computer.deliver();
-        for name in ["pdf", "docx", "pptx"] {
-            assert!(!computer.native(name).exists(), "{name} is still the agent's");
-            let kept = computer.retired().join(name);
-            assert_eq!(text(&kept), words(name, "synced"));
-            assert_eq!(fs::read_to_string(kept.join("scripts/helper.txt")).unwrap(), "synced");
-        }
-        assert!(!computer.native(".kuvo-code").exists());
-        // The user's own folders are as they were.
-        assert_eq!(text(&changed), "A newer version, synced since.");
-        assert_eq!(text(&same), words("pptx", "synced"));
-
-        // One moved back is the profile's own from then on.
-        fs::rename(computer.retired().join("pdf"), computer.native("pdf")).unwrap();
-        computer.deliver();
-        assert_eq!(text(&computer.native("pdf")), words("pdf", "synced"));
-        assert!(!computer.retired().join("pdf").exists());
+    fn a_listed_folder_with_the_same_files_as_its_source_stays() {
+        let computer = Computer::new();
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        put(&computer.native("pdf"), "pdf", "synced");
+        computer.list("pdf", &source);
+        computer.keeps("pdf");
     }
 
     #[test]
-    fn changed_custom_and_unrelated_folders_stay_through_every_start() {
-        let mut computer = Computer::new();
-        // The same size, saved later.
-        let source = computer.copied("edited");
-        fs::remove_dir_all(source).unwrap();
-        edit_later(&computer.native("edited").join("SKILL.md"), &words("edited", "SYNCED"));
-        // A file added, also where the source is still there.
-        computer.copied("added");
-        fs::write(computer.native("added").join("mine.md"), "My notes.").unwrap();
-        // The older bridge listed a folder that already had the name.
-        let source = computer.synced.join("native");
-        put(&source, "native", "from Claude");
-        put(&computer.native("native"), "native", "my own words");
-        computer.note("native", &source);
-        // Never in the record.
-        put(&computer.native("unrelated"), "unrelated", "mine");
+    fn a_listed_folder_with_the_same_files_as_kuvos_own_skill_stays_after_its_removal() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "the same");
+        put(&computer.native("notes"), "notes", "the same");
+        computer.list("notes", &own);
+        let before = tree(&computer.native("notes"));
+        let record = fs::read(computer.native(".kuvo-code")).unwrap();
         for _ in 0..3 {
             computer.deliver();
+            assert_eq!(tree(&computer.native("notes")), before);
+            assert_eq!(text(&computer.native("notes-kuvo-2")), words("notes", "the same"));
         }
-        assert_eq!(text(&computer.native("edited")), words("edited", "SYNCED"));
-        assert_eq!(
-            fs::read_to_string(computer.native("added").join("mine.md")).unwrap(),
-            "My notes."
-        );
-        assert_eq!(text(&computer.native("native")), words("native", "my own words"));
-        assert_eq!(text(&computer.native("unrelated")), words("unrelated", "mine"));
-        assert_eq!(computer.recorded(), ["added", "edited", "native"]);
-        assert!(!computer.retired().exists());
+        fs::remove_dir_all(own).unwrap();
+        for _ in 0..3 {
+            computer.deliver();
+            assert_eq!(tree(&computer.native("notes")), before);
+            assert!(!computer.native("notes-kuvo-2").exists());
+        }
+        assert_eq!(fs::read(computer.native(".kuvo-code")).unwrap(), record);
     }
 
     #[test]
-    fn a_removed_skills_old_copy_goes_and_a_same_named_one_gives_its_name_back() {
-        let mut computer = Computer::new();
-        // Copied from Kuvo's own skills, then removed in Marketplace.
-        let removed = computer.own("removed", "old words");
-        put(&computer.native("removed"), "removed", "old words");
-        computer.note("removed", &removed);
-        fs::remove_dir_all(removed).unwrap();
-        // Copied, then changed in Kuvo: the current version takes the old one's place.
-        let changed = computer.own("changed", "old words");
-        put(&computer.native("changed"), "changed", "old words");
-        computer.note("changed", &changed);
-        put(&changed, "changed", "new words, and more");
-        // A name already taken among the retired ones.
-        put(&computer.retired().join("removed"), "removed", "retired before");
-        computer.deliver();
-        computer.deliver();
-        assert!(!computer.native("removed").exists());
-        assert_eq!(text(&computer.retired().join("removed")), words("removed", "retired before"));
-        assert_eq!(text(&computer.retired().join("removed-2")), words("removed", "old words"));
-        assert_eq!(text(&computer.native("changed")), words("changed", "new words, and more"));
-        assert!(!computer.native("changed-kuvo-2").exists());
-        assert_eq!(text(&computer.retired().join("changed")), words("changed", "old words"));
-    }
-
-    #[test]
-    fn a_name_removed_in_marketplace_takes_kuvos_copy_and_leaves_the_profiles_own() {
+    fn a_listed_folder_with_hidden_files_added_stays() {
         let computer = Computer::new();
-        let shared = computer.own("shared", "from Marketplace");
-        put(&computer.native("theirs"), "theirs", "the user's");
-        computer.deliver();
-        assert_eq!(text(&computer.native("shared")), words("shared", "from Marketplace"));
-        fs::remove_dir_all(shared).unwrap();
-        let removed = computer.home.root().join("box/marketplace/removed-skills.json");
-        fs::create_dir_all(removed.parent().unwrap()).unwrap();
-        fs::write(removed, r#"["shared","theirs"]"#).unwrap();
-        computer.deliver();
-        assert!(!computer.native("shared").exists());
-        assert_eq!(text(&computer.native("theirs")), words("theirs", "the user's"));
-        assert!(!computer.retired().exists());
-    }
-
-    #[test]
-    fn malformed_records_and_entries_move_nothing() {
-        let mut computer = Computer::new();
-        let source = computer.copied("pdf");
-        fs::remove_dir_all(&source).unwrap();
-        let valid = computer.record["pdf"].clone();
-        let stamp = valid.split_once('\0').unwrap().1.to_owned();
-        for entry in [
-            source.display().to_string(),
-            format!("relative/pdf\0{stamp}"),
-            format!("{}\0", source.display()),
-            format!("{}\0two:files:old", source.display()),
-            format!("{}\0{stamp}:1", source.display()),
-            format!("{}\0{stamp}", computer.native("other").display()),
-        ] {
-            computer.record.insert("pdf".into(), entry.clone());
-            computer.write_record();
-            computer.deliver();
-            assert_eq!(text(&computer.native("pdf")), words("pdf", "synced"), "{entry:?}");
-            assert_eq!(computer.recorded(), ["pdf"], "{entry:?}");
-        }
-        // A name that leads out of the folder.
-        let outside = computer.profile.join("config/outside");
-        put(&outside, "pdf", "synced");
-        computer.record = BTreeMap::from([("../outside".into(), valid)]);
-        computer.write_record();
-        computer.deliver();
-        assert!(outside.join("SKILL.md").exists());
-        for bytes in [&b"{not json"[..], br#"{"pdf":3}"#, b"[]"] {
-            fs::write(computer.native(".kuvo-code"), bytes).unwrap();
-            computer.deliver();
-            assert_eq!(fs::read(computer.native(".kuvo-code")).unwrap(), bytes);
-            assert!(computer.native("pdf").exists());
-        }
-        assert!(!computer.retired().exists());
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        let native = computer.native("pdf");
+        put(&native, "pdf", "synced");
+        fs::write(native.join(".env"), "KEY=made-up").unwrap();
+        fs::create_dir(native.join(".git")).unwrap();
+        fs::write(native.join(".git/config"), "[core]").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../../agents", native.join(".beside")).unwrap();
+        computer.list("pdf", &source);
+        computer.keeps("pdf");
     }
 
     #[cfg(unix)]
     #[test]
-    fn links_are_never_followed_or_moved() {
+    fn a_listed_folder_its_source_links_to_stays_and_the_link_opens() {
         use std::os::unix::fs::symlink;
-        let mut computer = Computer::new();
-        // The skill itself is a link to the user's folder.
-        let linked = computer.copied("linked");
-        fs::remove_dir_all(computer.native("linked")).unwrap();
-        symlink(&linked, computer.native("linked")).unwrap();
-        // A file in it is.
-        let inside = computer.copied("inside");
-        let helper = computer.native("inside").join("scripts/helper.txt");
-        fs::remove_file(&helper).unwrap();
-        symlink(inside.join("scripts/helper.txt"), &helper).unwrap();
-        computer.deliver();
-        assert_eq!(fs::read_link(computer.native("linked")).unwrap(), linked);
-        assert!(fs::symlink_metadata(&helper).unwrap().is_symlink());
-        assert!(!computer.retired().exists());
+        let computer = Computer::new();
+        put(&computer.native("pdf"), "pdf", "the only copy");
+        let source = computer.synced.join("pdf");
+        symlink(computer.native("pdf"), &source).unwrap();
+        computer.list("pdf", &source);
+        computer.keeps("pdf");
+        assert_eq!(text(&source), words("pdf", "the only copy"));
+    }
 
-        // Nor is anything moved through a link where the retired ones go.
-        computer.copied("pdf");
-        let elsewhere = computer.synced.with_file_name("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        symlink(&elsewhere, computer.retired()).unwrap();
+    #[test]
+    fn a_listed_folder_with_only_the_same_count_and_size_stays() {
+        let computer = Computer::new();
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        put(&computer.native("pdf"), "pdf", "my own");
+        computer.list("pdf", &source);
+        fs::write(source.join("SKILL.md"), "A newer version, synced since.").unwrap();
+        computer.keeps("pdf");
+        fs::remove_dir_all(source).unwrap();
+        computer.keeps("pdf");
+    }
+
+    #[test]
+    fn a_listed_folder_edited_under_an_older_date_stays() {
+        let computer = Computer::new();
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        let native = computer.native("pdf");
+        put(&native, "pdf", "synced");
+        computer.list("pdf", &source);
+        fs::remove_dir_all(source).unwrap();
+        fs::write(native.join("SKILL.md"), words("pdf", "my own")).unwrap();
+        date(
+            &native.join("SKILL.md"),
+            SystemTime::now() - Duration::from_secs(30 * 86_400),
+        );
+        computer.keeps("pdf");
+    }
+
+    #[test]
+    fn a_listed_folder_edited_and_then_restored_at_one_moment_stays() {
+        let computer = Computer::new();
+        let source = computer.synced.join("pdf");
+        put(&source, "pdf", "synced");
+        let native = computer.native("pdf");
+        put(&native, "pdf", "synced");
+        computer.list("pdf", &source);
+        fs::remove_dir_all(source).unwrap();
+        fs::write(native.join("SKILL.md"), words("pdf", "my own")).unwrap();
+        let restored = SystemTime::now();
+        for file in ["SKILL.md", "scripts/helper.txt"] {
+            date(&native.join(file), restored);
+        }
+        computer.keeps("pdf");
+    }
+
+    #[test]
+    fn kuvos_marked_copies_are_delivered_replaced_and_removed() {
+        let computer = Computer::new();
+        // Whatever the old record says, or holds.
+        let record = b"{not json";
+        fs::write(computer.native(".kuvo-code"), record).unwrap();
+        put(&computer.native("unrelated"), "unrelated", "the user's");
+        let own = computer.own("notes", "first");
+        for _ in 0..2 {
+            computer.deliver();
+            assert_eq!(text(&computer.native("notes")), words("notes", "first"));
+            assert!(generated_stamp(&computer.native("notes")).is_some());
+        }
+        // Also where an older bridge listed the name.
+        computer.list("notes", &own);
+        let record = fs::read(computer.native(".kuvo-code")).unwrap();
+        computer.own("notes", "second");
         computer.deliver();
-        assert!(computer.native("pdf").join("SKILL.md").exists());
-        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert_eq!(text(&computer.native("notes")), words("notes", "second"));
+        assert!(!computer.native("notes-kuvo-2").exists());
+        fs::remove_dir_all(own).unwrap();
+        computer.deliver();
+        assert!(!computer.native("notes").exists());
+        assert_eq!(text(&computer.native("unrelated")), words("unrelated", "the user's"));
+        assert_eq!(fs::read(computer.native(".kuvo-code")).unwrap(), record);
     }
 }
