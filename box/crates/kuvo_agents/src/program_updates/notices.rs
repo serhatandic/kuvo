@@ -598,7 +598,7 @@ mod tests {
         assert_eq!((offered[0].title.as_str(), offered[0].body.as_str()), ("Codex 0.174.0 is available", "You have 0.173.0."));
         assert!(notices.progress("codex", None));
         assert_eq!(notices.bell_list()[0].progress, Some(Progress::Updating));
-        let done = UpdateResult { updated: true, target: Some("0.174.0".into()), version: Some("0.174.0".into()), message: None };
+        let done = UpdateResult { updated: true, target: Some("0.174.0".into()), version: Some("0.174.0".into()), message: None, reason: None };
         assert!(notices.progress("codex", Some(&done)));
         let updated = notices.bell_list();
         assert_eq!(updated.len(), 1);

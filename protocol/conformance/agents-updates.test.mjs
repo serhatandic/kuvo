@@ -229,7 +229,11 @@ test("Settings › Accounts says why an update failed, without the program's out
     };
     await box.known();
     await box.ask(updates + "/" + provider);
-    assert.equal((await box.settled()).programUpdate.state, "failed");
+    // The diagnostic stays for those who read it; the reason is made apart from it.
+    const outcome = (await box.settled()).programUpdate;
+    assert.equal(outcome.state, "failed");
+    assert.match(outcome.message, /sk-fixture-secret[\s\S]*no network/);
+    assert.equal(outcome.reason, "Codex is still 1.0.0 after “codex update”.");
     const failed = await accountsRow();
     assert.deepEqual(failed.notice, { words: "Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.", tone: "warning" });
     assert.doesNotMatch(JSON.stringify(failed), /sk-fixture|auth\.json|someone|no network/);
