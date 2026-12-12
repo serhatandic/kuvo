@@ -878,6 +878,22 @@ mod keys_files_notes {
         assert!(key.for_commands() && kept.for_commands() && note.for_commands());
     }
 
+    #[test]
+    fn an_edit_cannot_overwrite_another_save_in_the_same_millisecond() {
+        let home = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(home.path(), false, super::super::helper::Launch::default());
+        vault.make().unwrap();
+        let item = vault.add_logged(given(json!({"kind":"note","name":"Test","values":{"text":"initial"}})), 1, None).unwrap();
+        let edit = |stamp, text: &str| given(json!({"expectedChanged":stamp,"values":{"text":text}}));
+        let saved = vault.change(&item.id, edit(item.changed, "first"), 1).unwrap();
+        assert!(saved.changed > item.changed);
+        let conflict = vault.change(&item.id, edit(item.changed, "second"), 1).err().expect("stale edit");
+        assert_eq!(conflict.status, 409);
+        assert!(vault.values(&item.id).unwrap()["text"].expose() == "first");
+        let retry = vault.change(&item.id, edit(saved.changed, "second"), 1).unwrap();
+        assert!(retry.changed > saved.changed);
+    }
+
     /// #5844: two adds at once, each from a vault of its own on the same folder (two writers, as
     /// two processes would be): both items land with their values, and neither takes the other's
     /// place. (The shared vault's adds go through the main computer, one at a time.)

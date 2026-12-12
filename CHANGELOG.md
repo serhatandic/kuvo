@@ -9,14 +9,20 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+- Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
+
+- In narrow conversations, the usage limit label shortens so you can read when work resumes.
+- Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
 - A conversation you start on another computer opens even while the sidebar is catching up.
 - If a computer refuses live updates, the latest messages stay visible alongside the error.
+- A conversation you start on another computer opens even while the sidebar is catching up, and so does a side chat beside one.
 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 - Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
@@ -25,6 +31,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - While a computer's Kuvo is starting, the Work Queue says it's loading instead of showing an older list and counts as current, and the dots in the sidebar's icons show as last checked until Kuvo counts again.
+- Providers you're signed in to with OpenCode stay in place in Accounts after a change or while they're read again. One that takes long says “Checking…” in its row.
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
 - Bots and sessions that list their sessions or the agents they can reach now get a short list: what's working, asking, failed or active in the last day, and a line for the rest. Older ones are still found by name, by asking for all of them a page at a time, or by writing to them by name.
 

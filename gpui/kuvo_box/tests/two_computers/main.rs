@@ -75,6 +75,68 @@ fn bs_browser_opened_in_the_app_on_a_is_answered_on_its_socket() {
     assert_eq!(error["kind"], "failed", "{error}");
 }
 
+// MARK: A test that stalls ends, and takes its two computers with it
+
+/// Reads a terminal on B that says nothing more, from A: B is there and answers the link's checks,
+/// so this comes back only once the link or B is gone, as a request B never answers does.
+fn read_until_the_link_goes(two: &TwoComputers) {
+    let b = two.b_from_a();
+    let terminal = b.create_pty(None).expect("a terminal on B");
+    let connection = b.connect_pty(&terminal.id, None).expect("its socket, opened from A");
+    while let Some(PtyOutput::Bytes(_)) = connection.next_blocking() {}
+}
+
+/// What `test` failed with, once it has: its two computers (whose homes it leaves in `homes`) are
+/// stopped by then, their boxes gone and their folders removed.
+fn fails_and_leaves_nothing(test: impl FnOnce(&mut Vec<(std::path::PathBuf, String)>)) -> String {
+    let mut computers = Vec::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&mut computers))).expect_err("a stalled test never passes");
+    assert_eq!(computers.len(), 2);
+    for (home, pid) in computers {
+        assert!(!home.exists(), "{} is still there", home.display());
+        #[cfg(unix)]
+        assert!(!std::process::Command::new("ps").args(["-p", &pid]).output().unwrap().status.success(), "its box ({pid}) still runs");
+        #[cfg(not(unix))]
+        let _ = pid;
+    }
+    failed.downcast_ref::<String>().expect("what it failed with").clone()
+}
+
+/// Both computers' homes, and their boxes' pids.
+fn computers(two: &TwoComputers) -> Vec<(std::path::PathBuf, String)> {
+    [&two.a, &two.b].map(|side| {
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(side.home.join("run/serve.json")).unwrap()).unwrap();
+        (side.home.clone(), record["pid"].as_u64().expect("its pid").to_string())
+    }).to_vec()
+}
+
+/// A wait is over at its time even when what it asks never comes back: it once held the desktop
+/// build's one slot for 26 minutes on a wait of 2.
+#[test]
+fn a_wait_whose_request_is_never_answered_fails_and_stops_its_two_computers() {
+    let failed = fails_and_leaves_nothing(|kept| {
+        let two = TwoComputers::start();
+        *kept = computers(&two);
+        until("B to say more", Duration::from_secs(2), || -> Option<()> {
+            read_until_the_link_goes(&two);
+            None
+        });
+    });
+    assert!(failed.contains("B to say more"), "{failed}");
+}
+
+/// One outside any wait ends too, and fails a test that took no notice of it.
+#[test]
+fn a_request_never_answered_outside_a_wait_fails_the_test_that_ignores_it() {
+    let failed = fails_and_leaves_nothing(|kept| {
+        let two = TwoComputers::start();
+        *kept = computers(&two);
+        two.between(Duration::from_secs(2));
+        read_until_the_link_goes(&two);
+    });
+    assert!(failed.contains("the two computers were stopped"), "{failed}");
+}
+
 // MARK: A conversation on B, streaming into the app on A (#5221)
 
 const FIRST: &str = "Hello ";
@@ -1282,6 +1344,7 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
         }
         let Some(next) = page.next.clone() else { break };
         page = app.session_outputs(session, Some(&next)).expect("the next page, asked of B");
+        two.went_on("a page of B's outputs");
     }
     eprintln!("{} outputs paged in {:?}", seen.len(), started.elapsed());
     assert_eq!(seen.len(), MADE, "every output of B's conversation, listed on A");
@@ -1892,4 +1955,59 @@ fn an_integrations_token_is_shown_only_by_the_app_on_the_computer_that_keeps_it(
     for side in [&two.a, &two.b] {
         assert_eq!(files_with(&side.home, &tokens), Vec::<std::path::PathBuf>::new(), "a token in plain text");
     }
+}
+
+/// A side chat started from A beside B's conversation, as the side panel starts one, while A's lists
+/// are still behind: it opens at once and never says it's gone, and its first message, sent through
+/// A's delivery, reaches its agent once and never the conversation it's beside. Deleted, it says so.
+#[test]
+fn a_new_side_chat_on_b_opens_before_a_lists_it() {
+    use kuvo_box::models::{StartHow, StartIn};
+    let two = TwoComputers::start();
+    let app = two.app();
+    let b = two.b_from_a();
+    let owner = two.on_b();
+    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
+    until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());
+    two.agents("B", "agents.script", json!(["Why?", [words("Because of B.")]]));
+
+    two.pause_b_to_a(true);
+    let side = b.start_session(&StartIn::Side(main.clone()), Some(&model), &StartHow::default()).unwrap().session;
+    assert_eq!(app.where_is(&side).unwrap_err().status(), Some(404), "A hasn't heard of it yet");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).unwrap();
+    let open = || app.follow_conversation_on(&side, Some(&two.b.key), FollowTiming::default());
+    let follow = open();
+    delivery.send(&side, &Draft::new(BoxClient::new_id(), "Why?"), None).unwrap();
+    let asked = |session: &str| -> Vec<String> {
+        owner.open_conversation(session, 100).unwrap().page.data.iter().filter_map(|message| match message {
+            Message::User(user) => Some(user.parts().words),
+            _ => None,
+        }).collect()
+    };
+    until("the reply saved on B", Duration::from_secs(30), || {
+        let page = owner.open_conversation(&side, 100).ok()?;
+        page.page.data.iter().any(|message| matches!(message, Message::Assistant(_))).then_some(())
+    });
+    two.pause_b_to_a(false);
+    until("the side chat's answer on A", Duration::from_secs(30), || {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Gone(why) => panic!("B still has the side chat: {why:?}"),
+                ConversationUpdate::Conversation(chat) if !chat.running && last_words(&chat).as_deref() == Some("Because of B.") => return Some(()),
+                _ => {}
+            }
+        }
+        None
+    });
+    assert_eq!(asked(&side), ["Why?"], "once, in the side chat");
+    assert!(asked(&main).is_empty(), "never in the conversation it's beside");
+
+    b.delete_session(&side).unwrap();
+    until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&side).err().filter(|error| error.status() == Some(404)));
+    let deleted = open();
+    until("the deletion on reopen", Duration::from_secs(30), || {
+        matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
+    });
 }

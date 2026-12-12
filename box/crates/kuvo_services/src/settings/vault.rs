@@ -1112,7 +1112,7 @@ pub async fn read(ctx: &Context) -> Value {
         let (icon, filter) = kind_of(item);
         let mut tags = who_tags(&known, item);
         let mut row=json!({"id":format!("item-{}",item.id),"title":item.name,"line":item_line,"kind":"actions","icon":icon,"filter":filter,"actions":[
-            {"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),&computer,ssh),"note":"A value left empty stays as it is."}},
+            {"id":"edit","title":"Edit…","itemChanged":item.changed,"form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),&computer,ssh),"note":"A value left empty stays as it is."}},
             {"id":"who","title":"Who Can Use It…","form":who_form(&known,item,confirms)},
             {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the Vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
@@ -1609,6 +1609,7 @@ async fn add_item(ctx: &Context, given: Value) -> Result<Value, Refusal> {
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let known = facts(ctx, false).await?;
     let id = text(&at["id"]);
+    let form = &action["form"];
     let action = text(&action["id"]);
     if id == "items" && action == "import" {
         // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
@@ -1717,6 +1718,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let route = format!("kuvo/vault/items/{}", encoded(id));
     match action {
         "edit" => {
+            // A direct Vault write can race the settings page read, then again
+            // while we compare unchanged fields. Check both snapshots.
+            if !kit::form_still_current(form, item.changed) {
+                return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
+            }
             let checked = checked(&known, Some(item), values, true);
             let given = checked.given.ok_or_else(|| form_refusal(&checked.answer))?;
             let mut changes = Map::new();
@@ -1768,6 +1774,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             if body.as_object().is_some_and(|b| b.is_empty()) {
                 return Ok(());
             }
+            body["expectedChanged"] = json!(item.changed);
             item_refused(ctx.ask(Method::PATCH, &route, Some(body)).await, item.kind).await
         }
         "who" => {
@@ -2069,7 +2076,7 @@ mod tests {
         let known = facts(&[("bot_mira", "Mira")], json!([]));
         let vault = |items: &[Item]| {
             let rows = items.iter().map(|item| json!({"id":format!("item-{}",item.id),"title":item.name,"kind":"actions",
-                "actions":[{"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),"this Mac",false)}}]})).collect::<Vec<_>>();
+                "actions":[{"id":"edit","title":"Edit…","itemChanged":item.changed,"form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),"this Mac",false)}}]})).collect::<Vec<_>>();
             let mut list = json!({"id":"items","title":"Items","kind":"list","items":rows,"add":add_menu(&known,"this Mac",true)});
             list["emptyActions"] = json!([{"id":"add","title":"Add…","menu":list["add"]["menu"].clone()}]);
             page("vault", "Vault", vec![group("items", vec![list])])

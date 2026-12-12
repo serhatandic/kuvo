@@ -58,6 +58,28 @@ async function connect(t, bench, main, primary, name, old, { mainHears = true } 
   return { other, process, ask, key };
 }
 
+test("an edit forwarded to the only computer keeping a value is conditional there too", {timeout:90000}, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const original = await add(primary, "Main item", secret("main"));
+  const holder = await connect(t, fixture, main, primary, "devbox");
+  await until(() => same(holder.ask, original.id, secret("main")), "the vault was not ready", 30000);
+  const kept = await add(holder.ask, "Local", secret("initial"), true);
+  const route = `${VAULT}/items/${kept.id}`;
+  const patch = (expectedChanged, label) => primary("PATCH", route, {
+    expectedChanged, values: {password: secret(label)},
+  }, header);
+  const saved = await patch(kept.changed, "first");
+  assert.equal(saved.status, 200);
+  const stale = await patch(kept.changed, "second");
+  assert.equal(stale.status, 409);
+  assert.ok(stale.json.message === "It changed since you read it.");
+  assert.ok(await same(holder.ask, kept.id, secret("first")));
+  assert.ok(!fs.existsSync(itemPath(main, kept.id)));
+});
+
 test("joined computers keep independent sealed copies, local-only items stay put, and new or returning computers catch up", {
   skip: !hasWire(), timeout: 180000,
 }, async t => {

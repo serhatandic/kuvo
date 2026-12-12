@@ -55,7 +55,11 @@ impl EventEmitter<SideChatEvent> for SideChatView {}
 impl SideChatView {
     /// The side chat `session` beside `main`, or (none) a new one, started by its first message;
     /// on `client`, its conversation's computer's box, sent through `home`, this window's own.
-    pub fn new(client: BoxClient, home: BoxClient, live: bool, main: String, session: Option<String>, cx: &mut Context<Self>) -> SideChatView {
+    /// `on` is that computer's key (none: this window's own) and its name as the model chip says it
+    /// (none: this one): known before anything's followed, as this window's box may not list the
+    /// side chat yet and needs to be told where to ask.
+    pub fn new(client: BoxClient, home: BoxClient, live: bool, main: String, session: Option<String>, on: (Option<String>, Option<String>), cx: &mut Context<Self>) -> SideChatView {
+        let (on_key, on) = on;
         let composer = cx.new(|cx| {
             let mut composer = Composer::new(client.clone(), Target::New(StartIn::Side(main.clone())), live && session.is_none(), cx);
             composer.set_docked(true, cx);
@@ -69,33 +73,32 @@ impl SideChatView {
                 cx.emit(SideChatEvent::Started(session.clone()));
             }
         });
-        let mut view = SideChatView { client, home, live, main, shown: Shown::New(composer), on_screen: false, on_key: None, on: None, focus_field: false, _composer: Some(subscription) };
+        let mut view = SideChatView { client, home, live, main, shown: Shown::New(composer), on_screen: false, on_key, on, focus_field: false, _composer: Some(subscription) };
         if let Some(session) = session {
             view.open(session, None, cx);
         }
         view
     }
 
-    /// On the computer `key` (none: this window's own), named `on` as its model chip says (none:
-    /// this one).
-    pub fn on(mut self, key: Option<String>, on: Option<String>, cx: &mut Context<Self>) -> Self {
-        self.set_on(key, on, cx);
-        self
-    }
-
+    /// Its computer, as `new` takes it, named again or corrected: what's followed is asked of the
+    /// computer it's on.
     pub fn set_on(&mut self, key: Option<String>, on: Option<String>, cx: &mut Context<Self>) {
         if (&self.on_key, &self.on) != (&key, &on) {
             let moved = self.on_key != key;
             self.on_key = key.clone();
             self.on = on.clone();
             if let Shown::Session(view) = &self.shown {
+                let (session, composer) = { let view = view.read(cx); (view.session().to_owned(), view.composer().clone()) };
                 let delivery = moved.then(|| kuvo_box::queue::DeliveryBox::new(self.home.clone(), key.clone()));
-                view.read(cx).composer().clone().update(cx, |composer, cx| {
+                composer.update(cx, |composer, cx| {
                     if let Some(delivery) = delivery {
                         composer.set_delivery_box(delivery);
                     }
                     composer.set_session_on(key, on, cx);
                 });
+                if moved {
+                    self.show_session(session, composer, cx);
+                }
             }
             cx.notify();
         }
@@ -134,13 +137,17 @@ impl SideChatView {
                 cx.emit(SideChatEvent::Accounts { session: session.clone(), computer: computer.clone() });
             }
         });
-        let (home, on_key) = (self.home.clone(), self.on_key.clone());
-        let view = cx.new(|cx| ConversationView::new(client.clone(), &home, on_key.as_deref(), session, composer, live, cx));
-        cx.observe(&view, |_, _, cx| cx.notify()).detach();
-        self.shown = Shown::Session(view);
         self._composer = Some(subscription);
         // (Started by its first message: the keyboard stays with the composer for the next.)
         self.focus_field = self.focus_field || started_here;
+        self.show_session(session, composer, cx);
+    }
+
+    /// Its session's conversation over `composer`, followed on the computer it's on.
+    fn show_session(&mut self, session: String, composer: Entity<Composer>, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| ConversationView::new(self.client.clone(), &self.home, self.on_key.as_deref(), session, composer, self.live, cx));
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        self.shown = Shown::Session(view);
         #[cfg(feature = "stand-in")]
         if !self.live {
             self.read_at_once(cx);

@@ -78,6 +78,11 @@ Before and after a shared build its lane prunes its intermediate cache if it exc
 restore 20 GiB of headroom. This is a cache bound between jobs, not a hard filesystem quota;
 other processes and a build in progress can consume space.
 
+If Cargo is set up to compile through sccache, these wrappers and the app's build first make sure
+its shared server runs, with the system's temporary folder (`scripts/sccache-server.sh`). A server
+keeps the `TMPDIR` it started with, and a session's is deleted. One already running is left alone,
+and the build keeps its own `TMPDIR`.
+
 The build scheduler gives desktop Rust (`rust`) and box Rust (`rust-box`) one slot
 each, and gives `mac-build` and `box` two slots each. Waiting jobs take turns in ticket order
 across checkouts, even if a busy computer delays a waiter. Dead waiters leave the queue.

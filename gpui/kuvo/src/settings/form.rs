@@ -355,7 +355,13 @@ impl FormSheet {
         self.fill(fill, cx);
         self.stale = false;
         self.refused = None;
-        self.reread = if adds { None } else { changed_words(&changed, &kept, saving, self.touched) };
+        // A Vault value isn't in the page to compare. Show the existing conflict
+        // line even when a check caught the change before Save was pressed.
+        let vault_edit = self.target.section == "vault" && self.target.action == "edit";
+        if vault_edit {
+            self.submit_when_checked = false;
+        }
+        self.reread = if adds { None } else { changed_words(&changed, &kept, saving || vault_edit, self.touched) };
         // (Read again twice in a row and changed again: it's changing as it's read. It says so, and
         // waits for what's typed next, or Save, rather than reading on and on.)
         if self.rereads > 2 {

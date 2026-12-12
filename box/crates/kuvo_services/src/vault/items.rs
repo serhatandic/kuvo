@@ -101,7 +101,14 @@ impl Item {
         existing: &[Self],
         now: u64,
     ) -> Result<Self> {
-        self.changed = if existing.iter().any(|item| item.id == self.id) { now.max(self.changed.saturating_add(1)) } else { now };
+        if existing.iter().any(|item| item.id == self.id) {
+            // Under the local writer lock, or against the catalogue revision
+            // the main computer will compare before accepting this proposal.
+            if given.get("expectedChanged").is_some_and(|stamp| stamp.as_u64() != Some(self.changed)) {
+                return Err(Error::refused(409, crate::config::CHANGED_SINCE));
+            }
+            self.changed = now.max(self.changed.saturating_add(1));
+        }
         if let Some(only) = given.get("onlyHere") {
             let only = only.as_bool().ok_or_else(|| Error::refused(400, "Only on this computer is on or off."))?;
             self.only_on_computer = if only { Some("here".into()) } else { None };

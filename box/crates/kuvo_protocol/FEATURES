@@ -305,6 +305,7 @@ vault.copies
 vault.export
 vault.grants-default
 vault.holder-changes
+vault.holder-conditional
 vault.import
 vault.pause-setup
 vault.run
