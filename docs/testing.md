@@ -141,6 +141,11 @@ Chrome for Testing build.
   `TMPDIR` says, and each box gets a `TMPDIR` of its own in there. The test itself keeps your `TMPDIR`,
   except that `cargo-locked.sh test` and `cargo-box.sh test` swap one inside Kuvo's own folders (as in
   an agent's shell) for the system's; `heavy.sh` alone doesn't change it.
+- **A stalled test fails by itself:** a wait (`until`) whose request gets no answer 20 s past its
+  time, or ten minutes with no wait or command at all, stops the two computers. That ends the
+  request; the test fails saying what it waited for and how the app reached each computer, and the
+  next test runs. Long tests aren't limited: each wait and command starts the count again, and so
+  does `two.went_on(…)`, for a long run of requests with neither.
 
 `TwoComputers::start()` gives `two.b_from_a()` (B as the app on A reaches it), `two.app()` (the app on A), `two.on_b()`, `two.agents("B", …)` (B's scripted agent) and `stop_box`/`start_box`; see the harness.
 
