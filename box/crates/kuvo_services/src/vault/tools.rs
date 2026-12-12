@@ -180,7 +180,8 @@ impl Resident {
                 if owns && self.broker.asks.cancel_for(&caller.root, id) {
                     Ok(Answer::spoken("Request withdrawn."))
                 } else {
-                    Ok(Answer::failure("That request isn't waiting in your conversation."))
+                    // (Not said of one that may be among those that couldn't be read.)
+                    Ok(Answer::failure(self.broker.asks.unreadable().unwrap_or("That request isn't waiting in your conversation.")))
                 }
             },
             _ => Ok(Answer::failure(format!(
@@ -202,6 +203,9 @@ impl Resident {
         };
         if !pending.is_empty() {
             answer.text += &format!("\nYour open requests (use vault_withdraw to take one back):\n{}", pending.join("\n"));
+        }
+        if caller.bot.is_some() && let Some(why) = self.broker.asks.unreadable() {
+            answer.text += &format!("\n{why} Ones you made before may still be waiting.");
         }
         Ok(answer)
     }

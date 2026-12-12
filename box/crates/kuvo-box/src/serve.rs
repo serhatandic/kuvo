@@ -413,7 +413,8 @@ pub async fn run(
         peers
             .follow_notice_asks(
                 runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault)),
+                    .with_more(super::vault_asks::live_requests(&vault))
+                    .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
         agent_handover = Some((runs.clone(), runtime.clone()));

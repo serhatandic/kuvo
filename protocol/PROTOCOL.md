@@ -657,6 +657,8 @@ A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each 
 says where it is (`of`, "2 of 3"), and so does each of a question's several questions. A box before
 #5617 says none of these: Return answers a permission with its first choice, and Escape picks
 `instead`, else `reject`.
+`unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
+rest, but isn't all there is, so an empty one never means nothing waits.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
@@ -1091,6 +1093,8 @@ handshake; older receivers ignore it.
   removes the matching notice from its next publication, regardless of who answered. A Vault ask
   is told the same way (`question` for an item to give, `permission` for one to use, `data.request`
   its id, names only): it leaves once it's answered on any computer, taken back or ended.
+  Where the Vault's saved requests couldn't be read, a `question` with
+  `data.request: "vault-requests-unreadable"` says so in the bell while that lasts.
   `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
   `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
   latter for the dot.

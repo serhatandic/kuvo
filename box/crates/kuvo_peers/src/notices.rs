@@ -23,9 +23,20 @@ pub const FEATURE: &str = "line.merged-notices";
 /// starting bot, cancelled asks, and restored turns. The notice's display
 /// conversation may differ from the actual requester (a native child).
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct LiveRequests(pub(crate) BTreeMap<String, BTreeSet<String>>);
+pub(crate) struct LiveRequests {
+    pub(crate) asks: BTreeMap<String, BTreeSet<String>>,
+    /// Why the Vault's requests from before this start couldn't be read, and since when.
+    pub(crate) unreadable: Option<(String, Millis)>,
+}
+
+/// What the notice saying so has for its request: it stays, as a request's does, while it's so.
+const VAULT_UNREADABLE: &str = "vault-requests-unreadable";
 
 impl LiveRequests {
+    pub(crate) fn of(requests: &mut kuvo_agents::session_runs::NoticeRequests) -> Self {
+        Self { asks: requests.snapshot(), unreadable: requests.unreadable().cloned() }
+    }
+
     fn keeps(&self, entry: &Notice) -> bool {
         if !matches!(entry.notice.category.as_str(), "permission" | "question") {
             return true;
@@ -39,7 +50,7 @@ impl LiveRequests {
         let Some(session) = data.get("requestSession").or_else(|| data.get("session")) else {
             return true;
         };
-        self.0
+        self.asks
             .get(session)
             .is_some_and(|requests| requests.contains(request))
     }
@@ -255,6 +266,8 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
         (_, true) => (named(body), Some(update_action(label.unwrap_or("Update"))), None),
         // (An agent's update there's nothing to do about: it goes once it's over.)
         (_, false) if update && data(entry, "update").is_some() => (named(body), None, None),
+        // (What couldn't be read is nowhere to open.)
+        (_, false) if data(entry, "request") == Some(VAULT_UNREADABLE) => (named(body), None, None),
         (_, false) => (
             named(body),
             Some(BellAction { id: "open".into(), title: "Open".into(), primary: None, busy: None, again: None }),
@@ -538,6 +551,26 @@ impl View {
             .is_none_or(|live| live.keeps(entry))
     }
 
+    /// The Vault's requests from before this start couldn't be read: the bell says so, so it never
+    /// passes for one with nothing waiting. In the bell only, with nothing of the requests.
+    fn vault_unreadable(&self) -> Option<Notice> {
+        let (why, at) = self.live_requests.as_ref()?.unreadable.as_ref()?;
+        let data = [("request", VAULT_UNREADABLE), ("requestSession", "vault"), ("system", "0")];
+        Some(Notice {
+            id: format!("ntc_vault_requests_{}", self.roster.local().id),
+            at: Number::from(*at),
+            by: None,
+            notice: GetKuvoSetupNoticesEventsStatus200NoticesItemNotice {
+                category: "question".into(),
+                title: Some("Vault".into()),
+                body: Some(why.clone()),
+                subtitle: None,
+                thread: None,
+                data: Some(data.map(|(key, value)| (key.to_owned(), value.to_owned())).into()),
+            },
+        })
+    }
+
     pub fn notices(&self, now: Millis) -> History {
         let mut history = (*self.notices).clone();
         history
@@ -547,6 +580,7 @@ impl View {
         history.notices = latest_updates(history.notices.into_iter())
             .into_iter()
             .map(|entry| with_computer(entry, &computer, false))
+            .chain(self.vault_unreadable())
             .filter_map(|entry| self.bell_marks.apply(entry))
             .collect();
         history.notices.sort_by(|a, b| a.at.as_f64().unwrap_or_default().total_cmp(&b.at.as_f64().unwrap_or_default()));
@@ -638,6 +672,7 @@ impl View {
                     .into_iter()
                     .map(destination)
                     .map(|entry| with_computer(entry, &origin.computer, origin.away))
+                    .chain(local.then(|| self.vault_unreadable()).flatten())
                     .filter_map(|entry| self.bell_marks.apply(entry))
                     .map(|entry| GetKuvoSetupNoticesEventsStatus200NoticesItem {
                         id: entry.id,
@@ -696,9 +731,9 @@ mod bell_tests {
         let now = 24 * 60 * 60_000;
         assert!(recent(&notice, now));
         let mut live = LiveRequests::default();
-        live.0.insert("ses_scout".into(), BTreeSet::from(["q_long".into()]));
+        live.asks.insert("ses_scout".into(), BTreeSet::from(["q_long".into()]));
         assert!(live.keeps(&notice));
-        live.0.clear();
+        live.asks.clear();
         assert!(!live.keeps(&notice));
     }
 

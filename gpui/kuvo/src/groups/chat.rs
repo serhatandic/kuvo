@@ -93,7 +93,7 @@ struct Asking {
 
 /// What `asks` this chat's turns ask (`group`), as their box marks them.
 fn of_chat(asks: Asks, group: &str) -> Asks {
-    Asks { asks: asks.asks.into_iter().filter(|ask| ask.group() == Some(group)).collect() }
+    Asks { asks: asks.asks.into_iter().filter(|ask| ask.group() == Some(group)).collect(), unreadable: asks.unreadable }
 }
 
 pub struct GroupChatView {

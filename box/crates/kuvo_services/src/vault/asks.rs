@@ -1,6 +1,7 @@
 //! The resident owns each wait until a client answers or the tool goes away.
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -121,9 +122,43 @@ struct Disk {
     entries: Vec<Kept>,
 }
 
+impl Kept {
+    /// As `save` writes them: one that isn't is damaged, and never left out in silence.
+    fn whole(&self) -> bool {
+        self.question.durable()
+            && self.question.id.strip_prefix("q_").is_some_and(|id| {
+                id.len() == 10 && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
+            })
+    }
+}
+
+/// The requests kept on disk (none: no file yet), or why they couldn't be read. What's in the
+/// record is never in the error: it holds commands and reasons.
+fn kept(file: &Path) -> Result<Vec<Kept>> {
+    let unread = |error| Error::disk("Couldn't read the vault's requests.", error);
+    let damaged = || unread(io::Error::new(io::ErrorKind::InvalidData, "a damaged record"));
+    let Some(raw) = kuvo_store::files::read_json::<serde_json::Value>(file).map_err(unread)? else {
+        return Ok(Vec::new());
+    };
+    if raw["version"].as_u64().is_some_and(|version| version > 1) {
+        return Err(Error::refused(
+            503,
+            "The vault's requests belong to a newer version.",
+        ));
+    }
+    let disk: Disk = serde_json::from_value(raw).map_err(|_| damaged())?;
+    if disk.version != 1 || !disk.entries.iter().all(Kept::whole) {
+        return Err(damaged());
+    }
+    Ok(disk.entries)
+}
+
 pub(super) struct Book {
     open: Mutex<BTreeMap<String, Open>>,
     file: Option<PathBuf>,
+    /// Why the requests kept before this start couldn't be read: which still wait isn't known, so
+    /// the list is never said to be whole, and the file is left as it is until the next start.
+    unreadable: Option<String>,
     approved: Mutex<Vec<(Question, Answer)>>,
     changes: watch::Sender<Vec<Question>>,
     waiting: watch::Sender<Arc<Vec<VaultWaiting>>>,
@@ -196,6 +231,7 @@ impl Default for Book {
         Self {
             open: Mutex::default(),
             file: None,
+            unreadable: None,
             approved: Mutex::default(),
             changes: watch::channel(Vec::new()).0,
             waiting: watch::channel(Arc::new(Vec::new())).0,
@@ -248,56 +284,55 @@ impl Question {
 impl Book {
     pub fn new(home: &Path) -> Self {
         let file = home.join("run/vault-asks.json");
+        let (entries, unreadable) = match kept(&file) {
+            Ok(entries) => (entries, None),
+            Err(error) => (Vec::new(), Some(error.message.into_owned())),
+        };
         let book = Self {
-            file: Some(file.clone()),
+            file: Some(file),
+            unreadable,
             ..Self::default()
         };
-        if let Ok(Some(disk)) = kuvo_store::files::read_json::<Disk>(&file)
-            && disk.version == 1
         {
             let mut open = book.open.lock().expect("vault asks");
-            for kept in disk.entries {
+            for kept in entries {
                 let mut question = kept.question;
                 question.caller_session = kept.caller_session;
                 question.asking_names = kept.asking_names;
                 question.context = kept.context;
                 question.group_name = kept.group_name;
-                if question.durable()
-                    && question.id.strip_prefix("q_").is_some_and(|id| {
-                        id.len() == 10 && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
-                    })
-                {
-                    open.insert(
-                        question.id.clone(),
-                        Open {
-                            question,
-                            sender: None,
-                            answering: false,
-                            live_receipt: false,
-                            told: kept.told,
-                        },
-                    );
-                }
+                open.insert(
+                    question.id.clone(),
+                    Open {
+                        question,
+                        sender: None,
+                        answering: false,
+                        live_receipt: false,
+                        told: kept.told,
+                    },
+                );
             }
             book.publish(&open);
         }
         book
     }
 
+    /// Why the requests kept before this start couldn't be read, where they couldn't: `list` then
+    /// has only those asked since.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
     fn save(&self, open: &BTreeMap<String, Open>) -> Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        // Don't overwrite damaged or future records.
-        if kuvo_store::files::read_json::<Disk>(file)
-            .map_err(|error| Error::disk("Couldn't read the vault's requests.", error))?
-            .is_some_and(|disk| disk.version != 1)
-        {
-            return Err(Error::refused(
-                503,
-                "The vault's requests belong to a newer version.",
-            ));
+        // Don't overwrite damaged or future records. (Nor ones that read again since the start:
+        // this book never had them.)
+        if let Some(why) = &self.unreadable {
+            return Err(Error::refused(503, why.clone()));
         }
+        kept(file)?;
         let entries = open
             .values()
             .filter(|entry| entry.question.durable())
@@ -749,6 +784,67 @@ mod tests {
         let reply = book.reply(&id, Some("ses_root"), Answer { decision: Decision::No, ..Answer::default() }).unwrap();
         assert!(matches!(reply, Reply::Detached(..)));
         assert!(book.reply(&id, Some("ses_root"), Answer::default()).is_err());
+    }
+
+    /// A journal that's damaged or a newer version's: never read as no requests, and never written
+    /// into, not even once it reads again (this run never had what's in it).
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_journal_is_said_and_left_as_it_is() {
+        const DAMAGED: &str = "Couldn't read the vault's requests.";
+        let kept = |id: &str, bot: &str| {
+            format!(r#"{{"question":{{"id":"{id}","at":1,"kind":"item","session":"ses_root",{bot}"always":false}}}}"#)
+        };
+        let whole = kept("q_abcdefghij", r#""bot":"bot_scout","#);
+        let journal = |entries: &str| format!(r#"{{"version":1,"entries":[{entries}]}}"#);
+        let question = |bot: Option<&str>| Question {
+            kind: AskKind::Item,
+            session: Some("ses_root".into()),
+            bot: bot.map(str::to_owned),
+            ..Question::default()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("run/vault-asks.json");
+        assert_eq!(Book::new(home.path()).unreadable(), None, "no file yet: no requests");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (bytes, why) in [
+            (r#"{"version":1,"entries":[{"quest"#.to_owned(), DAMAGED),
+            (String::new(), DAMAGED),
+            (r#"{"entries":[]}"#.to_owned(), DAMAGED),
+            // One entry amiss: the whole one beside it isn't passed off as all there is.
+            (journal(&format!("{whole},{}", kept("other", r#""bot":"bot_scout","#))), DAMAGED),
+            (journal(&format!("{whole},{}", kept("q_bcdefghijk", ""))), DAMAGED),
+            (r#"{"version":2,"entries":{"newer":"shape"}}"#.to_owned(), "The vault's requests belong to a newer version."),
+        ] {
+            std::fs::write(&file, &bytes).unwrap();
+            let book = Arc::new(Book::new(home.path()));
+            assert_eq!(book.unreadable(), Some(why), "{bytes}");
+            let Err(refused) = book.ask(question(Some("bot_scout")), &CancellationToken::new()).await else {
+                panic!("a request that can't be kept was answered: {bytes}");
+            };
+            assert_eq!(refused.message, why);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+
+            // Mended while this runs: still not this book's to write over.
+            let mended = journal(&whole);
+            std::fs::write(&file, &mended).unwrap();
+            assert!(book.ask(question(Some("bot_scout")), &CancellationToken::new()).await.is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mended);
+
+            // A conversation's own request is never kept on disk: it's asked as ever.
+            let mut changes = book.events();
+            changes.borrow_and_update();
+            let asked = tokio::spawn({
+                let book = book.clone();
+                async move { book.ask(question(None), &CancellationToken::new()).await }
+            });
+            changes.changed().await.unwrap();
+            assert_eq!(book.list().len(), 1);
+            asked.abort();
+            let _ = asked.await;
+
+            let book = Book::new(home.path());
+            assert_eq!((book.unreadable(), book.list()[0].id.as_str()), (None, "q_abcdefghij"));
+        }
     }
 
     #[tokio::test(start_paused = true)]

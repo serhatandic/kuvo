@@ -923,7 +923,14 @@ async fn reading(
         .map(|ask| ask.card)
         .collect::<Vec<_>>();
     marked(&mut asks);
-    Ok(json!({"asks": asks}))
+    let mut read = json!({"asks": asks});
+    // (The rest still show, and can be answered.)
+    if let Some(source) = &engine.external_asks
+        && let Some(why) = source.unreadable(session).await
+    {
+        read["unreadable"] = json!(why);
+    }
+    Ok(read)
 }
 
 /// What a client would otherwise decide on each card (#5617): the answers Return and Escape give
@@ -1271,6 +1278,10 @@ mod tests {
         let typed = serde_json::from_value::<super::read::Status200>(json!({ "asks": asks }));
         assert!(typed.is_ok(), "{typed:?}: {asks:?}");
         assert!(asks[1].get("questions").is_none() && asks[1].get("keys").is_none());
+        // Why some couldn't be read goes with those that could.
+        let said = json!({ "asks": asks, "unreadable": "Couldn't read the vault's requests." });
+        let typed = serde_json::from_value::<super::read::Status200>(said.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap()["unreadable"], said["unreadable"]);
     }
 
     #[test]
