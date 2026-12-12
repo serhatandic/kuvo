@@ -474,7 +474,16 @@ impl BoxClient {
 
     /// The setup's location for this conversation, or the box's refusal.
     pub fn where_is(&self, session: &str) -> Result<Location> {
-        self.get(&format!("kuvo/sessions/{}/location", crate::paths::segment(session)))
+        self.where_is_on(session, None)
+    }
+
+    pub(crate) fn where_is_on(&self, session: &str, computer: Option<&str>) -> Result<Location> {
+        let mut route = format!("kuvo/sessions/{}/location", crate::paths::segment(session));
+        if let Some(key) = computer {
+            route.push_str("?computer=");
+            route.push_str(&crate::paths::query_value(key));
+        }
+        self.get(&route)
     }
 
     /// The conversation's runtime, as the owner reports it.
@@ -504,8 +513,17 @@ impl BoxClient {
     /// `sessions.open`): where it is, whether it runs, its newest `limit` messages and their parts.
     /// Another computer's takes one trip there, not three in a row.
     pub fn open_conversation(&self, session: &str, limit: usize) -> Result<messages::Opened> {
+        self.open_conversation_on(session, limit, None)
+    }
+
+    pub(crate) fn open_conversation_on(&self, session: &str, limit: usize, computer: Option<&str>) -> Result<messages::Opened> {
         self.transport.open_intent();
-        self.get(&messages::open_route(session, limit))
+        let mut route = messages::open_route(session, limit);
+        if let Some(key) = computer {
+            route.push_str("&computer=");
+            route.push_str(&crate::paths::query_value(key));
+        }
+        self.get(&route)
     }
 
     /// The conversation's newest `limit` messages, oldest first.

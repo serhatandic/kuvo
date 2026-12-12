@@ -286,7 +286,7 @@ fn a_conversation_on_another_computer_opens_in_one_trip() {
         match route {
             "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
             "kuvo/sessions/ses_codex/open" => {
-                assert_eq!(seen.path, "kuvo/sessions/ses_codex/open?limit=100");
+                assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&computer={computer}"));
                 Answer::json(200, json!({
                     "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] },
                     "place": "agents", "running": true, "cursor": {},
@@ -1244,5 +1244,44 @@ fn a_boxs_settings_are_read_changed_and_followed_as_the_box_says_them() {
     match follow.next_blocking() {
         Some(Followed::Now(now)) => assert!(!now.row("offers").unwrap().is_on()),
         other => panic!("the page again, not {other:?}"),
+    }
+}
+
+/// The nearest computer hasn't heard of the session yet. An old missing answer arrives both
+/// on first open and on the read after subscribing. The owner still has the conversation.
+#[test]
+fn a_late_missing_answer_cannot_end_a_new_remote_conversation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = AtomicUsize::new(0);
+    let computer = "a".repeat(43);
+    let peer = format!("kuvo/peer-session/{computer}/ses_new");
+    let owner = computer.clone();
+    let stand_in = StandInBox::start(move |seen| {
+        let gone = || Answer::json(404, json!({"message": "That conversation isn’t there any more."}));
+        match seen.route() {
+            "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+            "kuvo/sessions/ses_new/open" if seen.path.contains(&format!("computer={owner}")) => {
+                let n = reads.fetch_add(1, Ordering::SeqCst);
+                if matches!(n, 0 | 2) { return gone(); }
+                Answer::json(200, json!({
+                    "on": { "id": owner, "name": "Mini", "away": false, "actions": ["open"] },
+                    "place": "agents", "running": n == 1, "parts": [],
+                    "data": if n == 1 { vec![] } else { vec![assistant("msg_reply", "Hello from B.", 2.0)] }
+                }))
+            }
+            "kuvo/sessions/ses_new/location" if seen.path.contains(&format!("computer={owner}")) => {
+                Answer::json(200, json!({"on":{"id":owner, "name":"Mini", "away":false, "actions":["open"]}}))
+            }
+            _ => gone(),
+        }
+    });
+    let _events = stand_in.stream_for(&format!("{peer}/events"));
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let _guard = guard("the reply did not reach the open conversation");
+    let follow = client.follow_conversation_on("ses_new", Some(&computer), at_once());
+    loop {
+        let update = follow.next_blocking().expect("still following");
+        assert!(matches!(update, ConversationUpdate::Conversation(_)), "{update:?}");
+        if last_words(&update).as_deref() == Some("Hello from B.") { break; }
     }
 }

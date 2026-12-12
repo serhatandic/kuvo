@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation you start on another computer opens even while the sidebar is catching up.
+
 - Agents get the Work Queue in shorter pages and can open any item for details.
 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.

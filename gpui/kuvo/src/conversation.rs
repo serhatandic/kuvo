@@ -390,7 +390,7 @@ impl ConversationView {
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
-            let follow = Rc::new(nearest.follow_conversation(&session, Timing::default()));
+            let follow = Rc::new(nearest.follow_conversation_on(&session, computer, Timing::default()));
             let updates = follow.updates().clone();
             view.follow = Some(follow);
             view.take_from(updates, cx);

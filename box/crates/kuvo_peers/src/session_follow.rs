@@ -206,7 +206,7 @@ pub(crate) async fn own_conversation(
     }
     let view = reader.view();
     let with_tools = query_value(query, "tools").as_deref() == Some("1");
-    let mut place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now())
+    let mut place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now(), None)
     {
         Ok(found) => match serde_json::to_value(&found) {
             Ok(value) if value.get("place").is_some() => value,

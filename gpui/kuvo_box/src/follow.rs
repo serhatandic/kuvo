@@ -362,6 +362,12 @@ impl BoxClient {
     /// Follows one conversation: its messages now, the words it streams as they come, and its
     /// messages read again as each step, tool call or turn ends.
     pub fn follow_conversation(&self, session: &str, timing: Timing) -> Follow<ConversationUpdate> {
+        self.follow_conversation_on(session, None, timing)
+    }
+
+    /// Carry the computer from the start or sidebar row through the nearest box's open.
+    pub fn follow_conversation_on(&self, session: &str, computer: Option<&str>, timing: Timing) -> Follow<ConversationUpdate> {
+        let computer = computer.map(str::to_owned);
         let client = self.clone();
         let session = session.to_owned();
         let wants = Arc::new(Wants::default());
@@ -372,7 +378,7 @@ impl BoxClient {
             if stop.is_stopped() {
                 return;
             }
-            follow_conversation(client, session, timing, latest, &stop, &theirs);
+            follow_conversation(client, session, computer.as_deref(), timing, latest, &stop, &theirs);
         });
         follow.wants = Some(wants);
         follow
@@ -626,9 +632,13 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     };
     // Where its box opens it in one answer, its page comes with whether it runs and its parts.
     // (One that moved since is read where it was, as before: its box there says where it went.)
+    let computer = match location {
+        messages::Location::Peer { on } => Some(on.id.as_str()),
+        messages::Location::Here(_) => None,
+    };
     let opened = match opened {
         Some(opened) => Some(Ok(opened)),
-        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation(&session, READ) {
+        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer) {
             Ok(opened) if !opened.is_at(location, place) => {
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
@@ -689,14 +699,8 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         }),
         (Err(_), _) => (Vec::new(), None),
     };
-    // A missing page from one runtime or computer cannot say the setup lost the conversation.
-    let absent = match &read {
-        Err(error) if error.status() == Some(404) => client.where_is(&session).err().and_then(|error| match error {
-            Error::Refused(refusal) if refusal.status == 404 => Some(refusal),
-            _ => None,
-        }),
-        _ => None,
-    };
+    let missing = read.as_ref().is_err_and(|error| error.status() == Some(404));
+    let absent = missing.then(|| confirmed_missing(client, &session, computer)).flatten();
     let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let during = now.during.take().unwrap_or_default();
     match read {
@@ -716,7 +720,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             Read::Shown
         }
         Err(error) => {
-            if let Some(refusal) = absent {
+            if let Some(refusal) = absent.filter(|_| during.is_empty()) {
                 client.shown.forget(&session);
                 latest.put(ConversationUpdate::Gone(refusal));
                 return Read::Gone;
@@ -724,7 +728,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             if known.is_some() {
                 now.reconnecting = known;
             }
-            Read::Failed(error)
+            Read::Failed(if missing { checking_location() } else { error })
         }
     }
 }
@@ -833,7 +837,20 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
     }
 }
 
-fn follow_conversation(client: BoxClient, session: String, timing: Timing, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Arc<Wants>) {
+// A missing page alone cannot end a follow. Confirm with the setup, including the
+// computer the box named, in case the local list still predates the start.
+fn confirmed_missing(client: &BoxClient, session: &str, computer: Option<&str>) -> Option<Refusal> {
+    match client.where_is_on(session, computer) {
+        Err(Error::Refused(refusal)) if refusal.status == 404 => Some(refusal),
+        _ => None,
+    }
+}
+
+fn checking_location() -> Error {
+    Error::Unreachable("Still checking where this conversation is.".into())
+}
+
+fn follow_conversation(client: BoxClient, session: String, computer: Option<&str>, timing: Timing, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Arc<Wants>) {
     let mut backoff = Backoff::new(timing);
     let mut patience = Patience::new(timing);
     // Shown here lately: that at once, as its box is read again.
@@ -848,7 +865,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
     let (location, place, opened) = loop {
         let found = if opens {
-            match client.open_conversation(&session, READ) {
+            match client.open_conversation_on(&session, READ, computer) {
                 Ok(opened) => match opened.found() {
                     Some((location, place)) => Ok((location, place, Some(opened))),
                     // Its computer not answering: the last copy its nearest box kept, meanwhile.
@@ -861,23 +878,21 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                     }
                     None => Err(Error::BadAnswer("The box didn't say where the conversation runs.".into())),
                 },
-                // (Only the setup's lookup can say a conversation is gone: one missing on its
-                // computer may only have moved.)
-                Err(error) if error.status() == Some(404) => match client.where_is(&session) {
-                    Err(Error::Refused(refusal)) if refusal.status == 404 => {
+                Err(error) if error.status() == Some(404) => {
+                    if let Some(refusal) = confirmed_missing(&client, &session, computer) {
                         client.shown.forget(&session);
                         latest.put(ConversationUpdate::Gone(refusal));
                         return;
                     }
-                    _ => Err(Error::Unreachable(error.to_string())),
-                },
+                    Err(checking_location())
+                }
                 Err(error) => Err(error),
             }
         } else {
             // Only the setup's lookup can say a conversation is gone.
-            match client.where_is(&session) {
+            match client.where_is_on(&session, computer) {
                 Ok(location) => client.conversation_runtime(&session, &location).map(|runtime| (location, runtime.place, None)).map_err(|error| {
-                    if error.status() == Some(404) { Error::Unreachable(error.to_string()) } else { error }
+                    if error.status() == Some(404) { checking_location() } else { error }
                 }),
                 Err(Error::Refused(refusal)) if refusal.status == 404 => {
                     client.shown.forget(&session);

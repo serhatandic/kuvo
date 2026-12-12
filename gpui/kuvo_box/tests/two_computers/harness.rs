@@ -240,6 +240,10 @@ impl TwoComputers {
         self.command(on, call, args, ANSWERING)
     }
 
+    pub fn pause_b_to_a(&self, pause: bool) {
+        self.command("B", if pause { "relay.pause" } else { "relay.resume" }, json!([]), ANSWERING);
+    }
+
     /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
     pub fn stop_box(&self, on: &str) {
         let _ = self.command(on, "box.stop", json!([]), STOPPING);
