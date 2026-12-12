@@ -138,7 +138,7 @@ fn line(
             "Up to date".into(),
             Tone::Done,
         ),
-        Phase::Ready => (format!("Ready for {}", short(target)), "Ready".into(), Tone::Done),
+        Phase::Ready => (format!("Prepared for {}", short(target)), "Prepared".into(), Tone::Working),
         Phase::Switching => (
             format!("Switching to {}…", short(target)),
             "Switching…".into(),
@@ -201,7 +201,7 @@ mod tests {
             line(phase, Some("0.8.0-beta.41"), "0.8.0-beta.42", seen, NOW, fill).brief
         };
         assert_eq!(brief(Phase::Done, None, None).as_deref(), Some("Up to date"));
-        assert_eq!(brief(Phase::Ready, None, None).as_deref(), Some("Ready"));
+        assert_eq!(brief(Phase::Ready, None, None).as_deref(), Some("Prepared"));
         assert_eq!(brief(Phase::Switching, None, None).as_deref(), Some("Switching…"));
         assert_eq!(brief(Phase::GettingReady, None, Some(0.62)).as_deref(), Some("Getting ready · 62%"));
         assert_eq!(brief(Phase::GettingReady, None, None).as_deref(), Some("Getting ready…"));

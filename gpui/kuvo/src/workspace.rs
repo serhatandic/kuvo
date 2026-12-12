@@ -4,6 +4,8 @@
 //! in Bots, a bot's page or its own conversation; in the Work Queue, the queue or an item's page; Computers' pages aren't in
 //! the app yet. In a narrow window the area's sidebar folds away.
 
+pub(crate) mod update_reads;
+
 use std::collections::{HashMap, HashSet};
 
 use std::time::Duration;
@@ -308,6 +310,8 @@ pub struct Workspace {
     update_card: UpdateCard,
     /// Whether the title bar's notifications are open.
     notifications_open: bool,
+    pub(crate) update_sources: Option<kuvo_box::boxes::Boxes>,
+    update_reads: update_reads::Checks,
     fleet_card: FleetCard,
     /// Its box is being reached again, on your word (Try Again).
     reaching_again: bool,
@@ -693,6 +697,8 @@ impl Workspace {
             gate_seen: kuvo_box::gate::Gate::Unknown,
             update_card: UpdateCard::default(),
             notifications_open: false,
+            update_sources: None,
+            update_reads: Default::default(),
             fleet_card: FleetCard::default(),
             live,
             info: None,
@@ -985,6 +991,7 @@ impl Workspace {
 
     /// What `kuvo/info` said, or why it couldn't be read.
     pub fn connected(&mut self, result: kuvo_box::Result<BoxInfo>, cx: &mut Context<Self>) {
+        self.update_reads = Default::default();
         let was_held = matches!(self.box_state, BoxState::Held);
         self.gate_seen = self.client.gate();
         match result {
@@ -1247,6 +1254,9 @@ impl Workspace {
 
     /// What the box's session lists say, shown.
     pub fn take_list(&mut self, update: ListUpdate, cx: &mut Context<Self>) {
+        if !matches!((&self.lists, &update), (Lists::Ready, ListUpdate::Listing(_))) {
+            self.update_reads = Default::default();
+        }
         match update {
             ListUpdate::Listing(listing) => {
                 // (The box updated meanwhile, its server new: what it is now, read again.)
@@ -1525,7 +1535,7 @@ impl Workspace {
 
     /// The setup's update, while the title bar shows it (`fleet::header_shown`).
     pub fn fleet_header(&self) -> Option<&kuvo_box::areas::FleetUpdateSummary> {
-        self.fleet().filter(|summary| crate::fleet::header_shown(Some(summary)))
+        self.fleet().filter(|summary| crate::fleet::header_shown(Some(summary)) || summary.phase.is_some())
     }
 
     /// Each of your computers and how its update stands, in the list's order.
@@ -1554,6 +1564,10 @@ impl Workspace {
     pub fn toggle_fleet_card(&mut self, cx: &mut Context<Self>) {
         if self.fleet_card.open {
             return self.close_fleet_card(cx);
+        }
+        self.update_reads = Default::default();
+        if let Some(updates) = crate::updates::Updates::get(cx) {
+            updates.update(cx, |updates, cx| updates.ask(cx));
         }
         self.fleet_card = FleetCard { open: true, ..FleetCard::default() };
         cx.notify();
@@ -1872,6 +1886,7 @@ impl Workspace {
 
     fn reach_again_now(&mut self, cx: &mut Context<Self>) {
         self.box_state = BoxState::Connecting;
+        self.update_reads = Default::default();
         self.reaching_again = true;
         cx.notify();
         let client = self.client.clone();
@@ -3540,6 +3555,7 @@ impl Workspace {
     /// Whether this workspace is the one the window currently shows: background computers keep
     /// their workspaces alive, while only the shown one updates shared bot faces (`bot_face`).
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown { self.update_reads = Default::default(); }
         self.image_viewer.update(cx, |viewer, cx| viewer.set_shown(shown, cx));
         if let Some(view) = self.area_view(Area::Bots).cloned() {
             view.update(cx, |view, cx| view.set_shown(shown, cx));
@@ -5563,6 +5579,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_updates(cx);
         if self.area != Area::Settings
             && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
         {
@@ -5879,7 +5896,7 @@ impl Render for Workspace {
             .bg(c.background)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .child(title_bar::render(self, width.map(|width| rail::WIDTH + CARD_EDGE + width), compact, cx))
+            .child(title_bar::render(self, width.map(|width| rail::WIDTH + CARD_EDGE + width), compact, window.viewport_size(), cx))
             .child(
                 div().flex_1().min_h_0().flex().child(rail::render(self, cx)).child(
                     // The area's sidebar and its main view share one raised panel, its corner

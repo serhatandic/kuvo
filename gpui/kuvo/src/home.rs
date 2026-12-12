@@ -609,6 +609,7 @@ impl Home {
         let is_shown = slot == self.shown;
         let workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(client, live, window, cx);
+            workspace.update_sources = Some(self.boxes.clone());
             workspace.set_shown(is_shown, cx);
             workspace.moves().update(cx, |moves, _| moves.set_computers(self.boxes.clone()));
             if switching {

@@ -229,6 +229,10 @@ impl Transport for LocalServer {
         }
     }
 
+    fn known_generation(&self) -> u64 {
+        self.found.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).1
+    }
+
     fn refresh(&self) -> u64 {
         // (One gone now is found so by the request itself.)
         let _ = self.locate();

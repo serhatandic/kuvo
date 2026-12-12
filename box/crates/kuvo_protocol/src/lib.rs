@@ -5,6 +5,8 @@ pub mod browser;
 mod check;
 pub mod display_words;
 pub mod gate;
+pub mod release_version;
+pub mod update_menu;
 #[doc(hidden)]
 pub mod json;
 pub mod notices;
