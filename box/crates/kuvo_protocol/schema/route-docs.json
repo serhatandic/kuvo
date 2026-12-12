@@ -1661,7 +1661,7 @@
     },
     "PATCH kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Changes an item; a value `null` takes it away. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
+      "description": "Changes an item; a value `null` takes it away. Settings sends `expectedChanged` to refuse an edit if the item’s `changed` stamp has moved (409). Forwarding that edit requires `vault.holder-conditional` on the computer keeping it. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
     },
     "DELETE kuvo/vault/items/:id": {
       "area": "vault",

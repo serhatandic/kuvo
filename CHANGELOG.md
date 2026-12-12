@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
