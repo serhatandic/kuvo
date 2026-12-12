@@ -383,6 +383,12 @@ impl BotEngine {
         Some(told.await.unwrap_or(false))
     }
 
+    /// Start the new bot with the user's job under a normal conversation message id.
+    pub async fn start_job(&self, session: &str, text: &str) -> bool {
+        let Ok(message) = crate::send::new_id(&self.engine) else { return false };
+        self.agent_prompt(session, &message, text).await
+    }
+
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.
     pub async fn agent_prompt(&self, session: &str, message: &str, text: &str) -> bool {
         let Ok(_rental) = kuvo_os::rental::enter() else { return false; };

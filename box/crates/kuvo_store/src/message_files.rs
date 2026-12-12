@@ -14,6 +14,16 @@ use serde_json::{Value, json};
 
 use crate::file_kinds::{self, Kind, Kinded};
 
+/// The first three headings are written in new prompts. Older messages may use
+/// the fourth heading or mark an individual path with the suffix.
+pub const ATTACHED_HEADINGS: [&str; 4] = [
+    "The attached files are on disk here (what's in them is in this message already):",
+    "Open these attached files with your tools if you need them:",
+    "These attached files stayed on the user's computer (they couldn't be read, or copied to this machine):",
+    "These attached files stayed on the user's Mac (they couldn't be read, or copied to this machine):",
+];
+pub const UNSENT_SUFFIX: &str = " (on the user's Mac: it couldn't be copied to this machine)";
+
 /// One file a message carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

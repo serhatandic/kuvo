@@ -82,6 +82,8 @@ pub struct Cloud {
     pub no_launch_prices: bool,
     /// Joining a waitlist is refused (the service unreachable).
     pub refuse_waitlist: bool,
+    /// Starting a checkout is refused, as the box says it: status, reason and words.
+    pub refuse_hold: Option<(u16, &'static str, &'static str)>,
     /// Plans as a box before #5586 says them: no words, none raised.
     pub no_words: bool,
     /// A plan sold out (`available: false`).
@@ -222,6 +224,10 @@ impl Cloud {
             (_, _) if !self.signed_in => signed_out(),
             // (Paused, nothing is sold, as the service refuses it.)
             ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
+            ("POST", "holds") if self.refuse_hold.is_some() => {
+                let (status, reason, message) = self.refuse_hold.unwrap_or_default();
+                ((status, json!({ "reason": reason, "message": message })), false)
+            }
             ("POST", "holds") => {
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
                 self.holds.push(plan.clone());

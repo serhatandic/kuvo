@@ -226,6 +226,7 @@ impl Owner {
                 &primary,
                 json!({
                     "kind": "available", "wantsTip": wants_tip,
+                    "marketplaceSequence": self.link.marketplace_sequence(),
                 }),
             )
             .await;
@@ -311,7 +312,7 @@ impl Owner {
             }
             checkpoint::preserve(&self.files, manifest)?;
         }
-        let (shared, outcomes) = checkpoint::resolve(&self.files, &doc, &cert)?;
+        let (mut shared, outcomes) = checkpoint::resolve(&self.files, &doc, &cert)?;
         let own = self.own()?;
         let sign = encode(&doc.origin);
         let mut next = self.link.clone();
@@ -330,6 +331,7 @@ impl Owner {
                 Role::Member
             };
             next.setup = Some(new_setup(cert.setup.clone(), sign, role));
+            self.link.keep_newer_marketplace(&mut shared);
             next.shared = shared;
             next.shared_outcomes.extend(outcomes);
             if role == Role::Primary
@@ -559,7 +561,7 @@ impl Owner {
                 self.send_doc(&peer, doc).await;
             }
         } else if setup.role == Role::Primary {
-            self.publish_to(peer.clone(), false).await?;
+            self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
             for doc in document::stored(&self.link)
@@ -757,13 +759,18 @@ impl Owner {
                     .await;
             }
             if setup.role == Role::Primary {
-                self.publish_to(peer, tip).await?;
+                self.publish_to(peer, tip, None).await?;
             }
         }
         Ok(())
     }
 
-    pub(super) async fn publish_to(&self, peer: Host, tip: bool) -> Result<(), Error> {
+    pub(super) async fn publish_to(
+        &self,
+        peer: Host,
+        tip: bool,
+        marketplace_sequence: Option<u64>,
+    ) -> Result<(), Error> {
         let setup = self.link.setup()?;
         if tip && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
             for doc in checkpoint::packet(&self.files, envelope)? {
@@ -774,40 +781,55 @@ impl Owner {
             for (_, export) in &self.exports {
                 self.send_doc(&peer, export.clone()).await;
             }
-            let replica: Shared = self
-                .link
-                .shared
-                .iter()
-                .filter(|(kind, _)| kind.published())
-                .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
-                .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
-                .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
-                .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))
-                .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
-                .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
-                .map(|(kind, value)| (*kind, value.clone()))
-                .collect();
-            let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
-            outcomes.sort_by_key(|(_, outcome)| (outcome.epoch, outcome.sequence));
-            let outcomes: Outcomes = outcomes
-                .into_iter()
-                .rev()
-                .take(256)
-                .map(|(operation, outcome)| (operation.clone(), outcome.clone()))
-                .collect();
-            let body = json!({
-                "id": setup.position.id, "epoch": setup.position.epoch,
-                "relayTerm": self.lease.seen.as_ref().map(|lease| lease.term), "replica": replica, "outcomes": outcomes,
-            });
-            let doc = documents::sign(
-                &self.own()?.seed,
-                Kind::SetupShared,
-                setup.position.epoch,
-                object(body),
-            )?;
+            let doc = self.signed_replica(&peer, marketplace_sequence)?;
             self.send_doc(&peer, doc).await;
         }
         Ok(())
+    }
+
+    fn signed_replica(
+        &self,
+        peer: &Host,
+        marketplace_sequence: Option<u64>,
+    ) -> Result<documents::Envelope, Error> {
+        let setup = self.link.setup()?;
+        let replica: Shared = self
+            .link
+            .shared
+            .iter()
+            .filter(|(kind, _)| kind.published())
+            // Don't resend megabytes on each lease renewal. An updated member
+            // reports its revision in "available" until it has the signed copy.
+            // Older members can still take the rest of the setup unchanged.
+            .filter(|(kind, entry)| **kind != SharedKind::MarketplaceInstallations
+                || marketplace_sequence.is_some_and(|seq| seq < entry.sequence)
+                || super::marketplace::fits_legacy(entry))
+            .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
+            .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
+            .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
+            .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))
+            .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
+            .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
+            .map(|(kind, value)| (*kind, value.clone()))
+            .collect();
+        let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
+        outcomes.sort_by_key(|(_, outcome)| (outcome.epoch, outcome.sequence));
+        let outcomes: Outcomes = outcomes
+            .into_iter()
+            .rev()
+            .take(256)
+            .map(|(operation, outcome)| (operation.clone(), outcome.clone()))
+            .collect();
+        let body = json!({
+            "id": setup.position.id, "epoch": setup.position.epoch,
+            "relayTerm": self.lease.seen.as_ref().map(|lease| lease.term), "replica": replica, "outcomes": outcomes,
+        });
+        documents::sign(
+            &self.own()?.seed,
+            Kind::SetupShared,
+            setup.position.epoch,
+            object(body),
+        ).map_err(Into::into)
     }
 
     async fn send_doc(&self, peer: &Host, doc: documents::Envelope) {
@@ -908,3 +930,7 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
             .is_some()
     })
 }
+
+#[cfg(test)]
+#[path = "marketplace_replication_tests.rs"]
+mod marketplace_replication_tests;

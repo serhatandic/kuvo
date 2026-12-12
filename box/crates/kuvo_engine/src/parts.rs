@@ -5,7 +5,7 @@ use kuvo_protocol::routes::post_kuvo_messages_parts as read;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use kuvo_store::message_files::Kept;
+use kuvo_store::message_files::{ATTACHED_HEADINGS, Kept, UNSENT_SUFFIX};
 use std::path::Path;
 
 const WIDGET: Block = Block {
@@ -18,11 +18,7 @@ const WIDGET: Block = Block {
 const ATTACHED: Block = Block {
     opening: "<attached-files>",
     closing: "</attached-files>",
-    headings: &[
-        "The attached files are on disk here (what's in them is in this message already):",
-        "Open these attached files with your tools if you need them:",
-        "These attached files stayed on the user's Mac (they couldn't be read, or copied to this machine):",
-    ],
+    headings: &ATTACHED_HEADINGS,
 };
 const REVIEW: Block = Block {
     opening: "<review-comments>",
@@ -43,7 +39,6 @@ const PHONE: Block = Block {
     closing: "</from-phone>",
     headings: &["The user sent this from Kuvo Code on their iPhone."],
 };
-const UNSENT: &str = " (on the user's Mac: it couldn't be copied to this machine)";
 
 struct Block {
     opening: &'static str,
@@ -260,7 +255,7 @@ pub(crate) fn read_parts(text: &str) -> Parts<'_> {
                 if ATTACHED.headings.contains(&line) {
                     heading = line;
                 } else if attachment_path(line) && heading != ATTACHED.headings[0] {
-                    paths.push(line.strip_suffix(UNSENT).unwrap_or(line));
+                    paths.push(line.strip_suffix(UNSENT_SUFFIX).unwrap_or(line));
                 }
             }
             (before, paths)
@@ -404,8 +399,6 @@ pub(crate) fn register(routes: &mut Registry) {
     });
 }
 
-const PHONE_NOTE: &str = "They read on a small screen and can't open file paths or the side panel there: keep your reply short, and use show_file to show them a file.";
-
 pub(crate) struct Message {
     pub text: String,
     pub parts: Option<Value>,
@@ -443,16 +436,11 @@ pub(crate) fn with_attachment_note(
     words
 }
 
-pub(crate) fn raw_prompt_parts(given: &mut Map<String, Value>, text: &mut String, phone: bool) {
-    if phone && !text.trim_end().ends_with(PHONE.closing) {
-        let empty = text.is_empty();
-        PHONE.append(text, &[PHONE.headings[0], PHONE_NOTE]);
-        if empty {
-            text.insert_str(0, "\n\n");
-        }
-    }
-    let parts = read_parts(text);
-    if parts.words == text.as_str() && parts.mail.is_none() {
+pub(crate) fn raw_prompt_parts(given: &mut Map<String, Value>, text: &str, phone: bool) {
+    let mut parts = read_parts(text);
+    if phone {
+        parts.phone = Some(true);
+    } else if parts.words == text && parts.mail.is_none() {
         return;
     }
     let metadata = given.entry("metadata").or_insert(Value::Null);
@@ -485,12 +473,13 @@ pub(crate) fn compose(
         }
         let kept = given.get("kept") == Some(&Value::Bool(true)) && legacy_queue;
         let again = !legacy_queue || given.get("again") == Some(&Value::Bool(true));
-        let mut text = with_attachment_note(text, attachments, true);
-        if !kept && !again && phone && !text.trim_end().ends_with(PHONE.closing) {
-            PHONE.append(&mut text, &[PHONE.headings[0], PHONE_NOTE]);
+        let text = with_attachment_note(text, attachments, true);
+        let mut parts = read_parts(&text);
+        if !kept && !again && phone {
+            parts.phone = Some(true);
         }
-        let parts = read_parts(&text);
-        let parsed = (again || parts.words != text || parts.mail.is_some()).then(|| json!(parts));
+        let parsed = (again || parts.words != text || parts.mail.is_some() || parts.phone.is_some())
+            .then(|| json!(parts));
         let provided = given
             .get("metadata")
             .and_then(|metadata| metadata.pointer("/kuvo/parts"))
@@ -616,14 +605,6 @@ pub(crate) fn compose(
         shown.get_or_insert_with(|| trim(&text).to_owned());
         ATTACHED.append(&mut text, &notes);
     }
-    if phone && !text.trim_end().ends_with(PHONE.closing) {
-        shown.get_or_insert_with(|| trim(&text).to_owned());
-        let empty = text.is_empty();
-        PHONE.append(&mut text, &[PHONE.headings[0], PHONE_NOTE]);
-        if empty {
-            text.insert_str(0, "\n\n");
-        }
-    }
     let kept_words = shown.as_deref().unwrap_or(&text);
     let parts = json!(Parts {
         words: kept_words,
@@ -696,17 +677,39 @@ fn given_comment(value: &Value) -> Option<Comment<'_>> {
 }
 
 #[cfg(test)]
-mod phone_tests {
+mod prompt_tests {
     use super::*;
 
     #[test]
-    fn phone_prompt_only_recommends_supported_conversation_content() {
+    fn unsent_files_use_computer_and_old_mac_notes_still_parse() {
+        let given = json!({"words": "Report", "notes": {"unsent": ["/report"]}});
+        let message = compose(
+            given.as_object().unwrap(), false, &Default::default(), false, false,
+            &Default::default(), "ses_report",
+        ).unwrap();
+        assert!(message.text.contains("stayed on the user's computer"));
+        let old = message.text.replace("user's computer", "user's Mac");
+        for text in [&message.text, &old] {
+            let parts = read_parts(text);
+            assert_eq!(parts.words, "Report");
+            assert_eq!(parts.paths, ["/report"]);
+        }
+    }
+
+    #[test]
+    fn new_prompts_skip_phone_instructions_but_saved_messages_still_parse() {
         let mut given = Map::new();
-        let mut text = "Show me the report".to_owned();
-        raw_prompt_parts(&mut given, &mut text, true);
-        assert!(text.contains("use show_file"));
-        assert!(!text.to_lowercase().contains("widget"), "{text}");
-        assert!(!text.to_lowercase().contains("mermaid"), "{text}");
+        raw_prompt_parts(&mut given, "Show me the report", true);
+        assert_eq!(given["metadata"]["kuvo"]["parts"]["words"], "Show me the report");
+        let message = compose(
+            json!({"words": "Show me the report"}).as_object().unwrap(),
+            false, &Default::default(), true, false, &Default::default(), "ses_report",
+        ).unwrap();
+        assert_eq!(message.text, "Show me the report");
+
+        let saved = read_parts("Report\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\n</from-phone>");
+        assert_eq!(saved.words, "Report");
+        assert_eq!(saved.phone, Some(true));
     }
 }
 

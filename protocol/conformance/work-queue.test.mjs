@@ -3087,36 +3087,61 @@ test("an agent removes a kept file and a web link from an item", { timeout: 4500
   assert.equal(existsSync(saved), false);
 });
 
-test("starting fourth item work drops the oldest session link with a stop event", { timeout: 60000 }, async t => {
-  const { computer, leases } = await bench(t, { agents: true });
+test("starting a fourth item keeps earlier session links across queues until explicitly unlinked", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
   const studio = await computer("Studio");
-  const session = { id: "ses_FourthWorkLink", title: "Cap links", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
+  const session = { id: "ses_FourthWorkLink", title: "Work across queues" };
   seedSessions(studio, session);
+  // The oldest link belongs to the user's queue, the others to the session's.
+  const queue = path.join(studio.home, "run", "work-queue");
+  const queues = path.join(queue, "queues");
+  const first = "wqi_abcdefghijklmnopqrst";
+  const by = { session: session.id, name: session.title };
+  const stamp = { at: 1, by };
+  write(path.join(queue, "model.json"), JSON.stringify({ formatVersion: 1, model: 2 }));
+  write(path.join(queues, "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [{
+    id: first, owner: "usr_you", number: 1, title: "Original work", status: "in-progress",
+    created: stamp, updated: stamp, sessions: [{ session: session.id, since: 1, onIt: true }],
+    events: [{ ...stamp, kind: "started" }],
+  }] }));
   const ask = await connectQueue(studio, await studio.start().ready());
   await manualQueue(ask);
-  const setup = await ask("GET", "kuvo/setup");
-  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
-  const call = async (name, args, index) => {
+  let operation = 0;
+  const call = async (name, args) => {
     await studio.agents.holdTurn(session.id, { name, args });
-    return ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: session.id, operation: "work-link-" + index });
-  };
-  for (let index = 0; index < 4; index++) {
-    const answer = await call("queue_add", { title: "Work item " + index, working: index < 3 }, index);
+    const answer = await ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: session.id, operation: "work-link-" + operation++ });
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.json.isError, false, answer.text);
+  };
+  for (let index = 2; index <= 4; index++) {
+    await call("queue_add", { title: "Work item " + index, working: index < 4 });
   }
   const listed = await ask("GET", "kuvo/work-queue?owner=all&glance=1");
   const find = index => listed.json.items.find(row => row.title === "Work item " + index).id;
-  const last = await call("queue_update", { item: find(3), working: true }, 4);
-  assert.equal(last.json.isError, false, last.text);
-  const details = await Promise.all([0, 1, 2, 3].map(async index =>
-    (await ask("GET", "kuvo/work-queue/items/" + find(index))).json.item));
-  assert.deepEqual(details.map(item => item.sessions.map(each => each.session)), [[], [session.id], [session.id], [session.id]]);
-  const stopped = details[0].events.at(-1);
-  assert.equal(stopped.kind, "stopped");
-  assert.deepEqual(stopped.by, { session: session.id, name: session.title });
-  assert.equal(details[0].status, "in-progress");
-  assert.equal(details[3].status, "in-progress");
+  const fourth = find(4);
+  const earlier = () => [savedItem(queues, "usr_you", first), ...[2, 3].map(index => savedItem(queues, session.id, find(index)))];
+  const before = earlier();
+  assert.deepEqual(before.map(row => row.sessions.map(link => link.session)), [[session.id], [session.id], [session.id]]);
+  await call("queue_update", { item: fourth, working: true });
+  assert.deepEqual(earlier(), before);
+  const started = savedItem(queues, session.id, fourth);
+  assert.deepEqual(started.sessions.map(link => link.session), [session.id]);
+  assert.equal(started.status, "in-progress");
+
+  await call("queue_update", { item: fourth, working: true });
+  const repeated = savedItem(queues, session.id, fourth);
+  assert.deepEqual(repeated.sessions, started.sessions);
+  assert.deepEqual(repeated.events, started.events);
+  assert.deepEqual(earlier(), before);
+
+  await call("queue_update", { item: fourth, unlink: [session.id] });
+  const disconnected = savedItem(queues, session.id, fourth);
+  assert.deepEqual(disconnected.sessions, []);
+  assert.deepEqual(disconnected.events.slice(0, -1), started.events);
+  assert.equal(disconnected.events.at(-1).kind, "stopped");
+  assert.deepEqual(disconnected.events.at(-1).by, by);
+  assert.equal(disconnected.status, "in-progress");
+  assert.deepEqual(earlier(), before);
 });
 
 test("moving a conversation leaves its Work Queue item and attachment on the main", { timeout: 150000 }, async t => {

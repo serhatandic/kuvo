@@ -656,11 +656,11 @@ const SCREENS: &[Screen] = &[
     // strip, then PDF & Markdown cards, missing tombstones, and a still-loading call.
     Screen { slug: "show-file-pictures", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "show-file-cards", width: 1280., height: 1040., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // A command's output as it prints (#5566): early, busy, just finished, and busy in a folded
-    // group of steps.
-    Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
+    // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
+    Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-group", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Inline tool-call details in the real conversation view: command, edit, Work Queue update,
     // scheduled & canceled wake-ups, failed call, and an unknown MCP tool.
@@ -735,6 +735,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
     Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
@@ -1001,6 +1002,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_declined) },
+    // A checkout Kuvo Account refuses: one already open, and the hourly limit, each said in the bar.
+    Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-change", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_change) },
     Screen { slug: "p1-account", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
     Screen { slug: "p1-account-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
@@ -6123,12 +6127,18 @@ fn main() -> anyhow::Result<()> {
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
-                    "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" => Cloud::signed_in(Vec::new(), Licence::None),
+                    "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
                 if screen.slug == "p1b-declined" {
                     cloud.checkout = "declined";
                 }
+                // (The box's words for these refusals, as `account_message` in the box says them.)
+                cloud.refuse_hold = match screen.slug {
+                    "p1b-hold-open" => Some((409, "hold_open", "You already have a checkout open. Finish it in your browser, or try again in an hour.")),
+                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
+                    _ => None,
+                };
                 cloud.paused = screen.slug.starts_with("p1-paused");
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
@@ -6224,6 +6234,13 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("panel-browser") {
                 stand_in.set_elsewhere(true);
+                if screen.slug == "panel-browser-passkey" {
+                    let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
+                        "id":"browser_fixture", "session":"ses_signup", "host":"http://localhost",
+                        "kind":"action", "instruction":"Finish signing in, then choose Done.", "passkey":true
+                    })).expect("a pending browser request");
+                    stand_in.set_asks("ses_signup", vec![serde_json::json!(card)]);
+                }
                 stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
             }
             if screen.slug.starts_with("panel-") {
@@ -7022,6 +7039,9 @@ fn main() -> anyhow::Result<()> {
                 let mut jpeg = Vec::new();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&picture).expect("a picture");
                 shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": 480, "height": 600, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                if screen.slug == "panel-browser-passkey" {
+                    shell.browser_says("Kuvo.passkeyAsked", serde_json::json!({"targetId":"P","host":"http://localhost"}));
+                }
                 if screen.slug == "panel-browser-save-password" {
                     shell.browser_says("Kuvo.passwordSaveOffer", serde_json::json!({ "targetId": "P", "id": "s1", "site": "localhost:3000", "username": "sam@example.com", "computer": "devbox" }));
                 }

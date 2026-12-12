@@ -11,7 +11,6 @@ use super::hash;
 use crate::{Error, seed::source::MAX_BYTES};
 
 const CONSENT: &[u8] = b"kuvo installer credential consent v1\0";
-const MAX_PARTS: usize = (MAX_BYTES * 4).div_ceil(3).div_ceil(PART_SIZE) + 1;
 
 pub(crate) const COPY_FAILED: &str = "The saved copy is unavailable. Open the checklist again.";
 
@@ -59,7 +58,18 @@ pub(crate) struct Parts {
 
 impl Parts {
     pub(crate) fn receive(&mut self, part: Part) -> Option<Value> {
-        if !(2..=MAX_PARTS).contains(&part.of)
+        self.receive_bounded(part, MAX_BYTES)
+    }
+
+    // Joining work uses the same framing, but can include a standalone library.
+    // Keep the credential selection on its original, smaller limit.
+    pub(crate) fn receive_work(&mut self, part: Part) -> Option<Value> {
+        self.receive_bounded(part, MAX_BYTES + crate::marketplace_data::MAX_BYTES)
+    }
+
+    fn receive_bounded(&mut self, part: Part, limit: usize) -> Option<Value> {
+        let max_parts = (limit * 4).div_ceil(3).div_ceil(PART_SIZE);
+        if !(2..=max_parts).contains(&part.of)
             || part.i >= part.of
             || part.d.len() > PART_SIZE
             || !part.d.is_ascii()
@@ -81,7 +91,7 @@ impl Parts {
             return None;
         }
         let decoded = decode(&packed)?;
-        if decoded.len() > MAX_BYTES {
+        if decoded.len() > limit {
             return None;
         }
         serde_json::from_slice(&decoded).ok()

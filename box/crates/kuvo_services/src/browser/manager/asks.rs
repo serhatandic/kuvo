@@ -1,5 +1,8 @@
 //! Browser asks are presented by the existing asks routes. Their answers are
 //! delivered to just the waiting tool, not to its model or the other tools.
+use kuvo_engine::{ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting};
+use kuvo_protocol::browser::passkey_card;
+use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard;
 use kuvo_store::files;
 use serde_json::{Value, json};
 use std::{
@@ -15,6 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 struct Pending {
+    at: u64,
     params: Value,
     reply: oneshot::Sender<Value>,
     claimed: bool,
@@ -33,6 +37,68 @@ struct State {
     sites: HashMap<String, Instant>,
 }
 impl BrowserAsks {
+    /// Session cards and the browser task share the same pending requests.
+    pub fn for_home(home: &std::path::Path) -> Self {
+        Self::new(home.join("run"), broadcast::channel(128).0)
+    }
+
+    pub(super) fn events(&self) -> broadcast::Sender<Value> {
+        self.0.events.clone()
+    }
+
+    fn cards(&self, sessions: Option<&[String]>) -> Vec<(u64, PermissionCard)> {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .waiting
+            .values()
+            .filter_map(|pending| {
+                let session = pending.params["session"].as_str()?;
+                if sessions.is_some_and(|ids| !ids.iter().any(|id| id == session)) {
+                    return None;
+                }
+                Some((pending.at, passkey_card(&pending.params)?))
+            })
+            .collect()
+    }
+
+    pub fn passkey_cards(&self, sessions: &[String]) -> Vec<ExternalAsk> {
+        self.cards(Some(sessions))
+            .into_iter()
+            .map(|(at, card)| ExternalAsk {
+                at,
+                card: ExternalCard::Browser(card),
+            })
+            .collect()
+    }
+
+    pub fn passkey_waiting(&self) -> Vec<ExternalWaiting> {
+        self.cards(None)
+            .into_iter()
+            .map(|(at, card)| ExternalWaiting {
+                at,
+                id: card.id,
+                session: card.session,
+                kind: ExternalAskKind::Browser,
+            })
+            .collect()
+    }
+
+    /// Claim the original ask just as kuvo/asks does. No password or code can be supplied here.
+    pub fn answer_passkey(&self, session: &str, id: &str, decision: ExternalDecision) -> bool {
+        let Some(claim) = self.claim(id) else {
+            return false;
+        };
+        if claim.params["session"] != session || passkey_card(&claim.params).is_none() {
+            return false;
+        }
+        let answer = match decision {
+            ExternalDecision::Once if claim.params["kind"] == "action" => "done",
+            ExternalDecision::Reject => "declined",
+            _ => return false,
+        };
+        claim.answer(json!({"type":answer}))
+    }
+
     pub(super) fn new(run: PathBuf, events: broadcast::Sender<Value>) -> Self {
         Self(Arc::new(Inner {
             run,
@@ -141,6 +207,7 @@ impl BrowserAsks {
             state.waiting.insert(
                 id.clone(),
                 Pending {
+                    at: kuvo_store::now_ms_u64(),
                     params: params.clone(),
                     reply,
                     claimed: false,
@@ -223,6 +290,67 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn passkey_cards_only_answer_the_matching_live_browser_request() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::new(home.path().join("run"), broadcast::channel(8).0);
+        let mut changes = asks.changes();
+        let sessions = ["ses_fixture".to_string()];
+        let start = |kind: &'static str| {
+            let asks = asks.clone();
+            tokio::spawn(async move {
+                asks.ask(
+                    json!({"kind":kind,"host":"fixture.test","session":"ses_fixture",
+                    "instruction":"Finish signing in."}),
+                    &CancellationToken::new(),
+                )
+                .await
+            })
+        };
+        let action = start("action");
+        changes.changed().await.unwrap();
+        assert!(asks.passkey_cards(&sessions).is_empty());
+        asks.mark_passkey("other.test");
+        assert!(asks.passkey_cards(&sessions).is_empty());
+        asks.mark_passkey("fixture.test");
+        assert!(asks.passkey_cards(&["ses_elsewhere".into()]).is_empty());
+        let id = asks.pending()[0]["id"].as_str().unwrap().to_string();
+        let cards = asks.passkey_cards(&sessions);
+        let ExternalCard::Browser(card) = &cards[0].card else {
+            panic!()
+        };
+        let card = json!(card);
+        assert_eq!(card["title"], "Finish signing in.");
+        assert!(
+            card["message"]
+                .as_str()
+                .unwrap()
+                .contains("fixture.test asked for a passkey")
+        );
+        assert_eq!(card["choices"][0]["title"], "Done");
+        assert_eq!(card["choices"][1]["title"], "Decline");
+        assert!(!asks.answer_passkey("ses_elsewhere", &id, ExternalDecision::Once));
+        assert!(asks.answer_passkey("ses_fixture", &id, ExternalDecision::Once));
+        assert_eq!(action.await.unwrap()["type"], "done");
+        assert!(asks.passkey_cards(&sessions).is_empty());
+        assert!(!asks.answer_passkey("ses_fixture", &id, ExternalDecision::Once));
+
+        for kind in ["code", "signIn"] {
+            changes.borrow_and_update();
+            let pending = start(kind);
+            changes.changed().await.unwrap();
+            let cards = asks.passkey_cards(&sessions);
+            let ExternalCard::Browser(card) = &cards[0].card else {
+                panic!()
+            };
+            assert_eq!(card.choices.len(), 1);
+            assert_eq!(json!(card)["choices"][0]["title"], "Decline");
+            assert!(!asks.answer_passkey("ses_fixture", &card.id, ExternalDecision::Once));
+            assert!(asks.answer_passkey("ses_fixture", &card.id, ExternalDecision::Reject));
+            assert_eq!(pending.await.unwrap()["type"], "declined");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn only_a_live_code_challenge_times_out() {

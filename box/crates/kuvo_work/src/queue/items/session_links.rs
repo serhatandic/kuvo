@@ -1,49 +1,17 @@
-//! Link work without keeping a conversation attached to more than three items.
+//! Session links and participation in Work Queue items.
 use super::*;
-use std::collections::BTreeMap;
-
-const MAX_LINKS: usize = 3;
 
 impl Writer {
+    /// Adding a link only changes this item. Other links stay until explicitly removed.
     pub(in crate::queue::items) fn link_session(
         &self,
-        all: &[Item],
-        docs: &mut BTreeMap<String, Document>,
         row: &mut Value,
         session: &str,
-        who: &Value,
         now: i64,
-    ) -> Result<bool, Refusal> {
+    ) -> bool {
         let mut sessions = store::array(row.get("sessions")).to_vec();
         if sessions.iter().any(|entry| entry["session"] == session) {
-            return Ok(false);
-        }
-        let others = all
-            .iter()
-            .filter(|item| row["id"] != item.id)
-            .filter_map(|item| {
-                let link = item
-                    .sessions
-                    .iter()
-                    .find(|link| link["session"] == session)?;
-                Some((item, link["since"].as_f64().unwrap_or(0.0)))
-            });
-        if others.clone().count() >= MAX_LINKS
-            && let Some((oldest, _)) = others.min_by(|(_, left), (_, right)| left.total_cmp(right))
-        {
-            let document = self.document(docs, &oldest.owner, now)?;
-            let saved = document
-                .items
-                .find_mut(|entry| entry["id"] == oldest.id)
-                .ok_or_else(|| bad("The earlier Work Queue link could not be found."))?;
-            if !unlink_session(saved, session, who, now, all) {
-                append_event(
-                    saved,
-                    json!({"at":now,"by":who,"kind":"edited","fields":["sessions"]}),
-                );
-            }
-            saved["updated"] = json!({"at":now,"by":who});
-            self.observe_known(saved, &oldest.id);
+            return false;
         }
         // (Not on it until it says so or was started for it, whatever its history says, #812.)
         let mut link = json!({"session":session,"since":now,"onIt":false});
@@ -52,11 +20,9 @@ impl Writer {
         }
         sessions.push(link);
         row["sessions"] = sessions.into();
-        Ok(true)
+        true
     }
-}
 
-impl Writer {
     /// The computer a conversation is on, by key: links name it with the conversation (#5340).
     pub(in crate::queue::items) fn session_computer(&self, session: &str) -> Option<String> {
         let sent = self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned();
@@ -182,26 +148,21 @@ impl StartLink {
             });
             if let Some(item) = found
                 && writer.admit(&item.owner).is_ok()
-                && !item
-                    .sessions
-                    .iter()
-                    .any(|link| link["session"] == session.as_str())
             {
-                let mut docs = BTreeMap::new();
                 let mut row = Value::Object((*item.saved).clone());
-                writer.link_session(&all, &mut docs, &mut row, &session, &starter, now)?;
+                if !writer.link_session(&mut row, &session, now) {
+                    return compaction.finish(&writer, now);
+                }
                 mark_on_it(&mut row, &session);
                 append_event(
                     &mut row,
                     json!({"at":now,"by":starter,"kind":"linked","to":session}),
                 );
                 row["updated"] = json!({"at":now,"by":starter});
-                let document = writer.document(&mut docs, &item.owner, now)?;
+                let mut document = writer.read_owner(&item.owner, now)?;
                 document.items.retain(|each| each["id"] != item.id);
                 document.items.push(row);
-                for document in docs.into_values() {
-                    document.save(&writer.store).map_err(storage_refusal)?;
-                }
+                document.save(&writer.store).map_err(storage_refusal)?;
             }
             compaction.finish(&writer, now)
         })

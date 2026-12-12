@@ -327,7 +327,8 @@ copy on, and no clock decides anything.
 - **Format** `{d, s}`, base64url. `d` holds the JSON `{v: 1, kind, origin, n, body}` exactly as
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
-  at most 512 KB. Vectors: `vectors/docs.json`.
+  at most 512 KiB plus up to 2 MiB for the Marketplace installation value alone in a
+  `setup-shared` replica or snapshot or a `setup-checkpoint` manifest. Vectors: `vectors/docs.json`.
 - **Which copy wins.** A verified copy wins when it comes from an origin this box takes that kind
   from and has a higher `n`. At equal `n`, the copy whose bytes' SHA-256 sorts first wins, so every
   box keeps the same one. A box that sees its own document further on than it knew moves its count
@@ -1415,6 +1416,9 @@ closes the socket.
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;
   `Kuvo.passkeyCleared {targetId}` removes the notice when the tab closes or leaves the site.
   Existing and new asks for that host carry `passkey: true` for the recent request.
+  A flagged request with a conversation also appears in its session asks. The card offers
+  Decline (`reject`) and, for a manual action only, Done (`once`). Both routes answer the
+  same live request. A viewer event alone never asks for an answer.
 
 ## For released Macs
 

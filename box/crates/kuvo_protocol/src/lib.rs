@@ -1,6 +1,7 @@
 //! The shared Rust contract for Kuvo routes. Transport and storage live outside this crate.
 
 pub mod approval;
+pub mod browser;
 mod check;
 pub mod display_words;
 pub mod gate;

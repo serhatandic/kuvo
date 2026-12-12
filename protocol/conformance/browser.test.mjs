@@ -110,14 +110,14 @@ test("show tools say what they showed without opening the browser", async t => {
     assert.equal(reply.status,200,reply.text);
     return reply.json;
   }
-  assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}. The user sees it there, on their Mac and their phone.`,isError:false});
+  assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}.`,isError:false});
   assert.deepEqual(await tool("show_file",{path:folder}),{text:`${folder} is a folder: show a file in it, or the folder with show_in_panel.`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:"report.txt"}),{text:`Give the full path: ${file}`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo Code's side panel, beside this conversation.`,isError:false});
   assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
   assert.deepEqual(await tool("mark_final",{path:file}),{text:`Marked final: ${file}. It's kept at the top of what you made, for the user.`,isError:false});
-  assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Shown in the conversation, live. The user sees it now; what they click in it that calls kuvo.send comes to you as their message.",isError:false});
-  assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Missing html.",isError:true});
+  assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
+  assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));
 });
 
@@ -163,7 +163,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
       assert.equal(tool.inputSchema.type,"object");
     }
   }
-  // (Not offered until the desktop app draws widgets in chat (4cf198f8c); a call to it is still answered.)
+  // Older tool lists may still name show_widget.
   assert.equal(tools.some(t=>t.name==="show_widget"),false,"show_widget offered");
   const shown = await ask("tools/call",{name:"show_in_panel",arguments:{path:"report.txt"},_meta:{"ai.opencode/sessionID":"ses_show"}});
   assert.deepEqual(shown,{content:[{type:"text",text:`Give the full path: ${file}`}],isError:true});
@@ -727,6 +727,82 @@ test("personal panel tabs stay separate from agent tabs and can be rediscovered 
     assert.notEqual(restored.params.pages.find(p=>p.panelTab==="one").targetId,a);
   } finally {
     await discovery?.close();await second?.close();await first?.close();await mcp.close();
+  }
+});
+
+// Chrome names a page only when asked: the target fact it sends as the page commits carries the
+// host in place of a title it hasn't read yet, and nothing follows once the page's <title> is read.
+// A viewer's tab is named after its page once loaded, every time, and never goes back to the host.
+test("a loaded page's tab keeps its own title, and an untitled page is named after its host",{timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events");
+  const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end(req.url==="/untitled"?"<!doctype html><h1>No title here</h1>":`<!doctype html><title>${req.url==="/second"?"Second page":"Served for B"}</title><h1>A titled page</h1>`);});
+  server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const host=`127.0.0.1:${server.address().port}`,url=`http://${host}/`;
+  const box=await computer("Titles",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  let view,id=10;
+  try{
+    view=await openView(record);
+    const first=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.length);
+    const target=first.params.active||first.params.pages[0].targetId;
+    // Every fact a viewer is told about the tab, in order, while it goes to `address` and settles.
+    const visit=async(address,title)=>{
+      const seen=[];
+      const take=m=>{const page=m.params.pages.find(p=>p.targetId===target);if(page)seen.push([page.url,page.title]);};
+      view.send({id:++id,method:"Kuvo.go",params:{targetId:target,input:address}});
+      assert.ok((await view.until(m=>m.id===id)).result);
+      try{
+        while(!seen.some(([u,n])=>u===address&&n===title))take(await view.until(m=>m.method==="Kuvo.pages"));
+      }catch(error){assert.fail(`The tab at ${address} never said ${JSON.stringify(title)}; it said ${JSON.stringify(seen)}`);}
+      // Later facts may come (loading ends), but none takes the title back.
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      while(view.has(m=>m.method==="Kuvo.pages"))take(await view.until(m=>m.method==="Kuvo.pages"));
+      const after=seen.slice(seen.findIndex(([u,n])=>u===address&&n===title));
+      assert.deepEqual(after.filter(([u,n])=>u!==address||n!==title),[],`after its title, the tab said ${JSON.stringify(seen)}`);
+      view.send({id:++id,method:"Kuvo.pages"});
+      const now=(await view.until(m=>m.id===id)).result.pages.find(p=>p.targetId===target);
+      assert.deepEqual([now.url,now.title],[address,title]);
+    };
+    await visit(url,"Served for B");
+    // An untitled page is named after its address, as Chrome names it, not after the page before.
+    await visit(url+"untitled",`${host}/untitled`);
+    await visit(url+"second","Second page");
+  }finally{
+    await view?.close();
+  }
+});
+
+// A page that goes on to another as soon as it loads: when its load is told, Chrome is already on
+// its way to the next (asked, it names no address yet, or the next one). Each is in the history
+// under its own title, the first as the page that loaded.
+test("a page that moves on as it loads is in history under its own title, and so is the next",{timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
+  let port;
+  const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":`<!doctype html><title>Moving page</title><h1>Moving on</h1><script>addEventListener("load",()=>location.replace("http://127.0.0.1:${port}/next"))</script>`);});
+  server.listen(0,"127.0.0.1");await once(server,"listening");port=server.address().port;t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const box=await computer("Moving",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready(),ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  let view;
+  try{
+    view=await openView(record);
+    const first=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.length);
+    const target=first.params.active||first.params.pages[0].targetId;
+    view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:`http://localhost:${port}/`}});
+    assert.ok((await view.until(m=>m.id===1)).result);
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://127.0.0.1:${port}/next`&&p.title==="Next page"));
+    let sites=[];
+    try{
+      await until(async()=>{sites=(await ask("GET","kuvo/browser/history")).json.sites;return sites.length===2;},"two sites in history",10000);
+    }catch{}
+    assert.deepEqual(sites.map(s=>[s.host,s.title]).sort(),[[`127.0.0.1:${port}`,"Next page"],[`localhost:${port}`,"Moving page"]]);
+  }finally{
+    await view?.close();
   }
 });
 

@@ -213,7 +213,7 @@ fn register_routes(
             if let Some(text) = body["text"].as_str() {
                 if !work_queue_client(&call.request.caller) {
                     return Err(Refusal::new(StatusCode::FORBIDDEN,
-                        "Only Kuvo Code on your Mac or iPhone can do this: agents change the Work Queue with their tools."));
+                        "Only the Kuvo app can do this. Agents change the Work Queue with their tools."));
                 }
                 let text = super::store::limit(text, 100_000);
                 return blocking(move || Ok(json!({"mentions":here.parser.mentions.find(&text)}))).await.and_then(typed);
@@ -246,7 +246,7 @@ fn register_routes(
         let client = work_queue_client(&call.request.caller);
         async move {
             if !client {
-                return Err(Refusal::new(StatusCode::FORBIDDEN, "Only Kuvo Code on your computers or iPhone can do this."));
+                return Err(Refusal::new(StatusCode::FORBIDDEN, "Only the Kuvo app can do this."));
             }
             // The desktop sends this once on entering the queue. Keep that visit
             // while the queue opens; never mark an unconfirmed empty queue seen.

@@ -160,7 +160,8 @@ pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
         })
 }
 
-pub const MAX_BYTES: usize = 110 * 1024;
+/// Compact v1 JSON, including base64 file data, integrations and removal records.
+pub const MAX_BYTES: usize = kuvo_wire::documents::MARKETPLACE_BYTES;
 pub const CORRUPT: &str = "The saved Marketplace data could not be read.";
 pub const FULL: &str =
     "Your setup’s Marketplace storage is full. Remove a skill before adding another.";

@@ -1,4 +1,4 @@
-//! Connect the engine's session cards to the vault and reset ask holders in this resident.
+//! Connect the engine's session cards to the vault, browser and reset ask holders in this resident.
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use kuvo_engine::{
     ExternalReply, ExternalWaiting,
 };
 use kuvo_server::{DispatchRequest, Refusal};
+use kuvo_services::browser::manager::BrowserAsks;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
 use kuvo_work::work::reset_asks::ResetAsks;
 use tokio::{sync::watch, task::JoinHandle};
@@ -15,15 +16,19 @@ use tokio::{sync::watch, task::JoinHandle};
 pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
     resets: ResetAsks,
+    browser: BrowserAsks,
     waiting: watch::Receiver<Arc<Vec<ExternalWaiting>>>,
     updates: JoinHandle<()>,
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>, resets: ResetAsks) -> Self {
+    pub fn new(vault: Arc<Resident>, resets: ResetAsks, browser: BrowserAsks) -> Self {
         let mut source = vault.session_waiting();
         let mut reset_source = resets.waiting();
+        let mut browser_changes = browser.changes();
+        let requests = browser.clone();
         let (publish, waiting) = watch::channel(joined(
+            &requests,
             &source.borrow_and_update(),
             &reset_source.borrow_and_update(),
         ));
@@ -31,9 +36,11 @@ impl VaultAsks {
             loop {
                 tokio::select! {
                     changed = source.changed() => if changed.is_err() { break; },
+                    changed = browser_changes.changed() => if changed.is_err() { break; },
                     changed = reset_source.changed() => if changed.is_err() { break; },
                 }
                 publish.send_replace(joined(
+                    &requests,
                     &source.borrow_and_update(),
                     &reset_source.borrow_and_update(),
                 ));
@@ -42,6 +49,7 @@ impl VaultAsks {
         Self {
             vault,
             resets,
+            browser,
             waiting,
             updates,
         }
@@ -68,6 +76,7 @@ impl ExternalAsks for VaultAsks {
                         card: ExternalCard::Vault(ask.card),
                     })
                     .chain(self.resets.cards(sessions))
+                    .chain(self.browser.passkey_cards(sessions))
                     .collect()
             })
         })
@@ -75,6 +84,18 @@ impl ExternalAsks for VaultAsks {
 
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()> {
         Box::pin(async move {
+            if answer.kind == ExternalAskKind::Browser {
+                return self
+                    .browser
+                    .answer_passkey(answer.session, answer.id, answer.decision)
+                    .then_some(())
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            StatusCode::NOT_FOUND,
+                            "The browser is no longer waiting for that answer.",
+                        )
+                    });
+            }
             if answer.kind == ExternalAskKind::Reset {
                 return self
                     .resets
@@ -135,7 +156,11 @@ pub(crate) fn live_requests(vault: &Resident) -> watch::Receiver<Arc<Vec<(String
     live
 }
 
-fn joined(rows: &[VaultWaiting], resets: &[ExternalWaiting]) -> Arc<Vec<ExternalWaiting>> {
+fn joined(
+    browser: &BrowserAsks,
+    rows: &[VaultWaiting],
+    resets: &[ExternalWaiting],
+) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()
             .map(|row| ExternalWaiting {
@@ -145,6 +170,7 @@ fn joined(rows: &[VaultWaiting], resets: &[ExternalWaiting]) -> Arc<Vec<External
                 kind: ExternalAskKind::Vault,
             })
             .chain(resets.iter().cloned())
+            .chain(browser.passkey_waiting())
             .collect(),
     )
 }

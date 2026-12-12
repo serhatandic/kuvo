@@ -489,7 +489,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     // (Drawn on the Advanced tab, under its own cards, Remove Kuvo's the last.)
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let view = section(&workspace, cx, "samples");
-    for row in ["row-proxy", "row-keep", "row-projects", "row-token", "row-key", "row-reads", "row-rules", "row-docs", "row-pair", "row-background", "row-later", "row-cache", "row-hosts", "row-hosts-empty"] {
+    for row in ["row-proxy", "row-keep", "row-projects", "row-token", "row-key", "row-reads", "row-rules", "row-docs", "row-check-proxy", "row-background", "row-later", "row-cache", "row-hosts", "row-hosts-empty"] {
         assert!(shown(cx, row), "{row}");
     }
     let last = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/settings/samples").last().cloned().unwrap_or_default();

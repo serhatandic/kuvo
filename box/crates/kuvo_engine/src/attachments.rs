@@ -229,9 +229,9 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut text = crate::parts::with_attachment_note(text, &kept, from_mac);
+    let text = crate::parts::with_attachment_note(text, &kept, from_mac);
     if action == "prompt" {
-        crate::parts::raw_prompt_parts(&mut given, &mut text, phone);
+        crate::parts::raw_prompt_parts(&mut given, &text, phone);
     }
     given.insert("text".into(), Value::String(text));
     if kept.files.is_empty() {
