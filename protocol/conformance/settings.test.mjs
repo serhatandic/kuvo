@@ -3145,6 +3145,152 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
   }
 });
 
+/** Every read of OpenCode's providers waits for `release`, then answers what was listed when it
+ * asked. `stop` lets later reads through while those already waiting stay held. */
+function holdProviders(engine) {
+  let entered, finish;
+  const asked = new Promise(resolve => { entered = resolve; });
+  const finished = new Promise(resolve => { finish = resolve; });
+  Object.defineProperty(engine, "holdIntegrationRead", { configurable: true, get: () => ({ entered, finish: finished }), set() {} });
+  const stop = () => Object.defineProperty(engine, "holdIntegrationRead", { configurable: true, writable: true, value: null });
+  return { asked, stop, release() { stop(); finish(); } };
+}
+
+/** A computer whose OpenCode, started for it, answers from its stand-in, its list of providers
+ * `delay` ms later, with Accounts read once. */
+async function accountsWithProviders(t, computer, name, providers, delay = 0) {
+  const box = await computer(name);
+  Object.assign(box.env, { PATH: "/usr/bin:/bin", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off" });
+  write(path.join(box.home, settingsFile), "{}");
+  standInOpenCode(box, `
+    setTimeout(() => {
+      const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+        method: req.method, path: req.url, headers: req.headers }, reply => {
+        res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+      });
+      upstream.on("error", () => res.writeHead(502).end());
+      res.on("close", () => upstream.destroy());
+      req.pipe(upstream);
+    }, at === "/api/integration" ? ${delay} : 0);`);
+  const resident = box.start();
+  t.after(() => resident.stop());
+  const record = await resident.ready();
+  const ask = box.connect(record);
+  box.engine.integrations = providers.map(([id, label, signedIn]) => ({ id, name: label, methods: [{ type: "key" }],
+    connections: signedIn ? [{ type: "credential", id: "cred_" + id, method: "key" }] : [] }));
+  box.engine.credentials = providers.filter(([, , signedIn]) => signedIn).map(([id]) => ({ id: "cred_" + id, integrationID: id, active: true, value: { type: "key" } }));
+  const read = async () => {
+    const answer = await ask("GET", "kuvo/settings/tabs/accounts");
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  await until(async () => {
+    const answer = await ask("GET", "kuvo/accounts/catalog");
+    return answer.status === 200 && !answer.json.engineDown;
+  }, "OpenCode's account discovery did not answer", 20000);
+  return { box, record, ask, read };
+}
+const providerRow = (tab, id) => row(tab.sections[0], "account-engine-" + id);
+const providersNotice = tab => tab.sections[0].groups.find(group => group.id === "engine");
+
+test("a signed-in OpenCode provider keeps its row after each change and when several read Accounts at once", {
+  timeout: 60000,
+  skip: process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.",
+}, async t => {
+  const { computer } = await bench(t);
+  const { record, ask, read } = await accountsWithProviders(t, computer, "Overlap", [["openai", "OpenAI", true]], 100);
+  const before = await read();
+  assert.equal(providerRow(before, "openai")?.value.state, "signedIn");
+  const lost = [];
+  const look = (when, tab) => { if (!providerRow(tab, "openai") || providersNotice(tab)) lost.push(when); };
+  for (let i = 0; i < 4; i++) {
+    for (const tab of await Promise.all([read(), read(), read()])) look("read at once", tab);
+  }
+  // The app follows the tab, and asks for it again after each change on it.
+  const line = await openLine(record, "", "kuvo/settings/tabs/accounts/events");
+  t.after(() => line.close());
+  const frames = line.frames();
+  look("followed", (await frames.next()).value);
+  const following = (async () => { try { for await (const tab of frames) look("followed", tab); } catch {} })();
+  for (let i = 0; i < 4; i++) {
+    const usage = row((await read()).sections[1], "underTenPercent");
+    const changed = await ask("PATCH", "kuvo/settings/usage", { row: usage.id, was: usage.revision, value: !usage.value });
+    assert.equal(changed.status, 200, changed.text);
+    look("after a change", await read());
+  }
+  line.close();
+  await following;
+  assert.deepEqual(lost, []);
+});
+
+test("OpenCode's providers being read again stay in their rows, marked, and a sign-out isn't undone by an older read", {
+  timeout: 90000,
+  skip: process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.",
+}, async t => {
+  const { computer } = await bench(t);
+  const studio = await accountsWithProviders(t, computer, "Studio", [["openai", "OpenAI", true], ["xai", "xAI", true]]);
+  const lab = await accountsWithProviders(t, computer, "Lab", [["openai", "OpenAI", false]]);
+  const held = [];
+  const hold = each => { const reading = holdProviders(each.box.engine); held.push(reading); return reading; };
+  t.after(() => held.forEach(reading => reading.release()));
+  const before = await studio.read();
+  const shape = tab => tab.sections[0].groups.map(group => [group.id, group.rows.map(each => each.id)]);
+  const unconfirmed = (tab, id) => {
+    const [now, was] = [providerRow(tab, id), providerRow(before, id)];
+    assert.ok(now, `${id} keeps its row`);
+    assert.deepEqual([now.title, now.line], [was.title, was.line]);
+    assert.equal(now.busy, "Checking…", "It says it's being read again");
+    assert.deepEqual(now.actions, [], "Nothing is offered until it's confirmed");
+  };
+
+  // A slow read: the same rows in the same places, each marked. Another computer's are its own.
+  const older = hold(studio);
+  const slowLab = hold(lab);
+  const [pending, pendingLab] = await Promise.all([studio.read(), lab.read()]);
+  await older.asked;
+  assert.deepEqual(shape(pending), shape(before));
+  unconfirmed(pending, "openai");
+  unconfirmed(pending, "xai");
+  assert.ok(!providerRow(pendingLab, "openai"));
+  assert.match(providersNotice(pendingLab)?.rows[0]?.title ?? "", /Reading/);
+  slowLab.release();
+
+  // Signed out while that read is still held: gone, and its late answer doesn't bring it back.
+  older.stop();
+  const removed = await studio.ask("POST", "kuvo/accounts/openai/forget", {});
+  assert.equal(removed.status, 200, removed.text);
+  const after = await studio.read();
+  assert.ok(!providerRow(after, "openai"));
+  assert.deepEqual(providerRow(after, "xai"), providerRow(before, "xai"));
+  older.release();
+  const again = hold(studio);
+  const later = await studio.read();
+  assert.ok(!providerRow(later, "openai"), "The older answer isn't used");
+  assert.equal(providersNotice(later), undefined);
+  unconfirmed(later, "xai");
+  again.release();
+
+  // Signed in again: until that's read, the page says it's reading rather than leave it out.
+  studio.box.engine.integrationAction = () => {
+    studio.box.engine.integrations.find(each => each.id === "openai").connections = [{ type: "credential", id: "cred_new", method: "key" }];
+    return { data: {} };
+  };
+  const added = await studio.ask("POST", "kuvo/sign-in/action?integration=openai", { action: "addKey", key: "fixture-key" });
+  assert.equal(added.status, 200, added.text);
+  const last = hold(studio);
+  const adding = await studio.read();
+  assert.ok(!providerRow(adding, "openai"));
+  unconfirmed(adding, "xai");
+  assert.match(providersNotice(adding)?.rows[0]?.title ?? "", /Reading/);
+  last.release();
+  const confirmed = await until(async () => {
+    const tab = await studio.read();
+    return !providersNotice(tab) && !providerRow(tab, "xai")?.busy && tab;
+  }, "OpenCode's providers were not read again.", 20000);
+  assert.equal(providerRow(confirmed, "openai")?.value.state, "signedIn");
+  assert.ok(providerRow(confirmed, "openai").actions.length);
+});
+
 test("Models describes the choices, keeps a default and supplies the complete model and thinking label", async t => {
   const { computer } = await bench(t);
   const box = await computer("Model Defaults");
