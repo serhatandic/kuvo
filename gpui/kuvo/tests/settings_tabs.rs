@@ -99,12 +99,12 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.page_words()).trim(), "Reading…");
     assert!(rows(&view, cx).is_empty());
-    // Its answer: both its sections, together, in the box's words.
+    // Its answer: all its sections together, in the box's words.
     stand_in.hold_settings_tabs(false);
     until(cx, "the whole tab", |cx| !rows(&view, cx).is_empty());
     let cards: Vec<String> = view.read_with(cx, |view, _| view.page_cards()).into_iter().map(|(heading, _)| heading).collect();
-    assert!(cards.iter().any(|heading| heading == "Coding Agents") && cards.iter().any(|heading| heading == "Notices"), "{cards:?}");
-    assert!(rows(&view, cx).iter().any(|row| row == "row-account-agents-claude-code") && rows(&view, cx).iter().any(|row| row == "row-underTenPercent"));
+    assert!(cards.iter().any(|heading| heading == "Coding Agents") && !cards.iter().any(|heading| heading == "Notices"), "{cards:?}");
+    assert!(rows(&view, cx).iter().any(|row| row == "row-account-agents-claude-code") && !rows(&view, cx).iter().any(|row| row == "row-underTenPercent"));
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
     // One answer for the tab: no section, and none of Accounts' own routes, asked one by one.
     assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len(), 1);

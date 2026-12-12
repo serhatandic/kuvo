@@ -536,7 +536,7 @@ fn your_notification_settings_decide_what_this_device_shows(cx: &mut TestAppCont
     cx.update(|cx| yours::change(yours::Change::Sound(false), cx));
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "permission", None)]), cx));
     assert_eq!((desk.borrow().posts.len(), desk.borrow().sounds()), (1, 0));
-    // Sessions off: none of theirs; your limits' notices (set on each computer's Usage) still.
+    // Sessions off: none of theirs; plan notices still follow the sender’s choice.
     cx.update(|cx| yours::change(yours::Change::Sessions(false), cx));
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "permission", None), ("ntc_2", "finished", None), ("ntc_3", "usage", None)]), cx));
     let shown = desk.borrow().posts.clone();
@@ -1872,4 +1872,108 @@ fn a_refused_queue_edit_opens_the_item(cx: &mut TestAppContext) {
     notifier.update(cx, |notifier, cx| notifier.clicked("ntc_1|key_devbox||item:wqi_231", cx));
     cx.run_until_parked();
     assert!(shown(cx, "item-head") && shown(cx, "item-session-ses_signup"));
+}
+
+#[gpui::test]
+fn plan_notices_start_unset_and_only_the_choice_made_is_shared(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open_with(cx, &path, stand.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-notifications");
+    let view = settings(&workspace, cx);
+    let choice = |cx: &mut VisualTestContext, key| view.read_with(cx, |view, _| view.row_shown(key));
+    for key in ["row-notify-plan-almost-out", "row-notify-plan-close", "row-notify-plan-runs-out"] {
+        assert_eq!(choice(cx, key).as_deref(), Some("Each computer’s own"));
+    }
+    click(cx, "row-notify-plan-close-menu");
+    for show in yours::Show::ALL {
+        assert!(!shown(cx, &format!("menu-item-{}-check", show.title())));
+    }
+    click(cx, "menu-item-In Kuvo only");
+    let sent = stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
+    assert_eq!(sent["fields"], json!({"healthyToClose":"inKuvo"}));
+    assert_eq!(sent["baseRevision"], "first");
+    assert_eq!(choice(cx, "row-notify-plan-close").as_deref(), Some("In Kuvo only"));
+}
+
+#[gpui::test]
+fn plan_notices_pending_keep_the_accepted_choice(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.plan_notices(
+        Ok(json!({"revision":"one","fields":{"closeToRunningOut":"background"},"choices":[],"deleted":false,"owner":"main","stale":true})),
+        true,
+    );
+    let (workspace, cx) = open_with(cx, &path, stand.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-notifications");
+    let view = settings(&workspace, cx);
+    click(cx, "row-notify-plan-runs-out-menu");
+    click(cx, "menu-item-Never");
+    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-runs-out")).as_deref(), Some("In Kuvo and as a notification"));
+    assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+    cx.executor().advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+    stand.plan_notices(
+        Ok(json!({"revision":"two","fields":{"closeToRunningOut":"never"},"choices":[],"deleted":false,"owner":"main","stale":false})),
+        false,
+    );
+    cx.executor().advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-runs-out")).as_deref(), Some("Never"));
+    assert!(!view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+}
+
+#[gpui::test]
+fn plan_notices_conflict_uses_the_offered_choice(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.plan_notices(Ok(json!({"revision":"one","fields":{"underTenPercent":"never"},"choices":[{"id":"choice1","field":"underTenPercent","base":"background","accepted":"never","proposed":"inKuvo"}],"deleted":false,"owner":"main","stale":false})),false);
+    let (workspace, cx) = open_with(cx, &path, stand.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-notifications");
+    assert!(shown(cx, "row-notify-plan-almost-out-keep-never"));
+    click(cx, "row-notify-plan-almost-out-use-in-kuvo-only");
+    let sent = stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
+    assert_eq!(sent["resolve"], json!({"id":"choice1","use":"proposed"}));
+    assert!(sent.get("fields").is_none());
+    assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("In Kuvo only"));
+}
+
+#[gpui::test]
+fn plan_notices_on_an_older_computer_are_read_only(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.plan_notices(Ok(json!({"revision":"one","fields":{},"choices":[],"deleted":false,"owner":"key_old","stale":false})), false);
+    let (workspace, cx) = open_with(cx, &path, stand.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-notifications");
+    assert!(shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-close-menu"));
+    assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
+    // An older local computer can also refuse the kind itself.
+    click(cx, "setting-general");
+    stand.plan_notices(Err(400), false);
+    click(cx, "setting-notifications");
+    assert!(shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-close-menu"));
+    assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
+}
+
+#[gpui::test]
+fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut TestAppContext) {
+    use kuvo_box::notices::NoticeKind;
+    let (notifier, desk) = notifier(cx);
+    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, yours::Show::Never), cx));
+    notifier.update(cx, |n, cx| n.take_notices("mac", told(true, &[]), cx));
+    let notices = serde_json::from_value(json!({"telling":true,"notices":[
+        {"id":"ntc_plan","at":1,"notice":{"title":"Almost Out","category":"usage","data":{"system":"0"}}},
+        {"id":"ntc_close","at":2,"notice":{"title":"Cutting It Close","category":"usage","data":{}}}
+    ]}))
+    .unwrap();
+    notifier.update(cx, |n, cx| n.take_notices("mac", notices, cx));
+    assert_eq!(desk.borrow().posts.len(), 1);
+    assert_eq!(desk.borrow().posts[0].title, "Cutting It Close");
+    assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 2);
+    assert_eq!(cx.update(|cx| yours::now(cx).notifications.show(NoticeKind::Usage)), yours::Show::Everywhere);
 }

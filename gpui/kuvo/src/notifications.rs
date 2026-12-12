@@ -531,8 +531,7 @@ impl Notifier {
         let mut unseen = 0;
         for row in kept.iter().rev() {
             let notice = &row.told.notice;
-            let yours_alone = notice.is_usage() || notice.is_update();
-            if !notice.in_bell() || self.dismissed.contains(&row.told.id) || (!yours_alone && settings.show(notice.kind()) == yours::Show::Never) {
+            if !notice.in_bell() || self.dismissed.contains(&row.told.id) || (!notice.is_update() && settings.show(notice.kind()) == yours::Show::Never) {
                 continue;
             }
             let mut each = in_kuvo(computer_key(&row.computer.id), &row.told);
@@ -655,12 +654,10 @@ impl Notifier {
 
     fn show(&mut self, computer: &str, told: ToldNotice, cx: &mut Context<Self>) {
         let settings = yours::now(cx).notifications;
-        // Your accounts' limits (set on each computer's Accounts tab) and your agents' updates
-        // aren't a session's news: in Kuvo, and as a notification while it isn't in front,
-        // whichever kinds you show. The rest as you set their kind. In front, a notification
-        // only where you say so (the window shows it already: its sidebar, its rail, its bell).
-        let yours_alone = told.notice.is_usage() || told.notice.is_update();
-        let show = if yours_alone { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
+        // Plan limits follow the sender’s choice through notice.posts(). Agent updates
+        // and limits still only post while the app is in the background.
+        let background_only = told.notice.is_usage() || told.notice.is_update();
+        let show = if told.notice.is_update() { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
         if show == yours::Show::Never {
             return;
         }
@@ -680,7 +677,7 @@ impl Notifier {
         }
         let in_front = (self.effects.in_front)(cx);
         // (An agent that updated itself is news for the bell alone, as its box says.)
-        if show == yours::Show::Everywhere && notice.posts() && (!in_front || settings.in_front() && !yours_alone) {
+        if show == yours::Show::Everywhere && notice.posts() && (!in_front || settings.in_front() && !background_only) {
             let post = Post { tag: open.tag(&told.id), title, body, sound: settings.sound && !notice.quiet() };
             if self.posted_kinds.len() >= POSTED_KINDS_KEPT {
                 self.posted_kinds.pop_front();

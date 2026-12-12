@@ -60,6 +60,9 @@ pub struct Settings {
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default.
     pub approval: super::work_bars::Here,
     browser: Value,
+    pub(super) plan_notices: Result<Value, u16>,
+    pub(super) plan_pending: bool,
+    plan_operation: Option<String>,
     usage: Value,
     usage_version: u32,
     /// The sessions' archive choices (`autoArchiveDays`, `autoArchiveMerged`), as set; both off until then.
@@ -325,6 +328,9 @@ impl Default for Settings {
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: super::work_bars::Here::default(),
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
+            plan_notices: Ok(json!({"revision":"first","fields":{},"choices":[],"deleted":false,"owner":"main","stale":false})),
+            plan_pending: false,
+            plan_operation: None,
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
             archive: Default::default(),
@@ -556,6 +562,43 @@ impl Settings {
 
     /// Its answer to `method route` (`query`: a query value by name), if it's one of these routes.
     pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
+        if route == "kuvo/data/edits/outbox" {
+            let mut entries = vec![];
+            if self.plan_pending
+                && let Some(operation) = &self.plan_operation
+            {
+                entries.push(
+                    json!({"ref":{"kind":"setupUsageNotices"},"owner":"main","receipt":{"operation":operation,"status":"pending","message":"Saved here."}}),
+                );
+            }
+            return Some((200, json!({"entries":entries})));
+        }
+        if route == "kuvo/data/edits" {
+            let view = match &mut self.plan_notices {
+                Ok(view) => view,
+                Err(status) => return Some((*status, json!({"message":"Name the record to edit."}))),
+            };
+            if method == "GET" && query("kind").as_deref() == Some("setupUsageNotices") {
+                return Some((200, view.clone()));
+            }
+            if method == "POST" && body["ref"]["kind"] == "setupUsageNotices" && body["baseRevision"] == view["revision"] {
+                let operation = &body["operation"];
+                if self.plan_pending {
+                    self.plan_operation = operation.as_str().map(str::to_owned);
+                    return Some((202, json!({"operation":operation,"status":"pending","message":"Saved here."})));
+                }
+                if let Some(fields) = body["fields"].as_object() {
+                    view["fields"].as_object_mut()?.extend(fields.clone());
+                } else {
+                    let choice = view["choices"][0].clone();
+                    assert_eq!(choice["id"], body["resolve"]["id"]);
+                    view["fields"][choice["field"].as_str()?] = choice[body["resolve"]["use"].as_str()?].clone();
+                    view["choices"] = json!([]);
+                }
+                view["revision"] = json!("next");
+                return Some((200, json!({"operation":operation,"status":"committed","revision":"next","choices":[]})));
+            }
+        }
         if (method, route) == ("POST", "kuvo/sign-in/action") {
             let account = query("integration")?;
             let side = if query("agents").as_deref() == Some("1") { "kuvo/agents/api" } else { "api" };

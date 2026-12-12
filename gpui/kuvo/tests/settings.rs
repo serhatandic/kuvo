@@ -403,7 +403,7 @@ fn accounts_has_no_insights_link_and_says_nothing_of_devin(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    assert!(shown(cx, "row-account-agents-claude-code") && shown(cx, "row-underTenPercent"));
+    assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
     assert!(!shown(cx, "settings-open-insights"));
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Devin"));
 }
@@ -591,8 +591,10 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     use kuvo::settings::layout::{ELSEWHERE, SHARED, tab_for};
     for section in kuvo_protocol::settings_pages::sections::SECTIONS {
         let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
-        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), section.tab, "{}", section.id);
-        assert_eq!(off_tabs, section.tab.is_none(), "{} is on a tab, or placed off them", section.id);
+        // Computers still serve Usage on Accounts to older apps. This app replaces it on Notifications.
+        let tab = if section.id == "usage" { None } else { section.tab };
+        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), tab, "{}", section.id);
+        assert_eq!(off_tabs, tab.is_none(), "{} is on a tab, or placed off them", section.id);
     }
 }
 
@@ -1032,8 +1034,7 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(words));
     // The engine's accounts are still there.
     assert!(shown(cx, "row-account-engine-github-copilot") && !shown(cx, "row-account-agents-claude-code"));
-    // Usage says the same in its notices' place, and no notices' error.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-notices-unavailable")).as_deref(), Some(words));
+    assert!(!shown(cx, "row-notices-unavailable"));
     assert!(!page.contains("couldn’t be read") && !shown(cx, "row-underTenPercent"), "{page}");
 
     // Read again: its sentence as the box says it now.
@@ -1044,11 +1045,11 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(later));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)), None, "its state is the page's, not a problem over it");
 
-    // Running again: their accounts, and the notices.
+    // Running again: their accounts return.
     stand_in.agents_running(true);
     section(&workspace, cx, "Browser");
     section(&workspace, cx, "Accounts");
-    assert!(!shown(cx, "row-coding-agents-unavailable") && shown(cx, "row-account-agents-claude-code") && shown(cx, "row-underTenPercent"));
+    assert!(!shown(cx, "row-coding-agents-unavailable") && shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
 }
 
 #[gpui::test]
