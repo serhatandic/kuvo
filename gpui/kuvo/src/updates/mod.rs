@@ -108,6 +108,7 @@ pub trait Updater {
     fn set_betas(&self, on: bool);
     /// The app's window is drawn and reaches its computer's own Kuvo.
     fn opened(&self, _kuvo: kuvo_box::BoxClient) {}
+    fn woke(&self) {}
 }
 
 /// The one a build without a way to update itself has.
@@ -201,6 +202,11 @@ impl Updates {
     /// The app is open, and reaches `kuvo`, its computer's own.
     pub fn opened(&mut self, kuvo: kuvo_box::BoxClient, cx: &mut Context<Self>) {
         self.updater.opened(kuvo);
+        self.refresh(cx);
+    }
+
+    pub fn woke(&mut self, cx: &mut Context<Self>) {
+        self.updater.woke();
         self.refresh(cx);
     }
 

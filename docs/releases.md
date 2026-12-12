@@ -2,6 +2,10 @@
 
 CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
 
+## Changes in the Updates menu
+
+For each release, including betas, pick two changes from the changelog diff since the previous release. Add the full release version and a short title and sentence for each change to `changes` in `box/crates/kuvo_protocol/src/update_menu.rs` before building. The menu omits picks for versions it does not know.
+
 ## Making a release, in order
 
 One script, `scripts/release.sh`, from one clean commit. Its folder is `~/.kuvo-code-build/releases/<version>/`.

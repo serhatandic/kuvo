@@ -8112,7 +8112,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -8150,11 +8150,17 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
                 // (2026-11-23, option A: each of an update's phases, its card open.)
-                stand_in.fleet_phase(phase.parse::<usize>().unwrap_or(1) - 1);
-                // (All done: What's New for the release they're on now, as Help says it.)
-                if phase == "6" {
-                    stand_in.news_for("0.8.0-beta.44");
+                stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
+                let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
+                stand_in.news_for(current);
+                let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
+                if phase == "3" {
+                    updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
                 }
+                cx.update(|cx| {
+                    kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);
+                    cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(|_, _| Ok(())) });
+                });
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
             }

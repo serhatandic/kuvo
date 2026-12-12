@@ -105,6 +105,11 @@ fn update_config(home: &Home, profile: &Path) -> Option<(Vec<String>, bool)> {
     }
 }
 
+pub fn resident_pack(home: &Home, profile: &Path) -> Option<kuvo_keeper::Release> {
+    let (keys, _) = update_config(home, profile)?;
+    fleet::resident_pack(home, &keys)
+}
+
 pub fn installed_bridge(home: &Home, profile: &Path) -> Option<BridgeAdmission> {
     let (key, _) = update_config(home, profile)?;
     let selected = fleet::selected(home).ok()??;

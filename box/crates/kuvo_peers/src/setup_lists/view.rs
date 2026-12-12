@@ -198,7 +198,7 @@ impl View {
         self.local_work_admitted() && !self.in_bridge_handoff(peer)
     }
 
-    pub(crate) fn local_update_row(&self) -> Option<&FleetRow> {
+    pub fn local_update_row(&self) -> Option<&FleetRow> {
         self.update.local_row.as_ref()
     }
 

@@ -272,8 +272,8 @@ impl<'a> Counts<'a> {
                 (title, Some(detail))
             }
             Some(Phase::Ready) => (
-                format!("{version} is ready · {} of {total}", self.ready),
-                Some("They switch next.".into()),
+                format!("Prepared {version} · {} of {total}", self.ready),
+                Some("Each computer switches when it can.".into()),
             ),
             Some(Phase::Switching) => {
                 let remaining = total - self.done;
