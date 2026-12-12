@@ -812,6 +812,85 @@ fn the_default_model_row_reads_plainly(cx: &mut TestAppContext) {
     assert!(name.right() < row.right() && name.size.width > px(120.), "{name:?} in {row:?}");
 }
 
+/// New Bot picks how hard its model thinks with the composer's picker, as Edit Bot does: the
+/// effort goes with its model and the bot is made at it. Default, and a model with no efforts,
+/// have none to pick; another model starts again at its own.
+#[gpui::test]
+fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-name-field");
+    cx.simulate_input("Watchman");
+    // Default, the box's model: Reasoning shows, with nothing to pick until a model is.
+    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-reasoning") && !shown(cx, "model-effort-default"));
+    // A model picked: its own efforts, Default first.
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "new-model-value-GPT-6"));
+    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-effort-default") && shown(cx, "model-effort-xhigh") && !shown(cx, "model-effort-max"), "its model's own efforts");
+    click(cx, "model-effort-xhigh");
+    assert!(shown(cx, "new-model-value-GPT-6 · Extra"), "the effort shows beside it");
+    // The same model picked again keeps it.
+    click(cx, "new-model-menu");
+    click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "new-model-value-GPT-6 · Extra"));
+    // Another, with no efforts of its own, has none to pick and carries none over.
+    click(cx, "new-model-menu");
+    click(cx, "model-rail-google");
+    click(cx, "model-row-google/gemini-3-pro");
+    assert!(shown(cx, "new-model-value-Gemini 3 Pro"));
+    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-reasoning") && !shown(cx, "model-effort-default"));
+    // Back to GPT-6: at its own until one's picked.
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "new-model-value-GPT-6"));
+    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-effort-default"));
+    click(cx, "model-effort-high");
+    click(cx, "new-create");
+    assert_eq!(made(&stand_in)["model"], json!({ "providerID": "openai", "id": "gpt-6", "variant": "high" }));
+    // Made at it, as the box says.
+    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
+    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
+    assert_eq!(listed["model"]["variant"], "high", "{listed}");
+
+    // Default picked again leaves the effort to the model: none is sent.
+    click(cx, "new-bot");
+    click(cx, "new-name-field");
+    cx.simulate_input("Plain");
+    click(cx, "new-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    click(cx, "new-model-menu");
+    click(cx, "model-effort-low");
+    click(cx, "new-model-menu");
+    click(cx, "model-effort-default");
+    assert!(shown(cx, "new-model-value-GPT-6"));
+    click(cx, "new-create");
+    assert_eq!(made(&stand_in)["model"], json!({ "providerID": "openai", "id": "gpt-6" }));
+}
+
+/// A bot isn't made at an effort its model doesn't have: the box says so in words.
+#[test]
+fn a_bot_isnt_made_at_an_effort_its_model_lacks() {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in.clone());
+    let new = |name: &str, variant: Option<&str>, model: &str| kuvo_box::bots::NewBot {
+        name: name.into(), look: None, personality: None, project: None, template: None, job: None, request: format!("request-{name}"),
+        model: Some(kuvo_box::typed::ModelRef { provider_id: "openai".into(), id: model.into(), variant: variant.map(str::to_owned) }),
+    };
+    let refused = client.make_bot(&new("Max", Some("max"), "gpt-6")).expect_err("GPT-6 has no max");
+    assert!(refused.to_string().contains("GPT-6 has no “max” effort"), "{refused}");
+    let made = client.make_bot(&new("Extra", Some("xhigh"), "gpt-6")).expect("one of its own");
+    assert_eq!(made.bot.model.and_then(|model| model.variant).as_deref(), Some("xhigh"));
+    assert!(said(&stand_in)["bots"].as_array().unwrap().iter().all(|bot| bot["name"] != "Max"), "nothing made");
+}
+
 #[gpui::test]
 fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

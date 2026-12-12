@@ -370,13 +370,15 @@ impl BotsView {
     }
 
     /// What opens the model picker: on a bot, its model and effort; on New Bot (`new`: what its
-    /// first choice, the box's, says), the model it's made with.
+    /// first choice, the box's, says), the model and effort it's made with.
     pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, new: Option<(String, String)>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let client = self.client().clone();
         let view = this.clone();
+        let for_form = new.is_some();
         let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
-            view.update(cx, |view, cx| view.act(Act::SetEffort(picked), cx)).ok();
+            let act = if for_form { Act::FormEffort(picked) } else { Act::SetEffort(picked) };
+            view.update(cx, |view, cx| view.act(act, cx)).ok();
         });
         move |window: &mut Window, cx: &mut App| {
             // (What the box last said, read as it opens rather than copied as it's drawn.)
@@ -409,7 +411,7 @@ impl BotsView {
                     window,
                     cx,
                 )
-                .reasoning((!is_new).then(|| on_effort.clone()), true)
+                .reasoning(Some(on_effort.clone()), true)
                 .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Offered { folder: None, session: None, side: None }, window, cx)
                 .on_starred(Rc::new(move |starred, cx| {
                     kept.update(cx, |this, _| this.keep_starred(starred)).ok();

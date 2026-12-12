@@ -259,6 +259,50 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
   }
 });
 
+// New Bot's effort: the bot is made at one of its model's own, and its first turn runs at it.
+test("Create Bot starts its first turn at the effort picked, and none its model lacks", { timeout: 120000 }, async () => {
+  const harness = await scriptedCodex();
+  try {
+    const id = "gpt-test";
+    write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    write(path.join(harness.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: id, display_name: "GPT Test", visibility: "list", priority: 0 }] }));
+    const listener = await harness.start();
+    const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
+    await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === codex && each.id === id),
+      "Codex's model was never offered.", 45000, 250);
+    const make = (name, model, details) => ask("POST", "kuvo/bots", { name, model, startJob: true, job: { details }, request: `effort-${name.toLowerCase()}` });
+    const firstTurn = async (bot, details) => {
+      await harness.idles(bot.session);
+      const turn = harness.sent("turn/start").find(turn => turn.params.input?.some(part => part.text?.includes(details)));
+      assert.ok(turn, JSON.stringify(harness.sent("turn/start")));
+      return turn.params;
+    };
+
+    // Default: the model's own, nothing asked of it.
+    const plain = await make("Plain", { providerID: codex, id }, "Read the logs.");
+    assert.equal(plain.status, 201, plain.text);
+    assert.deepEqual(plain.json.bot.model, { providerID: codex, id });
+    assert.equal((await firstTurn(plain.json.bot, "Read the logs.")).effort, undefined);
+
+    // One its model lacks isn't made, once Codex has said its efforts (low, high).
+    let refused;
+    await until(async () => /no “max” effort/.test((refused = await make("Strained", { providerID: codex, id, variant: "max" }, "Never started.")).json?.message ?? ""),
+      () => `An effort its model lacks wasn't refused: ${refused?.text}`, 30000, 250);
+    assert.equal(refused.status, 400, refused.text);
+    assert.ok(!(await ask("GET", "kuvo/bots")).json.bots.some(each => each.name === "Strained"), "nothing made");
+
+    const made = await make("Watchman", { providerID: codex, id, variant: "high" }, "Watch the build.");
+    assert.equal(made.status, 201, made.text);
+    assert.deepEqual(made.json.bot.model, { providerID: codex, id, variant: "high" });
+    assert.equal((await firstTurn(made.json.bot, "Watch the build.")).effort, "high");
+  } catch (error) {
+    throw new Error([error.message, harness.log()].join("\n"), { cause: error });
+  } finally {
+    await harness.close();
+  }
+});
+
 test("a bot saved in Plan runs normally without rewriting its saved mode", {timeout: 90000}, async () => {
   const harness = await scriptedCodex();
   try {
