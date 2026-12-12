@@ -872,7 +872,7 @@ impl SidePanel {
             Kind::SideChat(session) if !conversation.views.contains_key(&tab.id) => {
                 let Some(main) = key else { return };
                 let (on_key, on, home) = (conversation.on_key.clone(), conversation.on.clone(), self.client.clone());
-                let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, cx).on(on_key, on, cx));
+                let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, (on_key, on), cx));
                 let id = tab.id;
                 // Its first message started its session: the tab is that session's from now on.
                 conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {

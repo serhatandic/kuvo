@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.
 - A conversation you start on another computer opens even while the sidebar is catching up.
 - If a computer refuses live updates, the latest messages stay visible alongside the error.
+- A conversation you start on another computer opens even while the sidebar is catching up, and so does a side chat beside one.
 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 - Files you name while writing a message keep their names beside what you said about them once it's sent and when you open the conversation again. Their tiles show each name cut only once.
