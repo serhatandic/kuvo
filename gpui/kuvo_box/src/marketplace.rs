@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::areas::{Look, lenient};
 use crate::bots::Made;
 use crate::models::Offered;
 use crate::typed::ModelRef;
@@ -337,6 +338,9 @@ pub struct MarketItem {
     /// An agent's words under its name (what it needs, its bots added).
     #[serde(default)]
     pub detail: Option<String>,
+    /// An agent's own look, where the catalog gives it one (an older box's list doesn't say).
+    #[serde(default, deserialize_with = "lenient")]
+    pub look: Option<Look>,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -1300,5 +1304,24 @@ mod tests {
         assert_eq!(query.route(), "kuvo/marketplace?category=Code&added=true");
         let local: MarketItem = serde_json::from_value(json!({ "id": "local:mini:files", "title": "files", "kind": "local", "added": true, "computer": "mini", "computerName": "mini-local" })).unwrap();
         assert!(local.is_local() && local.added && local.computer_name.as_deref() == Some("mini-local"));
+    }
+
+    #[test]
+    fn a_bots_look_is_read_from_its_row_and_its_details_where_the_box_gives_one() {
+        let look = json!({ "color": "mint", "shape": "squircle", "face": "happy" });
+        let read = |given: Option<Value>| {
+            let mut card = json!({ "id": "garden-log", "title": "Garden Log" });
+            if let Some(given) = given {
+                card["look"] = given;
+            }
+            let row: MarketItem = serde_json::from_value(card.clone()).unwrap();
+            let details: AgentDetails = serde_json::from_value(card).unwrap();
+            assert_eq!(row.look, details.item.look);
+            row.look
+        };
+        assert_eq!(read(Some(look)), Some(Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() }));
+        assert_eq!(read(None), None, "an older box, or a bot without one");
+        assert_eq!(read(Some(Value::Null)), None);
+        assert_eq!(read(Some(json!("striped"))), None, "one this can't read is none, not the bot");
     }
 }

@@ -459,8 +459,12 @@ impl Market {
             .map(|mut agent| {
                 let id = agent["id"].as_str().unwrap_or_default().to_owned();
                 if let Some(card) = agent.as_object_mut() {
-                    for field in ["instructions", "look", "wantsProject", "personality"] {
+                    for field in ["instructions", "wantsProject", "personality"] {
                         card.remove(field);
+                    }
+                    // COMPAT(2027-03-11): an older box's list says no look (its details do).
+                    if !integrations {
+                        card.remove("look");
                     }
                 }
                 let count = self.made.get(&id).copied().unwrap_or(0);
