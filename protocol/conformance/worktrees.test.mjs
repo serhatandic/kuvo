@@ -712,17 +712,98 @@ test("Storage deletes only the archived sessions it showed, with the saved chang
   const idle=read.value.find(each=>each.id==="ses_later");
   await here.agents.holdTurn("ses_later");
   await archive("ses_later",true);
-  const now=await listed("ses_later",each=>each.archived===true&&each.running===true);
+  await listed("ses_later",each=>each.archived===true&&each.running===true);
+  const {updated}=JSON.parse(fs.readFileSync(path.join(here.home,"agents/sessions/ses_later/session.json"),"utf8")).time;
   assert.equal((await remove(read)).status,409);
   assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:idle.was})).status,409);
   // (As it is now in every other way: at work alone keeps it.)
-  assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:{...idle.was,updated:now.updated}})).status,409);
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:{...idle.was,updated}})).status,409);
 
   // Read again: only those still archived and not at work go.
   const deleted=await remove(await shown(["ses_archivedTwo","ses_archivedSaved"]));
   assert.equal(deleted.status,200,deleted.text);
   assert.deepEqual(["ses_archivedOne","ses_archivedTwo","ses_archivedSaved","ses_later"].map(here_),[true,false,false,true]);
+
+  // Finished, and archived by hand later than it was last used: it goes as it's read then.
   await here.agents.finishTurn("ses_later");
+  await archive("ses_later",false);
+  await archive("ses_later",true);
+  await until(async()=>{
+    const last=await remove(await shown(["ses_later"]));
+    assert.ok([200,409].includes(last.status),last.text);
+    return !here_("ses_later");
+  },"Storage to delete the one archived by hand",30000);
+});
+
+test("Storage keeps a session whose side chat was used, or has a message waiting, since it was read", {timeout:120000}, async t=>{
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("storage-side-chats");
+  const old=Date.now()-100*86400000;
+  const seed=(id,used,metadata)=>here.agents.seed(id,{title:id,created:old,updated:used,metadata});
+  const main="ses_storageMain", side="ses_storageSide";
+  seed(main,old,{"kuvo.archived":true});
+  seed(side,old,{kuvo:{sideOf:main}});
+  // Two not used in a long time, one of them with a side chat used just now.
+  seed("ses_oldAlone",old);
+  seed("ses_oldMain",old);
+  seed("ses_oldMainSide",Date.now(),{kuvo:{sideOf:"ses_oldMain"}});
+  const record=await here.start().ready();
+  const ask=here.connect(record);
+  const read=async id=>{
+    const result=await ask("GET","kuvo/settings/storage");
+    assert.equal(result.status,200,result.text);
+    return result.json.groups.flatMap(g=>g.rows).find(r=>r.id===id);
+  };
+  const ids=row=>Array.isArray(row?.value)?row.value.map(each=>each.id).sort():[];
+  const shown=()=>until(async()=>{
+    const row=await read("archived-sessions");
+    return ids(row).join()===main&&row;
+  },"Storage to list "+main,30000);
+  const remove=row=>ask("POST","kuvo/settings/storage/archived-sessions/delete-archived",{was:row.revision},undefined,45000);
+  const direct=row=>ask("DELETE","kuvo/sessions/"+main,{was:row.value[0].was});
+  const kept=()=>[main,side].map(id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json")));
+
+  // Clean Up goes by when the side chat was used too, and never takes a side chat by itself.
+  const cleanUp=await until(async()=>{
+    const row=await read("old-sessions");
+    return ids(row).includes("ses_oldAlone")&&row;
+  },"Storage to list the old sessions",30000);
+  assert.deepEqual(ids(cleanUp),["ses_oldAlone",main].sort());
+
+  // Its side chat took a turn since, and finished: what was read no longer goes.
+  let row=await shown();
+  assert.deepEqual(row.value[0].was.sides,{[side]:old});
+  await here.agents.holdTurn(side);
+  await here.agents.finishTurn(side);
+  assert.equal((await remove(row)).status,409);
+  assert.equal((await direct(row)).status,409);
+  assert.deepEqual(kept(),[true,true]);
+
+  // A message waits for its side chat, stopped by hand: read as it is now, it still stays.
+  const at="kuvo/sessions/"+side;
+  assert.equal((await ask("POST",at+"/stop",{})).status,200);
+  const words="Still needed for later";
+  const sent=await ask("POST",at+"/send",{id:"msg_storageSideWaits",words,delivery:"queue"});
+  assert.equal(sent.status,200,sent.text);
+  assert.deepEqual(sent.json,{waits:true});
+  row=await shown();
+  assert.equal((await direct(row)).status,409);
+  const left=await remove(row);
+  assert.ok([200,409].includes(left.status),left.text);
+  assert.deepEqual(kept(),[true,true]);
+  assert.ok(fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json")));
+  assert.ok(!here.agents.prompts().some(prompt=>prompt.includes(words)));
+
+  // Let on, the message reaches the agent: nothing of it was lost.
+  assert.equal((await ask("POST",at+"/queue/resume",{})).status,200);
+  await until(()=>here.agents.prompts().some(prompt=>prompt.includes(words)),"The message that waited was never sent.",20000);
+
+  // Read again with nothing going on, both go together.
+  await until(async()=>{
+    const last=await remove(await shown());
+    assert.ok([200,409].includes(last.status),last.text);
+    return kept().every(there=>!there);
+  },"Storage to delete the session and its side chat",30000);
 });
 
 test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000 }, async t => {

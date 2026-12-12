@@ -16,7 +16,7 @@ use kuvo_agents::{
     session_store::{MessageOrder, SessionStore},
 };
 use kuvo_engine::{
-    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
+    AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession, PlanLimitContext,
@@ -33,7 +33,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use std::io;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use tokio::sync::{broadcast, watch};
 
 #[derive(Clone)]
@@ -232,22 +232,16 @@ impl Inventory {
         Ok(held)
     }
 
-    async fn remove_idle(&self, id: &str, updated: Option<u64>, sides: BTreeSet<String>) -> io::Result<Option<BTreeSet<String>>> {
+    async fn remove_idle(&self, id: &str, updated: Option<u64>, sides: BTreeMap<String, Option<u64>>,
+        decided: AgentDecided) -> io::Result<Option<BTreeSet<String>>> {
         let runs = self.runs()?;
-        // (One of OpenCode's older ones nothing went on in here: it's kept to as it's taken in.)
-        let older = self.store.read(id).await?.is_none();
-        let mut updated = updated;
-        let mut directories = std::collections::BTreeMap::new();
-        for one in std::iter::once(id).chain(sides.iter().map(String::as_str)) {
-            self.taken(one).await?;
+        let mut directories = BTreeMap::new();
+        for one in std::iter::once(id).chain(sides.keys().map(String::as_str)) {
             if let Some(header) = self.store.read(one).await? {
-                if older && one == id {
-                    updated = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
-                }
                 directories.insert(one.to_owned(), header.directory().map(str::to_owned));
             }
         }
-        let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?).await?;
+        let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?, decided).await?;
         if let (Some(gone), Some(feed)) = (&gone, self.feed()) {
             for one in gone {
                 feed.emit_from("session.deleted", serde_json::json!({ "sessionID": one }), directories.remove(one).flatten());
@@ -739,8 +733,9 @@ impl AgentSessionSource for Inventory {
         Box::pin(self.remove(id, false))
     }
 
-    fn delete_idle<'a>(&'a self, id: &'a str, updated: Option<u64>, sides: BTreeSet<String>) -> AgentCall<'a, Option<BTreeSet<String>>> {
-        Box::pin(self.remove_idle(id, updated, sides))
+    fn delete_idle<'a>(&'a self, id: &'a str, updated: Option<u64>, sides: BTreeMap<String, Option<u64>>,
+        decided: AgentDecided) -> AgentCall<'a, Option<BTreeSet<String>>> {
+        Box::pin(self.remove_idle(id, updated, sides, decided))
     }
 
     fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {

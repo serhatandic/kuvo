@@ -397,6 +397,16 @@ impl Case {
         id.to_owned()
     }
 
+    /// As `create`, kept beside `main` as a side chat.
+    fn create_side(&self, main: &str, id: &str) -> String {
+        let id = self.create(id);
+        let file = self.root.join("agents/sessions").join(&id).join("session.json");
+        let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        header["metadata"] = json!({"kuvo": {"sideOf": main}});
+        std::fs::write(file, header.to_string()).unwrap();
+        id
+    }
+
     async fn send(&mut self, id: &str, text: &str, delivery: Delivery) -> String {
         self.sent += 1;
         let message = format!("msg_test{:08}", self.sent);
@@ -2319,7 +2329,7 @@ async fn deleting_an_idle_conversation_keeps_one_that_worked_and_finished_since(
 async fn deleting_an_idle_conversation_keeps_it_and_its_side_chats_while_one_of_them_works() {
     let mut case = Case::new().await;
     let id = case.create("ses_main");
-    let (quiet, busy) = (case.create("ses_quietSide"), case.create("ses_busySide"));
+    let (quiet, busy) = (case.create_side(&id, "ses_quietSide"), case.create_side(&id, "ses_busySide"));
     case.with(|script| script.mode = Mode::Works);
     case.send(&busy, "Look into this.", Delivery::Queue).await;
     until("the side chat's turn reached the agent", || case.runs().len() == 1).await;
@@ -2337,7 +2347,8 @@ async fn deleting_an_idle_conversation_keeps_it_and_its_side_chats_while_one_of_
 #[tokio::test]
 async fn deleting_an_idle_conversation_as_it_was_takes_its_side_chats_too() {
     let case = Case::new().await;
-    let (id, side) = (case.create("ses_asItWas"), case.create("ses_itsSide"));
+    let id = case.create("ses_asItWas");
+    let side = case.create_side(&id, "ses_itsSide");
     assert_eq!(delete_idle(&case, &id, &[&side]).await, Some([id.clone(), side.clone()].into()));
     for gone in [&id, &side] {
         assert!(case.store.read(gone).await.unwrap().is_none());
@@ -2346,10 +2357,51 @@ async fn deleting_an_idle_conversation_as_it_was_takes_its_side_chats_too() {
     assert!(delete_idle(&case, &id, &[]).await.is_none());
 }
 
-/// As the box deletes one it read as `Case::create` made it.
+// A side chat goes with its conversation, so one used since it was read keeps them both.
+#[tokio::test]
+async fn deleting_an_idle_conversation_keeps_it_when_a_side_chat_worked_and_finished_since() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_mainUnchanged");
+    let (quiet, used) = (case.create_side(&id, "ses_sideUnchanged"), case.create_side(&id, "ses_sideUsed"));
+    case.send(&used, "Look into this.", Delivery::Queue).await;
+    case.settled(&used, 1).await;
+    // (`delete_idle` asks with the times they had before that turn.)
+    assert!(delete_idle(&case, &id, &[&quiet, &used]).await.is_none());
+    for kept in [&id, &quiet, &used] {
+        assert!(case.store.read(kept).await.unwrap().is_some(), "{kept} was deleted");
+    }
+    // Every one of them still takes messages.
+    for (kept, turns) in [(&id, 1), (&quiet, 1), (&used, 2)] {
+        case.send(kept, "Still here.", Delivery::Queue).await;
+        case.settled(kept, turns).await;
+    }
+}
+
+#[tokio::test]
+async fn deleting_an_idle_conversation_keeps_it_when_its_side_chats_arent_those_read() {
+    let case = Case::new().await;
+    let id = case.create("ses_mainOfTwo");
+    let (read, since) = (case.create_side(&id, "ses_sideRead"), case.create_side(&id, "ses_sideSince"));
+    let others = case.create("ses_notItsSide");
+    assert!(delete_idle(&case, &id, &[&read]).await.is_none(), "one started since went unseen");
+    assert!(delete_idle(&case, &id, &[&read, &since, &others]).await.is_none());
+    for kept in [&id, &read, &since, &others] {
+        assert!(case.store.read(kept).await.unwrap().is_some(), "{kept} was deleted");
+    }
+    assert_eq!(delete_idle(&case, &id, &[&read, &since]).await.map(|gone| gone.len()), Some(3));
+    assert!(case.store.read(&others).await.unwrap().is_some());
+}
+
+/// As the box deletes one it read as `Case::create` made it, with its side chats. What it's told
+/// as that's decided is what happens.
 async fn delete_idle(case: &Case, id: &str, sides: &[&String]) -> Option<std::collections::BTreeSet<String>> {
-    let sides = sides.iter().map(|side| side.to_string()).collect();
-    case.runs.delete_idle(id.into(), Some(1), sides, Default::default()).await.unwrap()
+    let sides = sides.iter().map(|side| (side.to_string(), Some(1))).collect();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&told);
+    let decided = Box::new(move |go| heard.lock().unwrap().push(go));
+    let gone = case.runs.delete_idle(id.into(), Some(1), sides, Default::default(), decided).await.unwrap();
+    assert_eq!(*told.lock().unwrap(), [gone.is_some()]);
+    gone
 }
 
 #[tokio::test]

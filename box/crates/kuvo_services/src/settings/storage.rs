@@ -28,61 +28,91 @@ fn at_work(facts: &Value) -> bool {
     facts["running"] == true || facts["atWork"] == true
 }
 
-/// The sessions here not used in `days`, from their list as read: never a pinned one, a bot's, a
-/// subagent (it goes with its session) or one at work.
-fn old_sessions(list: &Value, days: u64) -> Vec<String> {
-    let before = kuvo_store::now_ms().max(0) as u64 - days * DAY_MS;
+/// What a session has to have been last used before, for `days`.
+fn before(days: u64) -> u64 {
+    kuvo_store::now_ms().max(0) as u64 - days * DAY_MS
+}
+
+/// A session a side chat is kept beside, which it goes with.
+fn side_of(facts: &Value) -> Option<&str> {
+    facts["sideOf"].as_str().filter(|main| !main.is_empty())
+}
+
+/// The sessions with a side chat `keeps` is true of.
+fn kept_by_side<'a>(list: &'a Value, keeps: impl Fn(&Value) -> bool) -> std::collections::BTreeSet<&'a str> {
+    list["sessions"].as_object().into_iter().flatten().filter(|(_, facts)| keeps(facts)).filter_map(|(_, facts)| side_of(facts)).collect()
+}
+
+/// The sessions here not used before `before`, from their list as read: never a pinned one, a
+/// bot's, a subagent or a side chat (they go with their session), or one at work. What its side
+/// chats did counts as its own.
+fn old_sessions(list: &Value, before: u64) -> Vec<String> {
+    let used = |facts: &Value| at_work(facts) || facts["updated"].as_u64().is_none_or(|at| at >= before);
+    let kept = kept_by_side(list, used);
     let mut old: Vec<String> = list["sessions"]
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(_, facts)| {
             let keeps = ["pinned", "bot", "parent"].iter().any(|kept| facts.get(*kept).is_some_and(|value| !value.is_null() && value != &json!(false)));
-            !keeps && !at_work(facts) && facts["updated"].as_u64().unwrap_or(u64::MAX) < before
+            !keeps && side_of(facts).is_none() && !used(facts)
         })
         .map(|(id, _)| id.clone())
+        .filter(|id| !kept.contains(id.as_str()))
         .collect();
     old.sort();
     old
 }
 
 /// The archived sessions here, from their list as read (as the sidebar's Archived groups them):
-/// never one at work.
+/// never one at work, or with a side chat at work, nor a side chat by itself.
 fn archived_sessions(list: &Value) -> Vec<String> {
+    let kept = kept_by_side(list, at_work);
     let mut archived: Vec<String> = list["archivedGroups"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|group| group["sessions"].as_array().into_iter().flatten().filter_map(Value::as_str))
-        .filter(|id| !at_work(&list["sessions"][*id]))
+        .filter(|id| !at_work(&list["sessions"][*id]) && side_of(&list["sessions"][*id]).is_none() && !kept.contains(id))
         .map(str::to_owned)
         .collect();
     archived.sort();
     archived
 }
 
+/// Whether an archived session is still one to delete, from how it was read for that (`each` of
+/// `kuvo/sessions/deletes`, its side chats counted in).
+fn still_archived(now: &Value) -> bool {
+    now["was"]["archived"] == true && now["was"]["running"] == false
+}
+
+/// As `still_archived`, for one not used before `before`.
+fn still_old(now: &Value, before: u64) -> bool {
+    now["was"]["running"] == false && now["pinned"] == false && now["used"].as_u64().is_some_and(|at| at < before)
+}
+
 /// What deleting the sessions `ids` takes with it, read once: the question for all of them, and
-/// each as it was with its own warning (`was`). Both are part of the row's revision, and `was` is
-/// sent as it's here: what's deleted is only ever what was shown.
-async fn deleting(ctx: &Context, list: &Value, ids: Vec<String>) -> Result<storage::Sessions, Refusal> {
-    if ids.is_empty() {
-        return Ok(storage::Sessions::default());
+/// each as it was then, with its side chats and its own warning (`was`). Both are part of the row's
+/// revision, and `was` is sent as it's here: what's deleted is only ever what was shown. One no
+/// longer to delete once read (`still`; the list can be a moment behind) is left out, and the rest
+/// are asked about anew, so the question is never about more than goes.
+async fn deleting(ctx: &Context, mut ids: Vec<String>, still: impl Fn(&Value) -> bool) -> Result<storage::Sessions, Refusal> {
+    while !ids.is_empty() {
+        let asks = match ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids, "each": true}))).await {
+            Ok(asks) => asks,
+            // (None of them is here now.)
+            Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => break,
+            Err(refusal) => return Err(refusal),
+        };
+        ids.retain(|id| asks["each"].get(id).is_some());
+        let read = ids.len();
+        ids.retain(|id| still(&asks["each"][id]));
+        if ids.len() == read {
+            let each = ids.iter().map(|id| json!({"id": id, "was": asks["each"][id]["was"]})).collect();
+            return Ok(storage::Sessions { each, asks: json!({"title": asks["title"], "message": asks["message"], "label": asks["label"]}) });
+        }
     }
-    let asks = match ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids, "each": true}))).await {
-        Ok(asks) => asks,
-        // (None of them is here now.)
-        Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => return Ok(storage::Sessions::default()),
-        Err(refusal) => return Err(refusal),
-    };
-    let each = ids
-        .iter()
-        .filter_map(|id| {
-            let confirm = asks["each"].get(id)?;
-            let facts = &list["sessions"][id];
-            Some(json!({"id": id, "was": {"updated": facts["updated"], "archived": facts["archived"] == true, "running": false, "confirm": confirm}}))
-        })
-        .collect();
-    Ok(storage::Sessions { each, asks: json!({"title": asks["title"], "message": asks["message"], "label": asks["label"]}) })
+    Ok(storage::Sessions::default())
 }
 
 /// The archived sessions, with what they keep of their own as last measured.
@@ -90,7 +120,7 @@ async fn archived(ctx: &Context, list: &Value, sizes: Option<&Sizes>) -> Result<
     if list["pending"].as_array().is_some_and(|pending| !pending.is_empty()) {
         return Err(refused(StatusCode::SERVICE_UNAVAILABLE, "Some sessions can’t be read right now. Try again in a moment."));
     }
-    let sessions = deleting(ctx, list, archived_sessions(list)).await?;
+    let sessions = deleting(ctx, archived_sessions(list), still_archived).await?;
     let bytes = sessions.each.iter().try_fold(0u64, |sum, each| Some(sum + sizes?.session(&ctx.settings.home, each["id"].as_str()?)?));
     Ok(storage::Archived { sessions, bytes })
 }
@@ -130,7 +160,8 @@ pub async fn read(ctx: &Context) -> Value {
     let (old, archived) = match list {
         None => (None, None),
         Some(Ok(list)) => {
-            let (old, archived) = tokio::join!(deleting(ctx, &list, old_sessions(&list, days)), archived(ctx, &list, sizes.as_ref()));
+            let before = before(days);
+            let (old, archived) = tokio::join!(deleting(ctx, old_sessions(&list, before), |now| still_old(now, before)), archived(ctx, &list, sizes.as_ref()));
             let old = match old {
                 Ok(old) => Ok(old),
                 Err(e) => Err(said(e, UNREAD).await),
@@ -293,7 +324,42 @@ mod reading_tests {
             "archivedGroups": [{"sessions": ["ses_turn", "ses_idle", "ses_helpers"]}],
         });
         assert_eq!(archived_sessions(&list), ["ses_idle"]);
-        assert_eq!(old_sessions(&list, AGE), ["ses_idle"]);
+        assert_eq!(old_sessions(&list, before(AGE)), ["ses_idle"]);
+    }
+
+    /// A side chat goes with its session, so what it did keeps that one too, and it never goes by
+    /// itself.
+    #[test]
+    fn a_session_whose_side_chat_was_used_is_never_cleaned_up() {
+        let side = |of: &str, updated: u64| json!({"kind": "hidden", "sideOf": of, "updated": updated});
+        let mut list = json!({
+            "sessions": {
+                "ses_idle": {"updated": 1, "archived": true}, "ses_idle_side": side("ses_idle", 1),
+                "ses_used": {"updated": 1, "archived": true}, "ses_used_side": side("ses_used", 10),
+                "ses_unknown": {"updated": 1, "archived": true}, "ses_unknown_side": {"sideOf": "ses_unknown"},
+                "ses_working": {"updated": 1, "archived": true}, "ses_working_side": side("ses_working", 1),
+            },
+            "archivedGroups": [{"sessions": ["ses_idle", "ses_idle_side", "ses_used", "ses_unknown", "ses_working"]}],
+        });
+        list["sessions"]["ses_working_side"]["running"] = json!(true);
+        assert_eq!(old_sessions(&list, 10), ["ses_idle"]);
+        assert_eq!(old_sessions(&list, 11), ["ses_idle", "ses_used"]);
+        // (Deleting the archived ones isn't by age.)
+        assert_eq!(archived_sessions(&list), ["ses_idle", "ses_unknown", "ses_used"]);
+    }
+
+    /// The list can be a moment behind: how each was read for the question decides.
+    #[test]
+    fn one_no_longer_to_delete_is_left_out_of_the_question() {
+        let read = |archived: bool, running: bool, used: Option<u64>| json!({"was": {"archived": archived, "running": running}, "used": used, "pinned": false});
+        assert!(still_archived(&read(true, false, None)));
+        assert!(!still_archived(&read(false, false, Some(1))));
+        assert!(!still_archived(&read(true, true, Some(1))));
+        assert!(still_old(&read(false, false, Some(9)), 10));
+        assert!(!still_old(&read(false, false, Some(10)), 10));
+        assert!(!still_old(&read(false, false, None), 10));
+        assert!(!still_old(&read(false, true, Some(1)), 10));
+        assert!(!still_old(&json!({"was": {"running": false}, "used": 1, "pinned": true}), 10));
     }
 
     #[test]

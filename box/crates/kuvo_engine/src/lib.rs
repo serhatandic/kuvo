@@ -83,7 +83,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CatalogRead, ModelAccount, PlanAccount, PlanCap,
 };
 pub use agent_sessions::{
-    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
+    AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,

@@ -43,6 +43,8 @@ pub use update::{HandedTurn, Handover, NoticeRequests, Update};
 pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, String) + Send + Sync>;
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
+/// Told whether conversations are retired, in the step that decides it (`SessionRuns::delete_idle`).
+type Decided = Box<dyn FnOnce(bool) + Send>;
 
 /// A summary asked for: under way now, or once the turn under way ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,12 +109,14 @@ enum Command {
         reply: Reply<Option<Live>>,
     },
     /// `Retire`, for `session` and its side chats `sides` together, only if nothing of theirs
-    /// goes on or waits and `session` was last changed at `updated`. Whether they were.
+    /// goes on or waits, `sides` are all it has, and each was last changed when it says
+    /// (`updated`: `session`). Whether they were, told to `decided` first.
     RetireIdle {
         session: String,
         updated: Option<u64>,
-        sides: BTreeSet<String>,
+        sides: BTreeMap<String, Option<u64>>,
         held: BTreeSet<String>,
+        decided: Decided,
         reply: Reply<bool>,
     },
     Release {
@@ -1207,16 +1211,18 @@ impl SessionRuns {
         Box::pin(self.delete_retired(session, false)).await
     }
 
-    /// Delete a conversation and its side chats `sides` only if nothing of theirs goes on or
-    /// waits (`held`: those at work outside this actor) and it was last changed at `updated`.
-    /// Decided where messages are let in: one that came first keeps it, and its turn goes on; one
-    /// that comes after is refused. Those that went; none when it stays, or isn't here.
+    /// Delete a conversation and its side chats only if nothing of theirs goes on or waits
+    /// (`held`: those at work outside this actor), `sides` are all it has, and each was last
+    /// changed when it says (`updated`: the conversation). Decided for all of them where messages
+    /// are let in, and told to `decided` there: one that came first keeps them, and its turn goes
+    /// on; one that comes after is refused. Those that went; none when they stay, or it isn't here.
     pub async fn delete_idle(
         &self,
         session: String,
         updated: Option<u64>,
-        sides: BTreeSet<String>,
+        sides: BTreeMap<String, Option<u64>>,
         held: BTreeSet<String>,
+        decided: Decided,
     ) -> io::Result<Option<BTreeSet<String>>> {
         let retired = self
             .call(|reply| Command::RetireIdle {
@@ -1224,6 +1230,7 @@ impl SessionRuns {
                 updated,
                 sides: sides.clone(),
                 held,
+                decided,
                 reply,
             })
             .await?;
@@ -1232,7 +1239,7 @@ impl SessionRuns {
         }
         let mut gone = BTreeSet::new();
         // (Its side chats first: stopped partway, it's still there to delete again.)
-        for side in sides {
+        for side in sides.into_keys() {
             match Box::pin(self.take_out(side.clone(), true, None)).await {
                 Ok(true) => {
                     gone.insert(side);
@@ -1641,30 +1648,40 @@ impl Service {
         let _ = reply.send(Ok(self.interrupt(state, &session, false).await));
     }
 
-    /// `session` and its side chats retired together, if none of them is at work and `session` is
-    /// as it was at `updated`.
+    /// `session` and its side chats retired together, if `sides` are all it has, none of them is
+    /// at work and each is as it was when it was last changed then.
     async fn retire_idle(
         &self,
         state: &mut State,
         session: &str,
         updated: Option<u64>,
-        sides: &BTreeSet<String>,
+        sides: &BTreeMap<String, Option<u64>>,
         held: &BTreeSet<String>,
     ) -> io::Result<bool> {
-        let Some(header) = self.store.read(session).await? else {
-            return Ok(false);
-        };
-        let now = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
-        if state.closing || now != updated {
+        if state.closing {
             return Ok(false);
         }
-        let all = || std::iter::once(session).chain(sides.iter().map(String::as_str));
-        for id in all() {
-            if held.contains(id) || self.at_work(state, id).await? {
+        let headers = self.store.headers().await?;
+        let beside = headers
+            .iter()
+            .filter(|header| header.parent().is_none_or(str::is_empty) && header.side_of() == Some(session))
+            .map(|header| header.id())
+            .collect::<BTreeSet<_>>();
+        if beside != sides.keys().map(String::as_str).collect::<BTreeSet<_>>() {
+            return Ok(false);
+        }
+        let all = || std::iter::once((session, updated)).chain(sides.iter().map(|(id, updated)| (id.as_str(), *updated)));
+        for (id, updated) in all() {
+            // (Each read by itself: as it's on disk now.)
+            let Some(header) = self.store.read(id).await? else {
+                return Ok(false);
+            };
+            let now = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
+            if now != updated || held.contains(id) || self.at_work(state, id).await? {
                 return Ok(false);
             }
         }
-        for id in all() {
+        for (id, _) in all() {
             state.disarm_idle(id);
             self.asks.forget_allowances(id);
             state.conversation(id).retired = true;
@@ -1886,8 +1903,10 @@ impl Service {
                 conversation.retired = true;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
             }
-            Command::RetireIdle { session, updated, sides, held, reply } => {
-                let _ = reply.send(self.retire_idle(state, &session, updated, &sides, &held).await);
+            Command::RetireIdle { session, updated, sides, held, decided, reply } => {
+                let retired = self.retire_idle(state, &session, updated, &sides, &held).await;
+                decided(matches!(retired, Ok(true)));
+                let _ = reply.send(retired);
             }
             Command::Release { session } => {
                 if let Some(conversation) = state.conversations.get_mut(&session) {

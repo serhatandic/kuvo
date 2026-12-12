@@ -1253,7 +1253,7 @@
     },
     "POST kuvo/sessions/deletes": {
       "area": "sessions",
-      "description": "Delete All's question for several sessions, in the box's words; then DELETE each. `each: true` adds each one's own words (`each`, by id), to send back in its `was`, and counts only those still here."
+      "description": "Delete All's question for several sessions, in the box's words; then DELETE each. `each: true` adds each one as it was read (`each`, by id), and counts only those still here: the `was` to send back as it is in its DELETE, when it or a side chat of its was last `used` (left out where that isn't known), and whether it's `pinned`."
     },
     "GET kuvo/sessions/:id/actions": {
       "area": "sessions",
@@ -1276,7 +1276,7 @@
     },
     "DELETE kuvo/sessions/:id": {
       "area": "sessions",
-      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived`, its menu's `confirm`, and `running` where read), one changed since is left (409)."
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting."
     },
     "POST kuvo/sessions": {
       "area": "sessions",
