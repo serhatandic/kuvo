@@ -73,7 +73,11 @@ the client reaches. New item fields are optional for older computers.
   aren't the same grant. Integration credentials stay computer-local; the one exception rides the same
   encrypted peer mail, a Marketplace token pasted for another computer
   ([marketplace-sign-in.md](marketplace-sign-in.md)). The Vault page lists them read-only
-  (`GET kuvo/marketplace/tokens`); Integrations is where they're managed.
+  (`GET kuvo/marketplace/tokens`); Integrations is where they're managed. A row opens its own sheet
+  over the page. A pasted token is shown there as any value is (below): by the app on the computer
+  that keeps it, after the same check, noted in the activity. The list names the vault `item` only
+  for the computer answering; another computer's token and an OAuth sign-in have nothing to read,
+  and the sheet says why.
 
 ### What a value travels in between computers
 
@@ -106,6 +110,11 @@ minutes and ends when the screen locks or the app quits. Cancelled or failed: no
 Where the computer has no check, the value is read as it would be without one. Adding or changing an
 item without showing its old value, a bot's use of an item, and a sign-in filled in the browser ask
 nothing. The check is the app's (`gpui/kuvo/src/confirm_you.rs`).
+
+A value stays shown only while the page still offers it from the same place. Each time the page is read
+again, one whose row is gone (signed out or deleted from another computer) or is kept as another item
+goes from the open sheet, a read still under way is dropped, and a sheet that only showed it closes
+(`FormSheet::page_read`).
 
 ## Vault settings page
 

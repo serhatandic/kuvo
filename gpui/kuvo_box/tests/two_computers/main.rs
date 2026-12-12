@@ -1890,6 +1890,73 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     });
 }
 
+// MARK: An integration's token in the Vault (#5961)
+
+/// The files under `folder`, each read once (one that goes meanwhile, or a socket, is none).
+fn files_with(folder: &std::path::Path, words: &[&str]) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    entries.flatten().flat_map(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => files_with(&path, words),
+            Ok(kind) if kind.is_file() => {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                if words.iter().any(|word| bytes.windows(word.len()).any(|part| part == word.as_bytes())) { vec![path] } else { Vec::new() }
+            }
+            _ => Vec::new(),
+        }
+    }).collect()
+}
+
+/// Two computers, each with a token of its own for the same integration: the app on each is given
+/// its own computer's to show, and the other's never: not on the page, not over the relay, not by
+/// the other's item, and neither is in a page or a file of either box.
+#[test]
+fn an_integrations_token_is_shown_only_by_the_app_on_the_computer_that_keeps_it() {
+    use kuvo_box::settings_pages::{Page, Shows};
+    use kuvo_box::transport::Request;
+    let two = TwoComputers::start();
+    let tokens = ["dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test"];
+    let app = two.integration_tokens(tokens[0], tokens[1]);
+    // What the row of `computer`'s token on `page` has to show, where it has anything.
+    let shows = |page: &Page, computer: &str| -> Option<Option<Shows>> {
+        let row = page.rows().find(|row| row.id == format!("integration-{app}-{computer}"))?;
+        assert_eq!(row.actions.iter().map(|action| action.id.as_str()).collect::<Vec<_>>(), ["show"]);
+        Some(row.actions[0].form.as_ref()?.fields[0].shows.clone())
+    };
+    let keys = [two.a.key.clone(), two.b.key.clone()];
+    let clients = [two.app(), two.on_b()];
+    let own: Vec<Shows> = (0..2).map(|at| {
+        let page = until("both tokens, its own to show", Duration::from_secs(60), || {
+            clients[at].settings_page("vault").ok().filter(|page| shows(page, &keys[1 - at]).is_some() && shows(page, &keys[at]).flatten().is_some())
+        });
+        assert!(shows(&page, &keys[1 - at]).unwrap().is_none(), "the other computer's has nothing to read");
+        shows(&page, &keys[at]).flatten().unwrap()
+    }).collect();
+    assert_ne!(own[0].route, own[1].route);
+    for at in [0, 1] {
+        assert!(clients[at].shown_secret(&own[at]).expect("its own token") == tokens[at], "computer {at}'s own token, and no other");
+        let refused = clients[at].shown_secret(&own[1 - at]).expect_err("the other's item isn't here").to_string();
+        assert!(!tokens.iter().any(|token| refused.contains(token)));
+    }
+    // The app on A, on B's page and at B's item, over the relay: nothing to read, and refused.
+    let b = two.b_from_a();
+    let page = b.settings_page("vault").expect("B's Vault, from A");
+    for key in &keys {
+        assert!(shows(&page, key).is_none_or(|shows| shows.is_none()));
+    }
+    assert!(b.shown_secret(&own[1]).is_err(), "no value over the relay");
+    for client in [&clients[0], &clients[1], &b] {
+        for path in ["kuvo/settings/vault", "kuvo/marketplace/tokens", "kuvo/vault/activity"] {
+            let body = String::from_utf8_lossy(&client.send(&Request::get(path)).expect("answered").body).into_owned();
+            assert!(!tokens.iter().any(|token| body.contains(token)), "{path} has a token");
+        }
+    }
+    for side in [&two.a, &two.b] {
+        assert_eq!(files_with(&side.home, &tokens), Vec::<std::path::PathBuf>::new(), "a token in plain text");
+    }
+}
+
 /// A side chat started from A beside B's conversation, as the side panel starts one, while A's lists
 /// are still behind: it opens at once and never says it's gone, and its first message, sent through
 /// A's delivery, reaches its agent once and never the conversation it's beside. Deleted, it says so.

@@ -34,6 +34,10 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
+/// The Vault over two real boxes, asked for by name (`joined-vault-token`).
+#[path = "shots/joined.rs"]
+mod joined;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -1320,6 +1324,12 @@ const SCREENS: &[Screen] = &[
     // From a Vault row in a short window: the sheet scrolled to that computer's row.
     Screen { slug: "settings-vault-integration-tokens-open-sentry-short", width: 1280., height: 420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
     Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // A row's own sheet over the Vault (#5961): the token here, hidden and shown, one kept on
+    // hetzner, and a sign-in.
+    Screen { slug: "settings-vault-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token) },
+    Screen { slug: "settings-vault-token-shown", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_shown) },
+    Screen { slug: "settings-vault-token-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_elsewhere) },
+    Screen { slug: "settings-vault-token-sign-in", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_token_sign_in) },
     // An item only another computer holds (#5646): edited from here; refused while that computer
     // isn't answering; and its row while it's away.
     // Show on a saved value (#5588): before the check, after it's cancelled (nothing shown, nothing
@@ -3311,6 +3321,28 @@ fn vault_tokens_open(w: &mut Workspace, app: &str, computer: &str, window: &mut 
 }
 fn vault_tokens_open_github(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "github", "hetzner-key", window, cx); }
 fn vault_tokens_open_sentry(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "sentry", "lokum-key", window, cx); }
+/// A token's row pressed: its own sheet over the Vault, scrolled to the row.
+fn vault_token_sheet(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
+    let view = settings(w, "vault", window, cx);
+    let row = w.client().settings_page("vault").ok()?.row(row)?.clone();
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| {
+        view.act(kuvo::settings::Act::Found { place, row: Some(format!("row-{}", row.id)) }, cx);
+        let Some(form) = row.actions.first().and_then(|action| action.form.clone()) else { return };
+        view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: "show".into(), form: form.into() }, cx);
+    });
+    view.read(cx).form().cloned()
+}
+fn vault_token(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-github-here-key", window, cx); }
+/// Show pressed, the system's check answered by a stand-in (no prompt here).
+fn vault_token_shown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.set_global(kuvo::confirm_you::SeeValues::new(|_: &str| kuvo::confirm_you::Answer::Yes, std::time::Instant::now));
+    if let Some(form) = vault_token_sheet(w, "integration-github-here-key", window, cx) {
+        form.update(cx, |form, cx| form.show_or_hide("token", cx));
+    }
+}
+fn vault_token_elsewhere(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-github-hetzner-key", window, cx); }
+fn vault_token_sign_in(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_token_sheet(w, "integration-linear-here-key", window, cx); }
 /// The same integration's sheet opened from Integrations (its row's button), as it always was.
 fn vault_tokens_open_from_integrations(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     w.marketplace().update(cx, |view, cx| view.open_integration("github", None, window, cx));
@@ -5911,6 +5943,9 @@ fn main() -> anyhow::Result<()> {
                 // What the Integration Tokens rows open (#5638): Integrations across This Mac,
                 // hetzner, lokum and two more; GitHub's token on This Mac and hetzner, Sentry's
                 // refused on lokum, as the Vault's rows say.
+                if screen.slug.starts_with("settings-vault-token") {
+                    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+                }
                 if screen.slug.starts_with("settings-vault-integration-tokens-open") {
                     use kuvo::stand_in::marketplace::{Layout, Sample};
                     stand_in.marketplace_sample(Sample::InUse);
@@ -7699,6 +7734,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
+    joined::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {

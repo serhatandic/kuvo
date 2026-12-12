@@ -188,6 +188,44 @@ impl Vault {
         self.unanswering = (!answering).then(|| (id.to_owned(), format!("{holder} isn’t answering, so nothing was changed. Try again once it’s back.")));
     }
 
+    /// Each integration token's row with its own sheet, as a box that shows them in the Vault
+    /// gives it. `here`: the key of the computer whose box this is, where the app asking is
+    /// on it too; none for an app on another computer, which is given no value to read.
+    pub fn token_sheets(&mut self, here: Option<&str>) {
+        rows_mut(&mut self.page, &mut |row| {
+            let Some(app) = row["integration"].as_str().map(str::to_owned) else { return };
+            let title = row["title"].as_str().unwrap_or_default().to_owned();
+            let line = row["line"].as_str().unwrap_or_default().to_owned();
+            let computer = line.split(" · ").next().unwrap_or_default().to_owned();
+            let sign_in = line.contains("Sign-in");
+            let mut field = json!({ "id": "token", "title": if sign_in { "Sign-in" } else { "Token" }, "kind": "secret", "multi": true, "mono": true, "placeholder": "••••••••",
+                "can": { "why": "Change or remove it in Marketplace › Integrations." } });
+            if sign_in {
+                field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
+            } else if here.is_some() && row["integrationComputer"].as_str() == here {
+                field["shows"] = json!({ "route": format!("kuvo/vault/items/v_{app:0<10}/values"), "field": "token", "reason": format!("show the token for {title}") });
+            } else {
+                field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+            }
+            row["actions"] = json!([{ "id": "show", "title": "Show…", "form": { "title": title, "line": format!("Kept on {computer}"), "submit": "Done", "fields": [field] } }]);
+        });
+    }
+
+    /// The integration token's row `id` is signed out elsewhere: its row goes.
+    pub fn token_signed_out(&mut self, id: &str) {
+        self.take_out(id);
+    }
+
+    /// The integration token's row `id` is kept as another item now (`item`): signed out, and
+    /// signed in again with another.
+    pub fn token_kept_as(&mut self, id: &str, item: &str) {
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] == json!(id) {
+                row["actions"][0]["form"]["fields"][0]["shows"]["route"] = json!(format!("kuvo/vault/items/{item}/values"));
+            }
+        });
+    }
+
     /// The vault holds nothing yet, as a new one reads.
     pub fn empty(&mut self) {
         let page = &mut self.page;
@@ -403,7 +441,7 @@ impl Settings {
                 return Some(refused(423, "This computer's vault is locked since it started again."));
             }
             let id = id.to_string();
-            let fields = ["password", "value", "text", "issuer_id"];
+            let fields = ["password", "value", "text", "issuer_id", "token"];
             self.vault.shown.push(id.clone());
             return Some((200, json!({ "values": fields.iter().map(|field| (field.to_string(), json!(made_up(&id, field)))).collect::<serde_json::Map<_, _>>() })));
         }

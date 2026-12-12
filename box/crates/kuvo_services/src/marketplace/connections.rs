@@ -409,6 +409,20 @@ impl Connections {
         })
     }
 
+    /// The vault item that keeps `app`'s pasted token on this computer, by its id: what the Vault
+    /// shows it by, through its own values route. None for a sign-in, or where there's none to show.
+    pub(super) async fn kept_token_item(&self, app: &InstalledApp) -> Option<String> {
+        if app.auth != "token" { return None; }
+        let app = app.clone();
+        self.vault.with_vault(move |v| {
+            if !v.made() || v.locked() { return Ok(None); }
+            let Some(item) = v.named(&credentials_name(&app))? else { return Ok(None); };
+            let values = v.values(&item.id)?;
+            let kept = matches_installation(&app, &values) && values.get("token").is_some_and(|token| !token.expose().is_empty());
+            Ok(kept.then_some(item.id))
+        }).await.ok().flatten()
+    }
+
     pub(super) async fn fleet_connection_details(&self, app: &InstalledApp) -> Connection {
         let mut connection = self.connection_details(app).await;
         if matches!(connection.state, ConnectionState::Locked | ConnectionState::Unavailable) { return connection; }

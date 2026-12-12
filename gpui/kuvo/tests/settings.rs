@@ -2088,9 +2088,158 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
 }
 
+/// An integration token's row opens its own sheet over the Vault page, never Integrations: the
+/// token for that integration on that computer, read only on Show and gone on Hide, with nothing to
+/// change it there. Another computer's token, and a sign-in, have nothing to read, and say why.
+#[gpui::test]
+fn an_integration_tokens_row_shows_its_token_in_the_vault(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    let reads = || stand_in.with_vault(|vault| vault.shown.clone());
+    let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().expect("its sheet").read(cx).values(cx)["token"].clone());
+    let area = workspace.read_with(cx, |workspace, _| workspace.area());
+    click(cx, "row-integration-github-here-key");
+    assert!(shown(cx, "settings-form") && workspace.read_with(cx, |workspace, _| workspace.area()) == area, "over the Vault page");
+    assert!(reads().is_empty() && token(cx) == json!(""), "nothing read as it opens");
+    assert!(!shown(cx, "settings-form-submit") && !shown(cx, "settings-form-refused"), "only looked at");
+    click(cx, "settings-form-token-show");
+    assert_eq!(reads(), ["v_github0000"]);
+    assert_eq!(token(cx), json!("stand-in-token-github0000"));
+    // Hidden: gone from the sheet, and read again when it's shown again.
+    click(cx, "settings-form-token-show");
+    assert_eq!(token(cx), json!(""));
+    click(cx, "settings-form-token-show");
+    assert_eq!(reads().len(), 2);
+    click(cx, "settings-form-cancel");
+    assert!(!shown(cx, "settings-form"));
+    // hetzner's token for the same integration, Linear's sign-in: nothing to read from here.
+    for row in ["row-integration-github-hetzner-key", "row-integration-linear-here-key"] {
+        click(cx, row);
+        assert!(shown(cx, "settings-form") && !shown(cx, "settings-form-token-show"), "{row}");
+        assert_eq!(token(cx), json!(""), "nothing of the last one's");
+        click(cx, "settings-form-cancel");
+    }
+    assert_eq!(reads().len(), 2);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), area);
+    assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
+}
+
+/// Another computer picked while a token shows: its sheet goes with the page it was opened on, and
+/// the other computer's page shows no token here. (A late answer: `settings_elsewhere`.)
+#[gpui::test]
+fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    devbox.show_vault();
+    devbox.with_vault(|vault| vault.token_sheets(None));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    click(cx, "row-integration-github-here-key");
+    click(cx, "settings-form-token-show");
+    let sheet = view.read_with(cx, |view, _| view.form().expect("its sheet").downgrade());
+    // (The sheet is over the whole window: the list of computers behind it can't be pressed. Back, or
+    // a link to another computer's settings, still turns the page.)
+    let place = view.read_with(cx, |view, _| view.place());
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "settings-form") && view.read_with(cx, |view, _| view.place()) == place);
+    view.update(cx, |view, cx| view.set_place("box/key_devbox/vault", cx));
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
+    assert!(!shown(cx, "settings-form") && view.read_with(cx, |view, _| view.form().is_none()));
+    assert!(sheet.upgrade().is_none(), "the sheet, and the token in it, are gone");
+    click(cx, "row-integration-github-here-key");
+    assert!(shown(cx, "settings-form") && !shown(cx, "settings-form-token-show"));
+    assert!(devbox.with_vault(|vault| vault.shown.is_empty()), "no value is asked of another computer");
+    assert_eq!(stand_in.with_vault(|vault| vault.shown.len()), 1);
+}
+
+/// A token shown while the page under it is read again, with its tab or by itself: it stays as long
+/// as its row keeps the same token, and its sheet goes once the row is signed out elsewhere or keeps
+/// another. A sheet with nothing to show goes with its row too.
+#[gpui::test]
+fn a_shown_token_goes_once_the_page_read_again_no_longer_keeps_it(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    const KEPT: &str = "integration-github-here-key";
+    for whole in [true, false] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.show_vault();
+        stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+        let client = BoxClient::new(stand_in.clone());
+        let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
+            settings: cx.new(|cx| if whole { SettingsView::new(client, false, cx) } else { SettingsView::one_section(client, false, "vault", cx) }),
+        });
+        cx.simulate_resize(size(px(1280.), px(4000.)));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        let read_again = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.shown(cx));
+            park(cx);
+        };
+        let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
+        let show = |cx: &mut VisualTestContext| {
+            click(cx, &format!("row-{KEPT}"));
+            click(cx, "settings-form-token-show");
+        };
+        if whole {
+            view.update(cx, |view, cx| view.set_place("box//vault", cx));
+        }
+        read_again(cx);
+        show(cx);
+        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
+        // Another computer's signed out: this one's row is as it was.
+        stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
+        read_again(cx);
+        assert!(!shown(cx, "row-integration-sentry-lokum-key"), "whole: {whole}");
+        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
+        // Kept as another now.
+        stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
+        read_again(cx);
+        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
+        show(cx);
+        assert_eq!(token(cx), Some(json!("stand-in-token-another000")), "whole: {whole}");
+        // Signed out elsewhere.
+        stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
+        read_again(cx);
+        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
+        click(cx, "row-integration-github-hetzner-key");
+        assert!(shown(cx, "settings-form"));
+        stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
+        read_again(cx);
+        assert!(!shown(cx, "settings-form"), "whole: {whole}");
+    }
+}
+
+/// Touch ID (or the computer's password) asked for and not given: the token isn't read.
+#[gpui::test]
+fn a_token_isnt_read_unless_its_you(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let asked = seeing(cx, kuvo::confirm_you::Answer::No);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    section(&workspace, cx, "vault");
+    click(cx, "row-integration-github-here-key");
+    click(cx, "settings-form-token-show");
+    assert_eq!(*asked.lock().unwrap(), ["show the token for GitHub"]);
+    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()));
+}
+
 /// The Vault lists each integration's token on each computer that keeps it, in the box's words: the
 /// integration's name and picture, the computer's name, the value hidden, and nothing to change or
-/// delete it there. Its row opens that integration's sheet in Integrations, where it's managed (#5638).
+/// delete it there. From a box whose rows have no sheet of their own yet, a row opens that
+/// integration's sheet in Integrations, where it's managed (#5638).
 #[gpui::test]
 fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
