@@ -1,7 +1,7 @@
 ---
 title: Vault
 description: Keep sign-ins, API keys, SSH keys, files and notes for your bots, choose who can use each one, and back it all up.
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 The Vault keeps what your bots need to get into things: website sign-ins, API keys, SSH keys, files and secret notes. You choose which bots can use each one. Every item is copied, sealed, to each of your computers, so a bot can use it wherever it works.

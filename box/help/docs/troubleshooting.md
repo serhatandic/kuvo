@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-12-08
+updated: 2026-12-12
 ---
 
 ## Kuvo isn't running

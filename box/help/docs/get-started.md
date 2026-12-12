@@ -1,46 +1,46 @@
 ---
 title: Get started
 description: Download Kuvo, sign in to your coding agents, and start your first session.
-updated: 2026-11-27
+updated: 2026-12-12
 ---
 
-## Download
+## Supported platforms and how to install Kuvo
 
-Kuvo runs on Macs with Apple silicon, on macOS 26 or later.
+Kuvo runs on macOS, Windows and Linux. On the [Kuvo releases page](https://github.com/serhatandic/kuvo/releases), check which installers your version includes. Download the one for your computer.
 
-1. [Download Kuvo](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoCode.dmg).
-2. Open the disk image and drag **Kuvo** to your Applications folder.
-3. Open Kuvo.
+- **macOS 26 or later on Apple silicon** — Open `KuvoCode.dmg`, drag **Kuvo** to Applications, then open it.
+- **Windows 11** — Run `KuvoSetup-x64.exe` for Intel or AMD, or `KuvoSetup-arm64.exe` for Arm. You can open Kuvo from the Start menu.
+- **Linux on x86-64 or Arm64** — Download `install.sh`. In the folder where you saved it, run `sh install.sh` as your usual user, without `sudo`. On a server without a desktop, run `sh install.sh --server` instead and follow the prompts to join your setup.
 
 ## First launch
 
-Kuvo sets itself up on this Mac, then shows **Welcome to Kuvo**, with a row for each coding agent: **Ready**, **Signed out** with **Sign In**, or **Not installed** with **Install**. Sign in or install from the row, then click **Continue**. With no agent installed yet, the card asks you to install one; click **Skip for now** to go on without one.
+When you first open the app, Kuvo sets itself up on this computer. On a Mac with sessions from an earlier version, Kuvo moves them over first.
 
-If an earlier Kuvo Code was on this Mac, Kuvo first moves your sessions to the new Kuvo. This takes a few minutes.
-
-<!-- picture: the Agents and plans step of the first launch -->
+On the welcome screen, find the coding agent you use. If it says **Not installed**, click **Install** when offered. If it says **Signed out**, click **Sign In**. Once an agent says **Ready**, click **Continue**. If none is ready, you can **Skip for now**.
 
 ## Sign in to your coding agents
 
-**Agents and plans** lists the coding agents Kuvo can run. Sign in to the ones you use, with the plans you already have. An agent that isn't installed yet installs from its row.
+**Agents and plans** lists the coding agents Kuvo can run. Sign in to the ones you use, with the plans you already have. If a row offers **Install**, you can install that agent here.
 
 - **Use an API Key Instead…** adds a key for a provider rather than a plan.
 - **Free models** need no account.
 
 If macOS needs to allow something first, Kuvo shows it next, with a button that opens System Settings.
 
-You can change all of this later in **Settings › Accounts** (⇧⌘K). See [Agents](/docs/agents/).
+To change sign-ins later, open **Settings**, pick the computer, then **Accounts**. See [Agents](/docs/agents/).
 
 ## Pick where to work
 
-**Where to work** asks for a computer and a folder on it. Pick one of the projects Kuvo found, **Choose a Folder…**, or **Just chat, in no folder**. Kuvo's window then opens, ready for your first message. See [Sessions](/docs/sessions/).
+**Where to work** asks for a computer and a folder on it. Pick one of the projects Kuvo found, **Choose a Folder…**, or **No project** to chat without a folder. Click **Continue** to start your first session. See [Sessions](/docs/sessions/).
 
 ## Add your other computers
 
-Open **Computers** (⌃4) and click **Add a Computer…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while your Mac is off. See [Computers](/docs/computers/).
+Open **Computers** and click **Add a Computer…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while this computer is off. See [Computers](/docs/computers/).
 
 ## Uninstall
 
-1. Open **Computers** and pick a computer. Click **Remove…** (or **Unlink…**) at the foot of its page, or **Remove Kuvo from** it on its **Advanced** tab in Settings.
-2. Choose **Remove Kuvo, Keep Data** to stop Kuvo for good and keep its folder for a reinstall, or **Remove Kuvo & All Data** to erase that too, and confirm. Your project folders, your coding agents and their own sign-ins always stay. A computer that's offline can be unlinked now; remove Kuvo from it once it's back. A rented sandbox is cancelled instead, with **Cancel Sandbox…** on its page.
-3. Quit Kuvo and move it from Applications to the Trash.
+Open **Settings**, pick the computer, then **Advanced**. Click **Remove Kuvo…**. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can run `sh install.sh --uninstall` from the folder where you saved the installer.
+
+Choose **Remove Kuvo, Keep Data** to keep Kuvo's folder for a reinstall, or **Remove Kuvo & All Data** to erase it, including sessions, bots, the Vault and worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. On a Mac, quit Kuvo and move it from Applications to the Trash.
+
+To remove another computer, see [Computers](/docs/computers/). For a rented sandbox, use **Cancel Sandbox…** on its page.

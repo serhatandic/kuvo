@@ -1,12 +1,12 @@
 ---
 title: Computers
-description: Add your Macs and Linux servers, so sessions and bots run there too.
-updated: 2026-11-27
+description: Add Macs and Linux servers over SSH, so sessions and bots run there too.
+updated: 2026-12-12
 ---
 
-Every computer you add is yours, and each runs Kuvo on its own: its own sessions, bots and coding agents. The app shows one computer at a time. To switch, pick the computer's name in the computer menu at the top of the window.
+Every computer you add is yours, and each runs Kuvo on its own: its own sessions, bots and coding agents. Use **Runs on** to choose where to start work.
 
-Open **Computers** (⌃4) to see them all: how each is doing, what's at work there, and which version of Kuvo it runs.
+Open **Computers** to see them all: how each is doing, what's at work there, and which version of Kuvo it runs.
 
 <!-- picture: the Computers area with two computers side by side -->
 
@@ -18,21 +18,21 @@ You can add a Mac or a Linux server you reach with SSH, like a Mac mini or a VPS
 2. Type its **SSH host**, the way you'd type it after `ssh`, or pick one from your SSH config.
 3. Click **Add Computer**.
 
-Kuvo installs itself there over SSH and shows each step. Once it's done, the computer appears beside **This Mac**, and its sessions and bots show in the app too.
+Kuvo installs itself there over SSH and shows each step. Once it's done, the computer appears in **Computers**, and its sessions and bots show in the app too.
 
 ## Sandbox
 
-A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Computer…** over SSH. Your agents can then work there instead of on your Mac.
+A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Computer…** over SSH. Your agents can then work there instead of on this computer.
 
 ## The main computer
 
-One of your computers is the **main computer**. It approves new devices, keeps the list of your computers, and coordinates updates. To hand that role to another computer, click **Make Main** at the foot of its page in **Computers**, then **Hand Over Main Computer**.
+One of your computers is the **main computer**. It approves new devices, keeps the list of your computers and shares settings. To hand that role to another computer, click **Make Main** at the foot of its page in **Computers**, then **Hand Over Main Computer**.
 
 ## While a computer is off
 
-Each computer runs its own work. When one is off or can't be reached, its sessions and bots wait, and your other computers keep working. Changes you make to its bots reach it once it's back.
+Each computer runs its own work. When one is off, its sessions and bots wait. Your other computers keep working. Changes you make to its bots reach it once it's back.
 
-A bot on a server that's always on keeps working while your Mac sleeps or is off.
+A bot on a server that's always on keeps working while this computer sleeps or is off.
 
 ## Updates
 
@@ -40,9 +40,8 @@ Kuvo updates itself on every computer.
 
 ## Remove a computer
 
-Open the computer's page in **Computers**, and click **Unlink…** (or **Remove…** for an older setup) at the foot of the page:
+Open the computer's page in **Computers** and click **Unlink…** (or **Remove…** on an older setup). If the computer is offline, you can unlink it now. Its files stay there. Remove Kuvo on that computer when it's back online.
 
-- **Unlink** takes it out of your setup.
-- **Unlink + wipe** also erases Kuvo there, with its sessions and bots. Confirm with **Unlink & Wipe** (or **Unlink & Queue Wipe** if the computer is off, to wipe it the next time it comes online).
+If you see **Remove Kuvo, Keep Data** and **Remove Kuvo & All Data**, follow the [uninstall steps](/docs/get-started/#uninstall). If you see **Unlink**, that leaves Kuvo running separately with its sessions and bots. Where offered, **Unlink + wipe** also erases Kuvo there, including its sessions and bots.
 
-Your last computer offers **Wipe…** instead, with **Wipe This Computer** in its confirmation sheet.
+If your last computer offers **Wipe…**, confirming **Wipe This Computer** erases Kuvo's data there and ends the setup.
