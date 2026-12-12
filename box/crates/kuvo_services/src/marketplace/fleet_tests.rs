@@ -2216,6 +2216,93 @@ async fn an_older_removal_without_a_shared_skill_goes_by_name_and_its_archives_s
     server.abort();
 }
 
+/// The shared list can change while a computer's own skill waits to be deleted or restored there
+/// (the skills folder is busy): what's on disk and off for agents afterwards follows the list as
+/// it is then. The lock is held for the whole change, so the order is always the same.
+#[tokio::test]
+async fn deleting_or_restoring_its_own_skill_follows_shared_changes_made_meanwhile() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, client, server) = provider().await;
+    let (lab, _, relay) = computer(root.path(), "Lab", network(false), client, None).await;
+    let own = older(&lab, "kept-notes", "Notes from the tickets");
+    let own_had = tree(&own);
+    let removal = |name: &str, key: &str| RemovedSkill {
+        name: name.into(), key: key.into(), restored: None, builtin: None,
+        managed: Some(RemovedManaged { origin: "created".into(), version: None, source: None }),
+    };
+    let first = removal("kept-notes", "00000000-0000-0000-0000-000000000001");
+    let saved = lab.installations.save(|mut state| {
+        state.removed_skills = Some(vec![first.clone()]);
+        Ok(state)
+    }).await;
+    assert!(matches!(saved, SaveOutcome::Saved { .. }));
+    assert_eq!(lab.reconcile(None, &[]).await, Vec::<String>::new());
+    let off = || kuvo_store::skills::removed(&lab.home).into_iter().collect::<Vec<_>>();
+    assert_eq!(off(), Vec::<String>::new());
+    let (_, page) = ask_at(&lab, http::Method::GET, "kuvo/marketplace/skills/kept-notes", None).await;
+
+    // Its own is being deleted, and waits: another shared skill arrives and is written.
+    let busy = lab.skills.mutation_lock().unwrap();
+    let body = json!({"was": page["revision"]});
+    let mut deleting = std::pin::pin!(lab.skill_delete("kept-notes", &body));
+    tokio::select! {
+        biased;
+        answer = &mut deleting => panic!("it didn't wait: {answer:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let arrived = InstalledSkill {
+        name: "arrived-notes".into(), origin: "created".into(), source: None, version: None,
+        files: vec![kuvo_setup::marketplace_data::pack_file("SKILL.md", b"---\nname: arrived-notes\ndescription: New\n---\n")],
+    };
+    let saved = lab.installations.save(|mut state| {
+        state.skills.push(arrived.clone());
+        Ok(state)
+    }).await;
+    assert!(matches!(saved, SaveOutcome::Saved { .. }));
+    let package = crate::skills::store::SkillPackage { name: arrived.name.clone(), files: arrived.files.clone(), source: None };
+    lab.skills.write_skill_package(&package, Some(&skill_revision(&arrived))).unwrap();
+    let folder = lab.skills.skills_dir.join("arrived-notes");
+    let arrived_had = tree(&folder);
+    drop(busy);
+    let (status, answer) = deleting.await;
+    assert_eq!((status, answer["problems"].clone()), (200, json!([])), "{answer}");
+    assert!(!own.exists());
+    assert!(folder.exists(), "the skill that arrived meanwhile stays");
+    assert_eq!(tree(&folder), arrived_had);
+    assert_eq!(off(), ["kept-notes"]);
+
+    // Its own is being restored, and waits: that shared skill is removed.
+    let id = lab.skills.skill_trash_entries().iter().find(|entry| entry["folder"] == "kept-notes")
+        .expect("in Recently Deleted")["id"].clone();
+    let busy = lab.skills.mutation_lock().unwrap();
+    let body = json!({"id": id});
+    let mut restoring = std::pin::pin!(lab.skill_restore(&body));
+    tokio::select! {
+        biased;
+        answer = &mut restoring => panic!("it didn't wait: {answer:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let second = removal("arrived-notes", "00000000-0000-0000-0000-000000000002");
+    let saved = lab.installations.save(|mut state| {
+        state.skills.clear();
+        state.removed_skills.get_or_insert_with(Vec::new).push(second.clone());
+        Ok(state)
+    }).await;
+    assert!(matches!(saved, SaveOutcome::Saved { .. }));
+    drop(busy);
+    let (status, answer) = restoring.await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(tree(&own), own_had);
+    assert!(!folder.exists(), "the one removed meanwhile is gone");
+    assert_eq!(off(), ["arrived-notes"]);
+    let entries = lab.skills.skill_trash_entries();
+    let gone = entries.iter().find(|entry| entry["folder"] == "arrived-notes").expect("in Recently Deleted");
+    assert_eq!(tree(&lab.skills.trash_dir.join(gone["id"].as_str().unwrap())), arrived_had);
+    assert_eq!(entries.len(), 1);
+    relay.stop().await;
+    server.abort();
+}
+
 /// One deleted on a computer from its own skills (to Recently Deleted there) isn't brought back
 /// to it by another computer's copy of it.
 #[tokio::test]
