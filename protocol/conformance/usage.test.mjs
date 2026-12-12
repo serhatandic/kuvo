@@ -105,7 +105,7 @@ async function noticeFixture(t) {
   const setting=async value=>{
     const response=await request(listener,'PUT',route,value);assert.equal(response.status,200,response.text);
   };
-  return {read,sample,reset,setting,codex,id};
+  return {read,sample,reset,setting,codex,id,call:(...args)=>request(listener,...args)};
 }
 test('a crossing of ten percent remaining is told only once in its current window (Rust correction)',async t=>{
   const {sample,reset}=await noticeFixture(t);
@@ -4339,7 +4339,10 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
   for(const view of await Promise.all(calls.map(read)))for(const secret of ['fixture-studio','fixture-lab','fixture-third','fixture-common-account','fixture-other-account'])assert.ok(!JSON.stringify(view).includes(secret));
 });
 
-test('accepted session pace warnings publish their exact named account and milestone once',async t=>{
+test('accepted session pace warnings publish their exact named account and milestone once',t=>paceWarnings(t,false));
+test('shared usage notices deliver each pace warning in its chosen mode',t=>paceWarnings(t,true));
+
+async function paceWarnings(t,shared) {
   const crypto=await import('node:crypto');const codex=await scriptedCodex();t.after(()=>codex.close());
   const maker='fixture-paced-account',user='fixture-member',jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:maker,chatgpt_user_id:user}})).toString('base64url'),'fixture'].join('.');
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:maker}}));
@@ -4348,7 +4351,15 @@ test('accepted session pace warnings publish their exact named account and miles
   const windows=[{id:'primary',used:.14,minutes:300,resetsAt:reset,read:latest,source:'turn'}];
   write(path.join(codex.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{identity,plan:'Plus',checked:latest,windows}},paces:{[`codex#${identity}|||300`]:{resetsAt:reset,samples:[{at:now-40*minute,used:.1},{at:now-30*minute,used:.12},{at:latest,used:.14}]}},holds:{}}));
   const listener=await codex.start(),id='ses_pace_warning';codex.seed(id);
-  assert.equal((await request(listener,'PUT',route,{notifications:{healthyToClose:true,closeToRunningOut:true,underTenPercent:true}})).status,200);
+  if (shared) {
+    const call = (...args)=>request(listener,...args);
+    const reply = await editUsage(call,'pace-warnings',(await usageView(call)).revision,{
+      healthyToClose:'inKuvo',closeToRunningOut:'background',
+    });
+    assert.equal(reply.status,200,reply.text);
+  } else {
+    assert.equal((await request(listener,'PUT',route,{notifications:{healthyToClose:true,closeToRunningOut:true,underTenPercent:true}})).status,200);
+  }
   const base='kuvo/agents/api/kuvo/limits';const answer=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
   let count=0;const sample=async used=>{const label='pace '+ ++count;codex.script(label,[['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:used,windowDurationMins:300,resetsAt:Math.floor(reset/1000)}}}]]);await codex.prompt(id,label);await codex.idles(id,count);return until(async()=>{const d=await answer();return d.rows.find(r=>r.provider==='codex-cli')?.rings?.short?.used===used/100&&d;},'The pace turn was not accepted');};
   assert.deepEqual((await answer()).notices,[]);
@@ -4357,7 +4368,16 @@ test('accepted session pace warnings publish their exact named account and miles
   const red=await sample(32);assert.deepEqual(red.notices.map(n=>n.milestone).sort(),['closeToRunningOut','healthyToClose']);
   assert.equal(red.notices.find(n=>n.milestone==='healthyToClose').id,fact.id);
   const repeated=await sample(33);assert.deepEqual(repeated.notices.map(n=>n.id),red.notices.map(n=>n.id));
-});
+  if (shared) {
+    const warnings = await until(async()=>{
+      const {notices} = (await request(listener,'GET','kuvo/notices')).json;
+      const entries = notices.filter(n=>red.notices.some(f=>f.id===n.notice.data?.notice));
+      return entries.length===2 && entries;
+    },'Both pace warnings should reach the bell');
+    assert.equal(warnings.find(n=>n.notice.title==='Cutting It Close').notice.data.system,'0');
+    assert.notEqual(warnings.find(n=>n.notice.title==='Will Run Out').notice.data.system,'0');
+  }
+}
 
 test('a setup change invalidates kept warning decisions without removing its account readings',async t=>{
   const fs=await import('node:fs');const {sample,codex}=await noticeFixture(t);
@@ -5461,4 +5481,176 @@ test('each Claude account refreshes its own plan across two computers with one s
   }
   await Promise.all([ar.stop(),br.stop()]);
   await Promise.all([stopFixtureHolders(a.home),stopFixtureHolders(b.home)]);
+});
+
+const usageEdits = 'kuvo/data/edits';
+async function usageView(call,kind='setupUsageNotices') {
+  const reply = await call('GET', usageEdits + '?kind=' + kind, undefined, {'x-kuvo-from':'app'});
+  assert.equal(reply.status, 200, reply.text);
+  return reply.json;
+}
+
+function editUsage(call, operation, baseRevision, fields, kind='setupUsageNotices') {
+  return call('POST', usageEdits, {ref:{kind}, operation, baseRevision, fields}, {'x-kuvo-from':'app'});
+}
+
+// A loopback maker and one account on both computers. Only the resident's
+// journal is read, with no app connected to post a system notification.
+async function sharedNoticeAccount(t) {
+  const http = await import('node:http');
+  const reset = Math.floor(Date.now()/1000)+7200;
+  let used = 89;
+  const maker = http.createServer((req,res)=>{
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({plan_type:'plus',rate_limit:{
+      primary_window:{used_percent:used,limit_window_seconds:18000,reset_at:reset},
+    }}));
+  });
+  await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
+  const env = folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
+  const sign = box=>setEngineCredentials(box,[{integrationID:'openai',active:true,value:{
+    type:'oauth',access:'fixture-token',expires:Date.now()+3600000,metadata:{accountID:'fixture-shared-notice'},
+  }}]);
+  const base = 'kuvo/agents/api/kuvo/limits';
+  const refresh = async call=>{
+    const reply = await call('POST',base+'/refresh',{});
+    assert.equal(reply.status,200,reply.text);
+    return until(async()=>{
+      const {data} = (await call('GET',base)).json;
+      return !data.refreshPending && data.rows.find(row=>row.provider==='openai')?.rings?.short?.used===used/100 && data;
+    },'The maker reading did not settle',20000,100);
+  };
+  const cross = async (source,other)=>{
+    await refresh(other);
+    await refresh(source);
+    const here = await until(async()=>{
+      const {data} = (await source('GET',base)).json;
+      const holders = data.rows.find(row=>row.provider==='openai')?.boxes;
+      return holders?.length===2 && holders.find(box=>box.here).key;
+    },'The account did not appear on both computers',30000,100);
+    used = 92;
+    const fact = (await refresh(source)).notices.find(n=>n.milestone==='underTenPercent');
+    assert.equal(fact?.forwarder,here);
+    const notice = await until(async()=>(await source('GET','kuvo/notices')).json.notices.find(n=>n.notice.data?.notice===fact.id),
+      'The computer did not keep the bell-only warning');
+    assert.equal(notice.notice.data.system,'0');
+  };
+  return {env,sign,cross};
+}
+
+test('shared usage notices keep each choice and the ring pin across an offline edit', {timeout:180000}, async t => {
+  const {computer,leases} = await bench(t);
+  const account = await sharedNoticeAccount(t);
+  const a = await computer('UsageMain', undefined, account.env);
+  const b = await computer('UsageMember', undefined, account.env);
+  account.sign(a);
+  let resident = a.start(), main = a.connect(await resident.ready());
+  const notifications = {underTenPercent:false,healthyToClose:true,closeToRunningOut:false};
+  const saved = await main('PUT',route,{notifications,totalSpend:{show:true}});
+  assert.equal(saved.status,200,saved.text);
+  const first = await editUsage(main,'usage-first',(await usageView(main)).revision,{
+    underTenPercent:'inKuvo', healthyToClose:'never', closeToRunningOut:'background',
+  });
+  assert.equal(first.status,200,first.text);
+  const setup = await main('GET','kuvo/setup');
+  const invite = await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'Missing main lease');
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  account.sign(b);
+  const member = b.connect(await b.start().ready());
+  const before = await until(async()=>{
+    const view = await usageView(member);
+    return view.fields.underTenPercent === 'inKuvo' && view;
+  },'The member did not receive the notice choices',75000,200);
+  await account.cross(member,main);
+  const pin = await editUsage(main,'usage-pin',(await usageView(main,'setupUsageDisplay')).revision,{ringPins:{codex:'fixture-account'}},'setupUsageDisplay');
+  assert.equal(pin.status,200,pin.text);
+  await resident.stop();
+  const queued = await editUsage(member,'usage-quiet',before.revision,{underTenPercent:'never'});
+  assert.equal(queued.status,202,queued.text);
+  assert.equal((await usageView(member)).fields.underTenPercent,'inKuvo');
+  resident = a.start();
+  main = a.connect(await resident.ready());
+  for (const call of [main,member]) {
+    const fields = await until(async()=>{
+      const {fields} = await usageView(call);
+      return fields.underTenPercent === 'never' && fields;
+    },'The offline edit did not settle',30000,100);
+    assert.deepEqual((await usageView(call,'setupUsageDisplay')).fields,{notifications,totalSpend:{show:true},ringPins:{codex:'fixture-account'}});
+    assert.deepEqual(fields,{
+      underTenPercent:'never',healthyToClose:'never',closeToRunningOut:'background'});
+    assert.deepEqual((await call('GET',route)).json.data.settings.notifications,notifications);
+  }
+  const clash = await editUsage(main,'usage-conflict',before.revision,{underTenPercent:'background'});
+  assert.equal(clash.json.status,'choice',clash.text);
+  assert.equal((await usageView(main)).fields.underTenPercent,'never');
+});
+
+test('shared usage notices suppress an old switch and deliver to the bell alone', async t => {
+  const {sample,read,call} = await noticeFixture(t);
+  const edit = async mode => {
+    const reply = await editUsage(call,'usage-'+mode,(await usageView(call)).revision,{underTenPercent:mode});
+    assert.equal(reply.status,200,reply.text);
+  };
+  await edit('never');
+  await sample(89);
+  assert.deepEqual((await sample(91)).notices,[]);
+  await edit('inKuvo');
+  const fact = (await sample(92)).notices.find(n=>n.milestone==='underTenPercent');
+  assert.ok(fact);
+  const notice = await until(async()=>(await read('kuvo/notices')).notices.find(n=>n.notice.data?.notice===fact.id),
+    'The usage warning did not reach the bell');
+  assert.equal(notice.notice.data.system,'0');
+});
+
+test('shared usage notices leave conflicting local switches alone through an older member’s update', {
+  timeout:180000, skip:!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && 'Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.',
+}, async t => {
+  const {computer,leases} = await bench(t);
+  const account = await sharedNoticeAccount(t);
+  const a = await computer('LocalMain',undefined,account.env);
+  const b = await computer('LocalMember',undefined,account.env);
+  function local(box,on) {
+    const value = {underTenPercent:on,healthyToClose:false,closeToRunningOut:false};
+    write(path.join(box.home,'agents','usage','settings.json'),JSON.stringify({
+      kuvo:1,units:{notifications:{value,stamp:{v:1,by:'fixture'}}},
+    }));
+    return value;
+  }
+  account.sign(a);
+  const enabled = local(a,true);
+  const main = a.connect(await a.start().ready());
+  const setup = await main('GET','kuvo/setup');
+  const invite = await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'Missing main lease');
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  account.sign(b);
+  const disabled = local(b,false);
+  const previous = b.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const older = b.connect(await previous.ready());
+  const legacy = async call => (await call('GET',route)).json.data.settings.notifications;
+  assert.deepEqual(await legacy(older),disabled);
+  const initial = await usageView(main);
+  assert.deepEqual(initial.fields,{});
+  const saved = await editUsage(main,'only-close',initial.revision,{healthyToClose:'background'});
+  assert.equal(saved.status,200,saved.text);
+  assert.deepEqual(await legacy(main),enabled);
+  assert.deepEqual(await legacy(older),disabled);
+  const bell = await editUsage(main,'bell-only',(await usageView(main)).revision,{underTenPercent:'inKuvo'});
+  assert.equal(bell.status,200,bell.text);
+  await account.cross(main,older);
+  await previous.stop();
+  const updated = b.connect(await b.start().ready());
+  const received = await until(async()=>{
+    const {fields} = await usageView(updated);
+    return fields.healthyToClose && fields;
+  },'After updating, the member did not receive the explicit choice',75000,200);
+  assert.deepEqual(received,{healthyToClose:'background',underTenPercent:'inKuvo'});
+  assert.deepEqual(await legacy(updated),disabled);
+  assert.deepEqual(await legacy(main),enabled);
 });

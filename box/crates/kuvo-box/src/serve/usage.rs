@@ -644,7 +644,7 @@ impl PlanLimits for Turns {
     }
 }
 pub fn notices(service: &Service, notices: Notices) {
-    service.attach_notices(Arc::new(move |fact| {
+    service.attach_notices(Arc::new(move |fact, delivery| {
         let (title, body) = match fact.milestone {
             Milestone::UnderTenPercent => {
                 ("Almost Out", "Under 10% usage remaining for this window.")
@@ -659,6 +659,9 @@ pub fn notices(service: &Service, notices: Notices) {
             ),
         };
         let mut data = json!({"notice":fact.id,"row":fact.row,"at":fact.at.to_string()});
+        if delivery == kuvo_setup::usage_notices::Delivery::InKuvo {
+            data["system"] = json!("0");
+        }
         if let Some(at) = fact.resets_at {
             data["expires"] = json!(at.to_string());
         }

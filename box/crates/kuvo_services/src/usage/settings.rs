@@ -1,11 +1,13 @@
 //! Versioned usage preferences. The main computer accepts shared changes;
 //! an independent computer keeps its own settings at the existing disk path.
+use super::readings::Milestone;
 use http::StatusCode;
 use kuvo_protocol::{
     JsonStatus, Route, RouteSpec,
     shape::{Primitive, Shape},
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_setup::usage_notices::{self, Delivery};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -61,6 +63,21 @@ struct Unit {
 struct Settings {
     units: BTreeMap<String, Unit>,
     imported: bool,
+}
+
+fn notice_key(milestone: Milestone) -> &'static str {
+    match milestone {
+        Milestone::UnderTenPercent => usage_notices::UNDER_TEN,
+        Milestone::HealthyToClose => usage_notices::CLOSE,
+        Milestone::CloseToRunningOut => usage_notices::RUNNING_OUT,
+    }
+}
+
+// Absence keeps the existing behavior. A mode this version cannot read
+// must never fall through to an enabled legacy switch.
+fn shared_delivery(shared: Option<&kuvo_setup::UsageSetup>, milestone: Milestone) -> Option<Delivery> {
+    let value = shared?.notices.get(notice_key(milestone))?;
+    Some(Delivery::read(value).unwrap_or(Delivery::Never))
 }
 
 impl Settings {
@@ -846,6 +863,11 @@ pub fn register(routes: &mut Registry, service: Service) {
 }
 
 impl Service {
+    /// Recheck at the forwarding computer, including retained and peer facts.
+    pub(super) fn notice_delivery(&self, milestone: Milestone) -> Option<Delivery> {
+        shared_delivery(self.shared().as_ref(), milestone)
+    }
+
     /// None means the metric is not visible. Some(empty) means it is visible
     /// but its alerts are off; that must not consume an unannounced crossing.
     pub fn notification_milestones(
@@ -855,7 +877,8 @@ impl Service {
         window: &super::readings::Window,
     ) -> Option<std::collections::BTreeSet<super::readings::Milestone>> {
         use super::readings::Milestone::*;
-        let Ok(settings) = self.read(self.shared().as_ref()) else {
+        let shared = self.shared();
+        let Ok(settings) = self.read(shared.as_ref()) else {
             return Default::default();
         };
         let metric = metric_name(service, window);
@@ -955,19 +978,15 @@ impl Service {
         if !visible {
             return Default::default();
         }
-        let unit = settings.units.get("notifications");
         Some(
-            [
-                ("underTenPercent", UnderTenPercent),
-                ("healthyToClose", HealthyToClose),
-                ("closeToRunningOut", CloseToRunningOut),
-            ]
-            .into_iter()
-            .filter_map(|(key, m)| {
-                unit.is_some_and(|unit| unit.value[key] == true)
-                    .then_some(m)
-            })
-            .collect(),
+            [UnderTenPercent, HealthyToClose, CloseToRunningOut]
+                .into_iter()
+                .filter(|&m| match shared_delivery(shared.as_ref(), m) {
+                    Some(mode) => mode != Delivery::Never,
+                    None => settings.units.get("notifications")
+                        .is_some_and(|unit| unit.value[notice_key(m)] == true),
+                })
+                .collect(),
         )
     }
 }

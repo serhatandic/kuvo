@@ -1,5 +1,6 @@
 //! Limits observed from the agents and their logs, and the notices they raise.
 use super::*;
+use kuvo_setup::usage_notices::Delivery;
 
 /// A native quota log cannot identify its maker. Codex shadow homes share
 /// their sessions with the default home, so every previously admitted Codex
@@ -96,7 +97,11 @@ impl Service {
             .into_iter()
             .filter(|fact| fact.forwarder.as_deref() == Some(self.key.as_str()))
         {
-            if !delivered.contains_key(&fact.id) && tell(fact.clone()) {
+            if delivered.contains_key(&fact.id) {
+                continue;
+            }
+            let delivery = self.settings.notice_delivery(fact.milestone).unwrap_or(Delivery::Background);
+            if delivery == Delivery::Never || tell(fact.clone(), delivery) {
                 delivered.insert(fact.id, fact.at);
             }
         }
@@ -617,6 +622,12 @@ impl Service {
         // create another push or tell it again.
         for fact in &mut facts {
             if book.scope.is_none() {
+                continue;
+            }
+            // An older holder would turn a bell-only fact into a system
+            // notification. Keep that delivery on the computer that chose it.
+            if self.settings.notice_delivery(fact.milestone) == Some(Delivery::InKuvo) {
+                fact.forwarder = Some(self.key.clone());
                 continue;
             }
             let peer = book

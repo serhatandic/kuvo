@@ -1257,6 +1257,22 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "setupUsageNotices",
+        owner: Authority::Fixed(Owner::Primary),
+        conflict: Conflict::Fields,
+        backup: Backup::Via {
+            policy: BackupVia::AcceptedSetup,
+            storage: &[],
+        },
+        restore: Restore::Portable,
+        families: &["Usage settings"],
+        shared: Some(SharedPolicy {
+            publish: true,
+            ..SharedPolicy::DEFAULT
+        }),
+        external: None,
+    },
+    DataDeclaration {
         kind: "setupUsageDisplay",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::Fields,

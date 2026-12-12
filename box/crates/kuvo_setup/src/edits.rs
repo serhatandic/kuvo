@@ -24,6 +24,7 @@ impl Target {
         if !matches!(
             self.kind,
             SharedKind::SetupUsageDisplay
+                | SharedKind::SetupUsageNotices
                 | SharedKind::SetupNames
                 | SharedKind::SetupTimeZone
                 | SharedKind::SetupPersonalities
@@ -495,6 +496,9 @@ fn normalize(
             .ok()
             .map(|choice| json!(choice.zone)),
         SetupUsageDisplay => checked_usage(key, value),
+        SetupUsageNotices if crate::usage_notices::is_field(key) => {
+            crate::usage_notices::Delivery::read(value).map(|_| value.clone())
+        }
         SetupNames if fields.contains_key(key) => {
             let name = preferences::short_name(value.as_str()?, 100);
             (!name.is_empty()).then(|| json!(name))
@@ -539,6 +543,9 @@ fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, V
                 "zone".into(),
                 json!(preferences::zone(files, link)?.map(|zone| zone.zone)),
             );
+        }
+        SetupUsageNotices => {
+            fields = value.as_object().cloned().unwrap_or_default();
         }
         SetupNames => {
             for peer in link.member_list()?.boxes {
@@ -613,7 +620,7 @@ fn new_value(
             };
             Ok(json!(preferences::Zone::choose(zone, before.as_ref())?))
         }
-        SetupNames => {
+        SetupNames | SetupUsageNotices => {
             let mut fields = current.clone();
             fields.extend(changed.clone());
             Ok(json!(fields))
