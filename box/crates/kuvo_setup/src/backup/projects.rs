@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Error, Result,
     archive::{self, Contents, Entry},
-    inventory::{Roots, stat},
+    inventory::stat,
     recovery::{Unavailable, output},
 };
 
@@ -35,50 +35,6 @@ enum Kind {
     File { mode: u16 },
     Directory { mode: u16 },
     Link { target: String },
-}
-
-pub(super) fn selected(
-    given: Option<serde_json::Value>,
-    roots: &Roots,
-    account: &Path,
-) -> Result<Vec<PathBuf>> {
-    let Some(given) = given else {
-        return Ok(Vec::new());
-    };
-    let projects = given
-        .as_array()
-        .filter(|projects| projects.len() <= 100)
-        .ok_or(Error::Message("Choose up to 100 project folders."))?;
-    let mut chosen = Vec::new();
-    for value in projects {
-        let path = value
-            .as_str()
-            .map(Path::new)
-            .filter(|path| path.is_absolute())
-            .ok_or(Error::Message(
-                "Choose project folders by their absolute paths.",
-            ))?;
-        let real = canonical(path)?;
-        let tmp = std::env::temp_dir();
-        let mut standalone = [account, tmp.as_path()]
-            .into_iter()
-            .map(|path| canonical(path).unwrap_or_else(|_| path.to_path_buf()));
-        if !real.is_dir()
-            || standalone.any(|root| root.starts_with(&real))
-            || roots.locations().any(|root| {
-                let root = canonical(root).unwrap_or_else(|_| root.to_path_buf());
-                real.starts_with(&root) || root.starts_with(&real)
-            })
-        {
-            return Err(Error::Message(
-                "Choose individual project folders outside Kuvo’s data.",
-            ));
-        }
-        if !chosen.contains(&real) {
-            chosen.push(real);
-        }
-    }
-    Ok(chosen)
 }
 
 fn canonical(path: &Path) -> std::io::Result<PathBuf> {
