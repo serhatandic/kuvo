@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
 - Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.

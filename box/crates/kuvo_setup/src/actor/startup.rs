@@ -108,6 +108,13 @@ impl PreparedSetup {
     }
 
     pub fn start(self, relay: Option<relay::RelayHandle>) -> Result<SetupRuntime, Error> {
+        let (actor, activity_task) = self.owner(relay)?;
+        let handle = actor.handle.clone();
+        let task = tokio::spawn(actor.run());
+        Ok(SetupRuntime { handle, task, activity_task })
+    }
+
+    pub(super) fn owner(self, relay: Option<relay::RelayHandle>) -> Result<(Owner, JoinHandle<()>), Error> {
         let network = relay.and_then(|relay| {
             let events = relay.subscribe()?;
             Some(SetupLink {
@@ -163,7 +170,7 @@ impl PreparedSetup {
         };
         let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
-            handle: handle.clone(),
+            handle,
             files,
             link,
             identity,
@@ -198,12 +205,7 @@ impl PreparedSetup {
             activity: activity.clone(),
         };
         actor.write_card()?;
-        let task = tokio::spawn(actor.run());
-        Ok(SetupRuntime {
-            handle,
-            task,
-            activity_task,
-        })
+        Ok((actor, activity_task))
     }
 }
 

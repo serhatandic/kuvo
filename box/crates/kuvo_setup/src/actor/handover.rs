@@ -45,7 +45,7 @@ impl Owner {
                 if let Some(peer) = self.host(from) {
                     let tip = epoch != Some(setup.position.epoch)
                         || value.get("wantsTip") == Some(&Value::Bool(true));
-                    self.publish_to(peer, tip).await?;
+                    self.publish_to(peer, tip, value["marketplaceSequence"].as_u64()).await?;
                 }
             }
             Some("lease-changed")
@@ -131,7 +131,12 @@ impl Owner {
                     && self.link.leadership.contains_key(&setup.position.epoch) =>
             {
                 // (Asked to unlink the main once it leads here, this computer keeps that first.)
-                if let Some(wipe) = unlink_of(value) {
+                let unlink = unlink_of(value).or_else(|| {
+                    let guarded = &value["marketplaceHandover"];
+                    (guarded["sequence"].as_u64() == Some(self.link.marketplace_sequence()))
+                        .then(|| unlink_of(guarded)).flatten()
+                });
+                if let Some(wipe) = unlink {
                     let mut next = self.link.clone();
                     let position = &self.link.setup()?.position;
                     let intent = UnlinkAfterHandover {
@@ -143,7 +148,10 @@ impl Owner {
                     next.extra.insert(UNLINK_AFTER.into(), json!(intent));
                     self.commit(next).await?;
                 }
-                self.send_authority(from, json!({"kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign})).await;
+                self.send_authority(from, json!({
+                    "kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign,
+                    "marketplaceSequence": self.link.marketplace_sequence(),
+                })).await;
             }
             Some("handover-confirm")
                 if setup.role == Role::Primary && epoch == Some(setup.position.epoch) =>
@@ -162,6 +170,8 @@ impl Owner {
                 {
                     let result = if sign.as_deref() != value.get("sign").and_then(Value::as_str) {
                         Ok(Refused::SignChanged.response())
+                    } else if !self.link.marketplace_ready(value["marketplaceSequence"].as_u64()) {
+                        Ok(Refused::Failed.response())
                     } else if pending.submitter.current(&self.link) {
                         self.finish_handover(&pending.target, pending.epoch, pending.unlink.is_some())
                             .await
@@ -319,7 +329,15 @@ impl Owner {
             };
             let mut ready = json!({"kind": "handover-ready", "token": token});
             if let Some(unlink) = unlink {
-                ready["unlink"] = unlink;
+                if self.link.marketplace_ready(None) {
+                    ready["unlink"] = unlink;
+                } else {
+                    // A released or stale member must not stage an unlink for a
+                    // transfer that its Marketplace revision cannot confirm.
+                    ready["marketplaceHandover"] = json!({
+                        "sequence": self.link.marketplace_sequence(), "unlink": unlink,
+                    });
+                }
             }
             if let Err(error) = self.deliver_authority(target, ready).await {
                 return refused(Refused::from_delivery(error, Refused::Unreachable(chosen.name)));

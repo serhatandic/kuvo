@@ -20,19 +20,44 @@ pub struct MarketplaceSetup {
     pub value: Option<Value>,
 }
 
+// Libraries up to this size were shared by released computers on every heartbeat.
+pub(super) fn fits_legacy(entry: &Entry) -> bool {
+    serde_json::to_vec(&entry.value).is_ok_and(|v| v.len() <= 110 * 1024)
+}
+
+impl Link {
+    pub(super) fn marketplace_sequence(&self) -> u64 {
+        self.shared.get(&SharedKind::MarketplaceInstallations).map_or(0, |entry| entry.sequence)
+    }
+
+    pub(super) fn marketplace_ready(&self, sequence: Option<u64>) -> bool {
+        match sequence {
+            Some(sequence) => sequence == self.marketplace_sequence(),
+            None => self.shared.get(&SharedKind::MarketplaceInstallations).is_none_or(fits_legacy),
+        }
+    }
+
+    // An automatic takeover can race a save or come from an older release.
+    // A missing or older revision is never evidence that a skill was removed.
+    pub(super) fn keep_newer_marketplace(&self, incoming: &mut crate::model::Shared) {
+        let kind = SharedKind::MarketplaceInstallations;
+        if let Some(previous) = self.shared.get(&kind)
+            && incoming.get(&kind).is_none_or(|entry| entry.sequence < previous.sequence)
+        {
+            incoming.insert(kind, previous.clone());
+        }
+    }
+}
+
 pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
     let setup = link.setup().ok()?;
-    let sequence = link
-        .shared
-        .get(&SharedKind::MarketplaceInstallations)
-        .map_or(0, |entry| entry.sequence);
     Some(MarketplaceSetup {
         main_here: setup.role == Role::Primary,
         primary: setup.position.primary.clone(),
         setup: setup.position.id.clone(),
         epoch: setup.position.epoch,
         sign: setup.sign.clone(),
-        sequence,
+        sequence: link.marketplace_sequence(),
         value: link.value(SharedKind::MarketplaceInstallations).cloned(),
     })
 }

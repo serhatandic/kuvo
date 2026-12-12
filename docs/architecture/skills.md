@@ -9,6 +9,26 @@ Other tools' global and project skill folders are not Marketplace items and are
 never removed, edited, or automatically imported by Kuvo. A tool can still find
 its own skills independently.
 
+## Sharing installed skills
+
+The v1 installation library has a 2 MiB budget for its compact JSON, including
+base64 file contents, integrations and removals. Each skill still has at most
+100 files and 64 KiB of content in total. The rest of the setup keeps its own
+space. Signed snapshots, replicas, leadership checkpoints and work brought by
+a joining computer can carry the entire library.
+
+Members report their Marketplace revision in `marketplaceSequence` on their
+`available` message, using zero before the first installation. Above the old
+110 KiB limit, the main includes the library in a replica when a member reports
+an earlier revision. This keeps routine lease traffic small. Older members
+still receive ordinary settings and can catch up on larger libraries once
+updated. An explicit Marketplace read can also request the signed snapshot.
+
+Before handing over a larger library, the main checks that the successor
+confirms the same Marketplace revision. If an automatic takeover brings
+a checkpoint with a missing or older library, a computer keeps its newer
+accepted copy. A removal travels as a newer revision.
+
 ## Delivery to agents
 
 Only Kuvo's own enabled skills are delivered through vendor-specific

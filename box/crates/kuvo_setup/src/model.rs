@@ -647,10 +647,13 @@ impl Link {
     }
 
     pub(crate) fn check_capacity(&self) -> Result<(), Error> {
-        if serde_json::to_vec(&self.shared)
-            .expect("shared values serialize")
-            .len()
-            > kuvo_wire::documents::MAX_BYTES / 3
+        // Reserve the original setup budget for settings, revisions and membership.
+        // Only the Marketplace value itself gets the extra document allowance.
+        let library = self.shared.get(&SharedKind::MarketplaceInstallations)
+            .map_or(0, |entry| serde_json::to_vec(&entry.value).expect("shared value serializes").len());
+        if library > crate::marketplace_data::MAX_BYTES
+            || serde_json::to_vec(&self.shared).expect("shared values serialize").len()
+                > kuvo_wire::documents::MAX_BYTES / 3 + library
         {
             return Err(Error::Capacity);
         }

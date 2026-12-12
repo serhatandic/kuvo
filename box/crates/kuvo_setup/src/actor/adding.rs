@@ -655,7 +655,7 @@ impl Owner {
             .installer_work_parts
             .entry(id.clone())
             .or_default()
-            .receive(part)
+            .receive_work(part)
         else {
             return Ok(None);
         };
