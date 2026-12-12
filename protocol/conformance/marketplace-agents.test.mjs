@@ -36,6 +36,7 @@ test("New Bot and Marketplace both use the newest catalog, with no bundled agent
     assert.equal(area.count, expected.length);
     if (!expected.length) assert.equal(area.empty, "No ready-made bots yet.");
     if (revision === fixtureRevision) {
+      assert.deepEqual(area.items[0].look, fixtureAgent.look);
       assert.deepEqual(templates.json.templates, [{
         id: fixtureAgent.id, name: fixtureAgent.title, job: fixtureAgent.summary,
         instructions: fixtureAgent.instructions, look: fixtureAgent.look,
@@ -98,6 +99,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   serve = res => { held = res; };
   const first = await browse();
   assert.deepEqual(ids(first), [bare.id]);
+  assert.equal(Object.hasOwn(first.areas.find(area => area.id === "agents").items[0], "look"), false);
   assert.ok(first.readAgainIn > 0);
   await until(() => held, "Opening Marketplace did not check the catalog.");
   assert.equal(calls.length, 2);

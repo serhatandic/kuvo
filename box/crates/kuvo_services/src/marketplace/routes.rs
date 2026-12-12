@@ -499,11 +499,13 @@ impl MarketplaceService {
             let mut parts: Vec<String> = a.apps.iter().map(|id| cat.apps.iter().find(|x| x.id == *id).map_or(id.clone(), |x| x.title.clone())).collect();
             parts.push(plural(a.skills.len(), "skill"));
             if bot_count > 0 { parts.push(format!("{} added", plural(bot_count, "bot"))); }
-            json!({
+            let mut card = json!({
                 "id": a.id, "title": a.title, "category": a.category, "summary": a.summary, "version": a.version,
                 "apps": a.apps, "skills": a.skills, "suggestedModel": a.suggested_model, "routines": a.routines,
                 "botCount": bot_count, "detail": parts.join(" · "), "actions": [{ "id": "add", "title": "Add" }],
-            })
+            });
+            if let Some(look) = &a.look { card["look"] = json!(look); }
+            card
         }).collect();
 
         let mut skills_area = build_area("skills", "Skills", skill_cards, query, json!([

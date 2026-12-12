@@ -1009,8 +1009,9 @@ pub struct LimitWindow {
     pub expired: bool,
 }
 
-/// A ring a newer box may say in a way this doesn't know: none, not the whole account.
-fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
+/// A value a newer box may say in a way this doesn't know (a ring, a look): none, not the whole
+/// answer lost.
+pub(crate) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.

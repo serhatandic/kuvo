@@ -11,6 +11,7 @@ use kuvo::stand_in::{Replies, StandIn};
 use kuvo::settings::SettingsView;
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::areas::Look;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
@@ -222,6 +223,58 @@ fn new_bot_and_marketplace_show_the_same_catalog_bot(cx: &mut TestAppContext) {
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
     assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
     assert!(shown(cx, "market-item-garden-log"));
+}
+
+/// The looks Marketplace draws for `bot`: its row's, and its Add Bot sheet's.
+fn market_looks(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, bot: &str) -> (Look, Look) {
+    let row = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).bot_look(bot)).expect("its row");
+    click(cx, &format!("market-button-{bot}"));
+    assert!(shown(cx, "market-agent-sheet"));
+    let sheet = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_bot_look()).expect("its sheet");
+    (row, sheet)
+}
+
+#[gpui::test]
+fn a_catalog_bot_keeps_its_own_face_in_new_bot_its_row_and_its_sheet(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-garden-log");
+    let offered = workspace.read_with(cx, |workspace, cx| {
+        let bots = workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots");
+        bots.read(cx).form_look()
+    }).expect("New Bot's look");
+    assert_eq!(offered, Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() });
+    click(cx, "new-marketplace");
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (offered.clone(), offered));
+}
+
+/// The face it had before Marketplace was given looks, the same in both places.
+fn face_for_garden_log() -> Look {
+    Look { color: "violet".into(), shape: "bloom".into(), face: "calm".into() }
+}
+
+#[gpui::test]
+fn a_catalog_bot_without_a_look_keeps_the_face_made_from_its_id(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    let mut bot = StandIn::catalog_bot();
+    bot.as_object_mut().unwrap().remove("look");
+    stand_in.catalog_bots(vec![bot]);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-agents");
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (face_for_garden_log(), face_for_garden_log()));
+}
+
+/// COMPAT(2027-03-11): an older box's list says no look, so the row keeps the face made from its id.
+#[gpui::test]
+fn an_older_boxs_row_keeps_the_face_made_from_its_id(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_older(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-agents");
+    let row = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).bot_look("garden-log"));
+    assert_eq!(row, Some(face_for_garden_log()));
 }
 
 #[gpui::test]

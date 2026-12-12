@@ -528,6 +528,18 @@ impl MarketplaceView {
         self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
     }
 
+    /// The look a listed bot's row draws.
+    pub fn bot_look(&self, id: &str) -> Option<Look> {
+        self.area()?.items.iter().find(|item| item.id == id).map(item_look)
+    }
+
+    /// The look the open Add Bot sheet draws.
+    pub fn sheet_bot_look(&self) -> Option<Look> {
+        let Some(Sheet::Agent(sheet)) = &self.sheet else { return None };
+        let Reading::Ready(details) = &sheet.details else { return None };
+        Some(item_look(&details.item))
+    }
+
     /// The open area's line under its title, in the box's words (how its list stands, where it
     /// isn't confirmed).
     pub fn area_line(&self) -> Option<String> {
@@ -1904,7 +1916,7 @@ impl MarketplaceView {
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         if section == Section::Agents {
-            return crate::bot_face::still_bot_face(&item.id, &agent_look(&item.id), px(size));
+            return crate::bot_face::still_bot_face(&item.id, &item_look(item), px(size));
         }
         let frame = div().size(px(size)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).overflow_hidden().flex().items_center().justify_center();
         if let Some(route) = item.logo.clone() {
@@ -2642,7 +2654,7 @@ impl MarketplaceView {
             }
         };
         let labels = details.labels.clone();
-        let face = crate::bot_face::still_bot_face(&details.item.id, &agent_look(&details.item.id), px(44.));
+        let face = crate::bot_face::still_bot_face(&details.item.id, &item_look(&details.item), px(44.));
         let head = self.subject(face.into_any_element(), details.item.title.clone(), details.item.summary.clone(), None);
         body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.name.clone().unwrap_or_default(), cx)).child(self.input("market-field-name".into(), &name, false, cx)).into_any_element());
         // Runs on: the setup's computers, those away shown but not picked.
@@ -3139,7 +3151,13 @@ fn slug(words: &str) -> String {
     words.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// An agent's face: steady for its id, from Kuvo's own looks.
+/// A ready-made bot's face, in its row and its sheet: its own look as the box gives it, else one
+/// steady for its id.
+fn item_look(item: &MarketItem) -> Look {
+    item.look.clone().unwrap_or_else(|| agent_look(&item.id))
+}
+
+/// A face for a bot the box gives no look: steady for its id, from Kuvo's own looks.
 fn agent_look(id: &str) -> Look {
     const COLORS: [&str; 8] = ["indigo", "coral", "sky", "violet", "mint", "amber", "pink", "lime"];
     const SHAPES: [&str; 6] = ["squircle", "round", "pebble", "gem", "bloom", "dome"];
