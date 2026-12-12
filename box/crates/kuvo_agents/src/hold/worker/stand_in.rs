@@ -84,6 +84,13 @@ impl StandIn {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    /// Whether the holder has taken in a line of the agent's with `text` in it.
+    pub fn journaled(&self, text: &str) -> bool {
+        fs::read_to_string(self.folder.join(format!("{ID}.journal")))
+            .unwrap_or_default()
+            .contains(text)
+    }
+
     /// How often the holder told its log of `event`.
     pub fn reported(&self, event: &str) -> usize {
         fs::read_to_string(self.folder.join("lifecycle.log"))

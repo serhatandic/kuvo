@@ -7,6 +7,11 @@
 //! one, or a note written after it shows it was. With one left that nothing
 //! shows, the connection ends as lost, as it does when the holder, its agent or
 //! whose it is isn't certain.
+//!
+//! An answer to the agent's own request names only its number, which the agent
+//! may have withdrawn and given to another request meanwhile. So once a
+//! connection was lost, an answer goes out only after the holder said on the new
+//! one that the very request it's for, by its line, is open.
 
 use super::Write;
 use crate::hold::{
@@ -21,7 +26,10 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::{
+    sync::{Notify, mpsc},
+    time::Instant,
+};
 
 /// How long the same holder is looked for before the connection counts as lost.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -67,14 +75,26 @@ struct Link {
 impl Link {
     async fn run(mut self, input: ControllerInput, output: ControllerOutput) {
         let mut connection = (input, output);
+        let mut until = None;
         loop {
+            let began = Instant::now();
             self.carry(&mut connection.0, &mut connection.1).await;
             // Closed first: a holder takes one controller of a generation at a time.
             drop(connection);
-            if lock(&self.sent).over {
-                return;
+            let moved = {
+                let mut sent = lock(&self.sent);
+                if sent.over {
+                    return;
+                }
+                std::mem::take(&mut sent.moved)
+            };
+            // A connection that ends at once with nothing new either way (a line too long for it,
+            // say) is no reason to look for longer: the next one would end the same way.
+            if moved || began.elapsed() >= WITHIN {
+                until = None;
             }
-            match self.resume().await {
+            let until = *until.get_or_insert_with(|| Instant::now() + WITHIN);
+            match self.resume(until).await {
                 Some(next) => connection = next,
                 None => return,
             }
@@ -104,7 +124,15 @@ impl Link {
                         line,
                         again,
                     } => {
-                        let pass = lock(sent).heard(*sequence, line, *again);
+                        let pass = {
+                            let mut sent = lock(sent);
+                            let pass = sent.heard(*sequence, line, *again);
+                            if sent.doubtful {
+                                sent.over = true;
+                                return;
+                            }
+                            pass
+                        };
                         if !pass {
                             more.notify_one();
                         }
@@ -129,7 +157,7 @@ impl Link {
                     tokio::select! {
                         () = more.notified() => {}
                         write = writes.recv() => match write {
-                            Some(write) => lock(sent).waiting.push_back((Source::Adapter, write)),
+                            Some(write) => lock(sent).queue(write),
                             // Let go of: the agent is the next resident's.
                             None => {
                                 lock(sent).over = true;
@@ -159,7 +187,7 @@ impl Link {
 
     /// The same holder again, or none: its agent ended, it's someone else's, or what it had taken
     /// isn't certain. Handing the agent over, or letting go of it, ends the search at once.
-    async fn resume(&mut self) -> Option<(ControllerInput, ControllerOutput)> {
+    async fn resume(&mut self, until: Instant) -> Option<(ControllerInput, ControllerOutput)> {
         let Self {
             writes,
             attachment,
@@ -171,7 +199,7 @@ impl Link {
         let let_go = async {
             while !lock(sent).hands_over() {
                 match writes.recv().await {
-                    Some(write) => lock(sent).waiting.push_back((Source::Adapter, write)),
+                    Some(write) => lock(sent).queue(write),
                     None => return,
                 }
             }
@@ -194,9 +222,9 @@ impl Link {
         let controller = tokio::select! {
             biased;
             () = let_go => None,
-            found = tokio::time::timeout(WITHIN, attempts) => found.ok().flatten(),
+            found = tokio::time::timeout_at(until, attempts) => found.ok().flatten(),
         }?;
-        lock(sent).resumed(&controller.welcome.meta);
+        lock(sent).resumed(&controller.welcome.meta, controller.welcome.seq);
         Some((controller.input, controller.output))
     }
 }
@@ -239,7 +267,9 @@ struct Head {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Source {
     Adapter,
-    /// Sent again for the holder that was taken up: worked out anew each time.
+    /// The adapter's answer to what the agent asked on this line.
+    Answer(u64),
+    /// For this connection only. What's sent again is worked out anew for each.
     Again,
 }
 
@@ -251,13 +281,20 @@ enum Entry {
     Note(Vec<(String, Digest)>),
 }
 
-/// An answer to the agent's own request.
+/// An answer to the agent's own request, on its way or kept until that's known to be open.
 struct Reply {
-    at: u64,
-    id: Value,
+    /// When it went, if it did.
+    at: Option<u64>,
+    /// The line of the request it answers.
+    asked: u64,
     line: String,
-    /// The last line heard as it was written: it answers none that came later.
-    heard: u64,
+}
+
+/// A request of the agent's that the adapter hasn't answered.
+struct Ask {
+    sequence: u64,
+    /// The holder said on this connection that it's open.
+    open: bool,
 }
 
 /// What went to the holder that nothing shows it took, and what came from it.
@@ -281,6 +318,14 @@ struct Sent {
     heard: u64,
     /// The earlier open requests it was told again as it started.
     asked: BTreeSet<u64>,
+    /// What the agent asked last under each of its numbers, until that's answered.
+    unanswered: HashMap<String, Ask>,
+    /// The last line heard before this connection, and the holder's last as it was made.
+    gap: Option<(u64, u64)>,
+    /// Something new went or came over this connection.
+    moved: bool,
+    /// Which request the adapter's next answer is for can't be told.
+    doubtful: bool,
     /// Ended, let go of or handed over: never taken up again.
     over: bool,
 }
@@ -301,6 +346,10 @@ impl Sent {
             start: cursor,
             heard: cursor,
             asked: BTreeSet::new(),
+            unanswered: HashMap::new(),
+            gap: None,
+            moved: false,
+            doubtful: false,
             over: false,
         }
     }
@@ -311,6 +360,34 @@ impl Sent {
             .any(|(_, write)| matches!(write, Write::Prepare(_)))
     }
 
+    /// Takes in a write of the adapter's. An answer is tied to the request it's for, and after a
+    /// lost connection kept until the holder says that one is still open.
+    fn queue(&mut self, write: Write) {
+        if let Write::Line(line) = &write
+            && let Ok(Head {
+                id: Some(id),
+                method: None,
+            }) = serde_json::from_str::<Head>(line)
+        {
+            match self.unanswered.remove(&id.to_string()) {
+                Some(Ask {
+                    sequence,
+                    open: true,
+                }) => self.waiting.push_back((Source::Answer(sequence), write)),
+                Some(Ask { sequence, .. }) => self.replies.push(Reply {
+                    at: None,
+                    asked: sequence,
+                    line: line.clone(),
+                }),
+                // It answers nothing known to be open: never sent over another connection.
+                None if self.gap.is_some() => {}
+                None => self.waiting.push_back((Source::Again, write)),
+            }
+            return;
+        }
+        self.waiting.push_back((Source::Adapter, write));
+    }
+
     /// The write at the front went out whole.
     fn wrote(&mut self) {
         let Some((source, write)) = self.waiting.pop_front() else {
@@ -318,24 +395,20 @@ impl Sent {
         };
         self.count += 1;
         let at = self.count;
+        self.moved |= source != Source::Again;
         match write {
             Write::Line(line) => match serde_json::from_str::<Head>(&line) {
                 Ok(Head {
-                    id: Some(id),
+                    id: Some(_),
                     method: None,
                 }) => {
-                    let before = self.replies.iter().position(|reply| reply.id == id);
-                    let before = before.map(|index| self.replies.swap_remove(index));
-                    // (Sent again, it still answers only what it did at first.)
-                    let heard = before
-                        .filter(|_| source == Source::Again)
-                        .map_or(self.heard, |reply| reply.heard);
-                    self.replies.push(Reply {
-                        at,
-                        id,
-                        line,
-                        heard,
-                    });
+                    if let Source::Answer(asked) = source {
+                        self.replies.push(Reply {
+                            at: Some(at),
+                            asked,
+                            line,
+                        });
+                    }
                 }
                 Ok(Head {
                     id: Some(id),
@@ -361,35 +434,46 @@ impl Sent {
     /// Takes in a line of the holder's. Whether the adapter is to hear it: an open request that
     /// comes again after a lost connection was already asked, and only its answer may be missing.
     fn heard(&mut self, sequence: u64, line: &str, again: bool) -> bool {
-        if again {
-            let already =
-                (sequence > self.start && sequence <= self.heard) || !self.asked.insert(sequence);
-            if already
-                && let Ok(Head { id: Some(id), .. }) = serde_json::from_str::<Head>(line)
-                && let Some(reply) = self
-                    .replies
-                    .iter()
-                    .find(|reply| reply.id == id && reply.heard >= sequence)
-            {
-                let answer = Write::Line(reply.line.clone());
-                self.waiting.push_back((Source::Again, answer));
-            }
-            self.heard = self.heard.max(sequence);
-            return !already;
-        }
+        let already = again
+            && ((sequence > self.start && sequence <= self.heard) || !self.asked.insert(sequence));
         self.heard = self.heard.max(sequence);
-        if self
-            .entries
-            .iter()
-            .any(|(_, entry)| matches!(entry, Entry::Request(_)))
-            && let Ok(Head {
-                id: Some(id),
-                method: None,
-            }) = serde_json::from_str::<Head>(line)
-            && let Some(at) = self.entries.iter().find_map(|(at, entry)| {
-                matches!(entry, Entry::Request(own) if *own == id).then_some(*at)
-            })
-        {
+        if already {
+            for ask in self.unanswered.values_mut() {
+                ask.open |= ask.sequence == sequence;
+            }
+            if let Some(index) = self.replies.iter().position(|r| r.asked == sequence) {
+                let reply = self.replies.swap_remove(index);
+                let answer = (Source::Answer(sequence), Write::Line(reply.line));
+                self.waiting.push_back(answer);
+            }
+            return false;
+        }
+        self.moved |= !again;
+        let Ok(Head {
+            id: Some(id),
+            method,
+        }) = serde_json::from_str::<Head>(line)
+        else {
+            return true;
+        };
+        if method.is_some() {
+            let ask = Ask {
+                sequence,
+                open: true,
+            };
+            let before = self.unanswered.insert(id.to_string(), ask);
+            if let (Some(before), Some((from, through))) = (before, self.gap)
+                && before.sequence <= from
+                && sequence <= through
+            {
+                // Its number was another request's when the connection was lost, and the answer
+                // to that one may still be on its way here: nothing would tell them apart.
+                self.doubtful = true;
+                return false;
+            }
+        } else if let Some(at) = self.entries.iter().find_map(|(at, entry)| {
+            matches!(entry, Entry::Request(own) if *own == id).then_some(*at)
+        }) {
             // The holder takes lines in order: everything before this one too.
             self.taken(at);
             self.untracked = false;
@@ -404,7 +488,8 @@ impl Sent {
                 self.base.extend(note);
             }
         }
-        self.replies.retain(|reply| reply.at > at);
+        self.replies
+            .retain(|reply| reply.at.is_none_or(|sent| sent > at));
     }
 
     /// Where to go on from, once what the holder noted shows it took every request and
@@ -432,12 +517,27 @@ impl Sent {
     }
 
     /// The holder is taken up again: nothing the last connection sent can reach it any more.
-    /// What it may have missed and can safely hear twice goes first, then what still waits.
-    fn resumed(&mut self, meta: &Metadata) {
+    /// What it may have missed and can safely hear twice goes first, then what still waits. An
+    /// answer doesn't until its request is known to be open: the agent had until line `through`
+    /// to withdraw that and give its number to another.
+    fn resumed(&mut self, meta: &Metadata, through: u64) {
+        self.gap = Some((self.heard, through));
+        for ask in self.unanswered.values_mut() {
+            ask.open = false;
+        }
         self.entries.clear();
         self.base = digests(meta).into_iter().collect();
-        self.waiting
-            .retain(|(source, _)| *source == Source::Adapter);
+        for (source, write) in std::mem::take(&mut self.waiting) {
+            match (source, write) {
+                (Source::Adapter, write) => self.waiting.push_back((source, write)),
+                (Source::Answer(asked), Write::Line(line)) => self.replies.push(Reply {
+                    at: None,
+                    asked,
+                    line,
+                }),
+                _ => {}
+            }
+        }
         let missing: Metadata = self
             .noted
             .iter()

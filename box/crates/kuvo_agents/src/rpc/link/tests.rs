@@ -186,6 +186,114 @@ async fn an_open_request_is_asked_once_and_its_lost_answer_arrives_once() {
     assert!(agent.heard.try_recv().is_err());
 }
 
+/// The agent asks number 17 about `what`.
+async fn ask(agent: &StandIn, what: &str) {
+    agent
+        .say(&json!({ "id": 17, "method": "approve", "params": what }).to_string())
+        .await;
+}
+
+fn is_asked(event: Incoming, what: &str) {
+    assert!(
+        matches!(&event, Incoming::Request { id, params, .. } if *id == 17 && *params == what),
+        "expected to be asked about {what}, got {event:?}"
+    );
+}
+
+/// 17 was asked about the first command, and the connection is gone.
+async fn asked_then_cut() -> (Wire, StandIn, Rpc, mpsc::Receiver<Incoming>) {
+    let (wire, agent, rpc, mut incoming) = connect().await;
+    ask(&agent, "first").await;
+    is_asked(next(&mut incoming).await, "first");
+    wire.open(false);
+    wire.cut(0);
+    until("the holder sees it go", || {
+        agent.reported("controller disconnected") == 1
+    })
+    .await;
+    (wire, agent, rpc, incoming)
+}
+
+/// The agent withdraws 17 and asks it about the second command, and only then the holder can be
+/// reached again.
+async fn reuse(wire: &Wire, agent: &StandIn) {
+    agent
+        .say(r#"{"method":"serverRequest/resolved","params":{"requestId":17}}"#)
+        .await;
+    ask(agent, "second").await;
+    until("the second request", || agent.journaled("second")).await;
+    wire.open(true);
+}
+
+/// What the agent hears next is this request: nothing went to it before.
+async fn hears_a_new_request(rpc: &Rpc, agent: &mut StandIn) {
+    rpc.send("marker", None).await.unwrap();
+    let heard = agent.hear().await;
+    assert_eq!(heard["method"], "marker", "{heard}");
+}
+
+#[tokio::test]
+async fn an_answer_given_while_the_connection_is_gone_never_reaches_another_request() {
+    let (wire, mut agent, rpc, mut incoming) = asked_then_cut().await;
+    rpc.respond(json!(17), Ok(json!("run the first"))).await;
+    reuse(&wire, &agent).await;
+
+    assert_eq!(said(next(&mut incoming).await), json!({ "requestId": 17 }));
+    is_asked(next(&mut incoming).await, "second");
+    hears_a_new_request(&rpc, &mut agent).await;
+    rpc.respond(json!(17), Ok(json!("not the second"))).await;
+    let heard = agent.hear().await;
+    assert_eq!(heard, json!({ "id": 17, "result": "not the second" }));
+    hears_a_new_request(&rpc, &mut agent).await;
+    assert!(agent.heard.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_answer_given_while_the_connection_is_gone_arrives_once_if_still_asked() {
+    let (wire, mut agent, rpc, mut incoming) = asked_then_cut().await;
+    rpc.respond(json!(17), Ok(json!("run the first"))).await;
+    agent.say(r#"{"method":"update","params":"after"}"#).await;
+    until("the update", || agent.journaled("after")).await;
+    wire.open(true);
+
+    let heard = agent.hear().await;
+    assert_eq!(heard, json!({ "id": 17, "result": "run the first" }));
+    hears_a_new_request(&rpc, &mut agent).await;
+    assert!(agent.heard.try_recv().is_err());
+    // It wasn't asked again.
+    assert_eq!(said(next(&mut incoming).await), json!("after"));
+    assert!(incoming.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_number_reused_before_its_answer_came_ends_the_connection() {
+    let (wire, mut agent, rpc, mut incoming) = asked_then_cut().await;
+    reuse(&wire, &agent).await;
+    assert_eq!(said(next(&mut incoming).await), json!({ "requestId": 17 }));
+    is_lost(&mut incoming).await;
+    rpc.respond(json!(17), Ok(json!("run the first"))).await;
+    assert!(agent.heard.try_recv().is_err());
+    assert!(!rpc.confirmed_gone());
+}
+
+#[tokio::test]
+async fn connections_that_bring_nothing_are_not_made_without_end() {
+    let (wire, _agent, _rpc, mut incoming) = connect().await;
+    let started = std::time::Instant::now();
+    let cuts = async {
+        loop {
+            wire.cut(wire.connected() - 1);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = is_lost(&mut incoming) => {}
+        () = cuts => {}
+    }
+    assert!(started.elapsed() < WITHIN * 2);
+    assert!(wire.connected() > 2, "it did try again");
+}
+
 #[tokio::test]
 async fn a_prompt_that_may_not_have_arrived_is_never_sent_again() {
     let (mut wire, mut agent, rpc, mut incoming) = connect().await;
@@ -385,15 +493,13 @@ async fn a_second_loss_is_taken_up_like_the_first() {
 }
 
 fn line(sent: &mut Sent, message: Value) {
-    sent.waiting
-        .push_back((Source::Adapter, Write::Line(message.to_string())));
+    sent.queue(Write::Line(message.to_string()));
     sent.wrote();
 }
 
 fn note(sent: &mut Sent, value: Value) -> Metadata {
     let meta = turns(value);
-    sent.waiting
-        .push_back((Source::Adapter, Write::Note(meta.clone())));
+    sent.queue(Write::Note(meta.clone()));
     sent.wrote();
     meta
 }
@@ -426,15 +532,109 @@ fn an_answer_never_goes_to_a_later_request_with_the_same_number() {
     assert!(sent.heard(1, ask, false));
     line(&mut sent, json!({ "id": 17, "result": "allow" }));
     assert!(sent.heard(2, ask, false));
-    sent.resumed(&Metadata::new());
+    sent.resumed(&Metadata::new(), 2);
     assert!(!sent.heard(2, ask, true), "it was asked already");
     assert!(sent.waiting.is_empty(), "the answer was to the one before");
 
     line(&mut sent, json!({ "id": 17, "result": "deny" }));
-    sent.resumed(&Metadata::new());
+    sent.resumed(&Metadata::new(), 2);
     assert!(!sent.heard(2, ask, true));
-    let answer = Write::Line(json!({ "id": 17, "result": "deny" }).to_string());
-    assert_eq!(sent.waiting, [(Source::Again, answer)]);
+    assert_eq!(sent.waiting, [answer(2, "deny")]);
+}
+
+/// The answer `what` to number 17, asked on line `asked`.
+fn answer(asked: u64, what: &str) -> (Source, Write) {
+    let line = json!({ "id": 17, "result": what }).to_string();
+    (Source::Answer(asked), Write::Line(line))
+}
+
+/// A tracker that heard 17 asked on line 1.
+fn asked() -> (Sent, &'static str) {
+    let ask = r#"{"id":17,"method":"approve"}"#;
+    let mut sent = Sent::new(&Metadata::new(), 0);
+    assert!(sent.heard(1, ask, false));
+    (sent, ask)
+}
+
+#[test]
+fn a_waiting_answer_goes_only_once_its_own_request_is_known_to_be_open() {
+    // Withdrawn meanwhile, and its number given to another.
+    let (mut sent, ask) = asked();
+    sent.queue(answer(1, "allow").1);
+    sent.resumed(&Metadata::new(), 3);
+    assert!(sent.waiting.is_empty());
+    assert!(sent.heard(3, ask, false), "it's a new request");
+    assert!(sent.waiting.is_empty());
+    sent.queue(answer(3, "deny").1);
+    assert_eq!(sent.waiting, [answer(3, "deny")]);
+
+    // Still open, also when the next connection is lost before the holder says so.
+    let (mut sent, ask) = asked();
+    sent.queue(answer(1, "allow").1);
+    sent.resumed(&Metadata::new(), 3);
+    let after = note(&mut sent, json!("after"));
+    assert_eq!(sent.certain(&after), Some(1));
+    sent.resumed(&after, 3);
+    assert!(!sent.heard(1, ask, true));
+    assert_eq!(sent.waiting, [answer(1, "allow")]);
+    sent.wrote();
+    assert!(sent.waiting.is_empty());
+}
+
+#[test]
+fn an_answer_given_as_the_holder_catches_up_waits_for_the_same_proof() {
+    let (mut sent, ask) = asked();
+    sent.resumed(&Metadata::new(), 3);
+    sent.queue(answer(1, "allow").1);
+    assert!(sent.waiting.is_empty());
+    assert!(sent.heard(3, ask, false));
+    assert!(sent.waiting.is_empty(), "that's another request");
+
+    // Given before the holder lists its request as open, or after.
+    for early in [true, false] {
+        let (mut sent, ask) = asked();
+        sent.resumed(&Metadata::new(), 3);
+        if early {
+            sent.queue(answer(1, "allow").1);
+            assert!(sent.waiting.is_empty());
+        }
+        assert!(!sent.heard(1, ask, true));
+        if !early {
+            sent.queue(answer(1, "allow").1);
+        }
+        assert_eq!(sent.waiting, [answer(1, "allow")]);
+    }
+}
+
+#[test]
+fn only_answers_are_held_back() {
+    let (mut sent, _) = asked();
+    // (The second answer to one request is for none that's known.)
+    sent.queue(answer(1, "allow").1);
+    sent.queue(answer(1, "allow").1);
+    let others = [
+        Write::Line(json!({ "id": 1, "method": "turn/interrupt" }).to_string()),
+        Write::Line(json!({ "method": "session/cancel" }).to_string()),
+        Write::Signal("SIGTERM".into()),
+    ];
+    for write in &others {
+        sent.queue(write.clone());
+    }
+    sent.resumed(&Metadata::new(), 3);
+    let others = others.map(|write| (Source::Adapter, write));
+    assert_eq!(sent.waiting, others);
+    sent.queue(answer(1, "allow").1);
+    assert_eq!(sent.waiting, others);
+}
+
+#[test]
+fn a_number_given_to_another_request_before_its_answer_came_is_in_doubt() {
+    let (mut sent, ask) = asked();
+    assert!(sent.heard(2, ask, false), "heard as it was said");
+    assert!(!sent.doubtful);
+    sent.resumed(&Metadata::new(), 4);
+    assert!(!sent.heard(4, ask, false));
+    assert!(sent.doubtful);
 }
 
 #[test]
