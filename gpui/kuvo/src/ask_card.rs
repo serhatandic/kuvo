@@ -996,6 +996,39 @@ mod tests {
         assert_eq!((place.shown(), place.words()), (None, None));
     }
 
+    #[gpui::test]
+    fn question_words_return_after_a_failed_reply_and_an_incomplete_list(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::unsent::init(folder.path().to_owned(), None, cx));
+        for group in [None, Some("grp_blog")] {
+            let client = BoxClient::new(crate::stand_in::StandIn::new(crate::stand_in::Replies::Never));
+            let card = cx.new(|cx| AskCard::new(client, "ses_cms".into(), Some("one"), cx));
+            let mut question = crate::stand_in::cms_question();
+            question["group"] = serde_json::json!(group);
+            let waiting = || serde_json::from_value(serde_json::json!({ "asks": [question] })).unwrap();
+            card.update(cx, |card, cx| {
+                card.take_for(waiting(), group, cx);
+                card.words.update(cx, |field, cx| field.set_text("half an answer".to_owned(), cx));
+            });
+            card.update(cx, |card, cx| {
+                let refused = kuvo_box::Refusal::from_answer(503, br#"{"message":"The engine isn't answering."}"#);
+                card.answered("frm_cms", Err(kuvo_box::Error::Refused(refused)), cx);
+                assert!(card.is_asking());
+                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()) };
+                card.take_for(incomplete, group, cx);
+                assert!(!card.is_asking());
+            });
+            card.update(cx, |card, cx| {
+                card.take_for(waiting(), group, cx);
+                assert_eq!(card.words.read(cx).text(), "half an answer");
+                let gone = kuvo_box::Refusal::from_answer(404, br#"{"message":"It isn't waiting any more."}"#);
+                card.answered("frm_cms", Err(kuvo_box::Error::Refused(gone)), cx);
+                card.take_for(waiting(), group, cx);
+                assert!(card.words.read(cx).text().is_empty());
+            });
+        }
+    }
+
     /// A group chat's card reads the whole of what its bot asks before it keeps only the chat's:
     /// neither what's asked outside the chat nor a list that isn't whole loses an unfinished answer.
     #[gpui::test]

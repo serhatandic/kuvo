@@ -678,57 +678,18 @@ impl Permission {
     }
 }
 
-/// Where `session` runs here: with the coding agents.
-struct Place(Dispatcher, DispatchRequest);
-
-impl Place {
-    async fn of(
-        engine: &Engine,
-        session: &str,
-        dispatcher: Dispatcher,
-        viewer: &DispatchRequest,
-    ) -> Result<Self, Refusal> {
-        match engine.agent_sessions.get() {
-            Some(agents) if agents.session(session).await.ok().flatten().is_some() => {
-                Ok(Self(dispatcher, viewer.clone()))
-            }
-            _ => Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")),
-        }
-    }
-
-    fn target(&self) -> Target<'_> {
-        Target(&self.0, &self.1)
-    }
-}
-
-async fn found(
-    engine: &Engine,
-    session: &str,
-    viewer: &DispatchRequest,
-    dispatcher: Dispatcher,
-) -> Result<Vec<Ask>, Refusal> {
-    let place = Place::of(engine, session, dispatcher, viewer).await?;
-    found_on(engine, &place.target(), session, false, Some(viewer)).await
-}
-
 async fn found_on(
     engine: &Engine,
     target: &Target<'_>,
     session: &str,
     live: bool,
-    viewer: Option<&DispatchRequest>,
 ) -> Result<Vec<Ask>, Refusal> {
-    let path = format!("api/session/{}", api::segment(session));
-    let top = target
-        .call::<Session>(engine, &path)
-        .await
-        .map_err(|error| {
-            if error.missing() {
-                Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
-            } else {
-                unavailable()
-            }
-        })?;
+    // A 404 clears the stream and tells a replying client to discard the answer.
+    // Only a successful lookup can say that. Use the same header throughout this read.
+    let agents = engine.agent_sessions.get().ok_or_else(unavailable)?;
+    let header = agents.session(session).await.map_err(|_| unavailable())?
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."))?;
+    let top: Session = serde_json::from_value(Value::Object(header)).map_err(|_| unavailable())?;
     // (A coding agent's subagents aren't conversations of their own here.)
     let askers = vec![session.to_owned()];
 
@@ -755,8 +716,8 @@ async fn found_on(
         found.extend(forms.into_iter().map(|form| form.card(asker)));
     }
     found.extend(shared_forms(engine, target, session, top.directory(), &askers).await?);
-    if let (Some(source), Some(viewer)) = (&engine.external_asks, viewer) {
-        for ask in source.list(&askers, viewer).await? {
+    if let Some(source) = &engine.external_asks {
+        for ask in source.list(&askers, target.1).await? {
             if !askers.iter().any(|session| session == ask.card.session()) {
                 continue;
             }
@@ -776,7 +737,18 @@ async fn found_on(
         }
     }
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
-    if !found.is_empty() && let Some(group) = engine.turn_group(session).await {
+    // Group identity is part of a question's draft key. Never publish it as an
+    // ungrouped replacement when its turn couldn't be read.
+    let group = if found.is_empty() {
+        None
+    } else {
+        match crate::group_turn::read_from(agents.as_ref(), session).await {
+            Ok(group) => group,
+            Err(_) if found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..))) => return Err(unavailable()),
+            Err(_) => None,
+        }
+    };
+    if let Some(group) = group {
         for ask in &mut found {
             // The vault and browser keep which turn asked, even when that turn's long gone.
             if matches!(ask.answer, Answer::External(ExternalAskKind::Vault | ExternalAskKind::Browser)) { continue; }
@@ -917,7 +889,7 @@ async fn reading(
     viewer: &DispatchRequest,
     dispatcher: Dispatcher,
 ) -> Result<Value, Refusal> {
-    let mut asks = found(engine, session, viewer, dispatcher)
+    let mut asks = found_on(engine, &Target(&dispatcher, viewer), session, false)
         .await?
         .into_iter()
         .map(|ask| ask.card)
@@ -1041,9 +1013,9 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 .decode_utf8()
                 .map_err(|_| gone())?;
             let given = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
-            let place = Place::of(&here, &session, call.dispatcher(), &call.request).await?;
-            let target = place.target();
-            let found = found_on(&here, &target, &session, true, Some(&call.request))
+            let dispatcher = call.dispatcher();
+            let target = Target(&dispatcher, &call.request);
+            let found = found_on(&here, &target, &session, true)
                 .await?
                 .into_iter()
                 .find(|item| item.id == ask)
@@ -1239,6 +1211,133 @@ fn clip(words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    /// The coding agent's inventory fails while a question is open. The next update
+    /// after recovery must still show the question, without an empty list in between.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_lookup_never_says_a_question_is_gone() {
+        use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+        use http::{Method, StatusCode};
+        use http_body_util::BodyExt;
+        use kuvo_protocol::routes::{
+            get_kuvo_agents_api_session_id as session,
+            get_kuvo_agents_api_session_id_form as forms,
+            get_kuvo_agents_api_session_id_permission as permissions,
+        };
+        use kuvo_server::{Access, Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, RouteReply, Transport};
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::Notify;
+
+        #[derive(Clone, Copy)]
+        enum Lookup { Waiting, Busy, GroupUnreadable, Recovered, Gone }
+        struct Inventory {
+            lookup: Mutex<Lookup>,
+            failed: Notify,
+        }
+        impl AgentSessionSource for Inventory {
+            fn inventory(&self) -> AgentSessionRead<'_> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<serde_json::Map<String, Value>>> {
+                Box::pin(async move {
+                    match *self.lookup.lock().unwrap() {
+                        Lookup::Busy => {
+                            self.failed.notify_one();
+                            Err(std::io::Error::other("temporary read failure"))
+                        }
+                        Lookup::Gone => Ok(None),
+                        _ => Ok(Some(json!({"id": id}).as_object().unwrap().clone())),
+                    }
+                })
+            }
+
+            fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
+                Box::pin(async move {
+                    if matches!(*self.lookup.lock().unwrap(), Lookup::GroupUnreadable) {
+                        return Err(std::io::Error::other("temporary transcript failure"));
+                    }
+                    Ok(vec![json!({"type":"user","metadata":{"kuvo":{"groupCard":"grp_blog"}}})])
+                })
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let inventory = Arc::new(Inventory { lookup: Mutex::new(Lookup::Waiting), failed: Notify::new() });
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(inventory.clone());
+        let mut routes = Registry::new();
+        engine.register(&mut routes);
+        routes.register::<session::Spec, _, _>(Access::Any, |_| async {
+            Ok(RouteReply::json::<200>(session::Status200 { data: json!({"id":"ses_cms"}) }))
+        });
+        routes.register::<permissions::Spec, _, _>(Access::Any, |_| async {
+            Ok(RouteReply::json::<200>(permissions::Status200 { data: vec![] }))
+        });
+        let agent = inventory.clone();
+        routes.register::<forms::Spec, _, _>(Access::Any, move |_| {
+            let recovered = matches!(*agent.lookup.lock().unwrap(), Lookup::Recovered);
+            async move {
+                let question = |id: &str| json!({
+                    "id":id, "metadata":{"kind":"question"},
+                    "fields":[{"type":"string","key":"q0","title":"Which one?"}]
+                });
+                let mut data = vec![question("frm_cms")];
+                if recovered {
+                    data.push(question("frm_next"));
+                }
+                Ok(RouteReply::json::<200>(forms::Status200 { data }))
+            }
+        });
+        let dispatcher = routes.build(LineTiming::default());
+        let request = |method, suffix: &str| DispatchRequest {
+            method,
+            path: format!("kuvo/sessions/ses_cms/asks{suffix}"),
+            headers: Default::default(),
+            body: if suffix == "/frm_cms" {
+                json!({"answers":{"q0":"draft"}}).to_string().into()
+            } else {
+                Default::default()
+            },
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        async fn next(stream: &mut kuvo_server::Reply) -> Value {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.body.frame())
+                .await.expect("no ask update").unwrap().unwrap();
+            serde_json::from_slice(&frame.into_data().unwrap()).unwrap()
+        }
+        let mut stream = dispatcher.dispatch(request(Method::GET, "/events"), Default::default()).await;
+        assert_eq!(stream.status, StatusCode::OK);
+        let first = next(&mut stream).await;
+        assert_eq!(first["asks"][0]["id"], "frm_cms");
+        assert_eq!(first["asks"][0]["group"], "grp_blog");
+
+        let change = |lookup| {
+            *inventory.lookup.lock().unwrap() = lookup;
+            engine.state.send_modify(|_| {});
+        };
+        change(Lookup::Busy);
+        tokio::select! {
+            biased;
+            unexpected = next(&mut stream) => panic!("failed read published {unexpected}"),
+            () = inventory.failed.notified() => {}
+        }
+        let reply = || dispatcher.dispatch(request(Method::POST, "/frm_cms"), Default::default());
+        assert_eq!(reply().await.status, StatusCode::SERVICE_UNAVAILABLE);
+        // Losing just the group would change the question's draft key.
+        change(Lookup::GroupUnreadable);
+        let read = dispatcher.dispatch(request(Method::GET, ""), Default::default()).await;
+        assert_eq!(read.status, StatusCode::SERVICE_UNAVAILABLE);
+        change(Lookup::Recovered);
+        let recovered = next(&mut stream).await;
+        assert_eq!(recovered["asks"][0]["id"], "frm_cms");
+        assert_eq!(recovered["asks"][0]["group"], "grp_blog");
+        assert_eq!(recovered["asks"][1]["id"], "frm_next");
+
+        change(Lookup::Gone);
+        assert_eq!(next(&mut stream).await, json!({"asks":[]}));
+        assert_eq!(reply().await.status, StatusCode::NOT_FOUND);
+    }
 
     fn choices(answers: &[&str]) -> Value {
         answers.iter().map(|answer| json!({ "answer": answer, "title": answer })).collect()

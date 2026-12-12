@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 - If the Vault requests your bots left waiting can't be read after a restart, the bell and those bots' conversations say so instead of showing none, and the saved requests are left untouched.
+- Unfinished answers in conversations and group chats survive a temporary failure to read the conversation.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
