@@ -433,14 +433,19 @@ pub fn recolor(runs: Vec<TextRun>, range: Range<usize>, color: Hsla) -> Vec<Text
     out
 }
 
+/// Plain text's one run, in the UI font and `color`: for colouring parts of it (`recolor`).
+pub fn plain_runs(text: &str, color: Hsla) -> Vec<TextRun> {
+    let font = gpui::Font { family: UI_FONT.into(), weight: REGULAR, ..gpui::font(UI_FONT) };
+    vec![TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None }]
+}
+
 /// Plain text's runs with its items' numbers muted (none when it names none).
 pub fn item_runs(text: &str, color: Hsla, muted: Hsla) -> Option<Vec<TextRun>> {
     let labels = item_labels(text);
     if labels.is_empty() {
         return None;
     }
-    let font = gpui::Font { family: UI_FONT.into(), weight: REGULAR, ..gpui::font(UI_FONT) };
-    let mut runs = vec![TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None }];
+    let mut runs = plain_runs(text, color);
     for label in labels {
         runs = recolor(runs, label.number_range, muted);
     }

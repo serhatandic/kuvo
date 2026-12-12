@@ -226,12 +226,57 @@ pub enum How {
     Bare { size: Option<u64> },
 }
 
-/// What a sent message of yours shows: its words without the names the composer wrote in them for
-/// each file (`[crash.log]`, only for the agent, which still gets them), and its files, in the order
-/// they were attached (as their names stand in the words).
+/// What a sent message of yours shows: its words as written, with the name the composer wrote in
+/// them for each file (`[crash.log]`) where it stands, beside what it was said about; and its
+/// files, in the order they were attached (as their names stand in the words).
 pub struct Sent {
     pub parts: Parts,
     pub carried: Vec<Carried>,
+    /// Where each file's `[name]` stands in `parts.words` (brackets included), in order. A `[name]`
+    /// that's no file's ("[Image 3]", "[todo]") isn't among them.
+    pub names: Vec<Range<usize>>,
+}
+
+impl Sent {
+    /// Its words without its files' names: what's left to say once its tiles say the files.
+    pub fn words_alone(&self) -> Parts {
+        cut_names(self.parts.clone(), self.names.clone())
+    }
+
+    /// The names its words write for its files, each as written ("notes (2).md"), once each.
+    pub fn written(&self) -> Vec<String> {
+        let mut written: Vec<String> = Vec::new();
+        for range in &self.names {
+            let name = self.parts.words[range.start + 1..range.end - 1].to_owned();
+            if !written.contains(&name) {
+                written.push(name);
+            }
+        }
+        written
+    }
+
+    /// Whether it says nothing but its files: no words beside their names.
+    pub fn only_files(&self) -> bool {
+        !self.carried.is_empty() && self.words_alone().words.trim().is_empty()
+    }
+}
+
+/// Where each of `names` (as written, without brackets) stands as `[name]` in `text`, in order,
+/// brackets included: how sent words draw their files' names as the composer drew them.
+pub fn names_in(text: &str, names: &[String]) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for name in names {
+        let written = format!("[{name}]");
+        found.extend(text.match_indices(&written).map(|(at, _)| at..at + written.len()));
+    }
+    found.sort_by_key(|range| (range.start, std::cmp::Reverse(range.end)));
+    let mut kept: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for range in found {
+        if kept.last().is_none_or(|last| last.end <= range.start) {
+            kept.push(range);
+        }
+    }
+    kept
 }
 
 /// The files `user` carried: those in the message, then those it sent as paths (its parts name
@@ -285,18 +330,17 @@ pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
             carried.push(each);
         }
     }
-    let (parts, carried) = without_names(parts, carried);
-    Sent { parts, carried }
+    named(parts, carried)
 }
 
-/// What a message's box said it carries (`attachments`), each where it is, and its words without
-/// the `[name]` its box placed for each. `more` that its box didn't say (sent from here, its copy
-/// came without them) go after, their names taken out as before.
+/// What a message's box said it carries (`attachments`), each where it is, and where the `[name]`
+/// its box placed for each stands. `more` that its box didn't say (sent from here, its copy came
+/// without them) go after, their names found as before.
 fn of_said(user: &UserMessage, parts: Parts, said: &[Said], more: Vec<Carried>) -> Sent {
     let mut carried: Vec<Carried> = said.iter().map(|each| carried_of(&user.id, each)).collect();
     let words = parts.words.as_str();
-    // (A place that isn't its `[name]` in these words, as words read apart from the box's, stays.)
-    let cut: Vec<Range<usize>> = said
+    // (A place that isn't its `[name]` in these words, as words read apart from the box's, isn't one.)
+    let mut names: Vec<Range<usize>> = said
         .iter()
         .filter_map(|each| Some((each.written?.range(), &each.name)))
         .filter(|(range, name)| {
@@ -304,11 +348,14 @@ fn of_said(user: &UserMessage, parts: Parts, said: &[Said], more: Vec<Carried>) 
         })
         .map(|(range, _)| range)
         .collect();
-    let parts = cut_names(parts, cut);
+    names.sort_by_key(|range| range.start);
+    names.dedup();
     let more: Vec<Carried> = more.into_iter().filter(|each| !carried.iter().any(|known| known.same(each))).collect();
-    let (parts, more) = without_names(parts, more);
+    let (found, more) = place_names(&parts, more, &names);
+    names.extend(found);
+    names.sort_by_key(|range| range.start);
     carried.extend(more);
-    Sent { parts, carried }
+    Sent { parts, carried, names }
 }
 
 /// A file its box said, as a tile draws it: a picture among the conversation's pictures
@@ -340,16 +387,23 @@ pub fn sent_file(path: &str, uri: Option<&str>) -> crate::shown_files::ShownFile
     }
 }
 
-/// `parts`' words without the `[name]` written for each of `carried`, and `carried` ordered as
-/// their names stand. A name stands once for each file; a second "notes.md" is "[notes (2).md]".
-/// What was pasted is never touched.
-pub fn without_names(parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Carried>) {
+/// `parts` as written, with where the `[name]` written for each of `carried` stands, and `carried`
+/// ordered as their names stand. A name stands once for each file; a second "notes.md" is
+/// "[notes (2).md]". What was pasted is never a name.
+pub fn named(parts: Parts, carried: Vec<Carried>) -> Sent {
+    let (names, carried) = place_names(&parts, carried, &[]);
+    Sent { parts, carried, names }
+}
+
+/// Where the `[name]` written for each of `carried` stands in `parts`' words (none in what was
+/// pasted, nor at a place already `taken`), in order, and `carried` ordered as their names stand.
+fn place_names(parts: &Parts, carried: Vec<Carried>, taken: &[Range<usize>]) -> (Vec<Range<usize>>, Vec<Carried>) {
     let words = parts.words.as_str();
     let pasted = |at: usize| parts.pasted.iter().any(|each| each.start <= at && at < each.end);
     let mut tokens: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
     for (start, _) in words.match_indices('[') {
         let Some(end) = words[start + 1..].find([']', '[', '\n']).filter(|end| words.as_bytes()[start + 1 + end] == b']') else { continue };
-        if !pasted(start) {
+        if !pasted(start) && !taken.iter().any(|range| range.start <= start && start < range.end) {
             tokens.push((start..start + end + 2, &words[start + 1..start + 1 + end]));
         }
     }
@@ -369,12 +423,11 @@ pub fn without_names(parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Carried
             }
         }
     }
-    let found: Vec<(Option<std::ops::Range<usize>>, Carried)> = carried.into_iter().zip(at).map(|(each, at)| (at.map(|t| tokens[t].0.clone()), each)).collect();
-    let mut found = found;
-    let cut: Vec<std::ops::Range<usize>> = found.iter().filter_map(|(range, _)| range.clone()).collect();
-    let parts = cut_names(parts, cut);
+    let mut found: Vec<(Option<std::ops::Range<usize>>, Carried)> = carried.into_iter().zip(at).map(|(each, at)| (at.map(|t| tokens[t].0.clone()), each)).collect();
+    let mut names: Vec<std::ops::Range<usize>> = found.iter().filter_map(|(range, _)| range.clone()).collect();
+    names.sort_by_key(|range| range.start);
     found.sort_by_key(|(range, _)| range.as_ref().map_or(usize::MAX, |range| range.start));
-    (parts, found.into_iter().map(|(_, each)| each).collect())
+    (names, found.into_iter().map(|(_, each)| each).collect())
 }
 
 /// `parts`' words without each of `cut` (a `[name]`, each with one space beside it: the one after,
@@ -480,7 +533,7 @@ mod tests {
     fn a_file_kept_in_a_folder_is_named_by_its_file_alone_and_its_name_in_the_words_goes() {
         let sent = of_message(&user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"])));
         assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
-        assert_eq!(sent.parts.words, "read this");
+        assert_eq!(sent.words_alone().words, "read this");
     }
 
     #[test]
@@ -491,13 +544,14 @@ mod tests {
         assert_eq!(names, ["notes.md", "Pasted Image.png", "notes.md"]);
         assert_eq!(sent.carried[1].how, How::Picture("msg_1#0".into()));
         // (A second "notes.md" is "[notes (2).md]": the first path goes with the first name.)
-        assert_eq!(sent.parts.words, "see and, then [Image 3] and");
+        assert_eq!(sent.words_alone().words, "see and, then [Image 3] and");
     }
 
     #[test]
     fn a_file_whose_own_name_is_numbered_keeps_it() {
         let carried = vec![Carried::new("notes.md".into(), How::Bare { size: None }), Carried::new("notes (2).md".into(), How::Bare { size: None })];
-        let (shown, ordered) = without_names(Parts::words("[notes (2).md] [notes.md] ok"), carried);
+        let sent = named(Parts::words("[notes (2).md] [notes.md] ok"), carried);
+        let (shown, ordered) = (sent.words_alone(), sent.carried);
         assert_eq!(shown.words, "ok");
         assert_eq!(ordered.iter().map(|each| each.name.as_str()).collect::<Vec<_>>(), ["notes (2).md", "notes.md"]);
     }
@@ -507,7 +561,9 @@ mod tests {
         let mut parts = Parts::words("[a.log] check:\n[b.log]\nline");
         parts.pasted = vec![Pasted { start: 15, end: parts.words.len() }];
         let carried = vec![Carried::new("a.log".into(), How::Bare { size: None }), Carried::new("b.log".into(), How::Bare { size: None })];
-        let (shown, ordered) = without_names(parts, carried);
+        let sent = named(parts, carried);
+        assert_eq!(sent.written(), ["a.log"], "a name in the paste is the paste's");
+        let (shown, ordered) = (sent.words_alone(), sent.carried);
         // (The "[b.log]" inside the paste is part of it, not a file's name.)
         assert_eq!(shown.words, "check:\n[b.log]\nline");
         assert_eq!(&shown.words[shown.pasted[0].range()], "[b.log]\nline");
@@ -539,7 +595,35 @@ mod tests {
         let hows: Vec<&How> = sent.carried.iter().map(|each| &each.how).collect();
         assert_eq!(hows, [&How::Path("/b/y/notes.md".into()), &How::Picture("msg_1#0".into()), &How::Path("/b/x/notes.md".into())]);
         assert_eq!(sent.carried[0].said.as_ref().map(Tile::detail).as_deref(), Some("Markdown · 2 KB"));
-        assert_eq!(sent.parts.words, "see and [Image 3] then");
+        assert_eq!(sent.words_alone().words, "see and [Image 3] then");
+        // (Its words stay as written, each file's name where it stands; "[Image 3]" is no file's.)
+        assert_eq!(sent.parts.words, words);
+        assert_eq!(sent.names, [0..14, 19..37, 57..67]);
+        assert_eq!(sent.written(), ["notes (2).md", "Pasted Image.png", "notes.md"]);
+        assert_eq!(names_in(words, &sent.written()), sent.names);
+    }
+
+    /// Nine pictures alike in name, each written before what's said about it: every name stays
+    /// where it was written, in order, each the one its own file was attached as.
+    #[test]
+    fn names_alike_stay_beside_what_was_said_about_each() {
+        let names: Vec<String> = (30..39).map(|n| format!("Pasted Image 2026-12-12 at 10.25.{n}.png")).collect();
+        let mut words = String::new();
+        let mut said = Vec::new();
+        for (n, name) in names.iter().enumerate() {
+            let start = words.len();
+            words.push_str(&format!("[{name}] comment {n} [sic]\n"));
+            said.push(serde_json::json!({ "name": name, "kind": "picture", "file": n, "written": { "start": start, "end": start + name.len() + 2 } }));
+        }
+        let files: Vec<serde_json::Value> = names.iter().map(|name| serde_json::json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": "data:image/png;base64,AQID" } })).collect();
+        let sent = of_message(&said_by_box(serde_json::json!(files), &words, serde_json::json!([]), serde_json::json!(said)));
+        assert_eq!(sent.parts.words, words, "as written");
+        assert_eq!(sent.written(), names);
+        for (n, range) in sent.names.iter().enumerate() {
+            assert_eq!(&words[range.clone()], format!("[{}]", names[n]));
+            assert!(words[range.end..].starts_with(&format!(" comment {n} [sic]")), "beside its own comment");
+        }
+        assert!(!sent.only_files());
     }
 
     #[test]
@@ -547,7 +631,7 @@ mod tests {
         // (The words read as a file's name to the app; its box says there's none.)
         let sent = of_message(&said_by_box(serde_json::json!([]), "[crash.log] is attached", serde_json::json!(["/b/crash.log"]), serde_json::json!([])));
         assert!(sent.carried.is_empty());
-        assert_eq!(sent.parts.words, "[crash.log] is attached");
+        assert_eq!(sent.words_alone().words, "[crash.log] is attached");
     }
 
     #[test]
@@ -555,7 +639,7 @@ mod tests {
         // (Words read apart from its box's: a place that isn't a "[name]" in them isn't cut.)
         let sent = of_message(&said_by_box(serde_json::json!([]), "hello [b.log] there", serde_json::json!([]), serde_json::json!([{ "name": "a.log", "kind": "text", "written": { "start": 6, "end": 13 } }, { "name": "b.log", "kind": "text", "written": { "start": 40, "end": 47 } }])));
         // (Not "[a.log]" where its box placed it, nor in the words at all.)
-        assert_eq!(sent.parts.words, "hello [b.log] there");
+        assert_eq!(sent.words_alone().words, "hello [b.log] there");
         assert_eq!(sent.carried.len(), 2);
         assert_eq!(sent.carried[0].how, How::Bare { size: None });
     }
@@ -567,7 +651,7 @@ mod tests {
         assert!(message.attachments.is_none());
         let sent = of_message(&message);
         assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
-        assert_eq!(sent.parts.words, "read this");
+        assert_eq!(sent.words_alone().words, "read this");
     }
 
     /// A sent file's tile, opened on the conversation's computer: by the address its box gave it

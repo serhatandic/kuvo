@@ -270,6 +270,26 @@ pub struct Atom {
 /// Finds a text's atoms, in order (`TextField::set_atoms`).
 pub type FindAtoms = std::rc::Rc<dyn Fn(&str) -> Vec<Atom>>;
 
+/// A name's pill (an attachment's, "crash.log"): out into the gap either side of its words, in from
+/// its line's top and bottom, its words in the accent. A field's chips and a sent message's names
+/// ([`crate::selection::name_chip`]) are drawn by these alike.
+pub(crate) mod name_pill {
+    use gpui::{Bounds, Hsla, Pixels, point, px, size};
+
+    /// How far the pill reaches past its words at each side, into the gap around them.
+    pub const OUT: Pixels = px(4.);
+    pub const RADIUS: Pixels = px(5.);
+
+    /// The pill around a line's `words` (as laid out, its line's height).
+    pub fn around(words: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(point(words.origin.x - OUT, words.origin.y + px(1.)), size(words.size.width + OUT * 2., words.size.height - px(2.)))
+    }
+
+    pub fn fill(colors: &crate::theme::Colors) -> Hsla {
+        colors.accent.opacity(0.12)
+    }
+}
+
 /// What an edit took whole of the field's atoms (Backspace over a chip, a cut), by their keys:
 /// its owner lets go of what they stood for.
 #[derive(Clone, Debug, PartialEq, Eq)]
