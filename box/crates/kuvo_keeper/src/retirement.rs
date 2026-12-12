@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use kuvo_store::{files, home::Home, locks};
@@ -11,6 +12,8 @@ use kuvo_store::{files, home::Home, locks};
 use crate::{Release, fleet};
 
 const RETIRED: &str = ".retired-";
+/// How long a sweep waits for the selection, as the keeper does for its own rounds.
+const SELECTING: Duration = Duration::from_secs(5);
 
 fn lease_path(home: &Path, release: &Release) -> io::Result<PathBuf> {
     let dir = home.join("run/release-leases");
@@ -63,10 +66,28 @@ pub fn lease_running_release(home: &Path) -> io::Result<Option<File>> {
 }
 
 pub(crate) fn sweep(home: &Home, staged: &Release) -> io::Result<()> {
+    sweep_waiting(home, staged, || {
+        std::thread::sleep(Duration::from_millis(20));
+    })
+}
+
+/// The keeper takes the selection for a moment in each of its rounds. A sweep that meets one waits
+/// for it (`wait`, between tries): given up, unused releases would stay until the next staging.
+fn sweep_waiting(home: &Home, staged: &Release, mut wait: impl FnMut()) -> io::Result<()> {
     let versions = home.root().join("versions");
     let mut retired = Vec::new();
     {
-        let selection = crate::lease::Lease::take(home, crate::lease::SELECTION)?;
+        let until = Instant::now() + SELECTING;
+        let selection = loop {
+            match crate::lease::Lease::take(home, crate::lease::SELECTION) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
+                {
+                    wait();
+                }
+                result => break result?,
+            }
+        };
         if home.run().join("previous").try_exists()? {
             return Ok(());
         }
@@ -118,4 +139,52 @@ fn retire(home: &Path, versions: &Path, release: &Release) -> io::Result<PathBuf
         .keep();
     files::replace_synced(&release.folder(home), &retired.join("release"))?;
     Ok(retired)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lease::{Lease, SELECTION};
+
+    /// Each sweep here starts while the keeper has the selection, which lets go only once the sweep
+    /// has been refused it.
+    #[test]
+    fn a_sweep_that_meets_the_keepers_round_still_retires_what_nothing_runs() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().join("home")).unwrap();
+        files::create_private_dirs(&home.run()).unwrap();
+        let release = |name: &str| -> Release {
+            let release: Release = format!("versions/{name}/bin").parse().unwrap();
+            let program = release.executable(home.root());
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(program, b"program").unwrap();
+            release
+        };
+        let unused = release("0.7.1-111111111111");
+        let used = release("0.7.2-222222222222");
+        let current = release("0.8.0-beta.1-000000000000");
+        let staged = release("0.8.0-333333333333");
+        fs::write(home.root().join(crate::SELECTOR), current.to_string()).unwrap();
+        let kept = |release: &Release| release.executable(home.root()).is_file();
+        let sweep_during_a_round = || {
+            let mut round = Some(Lease::take(&home, SELECTION).unwrap());
+            let mut refused = 0;
+            sweep_waiting(&home, &staged, || {
+                refused += 1;
+                drop(round.take());
+            })
+            .unwrap();
+            assert_eq!(refused, 1, "the sweep met the keeper's round");
+        };
+
+        let running = share(home.root(), &used).unwrap();
+        sweep_during_a_round();
+        assert!(!kept(&unused), "a superseded release has been retired");
+        assert!(kept(&used), "a running holder protects its own release");
+
+        drop(running);
+        sweep_during_a_round();
+        assert!(!kept(&used), "its release goes once the holder has exited");
+        assert!(kept(&current) && kept(&staged));
+    }
 }
