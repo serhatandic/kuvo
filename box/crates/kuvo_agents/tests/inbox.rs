@@ -2573,6 +2573,30 @@ async fn agent_exit_retry_stopped_during_the_handover_never_starts_again() {
 }
 
 #[tokio::test]
+async fn agent_exit_retry_stopped_while_the_handover_is_under_way_never_starts_again() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitmidway");
+    let turn = case.waits_to_retry(&id).await;
+    let (handover, ends) = {
+        let mut handing = Box::pin(case.runs.hand_over(Default::default()));
+        assert!(futures_util::poll!(&mut handing).is_pending());
+        let stopping = async {
+            assert!(case.runs.interrupt_turns(id.clone(), vec![turn]).await.unwrap());
+            case.idles(&id).await
+        };
+        let (handover, ends) = tokio::join!(handing, stopping);
+        (handover.unwrap(), ends)
+    };
+    // Whichever came first, Stop answered once the conversation said so.
+    assert_eq!(ends.first().map(|end| &end["outcome"]), Some(&json!("interrupted")), "{ends:?}");
+    let _before = case.next(handover).await;
+    tokio::time::sleep(PAST_RETRY).await;
+    let runs = case.runs();
+    assert!(runs.iter().skip(3).all(|text| text == "next message"), "{runs:?}");
+    assert_eq!(case.idles(&id).await[0]["outcome"], "interrupted");
+}
+
+#[tokio::test]
 async fn agent_exit_retry_is_stopped_under_the_next_resident_as_the_turn_it_is() {
     let mut case = Case::new().await;
     let id = case.create("ses_exitnextstop");

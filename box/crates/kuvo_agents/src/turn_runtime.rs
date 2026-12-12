@@ -75,8 +75,9 @@ const TURN_START: Duration = Duration::from_secs(180);
 /// The OpenCode adapter can need two bounded native HTTP calls to take it back.
 const START_ABORT_GRACE: Duration = Duration::from_secs(70);
 
-/// How long a resident making way waits for what a gone process did to be saved.
-const RETRY_SETTLE: Duration = Duration::from_secs(1);
+/// How long a resident making way waits for what a gone process did to be saved: a part of the two
+/// seconds its whole handover has.
+const RETRY_SETTLE: Duration = Duration::from_millis(500);
 
 /// Where a turn is between two native attempts.
 #[derive(Default, PartialEq)]
@@ -753,4 +754,67 @@ async fn couldnt_start(
         eprintln!("Kuvo could not write a turn that failed to start: {unwritten}");
     }
     Err(Arc::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::TurnSink;
+    use futures_util::poll;
+
+    struct Unused;
+    impl Thread for Unused {
+        fn start(&self, _: TurnInput, _: Arc<dyn TurnSink>) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
+            Box::pin(async { Err(io::Error::other("nothing starts here")) })
+        }
+    }
+
+    /// A turn whose process is gone, and what that did isn't saved yet.
+    fn settling() -> (RunningTurn, Arc<Controls>, watch::Sender<State>) {
+        let controls = Arc::new(Controls {
+            replay_from: 1,
+            model: ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+            thread: Arc::new(Unused),
+            asks: crate::turn_sink::no_turn_yet(),
+        });
+        let (publish, state) = watch::channel(State::Between(controls.clone()));
+        let gate = RetryGate { retry: Retry::Settling, closed: false };
+        let turn = RunningTurn {
+            state,
+            stop: CancellationToken::new(),
+            waiting_start: Arc::default(),
+            retries: Retries::new(watch::channel(gate).0),
+        };
+        (turn, controls, publish)
+    }
+
+    fn waits(turn: &RunningTurn) {
+        turn.retries.send_modify(|gate| gate.retry = Retry::Waiting("msg_row".into()));
+    }
+
+    #[tokio::test]
+    async fn a_retry_is_handed_over_once_its_exit_is_saved_and_no_longer_begins_here() {
+        let (turn, _, _publish) = settling();
+        let mut handing = Box::pin(turn.hand_over_retry());
+        assert!(poll!(&mut handing).is_pending());
+        waits(&turn);
+        assert_eq!(handing.await.as_deref(), Some("msg_row"));
+        assert!(!begins_retry(&turn.retries));
+        assert_eq!(turn.hand_over_retry().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_handover_waits_leaves_no_retry_and_answers_once_the_turn_ended() {
+        let (turn, controls, publish) = settling();
+        let mut handing = Box::pin(turn.hand_over_retry());
+        assert!(poll!(&mut handing).is_pending());
+        let mut stopping = Box::pin(turn.interrupt());
+        assert!(poll!(&mut stopping).is_pending());
+        waits(&turn);
+        assert_eq!(handing.await, None);
+        assert!(!begins_retry(&turn.retries));
+        assert!(poll!(&mut stopping).is_pending(), "its end isn't saved yet");
+        publish.send_replace(State::Done(controls, Ok(Some(Outcome::Interrupted))));
+        stopping.await.unwrap();
+    }
 }
