@@ -274,6 +274,21 @@ pub(super) fn advertised(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_release_menu_accepts_the_features_served_on_both_kinds_of_computer() {
+        use kuvo_protocol::update_menu::{Mark, Read, Receipt};
+        for mac in [false,true] {
+            let features = super::advertised(mac, true, true, false);
+            let proof:Receipt=serde_json::from_value(serde_json::json!({
+                "features": features,
+                "runningRelease": "0.8.0-beta.65",
+                "serverGeneration": "new-start"
+            })).unwrap();
+            let row=Read::Answer(proof).status("Studio","0.8.0-beta.65");
+            assert_eq!(row.mark, Mark::Current, "{:?}",kuvo_protocol::gate::compatibility(&features));
+        }
+    }
+
     /// What a computer announces to the others is this list and a few dozen peer-only names
     /// (`kuvo_peers`' view): a peer given more than it reads marks the list cut and shows none of
     /// it (#5590). Half the limit leaves room for those and for growth.

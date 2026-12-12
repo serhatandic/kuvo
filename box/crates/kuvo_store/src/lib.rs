@@ -15,7 +15,7 @@ pub mod home;
 pub mod insight_rollup;
 pub mod layout;
 pub mod locks;
-pub mod release_version;
+pub use kuvo_protocol::release_version;
 pub mod sqlite;
 pub mod session_seed;
 pub mod time_labels;

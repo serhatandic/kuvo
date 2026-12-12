@@ -52,7 +52,7 @@ impl fmt::Display for Release {
 }
 
 impl Release {
-    pub(crate) fn version(&self) -> &str {
+    pub fn version(&self) -> &str {
         &self.version
     }
 

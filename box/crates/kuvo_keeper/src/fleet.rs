@@ -771,6 +771,18 @@ pub fn selected(home: &Home) -> io::Result<Option<Release>> {
         .or_else(|| fs::read_link(home.bin()).ok()?.to_str()?.parse().ok()))
 }
 
+/// The pack this process was started from. Never infer it from a selector
+/// alone: the old resident may still be answering during a switch.
+pub fn resident_pack(home: &Home, keys: &[String]) -> Option<Release> {
+    let release = selected(home).ok()??;
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    if release.executable(home.root()).canonicalize().ok()? != program {
+        return None;
+    }
+    let signed = Candidate::verify(installed_envelope(home, &release)?, keys).ok()?;
+    (signed.local().ok()?.target().ok()? == release).then_some(release)
+}
+
 pub fn trial_release(home: &Home) -> io::Result<Option<Release>> {
     let Some(previous) = Release::read(&home.run().join("previous"))? else {
         return Ok(None);
