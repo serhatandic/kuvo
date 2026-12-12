@@ -40,6 +40,27 @@ It logs counts only, never an address or anything sent: once an hour, how many d
 connected, and how many connections and new setups its limits turned away and how many devices it
 cut off as too slow.
 
+## Setup leases on disk
+
+Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor
+is written there and flushed before it's answered, off the event loop; a setup's later changes wait
+for it. At most 128 saves wait at once, three of them being written; past that a change gets 503
+and its computer asks again. When a save fails, the change isn't granted. When it isn't certain
+whether it reached the disk, the setup is answered with what was certain before, and nothing more
+is granted until a save succeeds.
+
+A renewal that changes none of those stays in memory, and the record keeps its earlier end. A relay
+that closes leaves these renewals in `DATA_DIR/setup-lease-renewals.json`, which the next one takes
+up and removes. After a crash there's no such file: every lease is then taken to last until a
+minute after the start, the latest the crashed relay can have granted, and is reported so (a
+computer refuses a lease whose end goes back). Nobody can take over for two minutes after any start,
+as before. Leases that ended are written to their records within a few minutes.
+
+One relay at a time may use a `DATA_DIR`. An earlier relay reads these records as its own and
+ignores the renewals file, so going back to one shows leases in use ending when they were last
+written: each is right again at its main computer's next renewal. A setup whose main computer
+stopped in the last few minutes before going back may only be taken over once that computer is back.
+
 ## Deploy
 
 `docker compose up -d --build` runs it on `127.0.0.1:8790`, for a proxy in front that ends
@@ -54,7 +75,10 @@ The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
 on HTTPS, with per-route rate limits. HTTP serves ACME challenges and redirects to HTTPS.
 The shared http-level settings (load once) are in `nginx/01-kuvo-common.conf` and
 the shared server settings in `nginx/kuvo-link-proxy.conf` (the edge includes it from
-`/opt/edge/nginx/`). The container is capped at one CPU and 512 MB.
+`/opt/edge/nginx/`). The container is capped at one CPU, 1 GB and 32,768 open files. These and the relay's
+24,000 connections are ceilings that fit the server's 4 shared cores and 7.6 GB, not a measured
+capacity; each WebSocket also takes two connections of the edge's nginx, whose own limit
+(`worker_connections`) is set in the edge project.
 
 For the custody rollout, the existing writable `/data` volume also needs room for the bounded
 SQLite database. Update the relay image and the two nginx snippets together (the new exact
@@ -80,7 +104,7 @@ docker compose build relay && docker compose up -d --no-deps --force-recreate --
 
 ## Limits
 
-The relay checks each connection every 30 seconds. A connection that has sent neither a pong
+The relay checks each connection every 30 seconds, a twentieth of them at a time. A connection that has sent neither a pong
 nor a message for at least 90 seconds is dropped at the next check. A connection whose reads the
 relay itself has paused is not expired; its activity window begins again when reads resume.
 
@@ -91,7 +115,7 @@ while 8 MB waits for it is dropped, and so is one where what waits for it hasn't
 for three checks (whether or not the relay holds back its reading). Everything waiting to go out,
 for all devices together, stays under 96 MB: past it, those with the most waiting are dropped first.
 
-One address gets 64 connections at once, and the relay 10,000 from everyone (4005). An IPv6
+One address gets 64 connections at once, and the relay 24,000 from everyone (4005). An IPv6
 address counts by its /64. One address may start 20 new setups (their first lease) an hour;
 computers on the relay's own host start setups freely. The relay keeps at most 100,000 setups'
 leases (past that, a new setup gets 503). An HTTP request must finish within 15 seconds, its
