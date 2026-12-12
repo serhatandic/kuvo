@@ -332,9 +332,10 @@ impl Agent for OpenCode {
         &'a self,
         directory: &'a Path,
         native: &'a str,
+        owner: Option<&'a str>,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            delete_on(self.home.root(), self.installed(), directory, native).await
+            delete_on(self.home.root(), self.installed(), directory, native, owner).await
         })
     }
 
@@ -455,14 +456,21 @@ pub async fn delete_native(
 ) {
     let result: io::Result<()> = async {
         let provider = AgentKind::OpenCode.provider();
-        let Some((directory, native)) = native_context(store, id).await? else {
+        let Some((directory, natives)) = natives(store, id).await? else {
             return Ok(());
         };
+        if natives.is_empty() { return Ok(()); }
         let roster = agents.roster();
         let entry = roster
             .find(&Provider::parse(provider).expect("OpenCode provider"))
             .ok_or_else(not_set_up)?;
-        entry.agent.delete_native_conversation(&directory, &native).await
+        for (native, earlier) in &natives {
+            let owner = earlier.then_some(id);
+            if let Err(error) = entry.agent.delete_native_conversation(&directory, native, owner).await {
+                eprintln!("Kuvo could not remove a native OpenCode conversation of {id}: {error}");
+            }
+        }
+        Ok(())
     }.await;
     if let Err(error) = result {
         eprintln!("Kuvo could not remove the native OpenCode conversation of {id}: {error}");
@@ -476,27 +484,35 @@ pub(crate) async fn delete_native_without_roster(
     server: Option<&Server>,
     id: &str,
 ) {
-    delete_native_using(store, home, id, async { server.ok_or_else(not_set_up)?.use_it().await }).await;
+    delete_native_using(store, home, id, move || async move { server.ok_or_else(not_set_up)?.use_it().await }).await;
 }
 
-async fn delete_native_using(
+async fn delete_native_using<F: std::future::Future<Output=io::Result<server::Use>> + Send>(
     store: &crate::session_store::SessionStore,
     home: &Path,
     id: &str,
-    acquire: impl std::future::Future<Output=io::Result<server::Use>> + Send,
+    acquire: impl Fn() -> F + Send + Sync,
 ) {
     let result: io::Result<()> = async {
-        let Some((directory, native)) = native_context(store, id).await? else {
+        let Some((directory, natives)) = natives(store, id).await? else {
             return Ok(());
         };
-        delete_on_using(home, &directory, &native, acquire).await
+        for (native, earlier) in &natives {
+            let owner = earlier.then_some(id);
+            if let Err(error) = delete_on_using(home, &directory, native, owner, acquire()).await {
+                eprintln!("Kuvo could not remove a native OpenCode conversation of {id}: {error}");
+            }
+        }
+        Ok(())
     }.await;
     if let Err(error) = result {
         eprintln!("Kuvo could not remove the native OpenCode conversation of {id}: {error}");
     }
 }
 
-async fn native_context(store: &crate::session_store::SessionStore, id: &str) -> io::Result<Option<(PathBuf, String)>> {
+/// The OpenCode conversations that only `id` names: the one it has now, then (`true`) those it had
+/// before. One that can't be told apart from another's stays, and doesn't keep the rest.
+async fn natives(store: &crate::session_store::SessionStore, id: &str) -> io::Result<Option<(PathBuf, Vec<(String, bool)>)>> {
     if !store.native_record_is_plain(id)? { return Ok(None); }
     if store.edit_pending(id) {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "A message edit is being settled."));
@@ -507,24 +523,32 @@ async fn native_context(store: &crate::session_store::SessionStore, id: &str) ->
     if store.edit_pending(id) {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "A message edit is being settled."));
     }
-    let Some(native) = context.state.get(rewind::SESSION)
+    let mut natives = Vec::new();
+    if let Some(native) = context.state.get(rewind::SESSION)
         .or_else(|| context.state.get(rewind::LEGACY_SESSION))
-        .and_then(Value::as_str) else { return Ok(None); };
-    if !plain_native_id(native) {
-        return Err(io::Error::other("Unrecognized OpenCode conversation ID."));
+        .and_then(Value::as_str)
+    {
+        if !plain_native_id(native) {
+            eprintln!("Keeping the native OpenCode conversation of {id}: its ID isn't one of OpenCode's.");
+        } else if store.native_id_is_shared(id, AgentKind::OpenCode, native).await? {
+            eprintln!("Keeping the native OpenCode conversation of {id}: another session uses it.");
+        } else {
+            natives.push((native.to_owned(), false));
+        }
     }
-    if store.native_id_is_shared(id, AgentKind::OpenCode, native).await? {
-        return Err(io::Error::other("Another session uses this OpenCode conversation."));
+    match store.earlier_opencode(id).await {
+        Ok(earlier) => natives.extend(earlier.into_iter().filter(|native| plain_native_id(native)).map(|native| (native, true))),
+        Err(error) => eprintln!("Keeping the earlier native OpenCode conversations of {id}: {error}"),
     }
-    Ok(Some((context.directory, native.to_owned())))
+    Ok(Some((context.directory, natives)))
 }
 
-async fn delete_on(home: &Path, server: Option<&Server>, directory: &Path, native: &str) -> io::Result<()> {
-    delete_on_using(home, directory, native, async { server.ok_or_else(not_set_up)?.use_it().await }).await
+async fn delete_on(home: &Path, server: Option<&Server>, directory: &Path, native: &str, owner: Option<&str>) -> io::Result<()> {
+    delete_on_using(home, directory, native, owner, async { server.ok_or_else(not_set_up)?.use_it().await }).await
 }
 
 async fn delete_on_using(
-    home: &Path, directory: &Path, native: &str,
+    home: &Path, directory: &Path, native: &str, owner: Option<&str>,
     acquire: impl std::future::Future<Output=io::Result<server::Use>> + Send,
 ) -> io::Result<()> {
     if kuvo_store::home::read_native_opencode(home)?.is_some() {
@@ -546,7 +570,7 @@ async fn delete_on_using(
     if !tokio::task::spawn_blocking(move || deletable_native(&root, &id)).await?? {
         return Ok(());
     }
-    delete_with(&used, directory, native).await
+    delete_with(&used, directory, native, owner).await
 }
 
 fn plain_native_id(id: &str) -> bool {
@@ -606,10 +630,18 @@ fn deletable_native(home: &Path, id: &str) -> io::Result<bool> {
     Ok(known)
 }
 
-async fn delete_with(used: &server::Use, directory: &Path, native: &str) -> io::Result<()> {
+async fn delete_with(used: &server::Use, directory: &Path, native: &str, owner: Option<&str>) -> io::Result<()> {
     let at = format!("api/session/{}", server::encode(native));
     match used.call(Method::GET, &at, None, Some(directory)).await {
-        Ok(info) if info["data"]["id"].as_str() == Some(native) => {},
+        Ok(info) if info["data"]["id"].as_str() == Some(native) => {
+            // (Kuvo makes each with the conversation it's for in its metadata, or under the same ID.)
+            if let Some(owner) = owner
+                && native != owner
+                && info["data"]["metadata"]["kuvo"]["session"].as_str() != Some(owner)
+            {
+                return Err(io::Error::other("OpenCode does not say this earlier conversation was made for it."));
+            }
+        }
         Ok(_) => return Err(io::Error::other("OpenCode did not confirm the native ID.")),
         Err(failure) if failure.status == Some(404) => return Ok(()),
         Err(failure) => return Err(failure.into()),
@@ -744,7 +776,8 @@ mod tests {
         let db = rusqlite::Connection::open(&database).unwrap();
         db.execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY,parent_id TEXT);
             INSERT INTO session_v2 VALUES ('ses_delete',NULL),('ses_neighbor',NULL),
-            ('ses_parent',NULL),('ses_child','ses_parent'),('ses_mismatch',NULL);").unwrap();
+            ('ses_parent',NULL),('ses_child','ses_parent'),('ses_mismatch',NULL),
+            ('ses_now',NULL),('ses_before',NULL),('ses_unclaimed',NULL),('ses_portableKept',NULL);").unwrap();
         let store = crate::session_store::SessionStore::new(home.path().join("agents/sessions"));
         for (id, native) in [
             ("ses_portableA", "ses_delete"), ("ses_portableB", "ses_delete"),
@@ -757,6 +790,17 @@ mod tests {
             store.create(info.as_object().unwrap().clone()).await.unwrap();
             store.save_imported_state(id, AgentKind::OpenCode.provider(),
                 json!({"opencodeSession":native}).as_object().unwrap().clone()).await.unwrap();
+        }
+        // One that started fresh: OpenCode says one of those before was made for it, another says
+        // nothing, and another is a conversation here of its own.
+        for id in ["ses_portableFresh", "ses_portableKept"] {
+            let info = json!({"id":id,"location":{"directory":home.path()},
+                "time":{"created":1,"updated":1}});
+            store.create(info.as_object().unwrap().clone()).await.unwrap();
+        }
+        for native in ["ses_unclaimed", "ses_portableKept", "ses_before", "ses_now"] {
+            assert!(store.save_fresh_state("ses_portableFresh", AgentKind::OpenCode.provider(),
+                json!({"opencodeSession":native}).as_object().unwrap().clone()).await.unwrap());
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -771,7 +815,8 @@ mod tests {
                         let answer = if request.method() == Method::GET && native == "ses_mismatch" {
                             json!({"data":{"id":"ses_neighbor"}})
                         } else if request.method() == Method::GET {
-                            json!({"data":{"id":native}})
+                            let made_for = (native == "ses_before").then_some("ses_portableFresh");
+                            json!({"data":{"id":native,"metadata":{"kuvo":{"session":made_for}}}})
                         } else {
                             assert_eq!(request.method(), Method::DELETE);
                             db.execute("DELETE FROM session_v2 WHERE id=?1", [native]).unwrap();
@@ -790,15 +835,16 @@ mod tests {
             executable: home.path().join("unused-opencode"),
             env: Default::default(),
         });
+        let server = &server;
         let delete = |id| {
             store.delete_with_native(id, delete_native_using(&store, home.path(), id,
-                async { Ok(server::Use::test_http(server.clone(), port)) }))
+                move || async move { Ok(server::Use::test_http(server.clone(), port)) }))
         };
         // Both portable sessions reference the same native row. Serializing the lookup
         // and retire means the second deletion sees the first no longer referencing it.
         let (a, b) = tokio::join!(delete("ses_portableA"), delete("ses_portableB"));
         assert!(a.unwrap() && b.unwrap());
-        for id in ["ses_portableParent", "ses_portableMissing", "ses_portableMismatch"] {
+        for id in ["ses_portableParent", "ses_portableMissing", "ses_portableMismatch", "ses_portableFresh"] {
             assert!(delete(id).await.unwrap());
             assert!(store.read(id).await.unwrap().is_none());
         }
@@ -806,7 +852,7 @@ mod tests {
         assert!(store.read("ses_portableB").await.unwrap().is_none());
         let mut query = db.prepare("SELECT id FROM session_v2 ORDER BY id").unwrap();
         let remaining: Vec<String> = query.query_map([], |row| row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
-        assert_eq!(remaining, ["ses_child", "ses_mismatch", "ses_neighbor", "ses_parent"]);
+        assert_eq!(remaining, ["ses_child", "ses_mismatch", "ses_neighbor", "ses_parent", "ses_portableKept", "ses_unclaimed"]);
         maker.abort();
         let _ = maker.await;
     }

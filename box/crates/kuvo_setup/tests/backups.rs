@@ -367,7 +367,7 @@ fn native_opencode_backup_contains_current_owned_history_not_terminal_data() {
         "database": native_path, "sessions": ["ses_migrated", "ses_child"],
     })).unwrap());
     write(&home, "agents/sessions/ses_kuvo/agent.json",
-        br#"{"threads":{"opencode-agent":{"state":{"opencodeSession":"ses_native"}}}}"#);
+        br#"{"threads":{"opencode-agent":{"state":{"opencodeSession":"ses_native"}}},"earlierThreads":[{"provider":"opencode-agent","id":"ses_earlier"}]}"#);
     write(&home, "agents/sessions/ses_native_child/session.json",
         br#"{"formatVersion":1,"id":"ses_native_child","parentID":"ses_kuvo","metadata":{"kuvoSubagent":true,"kuvoAgent":"opencode"}}"#);
     write(&home, "data/opencode-removed-sessions/ses_removed", b"");
@@ -392,6 +392,11 @@ fn native_opencode_backup_contains_current_owned_history_not_terminal_data() {
     service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
     assert!(!replacement.join("data/opencode-native-migration.json").exists());
     assert!(!replacement.join("agents/sessions/ses_removed_local").exists());
+    // Its current native conversation comes back; a claim on those from before doesn't.
+    let agent: serde_json::Value = serde_json::from_slice(
+        &fs::read(replacement.join("agents/sessions/ses_kuvo/agent.json")).unwrap()).unwrap();
+    assert_eq!(agent["threads"]["opencode-agent"]["state"]["opencodeSession"], "ses_native");
+    assert!(agent.get("earlierThreads").is_none());
     let restored = Connection::open(replacement.join("data/opencode/opencode.db")).unwrap();
     let list = |sql: &str| restored.prepare(sql).unwrap().query_map([], |row| row.get::<_, String>(0))
         .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();

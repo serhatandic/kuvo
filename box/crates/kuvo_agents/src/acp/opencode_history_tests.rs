@@ -221,3 +221,40 @@ async fn moved_native_retirement_waits_for_the_shared_deletion_lock() {
     assert!(store.retire_moved("ses_other").await.unwrap());
     assert!(history.header("ses_old").await.unwrap().is_none());
 }
+
+// OpenCode's database is the terminal's too: an earlier conversation of a deleted one is only
+// let go of, so it isn't listed again as one of Kuvo's, and no row is removed.
+#[tokio::test]
+async fn deleting_a_conversation_lets_go_of_the_opencode_ones_it_had_before() {
+    for another_is_it in [false, true] {
+        let home = home_with_two();
+        let store = SessionStore::new(home.path().join("agents/sessions"));
+        let history = OpenCodeHistory::new(home.path(), None, store.clone());
+        let database = home.path().join("data/opencode/opencode.db");
+        std::fs::write(home.path().join("data/opencode-native-migration.json"), json!({
+            "version":1, "complete":true, "database":database, "sessions":["ses_old"]
+        }).to_string()).unwrap();
+        let state = |native: &str| json!({"opencodeSession":native}).as_object().unwrap().clone();
+        let opencode = AgentKind::OpenCode.provider();
+        let mut ids = vec!["ses_kuvo"];
+        if another_is_it { ids.push("ses_old"); }
+        for id in ids {
+            let header = json!({"id":id, "location":{"directory":"/work"}});
+            store.create(header.as_object().unwrap().clone()).await.unwrap();
+        }
+        // (Let go of first, as OpenCode says it has it no more, then the new one.)
+        store.save_imported_state("ses_kuvo", opencode, state("ses_old")).await.unwrap();
+        store.save_fresh_state("ses_kuvo", opencode, Map::new()).await.unwrap();
+        store.save_fresh_state("ses_kuvo", opencode, state("ses_next")).await.unwrap();
+        // What may be read as ours is as it was: an earlier one adds nothing to it.
+        assert_eq!(history.native_ids().await.unwrap(),
+            BTreeSet::from(["ses_old".to_owned(), "ses_next".to_owned()]));
+        assert!(store.delete("ses_kuvo").await.unwrap());
+        assert_eq!(history.native_ids().await.unwrap().contains("ses_old"), another_is_it);
+        assert_eq!(history.header("ses_old").await.unwrap().is_some(), another_is_it);
+        assert_eq!(history.all().await.unwrap().len(), usize::from(another_is_it));
+        let rows = Connection::open(&database).unwrap()
+            .query_row("SELECT count(*) FROM session_v2", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(rows, 2, "the terminal keeps its rows");
+    }
+}
