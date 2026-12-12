@@ -180,7 +180,7 @@ impl QueueView {
                 let search = key == "search-failed";
                 kuvo_ui::CouldntLoad::new(SharedString::from(key), words)
                     .line()
-                    .on_retry(cx.listener(move |this, _, _, cx| if search { this.search(cx) } else { this.read(cx) }))
+                    .on_retry(cx.listener(move |this, _, _, cx| if search { this.search(cx) } else { cx.emit(super::QueueEvent::ReadAgain) }))
                     .into_any_element()
             }
             Row::More { key } => {

@@ -1447,8 +1447,8 @@ fn a_queue_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_readable(false);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    // (`503`: its computer can't say it now. Loading, in its words: never a failure, nor empty.)
-    assert!(shown(cx, "queue-starting") && shown(cx, "queue-loading") && !shown(cx, "queue-failed") && !shown(cx, "queue-empty"));
+    // (`503`: its computer can't say it now. Loading, once in the window: never a failure, nor empty.)
+    assert!(loading_once_in_the_page(cx) && !shown(cx, "queue-failed") && !shown(cx, "queue-empty"));
     assert!(!shown(cx, "group-todo") && !shown(cx, "queue-new") && !shown(cx, "queue-all"));
     // Read again as the area is shown again.
     stand_in.queue_readable(true);
@@ -1470,7 +1470,7 @@ fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(
     stand_in.starting(true);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "queue-starting") && shown(cx, "queue-loading"), "loading, as Sessions does while it starts");
+    assert!(loading_once_in_the_page(cx), "loading, said once, while it starts");
     for before in ["group-todo", "queue-all-open-19", "label-lbl_design-open-5", "queue-chip-todo-count-6", "queue-empty", "queue-all-open-0", "queue-failed"] {
         assert!(!shown(cx, before), "{before} drawn while its computer starts");
     }
@@ -1479,7 +1479,7 @@ fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(
     // Still starting when read again: no change, nothing drawn as confirmed meanwhile.
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "queue-starting") && !shown(cx, "queue-all-open-19"));
+    assert!(loading_once_in_the_page(cx) && !shown(cx, "queue-all-open-19"));
 
     // The box answers its counts again: the Work Queue is read again with them, by itself.
     stand_in.starting(false);
@@ -1488,6 +1488,28 @@ fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(
     assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
     assert!(!shown(cx, "queue-starting") && !shown(cx, "queue-loading"));
     assert!(!workspace.read_with(cx, |workspace, cx| workspace.waiting_unconfirmed(Area::Queue, cx)));
+}
+
+/// A real failure (not a computer starting) isn't drawn as loading: it says so, with Try Again,
+/// and Try Again reads it.
+#[gpui::test]
+fn a_queue_that_fails_outright_says_so_with_try_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_broken(true);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "queue-failed") && shown(cx, "queue-failed-retry"));
+    assert!(!shown(cx, "queue-loading") && !shown(cx, "queue-empty") && !shown(cx, "queue-all-open-0"));
+    stand_in.queue_broken(false);
+    click(cx, "queue-failed-retry");
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && !shown(cx, "queue-failed"));
+}
+
+/// While the Work Queue is read (first, or its computer starting): one quiet loading line, the
+/// page's, and nothing else in the sidebar beside it (#5881: it was said twice, the second time
+/// asking you to try again while the app already did).
+fn loading_once_in_the_page(cx: &mut VisualTestContext) -> bool {
+    let (Some(line), Some(sidebar)) = (bounds(cx, "queue-loading"), bounds(cx, "area-sidebar")) else { return false };
+    line.left() >= sidebar.right() && !shown(cx, "queue-starting")
 }
 
 #[gpui::test]

@@ -25,6 +25,8 @@ pub struct Queue {
     pub down: bool,
     /// Its saved items aren't open yet, as its box has just started (503, in the box's words).
     pub starting: bool,
+    /// Its view fails outright (500): a real failure, not a computer still starting.
+    pub broken: bool,
     /// Whether the app on its computer shows the Work Queue, as it last said
     /// (`work-queue.preferences`): agents there use it only when asked while it's hidden.
     pub visible: Option<bool>,
@@ -422,6 +424,7 @@ impl Queue {
         let ["kuvo", "work-queue", rest @ ..] = segments.as_slice() else { return None };
         self.at = now;
         Some(match (method, rest) {
+            ("GET", []) if self.broken => (500, json!({ "message": "Its saved items couldn’t be opened." })),
             ("GET", []) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
             ("GET", []) if self.starting => (503, json!({ "message": "The Work Queue is still starting. Try again in a moment." })),
             ("GET", []) => {
