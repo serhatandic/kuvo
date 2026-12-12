@@ -8,7 +8,7 @@ updated: 2026-12-08
 
 Open **Marketplace › Integrations** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools.
 
-The Marketplace also has ready-made **Agents** and **Skills**, free, for all your computers.
+Browse ready-made bots in **Marketplace › Bots** and skills in **Marketplace › Skills**. Both are free on all your computers.
 
 <!-- picture: Marketplace › Integrations with one app's Connect sheet open -->
 

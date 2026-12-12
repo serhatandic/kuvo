@@ -607,6 +607,14 @@ impl Scanner<'_> {
             } else {
                 Vec::new()
             };
+        // Marketplace used to call its ready-made bots Agents. Keep that search
+        // local to this page so coding agents elsewhere retain their own paths.
+        if self.source.ends_with("/marketplace.rs")
+            && self.function == "label"
+            && self.nav.market.get("Agents") == Some(&label)
+        {
+            keywords.push("browse agents".into());
+        }
         // Search words describe an action without changing the literal UI label.
         if label.starts_with("New ") {
             keywords.push("create".into());
