@@ -615,6 +615,14 @@ impl StandIn {
         self.state().settings.caps = caps;
     }
 
+    /// The caps, or how much of the plan is used, change elsewhere (another computer, a new
+    /// reading): the limits' followers hear it.
+    pub fn change_caps_elsewhere(&self, caps: settings::Caps) {
+        let mut state = self.state();
+        state.settings.caps = Some(caps);
+        state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
     /// The caps as kept now.
     pub fn caps(&self) -> Option<settings::Caps> {
         self.state().settings.caps.clone()

@@ -16,19 +16,24 @@ use kuvo_ui::{Appearance, Theme, text_field::TextFieldEvent};
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (workspace, cx) = open_window(cx, stand_in, false);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// `live`: following its box, as the app does.
+fn open_window(cx: &mut TestAppContext, stand_in: StandIn, live: bool) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
     let client = BoxClient::new(stand_in);
-    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let window = cx.add_window(move |window, cx| Workspace::new(client, live, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(1200.)));
-    workspace.update_in(cx, |workspace, _, cx| {
-        workspace.set_now(NOW, cx);
-        workspace.read_at_once(cx);
-    });
+    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(NOW, cx));
     cx.run_until_parked();
     (workspace, cx)
 }
@@ -75,6 +80,19 @@ fn open_signup<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Wo
     cx.run_until_parked();
     click(cx, "conversation-activity-button");
     (workspace, cx)
+}
+
+/// Lets a live window and what it follows go on until `selector` shows.
+fn until_shown(cx: &mut VisualTestContext, selector: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if shown(cx, selector) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{selector} never showed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Where the weekly meter's mark stands, as a share of the meter.
@@ -261,6 +279,55 @@ fn what_is_being_typed_outlasts_a_new_reading_and_a_change_elsewhere(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(stand_in.caps().unwrap().own("ses_signup"), (None, Some(65)));
     assert!(!shown(cx, "activity-caps-refused"));
+}
+
+/// An open card in the app reads its caps again as its box says they changed: a stricter one from
+/// another computer, usage that can't be read now, and its next reading. What's typed and not sent
+/// yet stays through all of it, and is taken as the card stands then.
+#[gpui::test]
+fn an_open_card_follows_a_change_elsewhere_and_keeps_what_is_typed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_caps(Some(Caps::new((None, Some(80)))));
+    let (workspace, cx) = open_window(cx, stand_in.clone(), true);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_signup", window, cx));
+    until_shown(cx, "conversation-activity-button");
+    click(cx, "conversation-activity-button");
+    until_shown(cx, "activity-cap-field-weekly");
+    assert!((weekly_mark(cx) - 0.80).abs() < 0.02 && !shown(cx, "activity-cap-stricter-weekly"));
+    click(cx, "activity-cap-field-weekly");
+    cx.simulate_input("5");
+
+    let mut caps = stand_in.caps().unwrap();
+    caps.account = Some(60);
+    caps.version += 1;
+    stand_in.change_caps_elsewhere(caps.clone());
+    until_shown(cx, "activity-cap-stricter-weekly");
+    assert!((weekly_mark(cx) - 0.60).abs() < 0.02, "the cap in force now");
+    assert_eq!(field(&workspace, cx, "weekly").0, "5");
+
+    let used = caps.used.1.take();
+    stand_in.change_caps_elsewhere(caps.clone());
+    until_shown(cx, "activity-cap-unread-weekly");
+    assert!(!shown(cx, "activity-cap-meter-weekly") && shown(cx, "activity-cap-stricter-weekly"), "the cap is known, how much is used isn't");
+    caps.used.1 = used;
+    stand_in.change_caps_elsewhere(caps);
+    until_shown(cx, "activity-cap-meter-weekly");
+    assert_eq!(field(&workspace, cx, "weekly").0, "5");
+    assert_eq!(stand_in.caps().unwrap().own("ses_signup"), (None, None), "nothing sent by itself");
+
+    // Going on typing, then Return: 55, the strictest now, from the caps as they are.
+    cx.simulate_input("5");
+    cx.simulate_keystrokes("enter");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while shown(cx, "activity-cap-stricter-weekly") {
+        assert!(std::time::Instant::now() < deadline, "55 was never taken");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    assert_eq!(stand_in.caps().unwrap().own("ses_signup"), (None, Some(55)));
+    assert!((weekly_mark(cx) - 0.55).abs() < 0.02 && !shown(cx, "activity-caps-refused"));
+    assert_eq!(field(&workspace, cx, "weekly").0, "55");
 }
 
 /// The app follows its box off the main thread: leaving a field by Return and then clicking
