@@ -194,11 +194,13 @@ pub struct Carried {
     pub how: How,
     /// What its message's box said of it (its kind and size), until its own box says more.
     pub said: Option<Tile>,
+    /// The address its box opens it by, where its box said one (`Said::uri`, #5608).
+    pub uri: Option<String>,
 }
 
 impl Carried {
     pub fn new(name: String, how: How) -> Carried {
-        Carried { name, how, said: None }
+        Carried { name, how, said: None, uri: None }
     }
 
     /// The same file: by where it is, else (one known by its name alone) by its name too.
@@ -318,7 +320,24 @@ pub fn carried_of(id: &str, said: &Said) -> Carried {
         (false, _, Some(path)) => How::Path(path.clone()),
         _ => How::Bare { size: said.size },
     };
-    Carried { name: said.name.clone(), how, said: said.tile() }
+    Carried { name: said.name.clone(), how, said: said.tile(), uri: said.uri.clone().flatten() }
+}
+
+/// A sent file's tile, opened as a file its agent showed is: by `uri`, the address its box gave it,
+/// and by its `path` on its box's computer where the app is on that computer. With none, by its
+/// path's address, as before: one its box keeps nowhere (sent by its path, it's where it was), or
+/// COMPAT(2027-03-11): a box before #5597, which says none.
+pub fn sent_file(path: &str, uri: Option<&str>) -> crate::shown_files::ShownFile {
+    crate::shown_files::ShownFile {
+        id: format!("sent:{path}"),
+        uri: uri.map_or_else(|| crate::pictures::file_uri(path), str::to_owned),
+        path: path.to_owned(),
+        name: path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned(),
+        caption: None,
+        kind: crate::shown_files::FileKind::Other,
+        computer: None,
+        session: None,
+    }
 }
 
 /// `parts`' words without the `[name]` written for each of `carried`, and `carried` ordered as
@@ -549,6 +568,39 @@ mod tests {
         let sent = of_message(&message);
         assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
         assert_eq!(sent.parts.words, "read this");
+    }
+
+    /// A sent file's tile, opened on the conversation's computer: by the address its box gave it
+    /// (here not the one its path would make), else, from a box before or one it keeps nowhere, by
+    /// its path's, as before.
+    #[test]
+    fn a_sent_files_tile_opens_by_the_address_its_box_gives_and_a_box_before_by_its_path() {
+        let (path, kept) = ("/home/sam/.kuvo-code/attachments/ses_a/5f1c/report v2.pdf", "file:///srv/kept/ses_a/5f1c/report%20v2.pdf");
+        assert_ne!(crate::pictures::file_uri(path), kept, "an address its path wouldn't make");
+        let opens = |message: &UserMessage| {
+            let sent = of_message(message);
+            let [carried] = sent.carried.as_slice() else { panic!("one file: {:?}", sent.carried) };
+            let How::Path(at) = &carried.how else { panic!("on its box's disk: {carried:?}") };
+            let shown = sent_file(at, carried.uri.as_deref()).in_conversation("ses_a", Some("computer-b"));
+            (shown.uri, shown.path, shown.computer, shown.session)
+        };
+        // (`uri` as its box says it: `None`, not said at all.)
+        let said = |uri: Option<serde_json::Value>| {
+            let mut file = serde_json::json!({ "name": "report v2.pdf", "kind": "pdf", "size": 3, "file": 0, "path": path, "written": { "start": 0, "end": 15 } });
+            if let Some(uri) = uri {
+                file["uri"] = uri;
+            }
+            said_by_box(serde_json::json!([{ "mime": "application/pdf", "name": "report v2.pdf", "source": { "type": "uri", "uri": kept } }]), "[report v2.pdf] read", serde_json::json!([]), serde_json::json!([file]))
+        };
+        let owner = |uri: &str| (uri.to_owned(), path.to_owned(), Some("computer-b".to_owned()), Some("ses_a".to_owned()));
+
+        // Its box says where it's opened by: that, on the conversation's computer.
+        assert_eq!(opens(&said(Some(serde_json::json!(kept)))), owner(kept));
+        // One its box keeps nowhere (null): by its path, as before.
+        assert_eq!(opens(&said(Some(serde_json::Value::Null))), owner(&crate::pictures::file_uri(path)));
+        // A box before #5597 (no `uri`), and one before #5557 (no `attachments`): by its path.
+        assert_eq!(opens(&said(None)), owner(&crate::pictures::file_uri(path)));
+        assert_eq!(opens(&user(serde_json::json!([]), "[report v2.pdf] read", serde_json::json!([path]))), owner(&crate::pictures::file_uri(path)));
     }
 
     #[test]

@@ -1175,7 +1175,7 @@ impl ConversationView {
                                     .flatten()
                                     .map(|at| left.remove(at));
                                 let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
-                                Carried { name: each.name.clone(), how, said: each.tile() }
+                                Carried { name: each.name.clone(), how, said: each.tile(), uri: each.uri.clone().flatten() }
                             })
                             .collect();
                         // (A picture its box keeps that it didn't name: still shown.)
@@ -2166,19 +2166,8 @@ impl ConversationView {
     /// Opens a file one of yours carried (its tile), by its full path on this conversation's
     /// computer, as a file its agent showed opens: in its app here, a copy of it from another
     /// computer, or shown in its folder where opening could run it.
-    pub fn open_sent_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned();
-        let shown = kuvo_box::shown_files::ShownFile {
-            id: format!("sent:{path}"),
-            uri: kuvo_box::pictures::file_uri(path),
-            path: path.to_owned(),
-            name,
-            caption: None,
-            kind: kuvo_box::shown_files::FileKind::Other,
-            computer: None,
-            session: None,
-        }
-        .in_conversation(&self.session, self.computer_key.as_deref());
+    pub fn open_sent_file(&mut self, path: &str, uri: Option<&str>, cx: &mut Context<Self>) {
+        let shown = kuvo_box::attachments::sent_file(path, uri).in_conversation(&self.session, self.computer_key.as_deref());
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { crate::open_shown::open_shown_file(&client, &shown) });
         self.tasks.retain(|task| !task.is_ready());
@@ -2747,8 +2736,8 @@ impl Render for ConversationView {
                 file_opener.update(cx, |this, cx| this.open_shown_file(id, cx));
             });
             let path_opener = view.clone();
-            let open_path: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |path: &str, _: &mut Window, cx: &mut App| {
-                path_opener.update(cx, |this, cx| this.open_sent_file(path, cx));
+            let open_path: std::rc::Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App)> = std::rc::Rc::new(move |path: &str, uri: Option<&str>, _: &mut Window, cx: &mut App| {
+                path_opener.update(cx, |this, cx| this.open_sent_file(path, uri, cx));
             });
             let file_retrier = view.clone();
             let retry_file: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |id: &str, _: &mut Window, cx: &mut App| {
