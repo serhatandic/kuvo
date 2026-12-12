@@ -42,10 +42,10 @@ function session(box, id) {
   box.engine.sessions.push(session);
   return session;
 }
-function fill(ask, box, session, id, host, callID) {
+function fill(ask, box, session, id, host, callID, name = "browser_sign_in") {
   box.engine.messages.set(session.id, [{
     id: "msg_vault_policy",
-    content: [{ type: "tool", name: "browser_sign_in", callID, state: { status: "running", input: { item: id } } }],
+    content: [{ type: "tool", name, callID, state: { status: "running", input: { item: id } } }],
   }]);
   return ask("POST", VAULT + "/fill", {
     session: session.id, origin: `https://${host}`, purpose: "sign-in", item: id,
@@ -165,4 +165,63 @@ test("setup pauses follow an offline computer, resume only the chosen target, an
   assert.equal(removed.status, 200, removed.text);
   await until(async () => !(await state(far)).pausedItems?.[kept.id] &&
     !(await state(near)).pausedItems?.[kept.id], "deleting an item retained its pause", 30000);
+});
+
+// The conversation is only the engine's (no coding agent here keeps it, and nothing is said over a
+// conversation's own connection), so what its last messages say is all there is to go by.
+// (A name that only ended in the tool's was taken as it: another server's passed for Kuvo's.)
+test("a conversation read from the engine uses the vault only by a call of Kuvo's own tool, not another server's of the same name", {
+  timeout: 60000,
+}, async t => {
+  const fixture = await bench(t);
+  const box = await fixture.computer("Vault");
+  const ask = box.connect(await box.start().ready());
+  const item = await added(ask, "Shared login", secret);
+  await grant(ask, item.id);
+  const asker = session(box, "ses_vault_names");
+  // Each decision must have read the engine's page: anything else that let a call in would hide
+  // what this checks.
+  let pages = 0;
+  box.engine.messagePageRead = (id, query) => {
+    if (id === asker.id && query.get("limit") === "6" && query.get("order") === "desc") pages += 1;
+  };
+  const decided = async (call, name) => {
+    const before = pages;
+    const answer = await call();
+    assert.ok(pages > before, `${name}: decided without the engine's messages`);
+    assert.ok(!answer.text.includes(secret) || answer.status === 200, `${name}: a refusal holds the value`);
+    return answer;
+  };
+  const list = (name, args = {}) => decided(() => {
+    box.engine.messages.set(asker.id, [{
+      id: "msg_vault_names",
+      content: [{ type: "tool", name, callID: "call_" + name, state: { status: "running", input: {} } }],
+    }]);
+    return ask("POST", VAULT + "/tools", { session: asker.id, name: "vault_items", arguments: args });
+  }, name);
+  const signIn = name => decided(() => fill(ask, box, asker, item.id, "example.test", "call_" + name, name), name);
+  const notCalling = /this one isn't running in it/;
+
+  // As the coding agents' steps are saved (`kuvo_…`), as Claude Code and the ACP agents say it
+  // (`mcp__kuvo__…`), both with the server's old name, and by the tool's name alone.
+  for (const server of ["kuvo_", "mcp__kuvo__", "kuvo-browser_", "mcp__kuvo-browser__", ""]) {
+    const listed = await list(server + "vault_items");
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(listed.json.isError, false, `${server}vault_items: ${listed.text}`);
+    const other = await list(server + "vault_items", { other: true });
+    assert.equal(other.json.isError, true, `${server}vault_items with other arguments: ${other.text}`);
+    assert.match(other.json.text, notCalling);
+    const filled = await signIn(server + "browser_sign_in");
+    assert.equal(filled.status, 200, `${server}browser_sign_in: ${filled.text}`);
+  }
+  // (`kuvo_browser` and `kuvo_labs` are names a server of the user's can have.)
+  for (const server of ["other_", "mcp__other__", "mcp_other_", "notkuvo_", "Kuvo_", "kuvo_labs_", "mcp__kuvo_browser__", "kuvo_integration_other__"]) {
+    const listed = await list(server + "vault_items");
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(listed.json.isError, true, `${server}vault_items stood for Kuvo's: ${listed.text}`);
+    assert.match(listed.json.text, notCalling);
+    const filled = await signIn(server + "browser_sign_in");
+    assert.equal(filled.status, 403, `${server}browser_sign_in stood for Kuvo's`);
+    assert.match(filled.json.message, notCalling);
+  }
 });
