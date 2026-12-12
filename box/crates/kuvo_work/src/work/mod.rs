@@ -586,6 +586,9 @@ async fn follow_queue_turns(
     for session in &running {
         queue_activity(&sessions, &link, session, Activity::Started).await;
     }
+    let mut queue_changes = link.turn_changes();
+    let mut settled = std::collections::HashSet::new();
+    link.recover_turns(&mut settled).await;
     let mut asking = std::collections::BTreeSet::new();
     let mut recovered = false;
     reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
@@ -596,6 +599,11 @@ async fn follow_queue_turns(
             changed = sessions.changed_beyond_moments() => {
                 if !changed { return; }
                 reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
+                continue;
+            }
+            changed = queue_changes.changed() => {
+                if changed.is_err() { return; }
+                link.recover_turns(&mut settled).await;
                 continue;
             }
         };

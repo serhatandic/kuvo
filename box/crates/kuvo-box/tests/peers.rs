@@ -4694,9 +4694,12 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 tokio::task::yield_now().await;
             }
             if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review") {
+                // Its own turn moved it, and the end of that turn put it back.
                 loop {
                     let item = read_item().await;
-                    if item["status"] == "in-progress" {
+                    if item["status"] == original && item["events"].as_array().unwrap().iter()
+                        .any(|event| event["from"] == "in-progress" && event["to"] == original && event["by"]["session"] == session)
+                    {
                         assert_eq!(item["notes"], json!([]));
                         break;
                     }
@@ -4751,7 +4754,12 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                         tokio::task::yield_now().await;
                     }
                     if moves {
-                        assert_eq!(read_item().await["status"], "in-progress");
+                        // (Back where it was: the user's Waiting for the one they moved.)
+                        let rest = if name == "agent_moved" { "waiting" } else { original };
+                        loop {
+                            if read_item().await["status"] == rest { break; }
+                            tokio::task::yield_now().await;
+                        }
                     } else {
                         let after = read_item().await;
                         for field in ["status", "updated", "notes", "events"] {
@@ -4776,10 +4784,15 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
             if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
             tokio::task::yield_now().await;
         }
-    }).await.expect("The last linked session stopped working");
-    let (_, reply) = request(&record, "GET", &item, None, true).await;
-    assert_eq!(reply["item"]["status"], "in-progress");
-    assert_eq!(reply["item"]["notes"], json!([]));
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "todo" {
+                assert_eq!(reply["item"]["notes"], json!([]));
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("The last linked session to stop put the item back");
     let manual = cases.iter().position(|(name, _)| *name == "manual_review").unwrap();
     let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{manual:020}"), None, true).await;
     assert_eq!(reply["item"]["status"], "in-review");
@@ -4787,7 +4800,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     assert_eq!(reply["item"]["updated"]["by"], json!({"user":true}));
     let moved = cases.iter().position(|(name, _)| *name == "agent_moved").unwrap();
     let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{moved:020}"), None, true).await;
-    assert_eq!(reply["item"]["status"], "in-progress");
+    assert_eq!(reply["item"]["status"], "waiting");
     assert_eq!(reply["item"]["notes"], json!([]));
     for (i, (name, original)) in cases.iter().enumerate() {
         if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out" | "handed") {
@@ -4858,9 +4871,14 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
             if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
             tokio::task::yield_now().await;
         }
-        let (_, reply) = request(&a, "GET", &item, None, true).await;
-        assert_eq!(reply["item"]["status"], "in-progress");
-        assert_eq!(reply["item"]["notes"], json!([]));
+        loop {
+            let (_, reply) = request(&a, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "todo" {
+                assert_eq!(reply["item"]["notes"], json!([]));
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
     }).await.expect("linked work on a member reached its main computer");
 }

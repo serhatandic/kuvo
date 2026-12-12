@@ -34,6 +34,13 @@ impl crate::Engine {
         let running = running.borrow().iter().cloned().collect();
         Ok(running)
     }
+
+    /// A settled read after the runtime has taken up surviving turns at startup.
+    pub async fn recovered_queue_turns(&self) -> std::io::Result<BTreeSet<String>> {
+        let source = self.agent_sessions.get()
+            .ok_or_else(|| std::io::Error::other("The coding agents aren't running."))?;
+        source.active_turns().await
+    }
 }
 
 impl LocalSessions {

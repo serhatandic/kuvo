@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.

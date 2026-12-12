@@ -486,7 +486,20 @@ impl Writer {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
         let operation = key(json!(["forwarded-tool", sender, act.id]));
-        let body = act.body.unwrap_or_default();
+        let mut body = act.body.unwrap_or_default();
+        if body["args"].get("_kuvoTurnComputer").is_some() {
+            let correct = body["agent"]["session"].as_str()
+                .is_some_and(|session| self.turn_from_owner(session, &json!(sender)));
+            if correct {
+                body["args"]["_kuvoTurnComputer"] = sender.into();
+            } else if body["args"]["_kuvoLifecycle"].is_string() {
+                return Reply { status: 200, value: tools::said("The session is no longer on that computer.") };
+            } else if let Some(args) = body["args"].as_object_mut() {
+                // The ordinary tool is still a write on the agent's behalf;
+                // only its automatic turn receipt requires the current owner.
+                args.remove("_kuvoTurnComputer");
+            }
+        }
         // (Its conversations are on the computer that sent it: their links say so.)
         for session in [body["agent"]["session"].as_str(), body["session"].as_str()].into_iter().flatten() {
             self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());

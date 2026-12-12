@@ -94,6 +94,7 @@ pub enum Cancelled {
 
 enum Command {
     RentalBusy { reply: Reply<bool> },
+    ActiveTurns { reply: Reply<BTreeSet<String>> },
     RentalRevoke { reply: Reply<Vec<String>> },
     MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
     ToolAskSink {
@@ -213,6 +214,7 @@ impl Command {
             | Self::Revert { session, .. } => Some((session, Needs::Turn)),
             Self::ChildInputFinished { parent, .. } => Some((parent, Needs::Turn)),
             Self::RentalBusy { .. }
+            | Self::ActiveTurns { .. }
             | Self::RentalRevoke { .. }
             | Self::ToolAskSink { .. }
             | Self::HandOver { .. }
@@ -808,6 +810,12 @@ impl SessionRuns {
             }
         }
         Ok(())
+    }
+
+    /// Wait until startup has taken up recoverable holders and read the
+    /// native turn state, including a recovered turn still getting ready.
+    pub async fn active_turns(&self) -> io::Result<BTreeSet<String>> {
+        self.call(|reply| Command::ActiveTurns { reply }).await
     }
 
     pub fn running(&self) -> Arc<BTreeSet<String>> {
@@ -1622,6 +1630,13 @@ impl Service {
                     self.store.background().stop(&job.id).await;
                 }
                 let _ = reply.send(Ok(ids.into_iter().collect()));
+            }
+            Command::ActiveTurns { reply } => {
+                let mut active: BTreeSet<_> = state.conversations.iter()
+                    .filter(|(_, conversation)| matches!(conversation.doing, Doing::Starting { .. } | Doing::Running(_) | Doing::Stopping(_)))
+                    .map(|(session, _)| session.clone()).collect();
+                active.extend(self.store.background().child_ids());
+                let _ = reply.send(Ok(active));
             }
             Command::RentalBusy { reply } => {
                 let busy = !state.preparations.is_empty() || !state.files.is_empty() || !state.turns.is_empty()
