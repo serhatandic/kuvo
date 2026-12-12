@@ -524,6 +524,9 @@ impl Service {
             if let Some(row) = rows.iter().find(|row| row["boxes"].as_array().is_some_and(|boxes|
                 boxes.iter().any(|b| b["here"] == true && b["provider"] == local["provider"]))) {
                 local["title"] = row["title"].clone();
+                if let Some(short) = row.get("shortName") {
+                    local["shortName"] = short.clone();
+                }
                 if let Some(plan) = row.get("currentPlan") {
                     local["currentPlan"] = plan.clone();
                     local["plan"] = plan.clone();
@@ -856,6 +859,7 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     }
     let mut box_record = json!({"key":key,"name":name,"provider":acc.provider,"here":true});
     if let Some(account) = &acc.account {
+        local["shortName"] = json!(kuvo_agents::accounts::short_account_name(&title));
         local["account"] = json!(account);
         local["agent"] = json!(acc.service);
         box_record["account"] = json!(account);

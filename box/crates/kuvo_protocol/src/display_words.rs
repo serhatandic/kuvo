@@ -94,6 +94,36 @@ pub fn until(at: f64, now: f64) -> Option<TimeWords> {
     })
 }
 
+/// A countdown someone waits on (a usage limit's reset), both arguments in Unix ms: two units
+/// from an hour on ("2h 30m", "1d 4h"; "2h" on the hour), one under it ("25m"). Rounded down like
+/// `until`, its final minute "1m"; "due now" once it's come.
+pub fn countdown(at: f64, now: f64) -> Option<TimeWords> {
+    if !valid(at, now) {
+        return None;
+    }
+    let ahead = at - now;
+    if ahead < HOUR {
+        return until(at, now);
+    }
+    let (big, small, step) = if ahead >= DAY {
+        ((DAY, "d"), (HOUR, "h"), HOUR)
+    } else {
+        ((HOUR, "h"), (MINUTE, "m"), MINUTE)
+    };
+    let steps = (ahead / step).floor();
+    let (first, rest) = ((ahead / big.0).floor(), ((ahead % big.0) / small.0).floor());
+    let short = if rest == 0. {
+        format!("{first}{}", big.1)
+    } else {
+        format!("{first}{} {rest}{}", big.1, small.1)
+    };
+    Some(TimeWords {
+        words: format!("in {short}"),
+        short,
+        changes_at: Some(((at - steps * step).floor() + 1.).ceil() as i64),
+    })
+}
+
 #[derive(Clone, Copy)]
 pub enum TimestampUnit {
     Milliseconds,
@@ -211,5 +241,24 @@ mod tests {
             until(now + 3. * HOUR, now).unwrap().changes_at,
             Some(now as i64 + 1)
         );
+    }
+
+    #[test]
+    fn a_countdown_keeps_its_minutes_from_an_hour_on() {
+        let now = 1_800_000_000_000.;
+        let short = |ahead: f64| countdown(now + ahead, now).unwrap().short;
+        assert_eq!(short(2. * HOUR + 30. * MINUTE), "2h 30m");
+        assert_eq!(short(2. * HOUR), "2h");
+        assert_eq!(short(DAY + 4. * HOUR + 10. * MINUTE), "1d 4h");
+        assert_eq!(short(3. * DAY), "3d");
+        assert_eq!(short(25. * MINUTE), "25m");
+        assert_eq!(short(30_000.), "1m");
+        assert_eq!(countdown(now + 2. * HOUR + 30. * MINUTE, now).unwrap().words, "in 2h 30m");
+        assert_eq!(countdown(now, now).unwrap().words, "due now");
+        // Its words change as the next minute (or hour, a day out) passes.
+        let at = now + 2. * HOUR + 30. * MINUTE + 20_000.;
+        assert_eq!(countdown(at, now).unwrap().changes_at, Some((now + 20_000.) as i64 + 1));
+        let at = now + DAY + 4. * HOUR + 600_000.;
+        assert_eq!(countdown(at, now).unwrap().changes_at, Some((now + 600_000.) as i64 + 1));
     }
 }

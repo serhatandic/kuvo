@@ -1606,23 +1606,7 @@
  },
  "checks": {
   "items/add": {
-   "fields": [
-    {
-     "id": "name",
-     "words": "Give it a name.",
-     "tone": "quiet"
-    },
-    {
-     "id": "site",
-     "words": "The site it’s for, like github.com.",
-     "tone": "quiet"
-    },
-    {
-     "id": "password",
-     "words": "Its password.",
-     "tone": "quiet"
-    }
-   ],
+   "fields": [],
    "ready": false
   },
   "items/add/short": {

@@ -32,9 +32,14 @@ pub struct Areas {
     /// times they've changed (`ringPinsVersion`).
     pub ring_pins: std::collections::BTreeMap<String, String>,
     pub ring_pins_version: u32,
-    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`).
+    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`) or
+    /// refused (`StandIn::refuse_ring_pin`): those waiting, the oldest first, each with its
+    /// operation, and every one's receipt (`data/edits/:operation`).
     pub ring_pin_held: bool,
-    pub ring_pin_waiting: Option<(String, Option<String>)>,
+    pub ring_pins_waiting: Vec<(String, String, Option<String>)>,
+    pub ring_pin_receipts: std::collections::BTreeMap<String, Value>,
+    /// The next pin is kept as asked, but its answer never arrives.
+    pub ring_pin_answer_lost: bool,
     /// Until when the rings' readings hold (`meter.freshUntil`), where the box says.
     pub meters_fresh_until: Option<f64>,
     /// A box before the rings' `meter` and pins (79e6955c34): its rings drawn from `rows[].rings`.
@@ -45,7 +50,7 @@ pub struct Areas {
     /// `attention_route`: this box has the route (an older one answers 404).
     pub usage_attentions: u32,
     pub attention_route: bool,
-    /// How this computer's backups stand, where its box serves backup status.
+    /// The backup row a computer from before backups to another computer were retired says.
     pub backup: Option<BackupSample>,
     pub usage_refresh_delayed: bool,
     pub usage_refresh_pending: bool,
@@ -201,37 +206,18 @@ pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
     }
 }
 
-/// How this computer's backups stand, as its box says its row (`kuvo/box/backups/status`).
+/// How a computer from before backups to another computer were retired says its backup row
+/// (`kuvo/box/backups/status`, as released boxes still answer it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupSample {
-    /// Backed up at 04:00 today, to studio-mini: nothing to start.
-    Healthy,
-    /// Last backed up yesterday at 04:00: Back Up Now.
-    Due,
-    /// One under way (Back Up Now asked).
-    Running,
-    /// The last try failed: its disk is full.
+    /// The last try failed: Try Again.
     Failed,
-    /// Never set up.
-    Off,
 }
 
-/// Its backup row, as the box words it (`box/crates/kuvo_setup/src/backup/routes.rs`).
-fn backup_row(sample: BackupSample, now: f64) -> Value {
-    // (Today at 04:00 on this computer's clock, else yesterday's where that's still to come.)
-    let seconds = (now / 1000.) as i64;
-    let offset = crate::pasted::utc_offset(seconds);
-    let mut at = (((seconds + offset).div_euclid(86_400) * 86_400 - offset) * 1000 + 4 * 3_600_000) as f64;
-    if at > now {
-        at -= 86_400_000.;
-    }
-    let kept = |at: f64| json!([{ "text": "Backup · " }, { "text": "", "at": at, "as": "day" }, { "text": " (encrypted, on studio-mini)" }]);
+/// Its backup row, as a released box words it.
+fn backup_row(sample: BackupSample) -> Value {
     match sample {
-        BackupSample::Healthy => json!({ "tone": "calm", "words": kept(at) }),
-        BackupSample::Due => json!({ "tone": "calm", "words": kept(at - 86_400_000.), "action": { "id": "now", "label": "Back Up Now" } }),
-        BackupSample::Running => json!({ "tone": "calm", "running": true, "words": [{ "text": "Backing up now…" }] }),
         BackupSample::Failed => json!({ "tone": "warning", "words": [{ "text": "Backup failed · disk full" }], "action": { "id": "now", "label": "Try Again" } }),
-        BackupSample::Off => json!({ "tone": "off", "words": [{ "text": "Backups are off." }] }),
     }
 }
 
@@ -374,11 +360,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             json!({ "data": data })
         }
         "kuvo/box/backups/status" => match areas.backup {
-            Some(sample) => json!({
-                "enabled": sample != BackupSample::Off, "destinationKind": (sample != BackupSample::Off).then_some("computer"),
-                "destinationAvailable": (sample != BackupSample::Off).then_some(true), "lastVerifiedAt": Value::Null,
-                "attention": sample == BackupSample::Failed, "row": backup_row(sample, now),
-            }),
+            Some(sample) => json!({ "enabled": true, "destinationKind": "computer", "destinationAvailable": true, "attention": sample == BackupSample::Failed, "row": backup_row(sample) }),
             None => return None,
         },
         "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": 0 }),
@@ -1296,14 +1278,15 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         row
     };
     let single = |row: &Value| json!({ "key": row["service"], "rows": [row["id"]], "ring": row["id"], "selected": row["id"], "title": row["card"]["title"], "dot": row["card"]["dot"] });
-    let claude_max = || row("claude#max", "claude", "Claude · Max", "Max", "Max 20x", vec![
+    // (Claude's two accounts, named as the box names them: its plan as read now, and whose.)
+    let claude_max = || row("claude#max", "claude", "Claude Code · Ultra · sam@example.com", "Max", "Ultra", vec![
         window("five_hour", "Session", 0.62, 2.5 * HOUR, 300, Some(1.6 * HOUR), true),
         window("seven_day", "Weekly", 0.44, 4.0 * DAY, 10080, None, true),
-    ], json!({ "title": "Claude · Max", "name": "Max" }));
-    let claude_twenty = || row("claude#twenty", "claude", "Claude · $20", "$20", "Pro", vec![
+    ], json!({ "title": "Claude Code · Ultra · sam@example.com", "name": "Ultra · sam@example.com" }));
+    let claude_twenty = || row("claude#twenty", "claude", "Claude Code · Max · sam@studio.example", "$20", "Max", vec![
         window("five_hour", "Session", 1.0, 3.9 * HOUR, 300, None, true),
         window("seven_day", "Weekly", 0.74, 1.5 * DAY, 10080, None, true),
-    ], json!({ "title": "Claude · $20", "name": "$20" }));
+    ], json!({ "title": "Claude Code · Max · sam@studio.example", "name": "Max · sam@studio.example" }));
     let codex = |resets: bool| {
         let mut card = json!({ "title": "Codex", "name": "Pro" });
         let left = 2u32.saturating_sub(resets_used);
@@ -1334,7 +1317,11 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
     // An agent's two or more accounts, one ring (as the box lays them out): the closest to its limit leads.
     let group = |labs: Vec<Value>| {
         let key = labs[0]["service"].clone();
-        let title = labs[0]["card"]["title"].as_str().unwrap_or_default().split(" · ").next().unwrap_or_default().to_owned();
+        // (An agent's many are headed by its plan's maker, as the box heads them: "Claude".)
+        let title = match labs[0]["card"]["title"].as_str().unwrap_or_default().split(" · ").next().unwrap_or_default() {
+            "Claude Code" => "Claude".to_owned(),
+            first => first.to_owned(),
+        };
         let mut strip: Vec<&Value> = labs.iter().collect();
         strip.sort_by(|a, b| {
             let left = |row: &Value| row["card"]["left"].as_f64();

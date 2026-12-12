@@ -999,7 +999,7 @@
     },
     "GET kuvo/agents/api/integration": {
       "area": "misc",
-      "description": "Settings › Accounts' rows: every coding-agent account here (`fresh=1`: asked anew), or one, each with its sign-in, its program's version and update, and its ways in (agent-accounts.md). For a coding-agent sign-in, metadata.accountName is the box's whole display name (agent, current plan when known, login or label); metadata.plan is present only for a current plan reading. Clients draw accountName rather than constructing names from labels."
+      "description": "Settings › Accounts' rows: every coding-agent account here (`fresh=1`: asked anew), or one, each with its sign-in, its program's version and update, and its ways in (agent-accounts.md). For a coding-agent sign-in, metadata.accountName is the box's whole display name (agent, current plan when known, login or label); metadata.plan is present only for a current plan reading. metadata.accountShortName is the same name without the agent, for places already marked with the agent. Clients draw the offered name rather than constructing names from labels."
     },
     "GET kuvo/agents/api/integration/:provider": {
       "area": "misc"
@@ -1439,7 +1439,7 @@
     },
     "GET kuvo/models/offered": {
       "area": "sessions",
-      "description": "The models a picker offers here, in order, and the one a new session starts on. `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
+      "description": "The models a picker offers here, in order, and the one a new session starts on. A coding-agent provider offers account.name (whole name) and account.shortName (without the agent, for account switches and search rows already showing the agent). `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
     },
     "GET kuvo/models/starred": {
       "area": "sessions",
@@ -1822,7 +1822,7 @@
     },
     "GET kuvo/work-queue/items/:item": {
       "area": "work-queue",
-      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size."
+      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size. `wordsChangeAt`: when the first of those ages next changes (ms), to read the item again then while it's open."
     },
     "GET kuvo/work-queue/items/:item/files/:name": {
       "area": "work-queue",

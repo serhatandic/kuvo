@@ -498,20 +498,21 @@ impl ConversationView {
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
             match away.back_at {
-                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::until(back, self.now())),
+                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::relative(back, self.now(), crate::time::Direction::Future).short),
                 Some(_) => format!("{name} is updating · taking longer than last time"),
                 None => format!("{name} is updating"),
             }
         } else {
             match away.last_seen {
-                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, self.now())),
+                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
                 None => format!("{name} isn’t answering"),
             }
         })
     }
 
-    pub fn set_now(&mut self, now: f64) {
+    pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
+        self.bars.update(cx, |bars, _| bars.set_now(now));
     }
 
     fn now(&self) -> f64 {
@@ -593,12 +594,9 @@ impl ConversationView {
         }
     }
 
-    pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.set_wakes(wakes, computer, now, cx));
-    }
-
-    pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.tick_wakes(cx));
+    /// Its wake chip, as the box words it.
+    pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
+        self.bars.update(cx, |bars, cx| bars.set_wakes(label, computer, cx));
     }
 
     pub fn composer(&self) -> &Entity<Composer> {

@@ -172,8 +172,8 @@ impl BoxClient {
 
 /// Sign-ins read from a password manager's export file on this computer (`vault.import`).
 pub const IMPORT: &str = "vault.import";
-/// The vault saved to one password-protected file, and restored from one (`vault.backup`).
-pub const BACKUP: &str = "vault.backup";
+/// The vault's items written to a file in Bitwarden's format (`vault.export`).
+pub const EXPORT: &str = "vault.export";
 
 /// What a vault route refused, as it said it: its words, and its code where it gave one
 /// (`encrypted_export`, `wrong_password`), with the app an encrypted export is from, by its id
@@ -190,20 +190,86 @@ pub struct Said {
 /// A vault route's answer, or its refusal in its own words; what didn't reach the box, an error.
 pub type Answered<T> = Result<std::result::Result<T, Said>>;
 
-/// One sign-in in an export, as the box read it (never its password).
+/// What an item in an export becomes in the Vault: a sign-in, a key (API or SSH), or a note.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FoundKind {
+    Key,
+    Note,
+    File,
+    /// A sign-in (and what a newer box names that this app doesn't know).
+    #[default]
+    #[serde(other)]
+    Login,
+}
+
+/// One item in an export, as the box read it (never its secret).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
     pub id: String,
     pub name: String,
+    /// What it becomes here (a box from before kinds: a sign-in).
+    #[serde(default)]
+    pub kind: FoundKind,
+    /// What it was in the export, where that differs from what it becomes: `api-key`,
+    /// `ssh-key`, `secure-note`, `card`, `identity`, `bank-account`, `drivers-license`, `passport`.
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    /// A sign-in agents may also hand to a command (`false`), not only sign in with.
+    #[serde(default)]
+    pub sign_in_only: Option<bool>,
+    /// A note bots may read, as it's not a secret.
+    #[serde(default)]
+    pub readable: Option<bool>,
     #[serde(default)]
     pub site: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
     pub already_in_vault: bool,
+    /// Its name is one the Vault (or this file) has already: it's added with a number.
+    #[serde(default)]
+    pub name_conflict: Option<bool>,
+    /// Another sign-in for the same site and username is in the Vault (or this file).
+    #[serde(default)]
+    pub credential_conflict: Option<bool>,
     #[serde(default)]
     pub duplicate_in_file: bool,
+}
+
+impl Found {
+    /// What it is, in a few words: "API key", "SSH key", "Note", "Card, as a note"…
+    pub fn kind_words(&self) -> Option<String> {
+        let source = match self.source_kind.as_deref() {
+            Some("api-key") => return Some("API key".into()),
+            Some("ssh-key") => return Some("SSH key".into()),
+            Some("secure-note") => return Some("Note".into()),
+            Some("card") => "Card",
+            Some("identity") => "Identity",
+            Some("bank-account") => "Bank account",
+            Some("drivers-license") => "Driver’s license",
+            Some("passport") => "Passport",
+            Some(_) | None => {
+                return match self.kind {
+                    FoundKind::Login => None,
+                    FoundKind::Key => Some("Key".into()),
+                    FoundKind::Note => Some("Note".into()),
+                    FoundKind::File => Some("File".into()),
+                };
+            }
+        };
+        Some(format!("{source}, as a note"))
+    }
+
+    /// What it keeps of its rules, as the Vault's own switches say them, where that isn't the usual.
+    pub fn rule_words(&self) -> Option<&'static str> {
+        match (self.kind, self.sign_in_only, self.readable) {
+            (FoundKind::Login, Some(false), _) => Some("Not only for signing in"),
+            (FoundKind::Note, _, Some(true)) => Some("Bots may read it"),
+            _ => None,
+        }
+    }
 }
 
 /// What was left out of an export: its cards, identities, notes and the rest.
@@ -215,7 +281,26 @@ pub struct LeftOut {
     #[serde(default)]
     pub identities: u64,
     #[serde(default)]
+    pub notes: u64,
+    #[serde(default)]
+    pub other: u64,
+    #[serde(default)]
     pub total: u64,
+}
+
+/// Parts of the items brought in that Kuvo doesn't keep: one-time codes, notes, extra fields and
+/// the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOutFields {
+    #[serde(default)]
+    pub totp: u64,
+    #[serde(default)]
+    pub notes: u64,
+    #[serde(default)]
+    pub custom_fields: u64,
+    #[serde(default)]
+    pub other: u64,
 }
 
 /// An export file read: its sign-ins, kept by the box under `token` until they're added or
@@ -230,6 +315,8 @@ pub struct Read {
     pub items: Vec<Found>,
     #[serde(default)]
     pub skipped: LeftOut,
+    #[serde(default)]
+    pub left_out_fields: LeftOutFields,
 }
 
 /// One that couldn't be added, by name, and the box's reason.
@@ -240,7 +327,7 @@ pub struct Failed {
     pub reason: String,
 }
 
-/// What an import or a restore added (each by name), and what it couldn't.
+/// What an import added (each by name), and what it couldn't.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Added {
@@ -258,58 +345,25 @@ fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Resu
     Ok(list.into_iter().filter_map(|each| each.as_str().map(str::to_owned).or_else(|| each.get("name").and_then(Value::as_str).map(str::to_owned))).collect())
 }
 
-/// A backup saved: where, how many items, its size, and those it couldn't hold (kept only on
-/// another computer).
+/// One item an export left out, by name, and the box's reason.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Excluded {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// The vault exported: where, how many items it holds, and those it left out.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Saved {
+pub struct Exported {
     #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub items: u64,
     #[serde(default)]
-    pub size: u64,
-    #[serde(default, deserialize_with = "names")]
-    pub excluded: Vec<String>,
-}
-
-/// How many of each kind a backup holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ByKind {
-    #[serde(default)]
-    pub sign_ins: u64,
-    #[serde(default)]
-    pub api_keys: u64,
-    #[serde(default)]
-    pub ssh_keys: u64,
-    #[serde(default)]
-    pub files: u64,
-    #[serde(default)]
-    pub notes: u64,
-}
-
-/// A backup opened with its password: what restoring it would do, kept by the box under `token`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Opened {
-    pub token: String,
-    #[serde(default)]
-    pub created_at: Option<f64>,
-    #[serde(default)]
-    pub computer: Option<String>,
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub to_add: u64,
-    #[serde(default)]
-    pub already_in_vault: u64,
-    #[serde(default)]
-    pub will_rename: u64,
-    #[serde(default)]
-    pub only_here_count: u64,
-    #[serde(default)]
-    pub by_kind: ByKind,
+    pub excluded: Vec<Excluded>,
 }
 
 /// The answer to `request`: what it came to, or the box's refusal in its words.
@@ -352,25 +406,9 @@ impl BoxClient {
         Ok(())
     }
 
-    /// The vault saved at `path`, locked with `password`.
-    pub fn back_up_vault(&self, path: &str, password: &str) -> Answered<Saved> {
-        answered(self, &Request::post("kuvo/vault/backup", json!({ "path": path, "password": password })))
-    }
-
-    /// The backup at `path` opened with `password`: what restoring it would do.
-    pub fn open_backup(&self, path: &str, password: &str) -> Answered<Opened> {
-        answered(self, &Request::post("kuvo/vault/backup/open", json!({ "path": path, "password": password })))
-    }
-
-    /// The backup opened restored: its items added beside what's in the vault.
-    pub fn restore_backup(&self, token: &str) -> Answered<Added> {
-        answered(self, &Request::post("kuvo/vault/backup/restore", json!({ "token": token })))
-    }
-
-    /// A backup opened and not restored, forgotten at once.
-    pub fn forget_backup(&self, token: &str) -> Result<()> {
-        let _: Value = self.value(&Request::post("kuvo/vault/backup/forget", json!({ "token": token })))?;
-        Ok(())
+    /// The vault's items written to a new file at `path`, in Bitwarden's unencrypted format.
+    pub fn export_vault(&self, path: &str) -> Answered<Exported> {
+        answered(self, &Request::post("kuvo/vault/export", json!({ "path": path })))
     }
 }
 

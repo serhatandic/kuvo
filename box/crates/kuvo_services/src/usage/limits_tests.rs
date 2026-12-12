@@ -52,8 +52,19 @@ mod notice_and_peer_tests {
             account, vec![Window { source: Source::Usage, ..weekly(at, 0.2) }],
             Some(Facts { plan: Some(plan.into()), checked: Some(at), ..Default::default() }), at
         ).unwrap();
-        let names = |at| service.answer(at)["data"]["rows"].as_array().unwrap().iter()
-            .map(|r| r["card"]["title"].as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+        let names = |at| {
+            let answer = service.answer(at);
+            let data = &answer["data"];
+            data["rows"].as_array().unwrap().iter().map(|row| {
+                let short = row["shortName"].as_str().unwrap();
+                assert_eq!(row["card"]["name"], short);
+                let local = data["accounts"].as_array().unwrap().iter()
+                    .find(|local| local["provider"] == row["provider"]).unwrap();
+                assert_eq!(local["shortName"], short);
+                assert_eq!(local["title"], row["card"]["title"]);
+                row["card"]["title"].as_str().unwrap().to_owned()
+            }).collect::<BTreeSet<_>>()
+        };
         observe(one.clone(), "Max", START);
         observe(two, "Max", START);
         assert_eq!(names(START), BTreeSet::from([

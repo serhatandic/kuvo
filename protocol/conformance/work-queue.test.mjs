@@ -1712,6 +1712,11 @@ test("a member's app and agents write the Work Queue on the main and list it fro
   assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
   await until(async () => (await member("GET", items + "/" + id)).json?.item?.priority === "high",
     "Lab did not show its edit made on Studio.", 15000, 100);
+  // Opened on either computer, it's worded the same and names the same moment its words change.
+  const [there, here] = await Promise.all([main, member].map(async at => (await at("GET", items + "/" + id)).json.item));
+  assert.deepEqual([here.updated, here.wordsChangeAt], [there.updated, there.wordsChangeAt]);
+  assert.equal(here.updated.atWords, "just now");
+  assert.ok(here.wordsChangeAt > here.updated.at, String(here.wordsChangeAt));
   // An agent on Lab adds an item: it's made on Studio, in the agent's queue, linked to it on Lab.
   await until(async () => (await main("GET", `kuvo/sessions/${author.id}/location`, undefined, app)).json?.on?.id === labKey,
     "Studio never learned the conversation is on Lab.", 60000, 250);

@@ -1549,6 +1549,30 @@ fn lowering_a_budget_asks_before_sending_and_cancel_sends_nothing(cx: &mut TestA
     assert_eq!(sent[0]["confirmed"],json!(true));
 }
 
+/// When a window of use starts over: in its box's words, or, from an older box that sends its time
+/// alone, as a countdown by the same rule. One that says neither says nothing.
+#[gpui::test]
+fn a_usage_window_says_when_it_resets_from_an_older_box_too(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let resets = NOW + (2. * 60. + 30.) * 60_000.;
+    stand_in.add_settings_section(json!({"id":"metered","title":"Metered","group":"System","icon":"sliders"}), json!({
+        "id":"metered","title":"Metered","groups":[{"id":"plan","title":"Plan","rows":[{
+            "id":"reads","title":"This month","kind":"meter","windows":[
+                {"title":"Worded","used":0.42,"resets":resets,"resetWords":"Resets in 2h 29m"},
+                {"title":"Older","used":0.42,"resets":resets},
+                {"title":"Days away","used":0.42,"resets":NOW + 28. * 3_600_000.},
+                {"title":"Unsaid","used":0.42}
+            ]
+        }]}]
+    }));
+    let (workspace, cx) = open(cx, stand_in);
+    section(&workspace, cx, "metered");
+    assert!(shown(cx, "row-reads-window-0-Resets in 2h 29m"), "the box's words as they are");
+    assert!(shown(cx, "row-reads-window-1-Resets in 2h 30m"));
+    assert!(shown(cx, "row-reads-window-2-Resets in 1d 4h"));
+    assert!(shown(cx, "row-reads-window-3"));
+}
+
 #[gpui::test]
 fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2064,9 +2088,158 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
 }
 
+/// An integration token's row opens its own sheet over the Vault page, never Integrations: the
+/// token for that integration on that computer, read only on Show and gone on Hide, with nothing to
+/// change it there. Another computer's token, and a sign-in, have nothing to read, and say why.
+#[gpui::test]
+fn an_integration_tokens_row_shows_its_token_in_the_vault(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    let reads = || stand_in.with_vault(|vault| vault.shown.clone());
+    let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().expect("its sheet").read(cx).values(cx)["token"].clone());
+    let area = workspace.read_with(cx, |workspace, _| workspace.area());
+    click(cx, "row-integration-github-here-key");
+    assert!(shown(cx, "settings-form") && workspace.read_with(cx, |workspace, _| workspace.area()) == area, "over the Vault page");
+    assert!(reads().is_empty() && token(cx) == json!(""), "nothing read as it opens");
+    assert!(!shown(cx, "settings-form-submit") && !shown(cx, "settings-form-refused"), "only looked at");
+    click(cx, "settings-form-token-show");
+    assert_eq!(reads(), ["v_github0000"]);
+    assert_eq!(token(cx), json!("stand-in-token-github0000"));
+    // Hidden: gone from the sheet, and read again when it's shown again.
+    click(cx, "settings-form-token-show");
+    assert_eq!(token(cx), json!(""));
+    click(cx, "settings-form-token-show");
+    assert_eq!(reads().len(), 2);
+    click(cx, "settings-form-cancel");
+    assert!(!shown(cx, "settings-form"));
+    // hetzner's token for the same integration, Linear's sign-in: nothing to read from here.
+    for row in ["row-integration-github-hetzner-key", "row-integration-linear-here-key"] {
+        click(cx, row);
+        assert!(shown(cx, "settings-form") && !shown(cx, "settings-form-token-show"), "{row}");
+        assert_eq!(token(cx), json!(""), "nothing of the last one's");
+        click(cx, "settings-form-cancel");
+    }
+    assert_eq!(reads().len(), 2);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), area);
+    assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
+}
+
+/// Another computer picked while a token shows: its sheet goes with the page it was opened on, and
+/// the other computer's page shows no token here. (A late answer: `settings_elsewhere`.)
+#[gpui::test]
+fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    devbox.show_vault();
+    devbox.with_vault(|vault| vault.token_sheets(None));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    click(cx, "row-integration-github-here-key");
+    click(cx, "settings-form-token-show");
+    let sheet = view.read_with(cx, |view, _| view.form().expect("its sheet").downgrade());
+    // (The sheet is over the whole window: the list of computers behind it can't be pressed. Back, or
+    // a link to another computer's settings, still turns the page.)
+    let place = view.read_with(cx, |view, _| view.place());
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "settings-form") && view.read_with(cx, |view, _| view.place()) == place);
+    view.update(cx, |view, cx| view.set_place("box/key_devbox/vault", cx));
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
+    assert!(!shown(cx, "settings-form") && view.read_with(cx, |view, _| view.form().is_none()));
+    assert!(sheet.upgrade().is_none(), "the sheet, and the token in it, are gone");
+    click(cx, "row-integration-github-here-key");
+    assert!(shown(cx, "settings-form") && !shown(cx, "settings-form-token-show"));
+    assert!(devbox.with_vault(|vault| vault.shown.is_empty()), "no value is asked of another computer");
+    assert_eq!(stand_in.with_vault(|vault| vault.shown.len()), 1);
+}
+
+/// A token shown while the page under it is read again, with its tab or by itself: it stays as long
+/// as its row keeps the same token, and its sheet goes once the row is signed out elsewhere or keeps
+/// another. A sheet with nothing to show goes with its row too.
+#[gpui::test]
+fn a_shown_token_goes_once_the_page_read_again_no_longer_keeps_it(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    const KEPT: &str = "integration-github-here-key";
+    for whole in [true, false] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.show_vault();
+        stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+        let client = BoxClient::new(stand_in.clone());
+        let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
+            settings: cx.new(|cx| if whole { SettingsView::new(client, false, cx) } else { SettingsView::one_section(client, false, "vault", cx) }),
+        });
+        cx.simulate_resize(size(px(1280.), px(4000.)));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        let read_again = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.shown(cx));
+            park(cx);
+        };
+        let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
+        let show = |cx: &mut VisualTestContext| {
+            click(cx, &format!("row-{KEPT}"));
+            click(cx, "settings-form-token-show");
+        };
+        if whole {
+            view.update(cx, |view, cx| view.set_place("box//vault", cx));
+        }
+        read_again(cx);
+        show(cx);
+        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
+        // Another computer's signed out: this one's row is as it was.
+        stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
+        read_again(cx);
+        assert!(!shown(cx, "row-integration-sentry-lokum-key"), "whole: {whole}");
+        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
+        // Kept as another now.
+        stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
+        read_again(cx);
+        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
+        show(cx);
+        assert_eq!(token(cx), Some(json!("stand-in-token-another000")), "whole: {whole}");
+        // Signed out elsewhere.
+        stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
+        read_again(cx);
+        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
+        click(cx, "row-integration-github-hetzner-key");
+        assert!(shown(cx, "settings-form"));
+        stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
+        read_again(cx);
+        assert!(!shown(cx, "settings-form"), "whole: {whole}");
+    }
+}
+
+/// Touch ID (or the computer's password) asked for and not given: the token isn't read.
+#[gpui::test]
+fn a_token_isnt_read_unless_its_you(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let asked = seeing(cx, kuvo::confirm_you::Answer::No);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    section(&workspace, cx, "vault");
+    click(cx, "row-integration-github-here-key");
+    click(cx, "settings-form-token-show");
+    assert_eq!(*asked.lock().unwrap(), ["show the token for GitHub"]);
+    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()));
+}
+
 /// The Vault lists each integration's token on each computer that keeps it, in the box's words: the
 /// integration's name and picture, the computer's name, the value hidden, and nothing to change or
-/// delete it there. Its row opens that integration's sheet in Integrations, where it's managed (#5638).
+/// delete it there. From a box whose rows have no sheet of their own yet, a row opens that
+/// integration's sheet in Integrations, where it's managed (#5638).
 #[gpui::test]
 fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2915,8 +3088,8 @@ fn an_edit_on_another_computers_old_data_is_refused_and_the_page_refreshes(cx: &
 }
 
 // MARK: The Vault page (#5656): one list of items, Add… for each kind with who may use it chosen
-// as it's added, and import, backup and restore in sheets of their own on the computer whose Vault
-// it is. The box says what each row shows; these tests look at what the app draws and sends.
+// as it's added, and import and export in sheets of their own on the computer whose Vault it
+// is. The box says what each row shows; these tests look at what the app draws and sends.
 
 /// A computer whose box draws the whole Vault page, as `which` (`three`, `many`, `empty`).
 fn vault_page<'a>(cx: &'a mut TestAppContext, which: &str) -> (StandIn, Entity<Workspace>, &'a mut VisualTestContext, Entity<SettingsView>) {
@@ -2949,9 +3122,9 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
     assert!(shown(cx, "row-integration-tokens") && !shown(cx, "row-integration-github-k1"));
     click(cx, "row-integration-tokens");
     assert!(shown(cx, "row-integration-github-k1"));
-    // Backup: under its heading, one row saying when, its two buttons.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: Nov 28"));
-    assert!(shown(cx, "row-backup-restore") && shown(cx, "row-backup-back-up"));
+    // Export: under its heading, one row and its button; no backup row.
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-export")).as_deref(), Some("Export Items"));
+    assert!(shown(cx, "row-export-export") && !shown(cx, "row-backup"));
     // Add…: a menu of the kinds, then importing.
     click(cx, "row-items-heading-add");
     for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note", "Import from a Password Manager…"] {
@@ -2960,13 +3133,13 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
 }
 
 /// Every card on the Vault page is under a heading (#5799): the integration tokens are the Items
-/// card's last row, Pause Agents' Use is under Agents' Access, Backup under its own.
+/// card's last row, Pause Agents' Use is under Agents' Access, Export under its own.
 #[gpui::test]
 fn every_card_on_the_vault_page_has_its_heading(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
     let cards = view.read_with(cx, |view, _| view.page_cards());
     let headings: Vec<&str> = cards.iter().map(|(heading, _)| heading.as_str()).collect();
-    assert_eq!(headings, ["Items", "Agents’ Access", "Backup", "Activity"]);
+    assert_eq!(headings, ["Items", "Agents’ Access", "Export", "Activity"]);
     assert_eq!(cards[0].1.last().map(String::as_str), Some("row-integration-tokens"));
     assert!(cards[0].1.iter().any(|key| key == "row-item-v_github0001"));
     assert_eq!(cards[1].1, ["row-pause"]);
@@ -2994,11 +3167,11 @@ fn many_items_are_counted_filtered_and_searched_and_what_waits_shows_its_bot(cx:
 }
 
 #[gpui::test]
-fn an_empty_vault_says_what_its_for_and_offers_add_import_and_restore(cx: &mut TestAppContext) {
+fn an_empty_vault_says_what_its_for_and_offers_add_and_import(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "empty");
     assert!(view.read_with(cx, |view, _| view.row_detail("row-items-empty")).is_some_and(|words| words.starts_with("Keep website sign-ins, API keys")));
-    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && shown(cx, "row-items-empty-restore-a-backup"));
-    assert!(!shown(cx, "row-backup"), "nothing to back up yet");
+    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && !shown(cx, "row-items-empty-restore-a-backup"));
+    assert!(!shown(cx, "row-export"), "nothing to export yet");
     assert!(!shown(cx, "row-items-heading-add"), "one Add…: the first step's");
 }
 
@@ -3009,8 +3182,10 @@ fn an_api_key_is_added_for_my_bots_by_default(cx: &mut TestAppContext) {
     click(cx, "menu-item-API Key");
     assert!(shown(cx, "settings-form") && shown(cx, "settings-form-who-bots"));
     assert!(!shown(cx, "settings-form-bots-picks"), "My Bots: no faces to pick");
+    assert!(form_words(&view, cx).is_empty(), "nothing under the empty Name and Key");
     click(cx, "settings-form-name-field");
     cx.simulate_input("RESEND_API_KEY");
+    assert!(form_words(&view, cx).is_empty() && !view.read_with(cx, |view, cx| view.form().unwrap().read(cx).is_ready()), "no key yet: only Save says so");
     click(cx, "settings-form-value-field");
     cx.simulate_input("re_made_up_0001");
     // Each check got the key as dots.
@@ -3145,8 +3320,43 @@ fn an_import_picks_sign_ins_adds_them_for_who_was_chosen_and_says_what_couldnt_b
     let add = calls.iter().find(|(route, _)| route == "POST kuvo/vault/import/add").expect("added");
     assert_eq!(add.1["ids"].as_array().unwrap().len(), 7, "GitHub is in the Vault already");
     assert_eq!(add.1["who"], json!([{ "bot": "bot_mira" }]), "who may use them goes with the add");
-    assert!(shown(cx, "vault-import-failed") && shown(cx, "vault-import-trash"));
+    // Some failed and most weren't picked: the file isn't offered to the Trash.
+    assert!(shown(cx, "vault-import-failed") && !shown(cx, "vault-import-trash") && shown(cx, "vault-import-show"));
     assert_eq!(view.read_with(cx, |view, cx| view.vault_sheet().map(|sheet| sheet.read(cx).step_name())), Some("imported"));
+}
+
+/// Kuvo's own export read back (Bitwarden's JSON): each item says what it becomes here (an API or
+/// SSH key, a note, a card kept as a note), what it keeps of its rules, and what's like one in the
+/// Vault; what isn't brought in is said, and a file not wholly in the Vault isn't offered to the Trash.
+#[gpui::test]
+fn an_import_of_bitwarden_json_says_each_kind_and_what_it_leaves_out(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    view.update(cx, |view, cx| view.open_vault_sheet("vault-import", cx));
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/bitwarden-export.json".into(), cx));
+    park(cx);
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "pick");
+    let listed = |id: &str, cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.listed(id)).unwrap_or_else(|| panic!("{id} listed"));
+    assert_eq!(listed("i_openai", cx), ("API key".to_owned(), Some("Added with a number")));
+    assert_eq!(listed("i_deploy", cx), ("SSH key".to_owned(), None));
+    assert_eq!(listed("i_contact", cx), ("Note · Bots may read it".to_owned(), None));
+    assert_eq!(listed("i_card", cx), ("Card, as a note".to_owned(), None));
+    assert_eq!(listed("i_gitlab", cx), ("Not only for signing in · gitlab.com · octo@example.com".to_owned(), None));
+    assert_eq!(listed("i_github2", cx).1, Some("Same sign-in as another"));
+    assert_eq!(listed("i_github", cx).1, Some("Already in your Vault"));
+    assert!(shown(cx, "vault-import-item-i_card") && shown(cx, "vault-import-left-out"));
+    // All of it ticked and added: still two details weren't brought in, so the file is kept.
+    sheet.update(cx, |sheet, cx| {
+        for id in ["i_gitlab", "i_github2", "i_openai", "i_deploy", "i_recovery", "i_contact", "i_card"] {
+            sheet.tick(id, cx);
+        }
+    });
+    park(cx);
+    click(cx, "vault-import-add");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "imported");
+    let calls = stand_in.with_vault(|vault| vault.calls.clone());
+    assert_eq!(calls.iter().find(|(route, _)| route == "POST kuvo/vault/import/add").unwrap().1["ids"].as_array().unwrap().len(), 7);
+    assert!(!shown(cx, "vault-import-trash") && shown(cx, "vault-import-show"));
 }
 
 #[gpui::test]
@@ -3165,78 +3375,38 @@ fn closing_an_import_forgets_what_was_read_and_an_encrypted_export_says_how_to_e
     assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, body)| route == "POST kuvo/vault/import/forget" && body["token"] == json!("t_import0001"))));
 }
 
+/// Export…: asked of you first (Touch ID), then a sheet that says plainly the file holds the
+/// passwords readable and leaves files out; the box writes it, and what it left out is said. A
+/// file already there is refused in the box's words, and the sheet stays to choose another.
 #[gpui::test]
-fn a_backup_asks_its_you_first_wants_its_password_twice_and_never_keeps_it(cx: &mut TestAppContext) {
+fn an_export_asks_its_you_first_warns_the_file_is_readable_and_says_what_it_left_out(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
     let asked = seeing(cx, kuvo::confirm_you::Answer::No);
-    click(cx, "row-backup-back-up");
-    assert_eq!(asked.lock().unwrap().as_slice(), ["back up the Vault"]);
+    click(cx, "row-export-export");
+    assert_eq!(asked.lock().unwrap().as_slice(), ["export the Vault"]);
     assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()), "not you: no sheet");
     seeing(cx, kuvo::confirm_you::Answer::Yes);
-    click(cx, "row-backup-back-up");
-    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the backup sheet");
-    // Keyboard only: typed in the first, Tab past its eye to the second.
-    click(cx, "vault-backup-password");
-    cx.simulate_input("made-up");
-    cx.simulate_keystrokes("tab tab");
-    cx.simulate_input("x");
-    assert!(shown(cx, "vault-backup-mismatch"), "Tab went to the second field");
-    // One typed, the other not: Return gets nowhere.
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", "made-up backup pass", cx);
-        sheet.type_in("confirm", "", cx);
-        sheet.press(cx);
-    });
+    click(cx, "row-export-export");
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the export sheet");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "export");
+    assert!(shown(cx, "vault-export-readable") && shown(cx, "vault-export-files") && shown(cx, "vault-export-save"));
+    // A name already taken: the box's words, and the sheet stays.
+    sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/exists.json".into(), cx));
     park(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "password");
-    // One eye shows both.
-    assert!(shown(cx, "vault-password-show"));
-    // A second that can't become the first is said as it's typed; Return gets nowhere.
-    sheet.update(cx, |sheet, cx| sheet.type_in("confirm", "made-up backup pax", cx));
+    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.step_name(), sheet.problem())), ("export", Some("That file already exists. Choose a new name.".to_owned())));
+    assert!(shown(cx, "vault-export-problem"));
+    sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/kuvo-vault-2026-12-11.json".into(), cx));
     park(cx);
-    assert!(shown(cx, "vault-backup-mismatch"), "said as it's typed");
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("confirm", "made-up backup pas", cx);
-        sheet.press(cx);
-    });
-    park(cx);
-    assert!(shown(cx, "vault-backup-mismatch"));
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("confirm", "made-up backup pass", cx);
-        sheet.save_at("/made-up/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up backup pass".into(), cx);
-    });
-    park(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "saved");
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: today"), "the page behind says so at once");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "exported");
     let calls = stand_in.with_vault(|vault| vault.calls.clone());
-    let backup = calls.iter().find(|(route, _)| route == "POST kuvo/vault/backup").unwrap();
-    assert_eq!(backup.1["password"], json!(19), "the stand-in keeps its length, as the test reads it");
-}
-
-#[gpui::test]
-fn a_restore_with_a_wrong_password_keeps_its_file_then_says_what_it_adds_and_adds_it(cx: &mut TestAppContext) {
-    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
-    let client = view.read_with(cx, |view, _| view.client().cloned()).unwrap();
-    view.update(cx, |view, cx| view.show_vault_sheet(client, kuvo::settings::vault_sheets::Which::Restore, Some("/made-up/kuvo-vault-2026-12-07.kuvobackup".into()), cx));
-    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", "not it", cx);
-        sheet.press(cx);
-    });
-    park(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.step_name(), sheet.problem())), ("restore", Some("That password didn’t open this backup. Try again.".to_owned())));
-    assert!(shown(cx, "vault-restore-wrong") && shown(cx, "vault-restore-file"), "said under the field; the file stays chosen");
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", kuvo::stand_in::settings::vault::BACKUP_PASSWORD, cx);
-        sheet.press(cx);
-    });
-    park(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "preview");
-    assert!(shown(cx, "vault-restore-what"));
-    sheet.update(cx, |sheet, cx| sheet.press(cx));
-    park(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "restored");
-    assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, _)| route == "POST kuvo/vault/backup/restore")));
+    let exported = calls.iter().filter(|(route, _)| route == "POST kuvo/vault/export").map(|(_, body)| body.clone()).collect::<Vec<_>>();
+    assert_eq!(exported.last(), Some(&json!({ "path": "/made-up/Documents/kuvo-vault-2026-12-11.json" })), "only where to write it goes");
+    assert!(shown(cx, "vault-export-file") && shown(cx, "vault-export-show"));
+    assert!(!shown(cx, "vault-export-excluded-list"));
+    click(cx, "vault-export-excluded");
+    assert!(shown(cx, "vault-export-excluded-list"), "what it left out, and why, opened");
+    click(cx, "vault-sheet-done");
+    assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()));
 }
 
 #[gpui::test]

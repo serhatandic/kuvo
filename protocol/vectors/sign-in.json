@@ -2299,7 +2299,7 @@
    },
    "plan": true,
    "state": "unchecked",
-   "line": "Couldn’t check just now",
+   "line": "Couldn’t check the sign-in just now",
    "actions": [
     {
      "id": "signIn",
@@ -2374,7 +2374,7 @@
    },
    "plan": true,
    "state": "signedIn",
-   "line": "Couldn’t check just now",
+   "line": "Couldn’t check the sign-in just now",
    "actions": [
     {
      "id": "signInAgain",
@@ -4146,7 +4146,7 @@
    },
    "plan": true,
    "state": "signedIn",
-   "line": "Couldn’t check just now",
+   "line": "Couldn’t check the sign-in just now",
    "actions": [
     {
      "id": "signInAgain",

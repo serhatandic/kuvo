@@ -1,7 +1,7 @@
 //! Path lines: a folder or a file's place on one line, cut in its middle where it's long, and the
 //! one rule every cut name and path in the app follows.
 
-use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::theme::{ActiveTheme, StyledType, TypeSize, UI_FONT};
 
@@ -189,5 +189,63 @@ mod tests {
         assert_eq!(middle_cut("build-output-summary", 15), "build-out…mmary");
         // (Too little room to say both ends: whole.)
         assert_eq!(middle_cut("a-very-long-name", 8), "a-very-long-name");
+    }
+}
+
+/// A name on one line said as "first · rest" ("Ultra · sam@example.com"), where its first part
+/// gives way before the rest: what tells two apart (a login) is kept. The first part is shown
+/// whole or not at all (never "U…"); the rest is cut at its end only once it alone doesn't fit. It
+/// takes its colour and weight from where it's put; a name without " · " is cut at its end.
+#[derive(IntoElement)]
+pub struct EndKept {
+    text: SharedString,
+    size: TypeSize,
+    first_selector: Option<SharedString>,
+    rest_selector: Option<SharedString>,
+}
+
+impl EndKept {
+    /// In caption type unless [`EndKept::size`] says.
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), size: TypeSize::Caption, first_selector: None, rest_selector: None }
+    }
+
+    pub fn size(mut self, size: TypeSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// The debug selector of its first part with its " · ", for a test that measures it.
+    pub fn first_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.first_selector = Some(selector.into());
+        self
+    }
+
+    /// The debug selector of what follows its first part.
+    pub fn rest_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.rest_selector = Some(selector.into());
+        self
+    }
+}
+
+impl RenderOnce for EndKept {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let line = div().min_w_0().text_ui(self.size);
+        let Some((first, rest)) = self.text.split_once(" · ") else {
+            return line.truncate().child(self.text.clone());
+        };
+        let (first_selector, rest_selector) = (self.first_selector, self.rest_selector);
+        // (One line tall, its parts in a wrapping row drawn right to left from its left edge: the
+        // rest comes first, so where both don't fit the first part wraps onto a line out of sight,
+        // whole; the rest, alone, shrinks and is cut.)
+        line.flex()
+            .flex_row_reverse()
+            .flex_wrap()
+            .justify_start()
+            .h(self.size.line_height())
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(div().min_w_0().flex_shrink(1.).truncate().when_some(rest_selector, |d, selector| d.debug_selector(move || selector.to_string())).child(rest.to_owned()))
+            .child(div().flex_none().when_some(first_selector, |d, selector| d.debug_selector(move || selector.to_string())).child(format!("{first}\u{a0}·\u{a0}")))
     }
 }

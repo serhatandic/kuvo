@@ -838,7 +838,9 @@ its older reading.
 
 - A coding agent's account name is the box's `account.name` (and Accounts'
   `metadata.accountName`, Usage's `title` / `card.title`): current plan and login
-  or local label. Draw it whole. `agentName` is just the installed program's name.
+  or local label. Where the agent's name or mark is already shown, draw the box's
+  `account.shortName` (or `metadata.accountShortName`, Usage's `card.name`) instead.
+  Keep the login before cutting the plan. `agentName` is just the installed program's name.
   The optional plan is absent when it could not be read anew; never restore an older plan
   from a cached label. Older boxes may omit `metadata.accountName` or supply older titles.
 - A model `runs`, or has `missing`: `model` (pick one), `signIn`, `key`, `install`, or `gone` (its
@@ -1318,7 +1320,8 @@ What a client must know that the routes don't say.
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
-  pin or read its receipt at `GET kuvo/data/edits/:operation`. On 409, read the card again.
+  pin; only its receipt, at `GET kuvo/data/edits/:operation`, says one was refused. One still
+  `pending` may yet be accepted, however long it's been. On 409, read the card again.
   An absent or signed-out account's stored pin is ignored.
   `selected` is the box's initial row suggestion. Opening another row has no bearing on the
   saved pin. `card.insights`

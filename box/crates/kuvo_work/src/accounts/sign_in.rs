@@ -593,7 +593,7 @@ pub(crate) fn owner(caller: &Caller, headers: &HeaderMap) -> Option<String> {
 /// Only an account's display fields: its connections and metadata can carry more.
 fn shown_metadata(metadata: &Value) -> Value {
     let mut shown = serde_json::Map::new();
-    for key in ["accountLabel", "version"] {
+    for key in ["accountLabel", "accountName", "accountShortName", "version"] {
         if let Some(text) = metadata[key].as_str() {
             shown.insert(key.into(), text.into());
         }

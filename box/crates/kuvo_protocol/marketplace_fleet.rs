@@ -68,10 +68,12 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "line?":"string","actions?":{"list":{"object":{"id":"string","title":"string"}}},"pasteAgain?":"string"}}}}}}
     }))?);
     // Each integration's credential where a computer keeps one (#5638), for the Vault: facts only.
+    // `item`: the vault item keeping a pasted token on the computer that answers, whose value only
+    // the vault's own values route shows (never another computer's, nor a sign-in's).
     answers.routes.push(serde_json::from_value(json!({
         "route":"GET kuvo/marketplace/tokens","feature":"marketplace.tokens",
         "answers":{"200":{"object":{"tokens":{"list":{"object":{"app":"string","title":"string","auth":"string","computer":"string",
-            "computerName":"string","here":"bool","refused?":"bool","logo?":"string"}}}}}}
+            "computerName":"string","here":"bool","item?":"string","refused?":"bool","logo?":"string"}}}}}}
     }))?);
     // A settings row may open an integration's sheet in Integrations (`integration`, its id: the
     // Vault's Integration Tokens, #5638) at one computer's row (`integrationComputer`, its key),

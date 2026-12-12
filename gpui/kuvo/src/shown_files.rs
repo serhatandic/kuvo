@@ -72,7 +72,8 @@ pub struct ViewModel {
     pub folder: Option<String>,
     pub caption: Option<String>,
     pub kind: Kind,
-    pub size: Option<u64>,
+    /// The box's words for its size.
+    pub size: Option<String>,
     pub state: State,
 }
 
@@ -155,7 +156,7 @@ pub fn adapt(
     let (name, kind, size) = match info {
         Some(InfoRead::Ready(meta)) => {
             let name = if meta.name.is_empty() { shown.name.clone() } else { meta.name.clone() };
-            (name, from_kind(meta.kind), Some(meta.size))
+            (name, from_kind(meta.kind), meta.size_words.clone())
         }
         _ => (shown.name.clone(), from_kind(shown.kind), None),
     };
@@ -286,8 +287,8 @@ fn file_card(file: &ViewModel, actions: &Actions, cx: &App) -> AnyElement {
     let card = if loading {
         card.checking(format!("{kind_name} · Checking…"))
     } else {
-        card.line(match file.size {
-            Some(size) => format!("{kind_name} · {}", format_size(size)),
+        card.line(match &file.size {
+            Some(size) => format!("{kind_name} · {size}"),
             None => kind_name.to_owned(),
         })
     };
@@ -441,25 +442,6 @@ pub fn kind_label(name: &str, kind: Kind) -> &'static str {
     }
 }
 
-/// Human-readable file size (`840 B`, `18 KB`, `2.4 MB`, `1.2 GB`).
-pub fn format_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        let kb = b / KB;
-        if kb >= 10.0 { format!("{:.0} KB", kb) } else { format!("{:.1} KB", kb) }
-    } else if b < GB {
-        let mb = b / MB;
-        if mb >= 10.0 { format!("{:.0} MB", mb) } else { format!("{:.1} MB", mb) }
-    } else {
-        format!("{:.1} GB", b / GB)
-    }
-}
-
 /// Up to two parent directory components of `path` (e.g. `"/Users/sam/docs/release/a.pdf"` ->
 /// `"docs/release"`, `"/tmp/a.pdf"` -> `"tmp"`).
 pub fn parent_folder(path: &str) -> Option<String> {
@@ -505,12 +487,13 @@ mod tests {
         let info = FileInfo {
             name: "Q4-launch-report.pdf".into(),
             size: 2_516_582,
+            size_words: Some("2.5 MB".into()),
             kind: FileKind::Pdf,
             mime: "application/pdf".into(),
         };
         let ready = adapt(&pdf, Some(&InfoRead::Ready(info.clone())), None, None);
         assert!(matches!(ready.state, State::Ready { picture: None, opening: false, open_error: None }));
-        assert_eq!(ready.size, Some(2_516_582));
+        assert_eq!(ready.size.as_deref(), Some("2.5 MB"));
 
         let missing = adapt(&pdf, Some(&InfoRead::Missing), None, None);
         assert!(matches!(missing.state, State::Missing));
@@ -543,10 +526,6 @@ mod tests {
 
     #[test]
     fn formatting_helpers_produce_clean_labels() {
-        assert_eq!(format_size(512), "512 B");
-        assert_eq!(format_size(1_536), "1.5 KB");
-        assert_eq!(format_size(18_432), "18 KB");
-        assert_eq!(format_size(2_516_582), "2.4 MB");
         assert_eq!(badge_tag("Q4-launch-report.pdf", Kind::Pdf), "PDF");
         assert_eq!(badge_tag("migration-plan.md", Kind::Text), "MD");
         assert_eq!(badge_tag("archive.tar.gz", Kind::Other), "GZ");

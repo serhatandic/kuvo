@@ -87,7 +87,7 @@ fn updates_says_the_version_and_checks_now(cx: &mut TestAppContext) {
     let mut opened = open(cx, Some((updater.clone(), changes)));
     // Under your own settings: the app's, on this device.
     assert!(shown(opened.cx, "settings-yours-title"));
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1 hour ago."));
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1h ago."));
     assert!(!shown(opened.cx, "row-version-badge"), "a release has no Beta mark");
     // Check Now: the updater looks (its own window shows what it finds).
     click(opened.cx, "row-version-check-now");
@@ -161,7 +161,7 @@ fn an_installed_apps_updates_come_by_themselves(cx: &mut TestAppContext) {
     let (tell, changes) = async_channel::unbounded();
     let updater = Rc::new(Updater::installed("0.8.0-beta.62", Some(NOW - HOUR)));
     let mut opened = open(cx, Some((updater.clone(), changes)));
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1 hour ago."));
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1h ago."));
     assert!(shown(opened.cx, "row-version-badge"));
     for control in ["row-update-checks", "row-update-downloads", "row-update-betas", "row-version-restart"] {
         assert!(!shown(opened.cx, control), "{control}");

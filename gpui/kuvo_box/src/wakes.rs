@@ -22,6 +22,9 @@ pub struct Schedule {
 pub struct Wake {
     pub id: String,
     pub due: f64,
+    /// When, as the box words it: "in 3h", "due now".
+    #[serde(default)]
+    pub due_words: Option<String>,
     pub every: Option<String>,
     pub summary: String,
     pub cancel_key: Option<String>,
@@ -31,6 +34,9 @@ pub struct Wake {
 pub struct Watch {
     pub letters: String,
     pub next: Option<f64>,
+    /// When it next looks, as the box words it: "in 3h".
+    #[serde(default, rename = "nextWords")]
+    pub next_words: Option<String>,
     pub every: String,
     pub summary: String,
 }

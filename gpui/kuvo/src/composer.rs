@@ -999,7 +999,7 @@ impl Composer {
             .map(|row| {
                 let key = (!row.here).then(|| row.computer.id.clone());
                 let name = self.runs_on_name(key.as_deref());
-                let said = row.away.then(|| if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::ago(seen, self.runs_on_now))).unwrap_or_else(|| "Away".into()) });
+                let said = row.away.then(|| if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::relative(seen, self.runs_on_now, crate::time::Direction::Past).short)).unwrap_or_else(|| "Away".into()) });
                 (key, name, said, row.away)
             })
             .collect();
