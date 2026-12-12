@@ -5,7 +5,7 @@
 // item that moves it to the box: that's logic still living in the app.
 //
 // Real: the box under test (KUVO_BOX_BIN) in a private home, its routes and its line. Stand-ins:
-// Codex (codex.mjs, scripted per prompt) and the relay. One computer; the cross-computer cases
+// Codex (codex.mjs, scripted per prompt), the relay and the npm registry. One computer; the cross-computer cases
 // are in two-boxes and the app's two_computers.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,6 +13,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { until, write } from "./adapter.mjs";
 import { scriptedCodex } from "./codex.mjs";
+import { registry } from "./stand-ins/npm-registry.mjs";
 import { draw, thinClient } from "./thin-client.mjs";
 
 const item = (method, value) => [method, { item: value }];
@@ -47,7 +48,7 @@ function pickChange(row, folder) {
 }
 
 describe("a client with no rules of its own", () => {
-  let codex, client, folder, line, reset;
+  let codex, client, folder, line, npm, reset;
   // What the client follows on the line, as the app does: the lists, and the agents' feed.
   const topics = {
     sessions: "kuvo/setup/sessions/list/events",
@@ -62,6 +63,9 @@ describe("a client with no rules of its own", () => {
 
   before(async () => {
     codex = await scriptedCodex({});
+    // The bell needs one available update, independent of the public registry.
+    npm = await registry("2.0.0");
+    codex.env.KUVO_TEST_NPM_REGISTRY = npm.url;
     folder = path.join(codex.root, "work");
     write(path.join(folder, "notes.txt"), "Notes.\n");
     write(path.join(codex.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: folder }] }));
@@ -81,6 +85,7 @@ describe("a client with no rules of its own", () => {
   after(async () => {
     await line?.close();
     await codex?.close();
+    await npm?.close();
   });
 
   /** Starts a conversation in the project, as Runs On and the project list offer it. */
@@ -504,7 +509,7 @@ describe("a client with no rules of its own", () => {
 
   test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
     // (Codex's update is bell news; each turn's news is for system notifications alone.)
-    const bell = await until(() => seen("bell")?.notices && seen("bell"), "The bell never came.");
+    const bell = await until(() => seen("bell")?.bellCount && seen("bell"), "The update never reached the bell.");
     const { count, unseen } = draw.bell(bell);
     assert.deepEqual({ count, unseen }, { count: 1, unseen: 1 });
   });
