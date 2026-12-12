@@ -434,6 +434,209 @@ mod notice_and_peer_tests {
         assert!(words.contains("5-hour window: 22% used"), "{words}");
     }
 
+    const HOUR: u64 = 60 * MIN;
+    const AG_LIMITS: [(&str, &str, u32); 4] = [
+        ("gemini-5h", "Gemini · 5-hour", 300),
+        ("gemini-weekly", "Gemini · Weekly", 10080),
+        ("3p-5h", "Claude and GPT · 5-hour", 300),
+        ("3p-weekly", "Claude and GPT · Weekly", 10080),
+    ];
+    /// One of Antigravity's four limits as agy answers it.
+    fn ag_limit(id: &str, read: u64, used: f64, reset: u64) -> Window {
+        let (id, name, minutes) = AG_LIMITS.into_iter().find(|limit| limit.0 == id).unwrap();
+        Window {
+            id: id.into(), used, minutes: Some(minutes), resets_at: Some(reset), model: None,
+            name: Some(name.into()), amount: None, read, source: Source::Usage,
+        }
+    }
+    /// A full answer from agy: both 5-hour limits untouched, so they reset five hours from when
+    /// it was asked, and Gemini's week nearly used up.
+    fn ag_answer(read: u64, gemini_week_reset: u64) -> Vec<Window> {
+        vec![
+            ag_limit("gemini-5h", read, 0., read + 5 * HOUR),
+            ag_limit("gemini-weekly", read, 0.98, gemini_week_reset),
+            ag_limit("3p-5h", read, 0., read + 5 * HOUR),
+            ag_limit("3p-weekly", read, 0.1, START + 72 * HOUR),
+        ]
+    }
+    async fn ag_fixture() -> (tempfile::TempDir, Service, Account) {
+        let (home, service, codex) = codex_fixture().await;
+        let account = Account {
+            service: Provider::Antigravity, provider: "antigravity".into(), ..codex
+        };
+        (home, service.with_antigravity_limits(), account)
+    }
+    fn ag_read(service: &Service, account: &Account, windows: Vec<Window>, partial: bool, at: u64) {
+        service.observe_facts(account.clone(), windows, Some(crate::usage::plan_facts::Facts {
+            checked: Some(at), partial, ..Default::default()
+        }), at).unwrap();
+    }
+    /// Each limit shown: whether it's current, when it was read, its use and its reset.
+    fn ag_shown(service: &Service, at: u64) -> BTreeMap<String, (bool, u64, f64, u64)> {
+        let answer = service.answer(at);
+        let rows = answer["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{answer}");
+        rows[0]["windows"].as_array().unwrap().iter().map(|w| {
+            let line = rows[0]["card"]["lines"].as_array().unwrap().iter()
+                .find(|line| line["window"] == w["id"]).unwrap();
+            (w["id"].as_str().unwrap().into(), (
+                line["stale"] != true, w["read"].as_u64().unwrap(),
+                w["used"].as_f64().unwrap(), w["resetsAt"].as_u64().unwrap(),
+            ))
+        }).collect()
+    }
+
+    /// agy answered for all four limits, but three stayed grey with their old time. The
+    /// untouched 5-hour limits had rolled forward and Gemini's week reset a second earlier.
+    #[tokio::test]
+    async fn a_full_antigravity_answer_makes_all_four_limits_current() {
+        let (_home, service, account) = ag_fixture().await;
+        let week = START + 48 * HOUR;
+        ag_read(&service, &account, ag_answer(START, week), false, START);
+        let at = START + 40 * MIN;
+        assert!(ag_shown(&service, at).values().all(|limit| !limit.0));
+        // (A second ↻ with the same amounts and resets stays current too.)
+        for (read, week_said) in [(at, week - 1_000), (at + MIN, week - 1_000), (at + 2 * MIN, week + 1_000)] {
+            let mut answer = ag_answer(read, week_said);
+            for limit in &mut answer {
+                if limit.minutes == Some(300) {
+                    limit.resets_at = Some(at + 5 * HOUR);
+                }
+            }
+            ag_read(&service, &account, answer, false, read);
+            assert_eq!(ag_shown(&service, read), BTreeMap::from([
+                ("gemini-5h".into(), (true, read, 0., at + 5 * HOUR)),
+                ("gemini-weekly".into(), (true, read, 0.98, week)),
+                ("3p-5h".into(), (true, read, 0., at + 5 * HOUR)),
+                ("3p-weekly".into(), (true, read, 0.1, START + 72 * HOUR)),
+            ]));
+            let row = &service.answer(read)["data"]["rows"][0];
+            for ring in row["rings"].as_object().unwrap().values() {
+                assert_eq!(ring["state"], "fresh", "{row}");
+            }
+        }
+    }
+
+    /// A limit agy left out keeps its old number and its old time, whatever else was read.
+    #[tokio::test]
+    async fn an_antigravity_limit_missing_from_the_answer_is_never_dated_by_the_refresh() {
+        let (_home, service, account) = ag_fixture().await;
+        let week = START + 48 * HOUR;
+        ag_read(&service, &account, ag_answer(START, week), false, START);
+        let at = START + 40 * MIN;
+        let only = ag_limit("3p-weekly", at, 0.1, START + 72 * HOUR - 1_000);
+        ag_read(&service, &account, vec![only], true, at);
+        let shown = ag_shown(&service, at);
+        assert_eq!(shown["3p-weekly"], (true, at, 0.1, START + 72 * HOUR));
+        assert_eq!(shown["gemini-5h"], (false, START, 0., START + 5 * HOUR));
+        assert_eq!(shown["gemini-weekly"], (false, START, 0.98, week));
+        assert_eq!(shown["3p-5h"], (false, START, 0., START + 5 * HOUR));
+        // The next full answer brings them back.
+        let at = at + MIN;
+        ag_read(&service, &account, ag_answer(at, week - 1_000), false, at);
+        assert!(ag_shown(&service, at).values().all(|limit| limit.0 && limit.1 == at));
+    }
+
+    /// One Antigravity account on two computers: the newer full answer is current on both while
+    /// the older one is still young, and an older answer arriving late changes nothing.
+    #[tokio::test]
+    async fn a_newer_antigravity_answer_wins_on_both_computers() {
+        let (_a_home, a, account) = ag_fixture().await;
+        let (_b_home, b, _) = ag_fixture().await;
+        let week = START + 48 * HOUR;
+        let peers = BTreeMap::from([("peer".into(), "Peer".into())]);
+        a.peer_roster(&peers, None, START);
+        b.peer_roster(&peers, None, START);
+        let send = |from: &Service, at: u64| from.peer_snapshot(None, at).wire();
+        let take = |to: &Service, wire: &Value, sent: u64, at: u64| {
+            to.take_peer("peer", "Peer", Reading::from(wire, sent, None).unwrap(), at);
+        };
+        ag_read(&a, &account, ag_answer(START, week), false, START);
+        let older = send(&a, START);
+        take(&b, &older, START, START);
+        assert_eq!(ag_shown(&b, START), ag_shown(&a, START));
+
+        let mut at = START;
+        for (reader, other, said) in [(&b, &a, week - 1_000), (&a, &b, week + 1_000), (&b, &a, week - 1_000)] {
+            at += 10 * MIN;
+            ag_read(reader, &account, ag_answer(at, said), false, at);
+            take(other, &send(reader, at), at, at);
+            for service in [&a, &b] {
+                let shown = ag_shown(service, at);
+                assert_eq!(shown.len(), 4);
+                assert!(shown.values().all(|limit| limit.0 && limit.1 == at), "{shown:?}");
+                assert_eq!(shown["gemini-5h"].3, at + 5 * HOUR);
+                assert!(shown["gemini-weekly"].3.abs_diff(week) <= 1_000);
+            }
+        }
+        let newest = ag_shown(&b, at);
+        take(&b, &older, START, at);
+        assert_eq!(ag_shown(&b, at), newest);
+    }
+
+    #[test]
+    fn an_antigravity_limits_first_use_moves_its_reset_and_warns_once() {
+        let milestone = Milestone::UnderTenPercent;
+        let toggles = BTreeSet::from([milestone]);
+        let mut trail = Trail::new(ag_limit("gemini-5h", START, 0., START + 5 * HOUR)).unwrap();
+        // First used 25 minutes after the idle reading: that's when its five hours began.
+        let (at, reset) = (START + 30 * MIN, START + 25 * MIN + 5 * HOUR);
+        for (read, used, said, told) in [
+            (at, 0.95, reset, vec![milestone]),
+            (at + MIN, 0.96, reset - 1_000, vec![]),
+        ] {
+            let next = ag_limit("gemini-5h", read, used, said);
+            assert_eq!(
+                trail.observe_for(&Provider::Antigravity, next, Some(&toggles), read),
+                Some(told)
+            );
+            assert_eq!((trail.current.used, trail.current.resets_at), (used, Some(reset)));
+        }
+        assert_eq!(trail.occurrence(milestone), 1);
+    }
+
+    #[test]
+    fn antigravity_still_refuses_older_backward_and_unproven_readings() {
+        let reset = START + 5 * HOUR;
+        let at = START + 10 * MIN;
+        let limit = |read, used, reset| ag_limit("gemini-5h", read, used, reset);
+        let turn = Window { source: Source::Turn, ..limit(at, 0., at + 5 * HOUR) };
+        for (why, kept, next) in [
+            ("read earlier", 0., limit(START - MIN, 0., reset + 2 * MIN)),
+            ("untouched, reset well before", 0., limit(at, 0., reset - 3_000)),
+            ("in use, reset well before", 0.5, limit(at, 0.5, reset - 3_000)),
+            ("in use, reset well after", 0.5, limit(at, 0.5, at + 5 * HOUR)),
+            ("a refill seen once", 0.5, limit(at, 0., at + 5 * HOUR)),
+            ("reset further off than the limit lasts", 0., limit(at, 0., at + 5 * HOUR + 6 * MIN)),
+            ("not read from agy's own answer", 0., turn),
+        ] {
+            let kept = limit(START, kept, reset);
+            let mut direct = Trail::new(kept.clone()).unwrap();
+            let heard = direct.observe_for(&Provider::Antigravity, next.clone(), Some(&BTreeSet::new()), at);
+            assert_eq!(heard, None, "{why}");
+            assert_eq!(direct.current, kept, "{why}");
+            let mut shared = Trail::new(kept.clone()).unwrap();
+            shared.merge_for(&Provider::Antigravity, &Trail::new(next).unwrap(), at);
+            assert_eq!(shared.current, kept, "shared: {why}");
+        }
+
+        // A lower amount still needs a second matching answer, even as its reset wavers.
+        for (used, said) in [(0., [at + 5 * HOUR; 2]), (0.2, [reset - 1_000, reset + 1_000])] {
+            let mut trail = Trail::new(limit(START, 0.5, reset)).unwrap();
+            for (read, said, taken) in [(at, said[0], false), (at + MIN, said[1], true)] {
+                let next = limit(read, used, said);
+                let heard = trail.observe_for(&Provider::Antigravity, next, Some(&BTreeSet::new()), read);
+                assert_eq!(heard.is_some(), taken);
+                assert_eq!(trail.current.used, if taken { used } else { 0.5 });
+            }
+        }
+
+        // Only Antigravity's readings are known to waver like this.
+        let mut other = Trail::new(limit(START, 0.5, reset)).unwrap();
+        let next = limit(at, 0.5, reset - 1_000);
+        assert_eq!(other.observe_for(&Provider::Grok, next, Some(&BTreeSet::new()), at), None);
+    }
+
     // A holder can return after a rollback with a real, already accepted reading.
     // The receiving computer must not pin its stale account-wide snapshot.
     #[tokio::test]
