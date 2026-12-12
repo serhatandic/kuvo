@@ -1445,6 +1445,7 @@ class SharedCargoTests(unittest.TestCase):
                                                 cwd=project, env=dict(env, **more),
                                                 capture_output=True, text=True, timeout=120)
                         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                        self.assertNotIn("stripping debug info with `rust-objcopy` failed", result.stderr)
                         return result.stderr
 
                     def said(project):
