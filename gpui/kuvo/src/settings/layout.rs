@@ -58,6 +58,12 @@ pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
         .unwrap_or(advanced)
 }
 
+/// Whether Settings draws `section` anywhere (on a tab, a topic, or Advanced for one it can't
+/// place): a row may open only such a section, never one drawn elsewhere in the app.
+pub fn drawn_in_settings(section: &str) -> bool {
+    !ELSEWHERE.contains(&section)
+}
+
 /// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.
 pub(crate) fn off_tabs(section: &str) -> bool {
     ELSEWHERE.contains(&section) || SHARED.iter().any(|(_, shared)| *shared == section)
@@ -84,7 +90,7 @@ pub fn tab_for(section: &str, listed: &[Section]) -> Option<&'static Tab> {
 /// Whether a row may open `section` on a computer whose box lists `listed` (none: not read yet,
 /// so by this app's table): it's drawn there, on a tab or a topic.
 pub(crate) fn leads_to(section: &str, listed: Option<&[Section]>) -> bool {
-    !ELSEWHERE.contains(&section)
+    drawn_in_settings(section)
         && match listed {
             Some(listed) => listed.iter().any(|each| each.id == section),
             None => off_tabs(section) || tab_for(section, &[]).is_some(),

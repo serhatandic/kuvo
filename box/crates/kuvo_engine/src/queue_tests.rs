@@ -438,3 +438,171 @@ async fn preparing_a_queued_start_keeps_it_in_the_queue_until_confirmed() {
         assert_eq!(item["deliveryLine"].is_string(), unconfirmed);
     }
 }
+
+/// A conversation and its side chat, whose delete waits to be let on as the agents decide it.
+#[derive(Default)]
+struct Deciding {
+    /// Each delete that reached the agents: what it decides once told.
+    asked: std::sync::Mutex<Vec<tokio::sync::oneshot::Receiver<bool>>>,
+    reached: tokio::sync::Notify,
+    gone: std::sync::atomic::AtomicBool,
+}
+
+const SIDE: &str = "ses_findingItSide";
+
+impl Deciding {
+    fn headers(&self) -> Vec<Map<String, Value>> {
+        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Vec::new();
+        }
+        [(SESSION, json!({})), (SIDE, json!({ "sideOf": SESSION }))]
+            .into_iter()
+            .map(|(id, notes)| {
+                json!({ "id": id, "title": id, "location": { "directory": "/nowhere" }, "time": { "created": 1, "updated": 1 },
+                    "metadata": { "kuvo": notes, "kuvo.archived": id == SESSION } })
+                .as_object()
+                .unwrap()
+                .clone()
+            })
+            .collect()
+    }
+
+    /// The next delete to reach the agents answers as the returned sender is told.
+    fn next(&self) -> tokio::sync::oneshot::Sender<bool> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.asked.lock().unwrap().push(told);
+        tell
+    }
+}
+
+impl AgentSessionSource for Deciding {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async move { Ok(self.headers().into_iter().map(|header| crate::AgentSessionRow { header, running: false }).collect()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok(self.headers().into_iter().find(|header| header["id"] == id)) })
+    }
+
+    fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(Some(vec![])) })
+    }
+
+    fn delete_idle<'a>(
+        &'a self,
+        id: &'a str,
+        updated: Option<u64>,
+        sides: std::collections::BTreeMap<String, Option<u64>>,
+        decided: crate::AgentDecided,
+    ) -> AgentCall<'a, Option<std::collections::BTreeSet<String>>> {
+        Box::pin(async move {
+            assert_eq!((id, updated), (SESSION, Some(1)));
+            assert_eq!(sides, [(SIDE.to_owned(), Some(1))].into());
+            let told = self.asked.lock().unwrap().pop().expect("a delete reached the agents");
+            self.reached.notify_one();
+            let go = told.await.unwrap();
+            decided(go);
+            if !go {
+                return Ok(None);
+            }
+            self.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some([SESSION.to_owned(), SIDE.to_owned()].into()))
+        })
+    }
+}
+
+/// The conversation as Storage reads it, to delete it as it was.
+async fn as_read(dispatcher: &Dispatcher) -> Value {
+    let (status, said) = call(dispatcher, Method::POST, "kuvo/sessions/deletes", json!({ "sessions": [SESSION], "each": true })).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let was = said["each"][SESSION]["was"].clone();
+    assert_eq!(was["sides"], json!({ SIDE: 1 }), "{said}");
+    json!({ "was": was })
+}
+
+/// A message kept in the queue of `session`.
+async fn keep(engine: &Engine, session: &str, id: &str) {
+    let prompt = super::Prompt { id: id.into(), text: "One more thing".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+    assert!(engine.queues.keep_for_turn(session, &prompt, None, None, None, true).await.unwrap());
+}
+
+/// A place in the queue of `session` for a message on its way, as Stop keeps one: without the
+/// conversation's turn, so only the queue itself holds it back.
+fn reserves(engine: &Engine, session: &'static str) -> tokio::task::JoinHandle<std::io::Result<super::Queue>> {
+    let queues = engine.queues.clone();
+    tokio::spawn(async move {
+        queues.put(session, |queue| { queue.arriving.insert("msg_onItsWay".into(), crate::disk::now() + super::ARRIVING_FOR); }).await
+    })
+}
+
+/// What reaches the box's queue while a delete is being decided waits for it: kept whole when the
+/// conversation stays, and refused when it goes, never taken and then lost.
+#[tokio::test]
+async fn what_reaches_the_queue_while_a_delete_is_decided_is_kept_or_refused_never_lost() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Deciding::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let path = format!("kuvo/sessions/{SESSION}");
+    for go in [false, true] {
+        let decide = agents.next();
+        let was = as_read(&dispatcher).await;
+        let meanwhile = async {
+            tokio::time::timeout(Duration::from_secs(30), agents.reached.notified()).await.expect("the delete never reached the agents");
+            assert_eq!(engine.queues.edits.available_permits(), 0, "the queue could be written before it was decided");
+            // (The side chat's and the conversation's own alike.)
+            let late = [SIDE, SESSION].map(|session| reserves(&engine, session));
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert!(late.iter().all(|late| !late.is_finished()), "something was taken before it was decided");
+            decide.send(go).unwrap();
+            late
+        };
+        let ((status, said), late) = tokio::join!(call(&dispatcher, Method::DELETE, &path, was), meanwhile);
+        assert_eq!(status, if go { StatusCode::OK } else { StatusCode::CONFLICT }, "{said}");
+        for (late, session) in late.into_iter().zip([SIDE, SESSION]) {
+            let taken = tokio::time::timeout(Duration::from_secs(30), late).await.expect("the queue was never let go of").unwrap();
+            let arriving = engine.queues.get(session).await.unwrap().arriving;
+            assert_eq!((taken.is_ok(), arriving.len()), if go { (false, 0) } else { (true, 1) }, "{session}");
+            // (Out of the way of the next delete.)
+            engine.queues.discard(session).await.unwrap();
+        }
+        assert_eq!(engine.queues.edits.available_permits(), 1);
+    }
+    assert!(super::locked(&engine.queues.leaving).is_empty());
+}
+
+/// A message waiting in the box's queue keeps the conversation and its side chats, whichever of
+/// them it's for: the delete never gets to the agents.
+#[tokio::test]
+async fn a_message_waiting_for_a_side_chat_or_its_conversation_keeps_both() {
+    for waits in [SIDE, SESSION] {
+        let home = tempfile::tempdir().unwrap();
+        // (No answer is ready for a delete: one that reached the agents fails the test.)
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Deciding::default()));
+        let dispatcher = routes(&engine);
+        let was = as_read(&dispatcher).await;
+        keep(&engine, waits, "msg_waiting").await;
+        let (status, said) = call(&dispatcher, Method::DELETE, &format!("kuvo/sessions/{SESSION}"), was).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert_eq!(engine.queues.get(waits).await.unwrap().waiting.len(), 1);
+        // The refusal left the queue open to what comes next.
+        keep(&engine, waits, "msg_next").await;
+        assert_eq!(engine.queues.get(waits).await.unwrap().waiting.len(), 2);
+    }
+}
+
+/// A delete given up on while it's decided lets go of the queue, and closes nothing for good.
+#[tokio::test]
+async fn a_delete_given_up_on_leaves_the_queue_open() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let leave = || async { engine.queues.leave([SESSION.to_owned()].into()).await.unwrap().expect("nothing waits") };
+    // Dropped undecided, and decided only after it was dropped.
+    drop(leave().await);
+    let (leaving, decided) = leave().await;
+    drop(leaving);
+    decided(true);
+    keep(&engine, SESSION, "msg_after").await;
+}

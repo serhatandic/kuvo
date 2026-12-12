@@ -180,6 +180,53 @@ test("Storage's Clean Up deletes sessions not used for its age but never a pinne
     });
   });
 
+test("Storage's Clean Up deletes the archived sessions with their size, and leaves the rest",
+  { timeout: 60000 }, t => {
+    const now = Date.now();
+    const seed = (home, id, metadata = {}, bytes = 0) => {
+      const folder = path.join(home, "agents", "sessions", id);
+      mkdirSync(folder, { recursive: true });
+      write(path.join(folder, "session.json"), JSON.stringify({
+        id, projectID: "golden", agent: "build", model: { providerID: "codex-cli", id: "stand-in" },
+        location: { directory: home }, time: { created: now, updated: now, activity: now, idle: now },
+        outcome: "succeeded", title: id, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        metadata: { kuvoAgent: "codex", kuvo: { messages: "kept", approval: "askFirst" }, ...metadata },
+      }));
+      write(path.join(folder, "messages.json"), "[]");
+      if (bytes) write(path.join(folder, "kept"), Buffer.alloc(bytes, 3));
+    };
+    return withAgentFixture(t, home => {
+      seed(home, "ses_archivedOne", { "kuvo.archived": true }, 400000);
+      seed(home, "ses_archivedTwo", { "kuvo.archived": true }, 200000);
+      seed(home, "ses_open");
+    }, async (listener, home) => {
+      const app = { "x-kuvo-from": "app" };
+      const ask = (method, route, body) => request(listener, method, route, body, app, 30000);
+      const row = (page, id) => page.groups.flatMap(group => group.rows).find(row => row.id === id);
+      const page = async () => {
+        const answer = await ask("GET", "kuvo/settings/storage");
+        assert.equal(answer.status, 200, answer.text);
+        return answer.json;
+      };
+      const archived = await until(async () => {
+        const shown = row(await page(), "archived-sessions");
+        return shown?.value?.length === 2 && /^[\d.]+ KB$/.test(shown.aside ?? "") && shown;
+      }, "Storage didn't measure the archived sessions.");
+      assert.equal(archived.title, "2 archived sessions");
+      assert.ok(Number.parseFloat(archived.aside) >= 600, archived.aside);
+      // Asked first in the words deleting them has everywhere.
+      assert.deepEqual(archived.actions[0].confirm, { title: "Delete 2 sessions?",
+        body: "Their messages and undo snapshots go too. This can’t be undone.", button: "Delete" });
+      const deleted = await ask("POST", `kuvo/settings/storage/${archived.id}/delete-archived`, { was: archived.revision });
+      assert.equal(deleted.status, 200, deleted.text);
+      const kept = id => existsSync(path.join(home, "agents", "sessions", id));
+      assert.deepEqual(["ses_archivedOne", "ses_archivedTwo", "ses_open"].map(kept), [false, false, true]);
+      const after = row(await page(), "archived-sessions");
+      assert.equal(after.title, "No archived sessions");
+      assert.equal(after.actions[0].can.why, "None now.");
+    });
+  });
+
 test("starting a coding agent's conversation saves it with the agent's notes and its task",
   { timeout: 60000 }, t => {
     const trace = process.env.KUVO_CONFORMANCE_AGENT_START;

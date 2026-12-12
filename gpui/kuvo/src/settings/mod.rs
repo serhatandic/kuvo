@@ -1163,7 +1163,7 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
-    /// What a row on the page open says beside it (a program's version), as drawn.
+    /// The quiet words at a row's end on the page open (a program's version, a size), as drawn.
     pub fn row_aside(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
     }
@@ -2349,12 +2349,12 @@ impl SettingsView {
                     // What lets something use what's yours from now on: Touch ID, or the
                     // computer's password, first; not it, nothing's sent.
                     let verify = self.verified_action(&at.section, &at.row, &action).map(|title| (title, crate::confirm_you::ConfirmYou::of(cx)));
-                    // (In the box's words, and from the revision it gives the action, where it does.)
-                    let said = self.action_said(&at.section, &at.row, &action);
-                    let words = said.and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
-                    let was = said.and_then(|said| said.was.clone()).unwrap_or_else(|| at.revision.clone());
+                    // (In the box's words. Sent from the revision it was pressed at, what it asked
+                    // first too: the page may have changed under the question since, and the box
+                    // then refuses, never doing more than was said.)
+                    let words = self.action_said(&at.section, &at.row, &action).and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
                     self.set_busy(&key, &words);
-                    let to = At { revision: was, ..at.clone() };
+                    let to = at.clone();
                     let flow_before = self.flow_of(&at.section, &at.row);
                     let log_source = (at.section == "advanced" && at.row == "logs-folder" && action == "show")
                         .then(|| (self.place(), self.computer_name()));

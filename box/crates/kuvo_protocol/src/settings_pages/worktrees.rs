@@ -34,6 +34,25 @@ pub fn tree_path(id: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Whether a worktree (as `kuvo/worktrees` lists it) is safe to remove: no session at work in it,
+/// and git sees nothing in it that isn't committed, nor a commit on its branch not in its base.
+pub fn safe(tree: &Value) -> bool {
+    tree["working"] != true && tree["uncommitted"] == false && tree["ahead"].as_u64() == Some(0)
+}
+
+/// What removing a worktree sends (`kuvo/worktrees/remove`'s `path` and `was`): the box leaves it
+/// where it's changed since. `records` is what the box keeps of the worktrees it made.
+pub fn removal(tree: &Value, records: &Value) -> Value {
+    let mut was = json!({"uncommitted": tree["uncommitted"]});
+    if let Some(record) = records["worktrees"].as_array().into_iter().flatten().find(|r| r["root"] == tree["path"]) {
+        was["record"] = record.clone();
+    }
+    if let Some(ahead) = tree.get("ahead") {
+        was["ahead"] = ahead.clone();
+    }
+    json!({"path": tree["path"], "was": was})
+}
+
 pub fn page(read: &Read) -> Value {
     let Read { config, work, places, listed, records, default_shown, expand } = read;
     let chosen = config["worktree"].get("directory");
@@ -77,20 +96,7 @@ pub fn page(read: &Read) -> Value {
     let unused = |tree: &Value| tree["working"] != true && tree["uncommitted"] == false && tree["sessions"].as_u64() == tree["archived"].as_u64().or(Some(0));
     let mut trees: Vec<&Value> = listed["worktrees"].as_array().into_iter().flatten().collect();
     trees.sort_by_key(|tree| !unused(tree));
-    let gone: Vec<Value> = trees
-        .iter()
-        .filter(|tree| unused(tree))
-        .map(|tree| {
-            let mut value = json!({"uncommitted": false});
-            if let Some(record) = record(&tree["path"]) {
-                value["record"] = record;
-            }
-            if let Some(ahead) = tree.get("ahead") {
-                value["ahead"] = ahead.clone();
-            }
-            json!({"path": tree["path"], "was": value})
-        })
-        .collect();
+    let gone: Vec<Value> = trees.iter().filter(|tree| unused(tree)).map(|tree| removal(tree, records)).collect();
     let n = gone.len();
     let them = if n == 1 { "1 unused worktree".to_owned() } else { format!("{n} unused worktrees") };
     let mut unused_row = json!({"id":"unused-worktrees","title":if n == 0 { "No unused worktrees".to_owned() } else { them.clone() },

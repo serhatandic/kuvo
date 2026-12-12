@@ -296,8 +296,6 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         Control::Busy(words)
     } else {
         match described.kind {
-            // (It names a section its computer doesn't show: no link, rather than one to nothing.)
-            Kind::Open if described.actions.is_empty() && described.section.as_deref().is_some_and(|section| !super::layout::leads_to(section, drawing.listed)) => Control::None,
             Kind::Switch if !described.actions.is_empty() => {
                 // A thing in a list (a server): what it offers now as buttons, what asks first
                 // (a form, a confirm) in its "…" menu, then its switch.
@@ -416,7 +414,9 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 // COMPAT(2027-03-11): a box from before that gives no form: its row opens Integrations, below.
                 // Goes when all supported peers, clients and rollback releases use the replacement.
                 _ if let Some(action) = described.actions.iter().find(|action| action.form.is_some()) => push(described, action, drawing).act.map_or(Control::None, Control::Opens),
-                (Some(section), _) => Control::Opens(Act::Section(section.clone())),
+                // (One its computer doesn't show leads nowhere: nothing to press, whatever else the row offers.)
+                (Some(section), _) if super::layout::leads_to(section, drawing.listed) => Control::Opens(Act::Section(section.clone())),
+                (Some(_), _) => Control::None,
                 (None, _) if let Some(integration) = &described.integration => Control::Opens(Act::Integration { id: integration.clone(), computer: described.integration_computer.clone() }),
                 (None, Some(address)) if opens(address, drawing.here) => Control::Opens(Act::Open(address.clone())),
                 _ => Control::None,
@@ -513,7 +513,8 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
         (None, None) if let Some(sheet) = action.sheet.as_deref().filter(|sheet| SHEETS.contains(sheet)) => Some(Act::Sheet(sheet.to_owned())),
         (None, None) => Some(match &action.form {
             Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: form.clone().into() },
-            None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
+            // (Held to the revision it's drawn from, what it asks first with it.)
+            None => Act::Do { at: At { revision: action.was.clone().unwrap_or_else(|| described.revision.clone()), ..At::of(drawing.section, described) }, action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
     Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive") }

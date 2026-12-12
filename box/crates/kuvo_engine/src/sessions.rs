@@ -66,6 +66,12 @@ impl Session {
         self.metadata.get("kuvo")?.as_object()
     }
 
+    /// When it was last used, as the session list says: `updated` is also when it was archived,
+    /// named or pinned.
+    pub(crate) fn used(&self) -> Option<u64> {
+        self.time.activity.or(self.time.updated)
+    }
+
     /// The conversation it's a side chat of (`kuvo.sideOf`), for one started on the side.
     pub(crate) fn side_of(&self) -> Option<&str> {
         self.notes()?.get(SIDE_OF)?.as_str().filter(|id| !id.is_empty())
@@ -233,7 +239,8 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     "Say which sessions (sessions, their ids).",
                 ));
             }
-            let confirm = confirmation::many(&engine, ids).await?;
+            let each = given.get("each") == Some(&json!(true));
+            let confirm = confirmation::many(&engine, ids, each).await?;
             Ok(RouteReply::json::<200>(typed(json!(confirm))?))
         }
     });
@@ -270,22 +277,39 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
             crate::session_move::check_action(
                 &crate::session_move::action_state(&engine, &id).await?,
             )?;
+            // (As it was read with its side chats and whether any is at work, as Storage does.)
+            let whole = given.get("was").is_some_and(|was| was.get("running").is_some());
+            if whole && let Some(source) = engine.agent_sessions.get() {
+                // (One of OpenCode's older ones is taken in before it's compared, and deleted.)
+                source.prepare_archive(&id).await.map_err(|error| undeleted(&error))?;
+            }
             if let Some((source, header)) = engine.agent_session(&id).await? {
                 let session: Session = typed(Value::Object(header))?;
                 session.check_independent()?;
                 if given.contains_key("was") {
                     let confirm = confirmation::one(&engine, &session).await?;
-                    check_was(&given, &session, Some(confirm))?;
+                    let mut beside = confirmation::Beside::default();
+                    if whole {
+                        let rows = crate::session_list::agent_rows(&engine).await.ok_or_else(|| {
+                            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering.")
+                        })?;
+                        beside = confirmation::Beside::of(&rows, &id);
+                    }
+                    let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
+                    check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside)))?;
+                    if whole {
+                        // (Never one at work, whatever was read.)
+                        if running || beside.running {
+                            return Err(stale());
+                        }
+                        delete_as_read(&engine, source.as_ref(), &call.cancel, &session, beside.changed).await?;
+                        return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
+                    }
                 }
                 // (Its side chats first: stopped partway, it's still there to delete again, and
                 // none is left without it.)
                 delete_sides(&engine, Some(&list), &id).await;
-                let deleted = source.delete(&id).await.map_err(|error| {
-                    Refusal::new(
-                        StatusCode::BAD_GATEWAY,
-                        format!("It couldn't be deleted: {error}"),
-                    )
-                })?;
+                let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
                 if !deleted && given.contains_key("was") {
                     return Err(stale());
                 }
@@ -307,9 +331,48 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     });
 }
 
-/// A deleted conversation's side chats go with it: those listed, and (read from the agents' own
-/// records) one started a moment ago that the list doesn't have yet.
-pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) {
+/// Delete `session` and its side chats `sides` (each with when it was last changed), all of them or
+/// none: refused if one changed, started work or has a message waiting, in its agent's line or in
+/// the box's queue, up to the moment that's decided. What's sent to one after is refused, not kept.
+async fn delete_as_read(
+    engine: &Engine,
+    source: &dyn crate::AgentSessionSource,
+    cancel: &tokio_util::sync::CancellationToken,
+    session: &Session,
+    sides: BTreeMap<String, Option<u64>>,
+) -> Result<(), Refusal> {
+    // Each side chat's turn after its conversation's, as a start of one takes them, and before the
+    // queue's: a send has its own turn, then the queue's.
+    let mut turns = Vec::new();
+    for side in sides.keys() {
+        turns.push(cancel.run_until_cancelled(engine.turn(side)).await.ok_or_else(|| cancelled("deleted"))?);
+        source.prepare_archive(side).await.map_err(|error| undeleted(&error))?;
+    }
+    let all = sides.keys().cloned().chain([session.id.clone()]).collect();
+    let Some((_leaving, decided)) = engine.queues.leave(all).await.map_err(|error| undeleted(&error))? else {
+        return Err(stale());
+    };
+    let gone = source
+        .delete_idle(&session.id, session.time.updated, sides, decided)
+        .await
+        .map_err(|error| undeleted(&error))?
+        .ok_or_else(stale)?;
+    for one in &gone {
+        forget(engine, one).await;
+    }
+    if !gone.contains(&session.id) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+fn undeleted(error: &std::io::Error) -> Refusal {
+    Refusal::new(StatusCode::BAD_GATEWAY, format!("It couldn't be deleted: {error}"))
+}
+
+/// A conversation's side chats: those listed, and (read from the agents' own records) one started
+/// a moment ago that the list doesn't have yet.
+async fn sides_of(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) -> BTreeSet<String> {
     let mut sides = list.map(|list| list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<BTreeSet<_>>()).unwrap_or_default();
     if let Some(source) = engine.agent_sessions.get() {
         match source.inventory().await {
@@ -320,7 +383,12 @@ pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSess
             Err(error) => eprintln!("Kuvo could not read the side chats of deleted conversation {main}: {error}"),
         }
     }
-    for side in sides {
+    sides
+}
+
+/// A deleted conversation's side chats go with it.
+pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) {
+    for side in sides_of(engine, list, main).await {
         let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
         match source.delete(&side).await {
             Ok(_) => forget(engine, &side).await,
@@ -343,26 +411,28 @@ fn cancelled(action: &str) -> Refusal {
 fn check_was(
     given: &Map<String, Value>,
     session: &Session,
-    confirm: Option<confirmation::Confirmation>,
+    read: Option<Value>,
 ) -> Result<(), Refusal> {
     let Some(was) = given.get("was") else {
         return Ok(());
     };
-    let mut expected = json!({ "archived": session.archived() });
-    if let Some(updated) = session.time.updated {
-        expected["updated"] = json!(updated);
-    }
-    if let Some(confirm) = confirm {
-        expected["confirm"] = json!(confirm);
-        if *was == expected {
-            return Ok(());
+    let same = match read {
+        Some(mut now) => {
+            // (Its side chats, and whether any is at work, only where the client read them.)
+            if was.get("running").is_none()
+                && let Some(now) = now.as_object_mut()
+            {
+                now.remove("running");
+                now.remove("sides");
+            }
+            *was == now
         }
-    } else if was.get("updated") == expected.get("updated")
-        && was.get("archived") == expected.get("archived")
-    {
-        return Ok(());
-    }
-    Err(stale())
+        None => {
+            was.get("updated") == session.time.updated.map(|at| json!(at)).as_ref()
+                && was.get("archived") == Some(&json!(session.archived()))
+        }
+    };
+    if same { Ok(()) } else { Err(stale()) }
 }
 
 #[derive(Clone, Copy)]
