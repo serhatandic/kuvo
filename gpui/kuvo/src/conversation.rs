@@ -322,7 +322,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: HashSet::new(),
-            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
+            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,

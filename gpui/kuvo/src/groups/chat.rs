@@ -91,11 +91,6 @@ struct Asking {
     _task: Option<Task<()>>,
 }
 
-/// What `asks` this chat's turns ask (`group`), as their box marks them.
-fn of_chat(asks: Asks, group: &str) -> Asks {
-    Asks { asks: asks.asks.into_iter().filter(|ask| ask.group() == Some(group)).collect() }
-}
-
 pub struct GroupChatView {
     client: BoxClient,
     /// What its bots ask you in its turns, each bot's followed while it's on screen.
@@ -226,7 +221,7 @@ impl GroupChatView {
                 },
                 None => self.client.clone(),
             };
-            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), cx));
+            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), member.computer.as_deref(), cx));
             let (follow, task) = if self.live {
                 let follow = match &member.computer {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
@@ -238,7 +233,7 @@ impl GroupChatView {
                         // (What couldn't be read leaves what was shown: its conversation says why.)
                         let Followed::Now(asks) = update else { continue };
                         let taken = this.update(cx, |_, cx| {
-                            shown.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                            shown.update(cx, |card, cx| card.take_for(asks, Some(&chat), cx));
                             cx.notify();
                         });
                         if taken.is_err() {
@@ -251,7 +246,7 @@ impl GroupChatView {
                 // (Tests and shots: read once, as the chat is.)
                 if let Ok(asks) = answers.asks(&member.session) {
                     let chat = self.id.clone();
-                    card.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                    card.update(cx, |card, cx| card.take_for(asks, Some(&chat), cx));
                 }
                 (None, None)
             };

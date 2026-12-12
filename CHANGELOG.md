@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
+
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.

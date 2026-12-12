@@ -232,6 +232,41 @@ pub fn let_go(id: EntityId, cx: &mut App) {
     }
 }
 
+/// A question's text field is reused across pages. Leave each page in the waiting map
+/// so changing pages or closing a window never joins two answers or takes a draft away.
+pub(crate) fn question_words(key: &str, cx: &App) -> Option<String> {
+    Some(cx.try_global::<Unsent>()?.waits.get(key)?.written.words.clone())
+}
+
+pub(crate) fn keep_question(key: String, words: &str, cx: &mut App) {
+    if !kept(cx) {
+        return;
+    }
+    let waits = &mut cx.global_mut::<Unsent>().waits;
+    if words.trim().is_empty() {
+        if waits.remove(&key).is_none() {
+            return;
+        }
+    } else {
+        let written = Written { words: words.to_owned(), ..Written::default() };
+        waits.insert(key, Kept { at: now(), written });
+    }
+    changed(cx);
+}
+
+/// Only a successful list of pending asks or a confirmed answer retires a card.
+pub(crate) fn forget_questions(scope: &str, pending: impl Fn(&str) -> bool, cx: &mut App) {
+    if !kept(cx) {
+        return;
+    }
+    let waits = &mut cx.global_mut::<Unsent>().waits;
+    let before = waits.len();
+    waits.retain(|key, _| !key.starts_with(scope) || pending(key));
+    if waits.len() != before {
+        changed(cx);
+    }
+}
+
 fn changed(cx: &mut App) {
     cx.global_mut::<Unsent>().changes += 1;
     if cx.global::<Unsent>().write.is_some() {
