@@ -188,6 +188,10 @@ impl Engine {
     pub async fn reconcile_attachments(&self) -> io::Result<()> {
         if let Some(source) = &self.attachment_source {
             let _turn = self.turn("attachment-retention").await;
+            // Startup tests hold only this reader. Several tasks can read the same transcript.
+            if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_HOLD_SWEEP").is_some() {
+                tokio::fs::read(self.home.join("run/sweep.pipe")).await?;
+            }
             sweep(self, source.as_ref(), None).await?;
         }
         Ok(())

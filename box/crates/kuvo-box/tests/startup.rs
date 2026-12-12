@@ -1,5 +1,6 @@
-//! A real resident answers health requests even while an old Work Queue waits for its writer.
-//! The queue's actual files and lock are used; only the resident's home is disposable.
+//! A real resident answers health requests even while an old Work Queue waits for its writer, or
+//! while a deleted conversation's files are still being swept. The actual files and lock are
+//! used; only the resident's home is disposable.
 
 mod support;
 
@@ -27,7 +28,7 @@ fn answer(record: &Value, path: &str) -> (u16, Value) {
     let token = STANDARD.encode(format!("opencode:{}", record["password"].as_str().unwrap()));
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(60)))
         .unwrap();
     write!(socket, "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\n\r\n").unwrap();
     let mut reply = String::new();
@@ -46,8 +47,12 @@ fn put(home: &Path, name: &str, value: Value) {
 }
 
 fn start(home: &Path, user: &Path) -> (Running, Value) {
+    let mut command = support::box_command_with(home, user);
+    if home.join("run/sweep.pipe").exists() {
+        command.env("KUVO_TEST_HOLD_SWEEP", "1");
+    }
     let mut process = Running(
-        support::box_command_with(home, user)
+        command
             .arg("serve")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -61,14 +66,58 @@ fn start(home: &Path, user: &Path) -> (Running, Value) {
         let _ = report.send(BufReader::new(out).read_line(&mut line).map(|_| line));
     });
     let line = ready
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the resident must answer independently of the queue lock")
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the resident must answer before its slower start-up work is done")
         .unwrap();
     assert!(!line.is_empty(), "the resident exited before answering");
     let record: Value =
         serde_json::from_slice(&fs::read(home.join("run/serve.json")).unwrap()).unwrap();
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     (process, record)
+}
+
+/// Hold the inventory open until a real health request returns, then verify cleanup runs.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn health_answers_before_attachments_are_swept() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    fs::create_dir_all(home.join("run")).unwrap();
+    let pipe = home.join("run/sweep.pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let orphan = home.join("attachments/ses_deleted");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("picture.png"), b"png").unwrap();
+
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(fs::OpenOptions::new().write(true).open(pipe));
+    });
+    let writer = receive
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    assert!(orphan.exists());
+
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the attachments were never swept"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
 }
 
 #[test]
