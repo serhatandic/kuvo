@@ -61,7 +61,7 @@ impl Listing {
             .iter()
             .filter(|(_, facts)| facts.kind.is_project() || facts.kind.is_chat())
             .filter(|(_, facts)| {
-                let title = facts.title.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or("New Session");
+                let title = facts.shown_title();
                 let project = facts.project.as_deref().map(|project| project_name(project, self.projects())).unwrap_or_default();
                 title.to_lowercase().contains(&query) || project.to_lowercase().contains(&query)
             })

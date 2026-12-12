@@ -332,6 +332,40 @@ fn rust_box_fields_are_in_the_route_contract() {
     }
 }
 
+/// The lists say the words to show for every row, and Chats and Pinned as lists already cut; a
+/// computer before they did is read as it was.
+#[test]
+fn the_lists_name_every_row_and_cut_chats_and_pinned() {
+    let facts = json!({"kind":"chat","directory":"/scratch","created":1,"updated":2,"displayTitle":"New Session"});
+    let project = json!({"asking":0,"working":0,"displayName":"garden"});
+    let chats = json!({"shown":["ses_a"],"total":7,"updated":2,"more":{"cursor":"s5000.0","count":6}});
+    let listing = json!({"at":"1","sessions":{"ses_a":facts},"projects":{"/work/garden":project},
+        "chats":chats,"pinned":{"shown":[],"total":0},"archivedGroups":[],"needsYou":[]});
+    let older = json!({"at":"1","sessions":{"ses_a":{"kind":"chat","directory":"/scratch","created":1,"updated":2}},
+        "projects":{"/work/garden":{"asking":0,"working":0}},"archivedGroups":[],"needsYou":[]});
+    let on = json!({"id":"lab","name":"Lab"});
+    let rows = json!({
+        "sessions":[{"id":"ses_a","facts":facts,"actions":["open"],"computer":on,"away":false}],
+        "projects":[{"directory":"/work/garden","facts":project,"computer":on,"away":false}]});
+    let projects = json!({"projects":[{"directory":"/work/garden","folders":[],"displayName":"garden"}],"worktrees":{}});
+    for (path, body) in [
+        ("kuvo/sessions/list", listing.clone()),
+        ("kuvo/sessions/list/events", listing.clone()),
+        ("kuvo/setup/sessions/list/events", listing),
+        ("kuvo/sessions/list", older.clone()),
+        ("kuvo/setup/sessions/list/events", older),
+        ("kuvo/setup/sessions/events", rows),
+        ("kuvo/projects", projects.clone()),
+        ("kuvo/projects/events", projects),
+    ] {
+        check_answer("GET", path, 200, "application/json", body.to_string().as_bytes())
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let mut conformed = body.clone();
+        crate::conform_answer("GET", path, 200, &mut conformed, &[]).unwrap();
+        assert_eq!(conformed, body, "{path}");
+    }
+}
+
 // A held move's reason must survive the same contract that reads an owner answer.
 #[test]
 fn a_move_fence_can_identify_its_refusal_without_changing_the_words() {

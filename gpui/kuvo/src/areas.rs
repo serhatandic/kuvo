@@ -13,8 +13,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
+use kuvo_box::bot_words::{self, Line};
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
-use kuvo_box::areas::{Bot, BotNow, Computer, Group, Look};
+use kuvo_box::areas::{Bot, Computer, Group, Look};
 use kuvo_ui::bot::State;
 use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
@@ -1128,7 +1129,7 @@ impl AreaView {
                 || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
                 |look| crate::bot_face::still_avatar(&there.id, look, state, COMPACT_FACE),
             );
-            let mark = self.elsewhere_mark(listed, &there);
+            let mark = SidebarMark::elsewhere(listed);
             let tooltip = if there.waiting && state == State::Offline {
                 format!("{} · Waiting for {}", there.name, there.computer)
             } else if there.refused && state == State::Offline {
@@ -1206,27 +1207,6 @@ impl AreaView {
         }
     }
 
-    /// Status mark shared by full rows and the compact avatar strip for a bot on another computer.
-    /// Offline bots always show the Offline hollow circle; pending/refused remote edits never reuse
-    /// the "Waiting on you" blue dot.
-    fn elsewhere_mark(&self, listed: &Elsewhere, there: &There) -> Option<SidebarMark> {
-        if self.elsewhere_state(listed) == State::Offline {
-            return Some(SidebarMark::Offline);
-        }
-        if there.refused {
-            return Some(SidebarMark::ChangeRefused(format!("Change declined on {}", there.computer)));
-        }
-        if let Some(activity) = &listed.now
-            && let Some(mark) = SidebarMark::of_activity(activity, listed.paused, listed.wakes_short.as_deref().zip(listed.wakes_words.as_deref()))
-        {
-            return Some(mark);
-        }
-        if there.waiting {
-            return Some(SidebarMark::ChangeWaiting(format!("Waiting for {}", there.computer)));
-        }
-        None
-    }
-
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         // The area's name, with New Bot beside it.
@@ -1254,35 +1234,29 @@ impl AreaView {
             let key = format!("bot:{}", bot.id);
             let selected = self.is_selected(&key);
             let row_bg = selected.then(|| c.sidebar.blend(c.selected));
-            let now = self.now();
-            let status = SidebarMark::of(bot, self.has_fresh_bots());
+            let fresh = self.has_fresh_bots();
+            let status = SidebarMark::of(bot, fresh);
             let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
-            let waking = self.has_fresh_bots() && bot.now.waking;
-            let detail = if waking && bot.now.asking == 0 && bot.now.state != kuvo_box::areas::BotState::Blocked {
+            let line = said_line(bot.line.as_ref(), bot.row(), fresh, self.now());
+            let detail = if let Some(line) = line.as_ref().filter(|line| line.waking) {
                 let muted = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
                 let dot = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
                 div().flex().items_center().gap(space::S1).text_role(TextRole::RowDetail)
                     .text_color(muted)
                     .child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::XSmall))
-                    .child("Waking up…")
+                    .child(line.words.clone())
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
                 // reconnecting): kept, faint as last received, never swapped for its job and back.
-                let fresh = self.has_fresh_bots();
-                let doing = doing_parts(&bot.now, now);
-                let (words, waiting) = match doing {
-                    _ if bot.unfinished => ("Unfinished".to_owned(), None),
-                    Some(doing) => doing.into_parts(),
-                    None => (bot.job.clone(), None),
-                };
+                let (words, waiting) = line.map_or_else(|| (bot.job.clone(), None), line_parts);
                 let (waiting, detail_color) = if fresh {
                     (waiting, row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED)))
                 } else {
                     (None, row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT)))
                 };
-                // (What it says, for tests, where it's one whose making never finished.)
-                let said = bot.unfinished.then(|| format!("bot-line-{}-Unfinished", bot.id));
-                div().when_some(said, |d, said| d.debug_selector(move || said)).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
+                // (What it says, for tests: "bot-line-bot_mira-2 at work".)
+                let said = format!("bot-line-{}-{words}", bot.id);
+                div().debug_selector(move || said).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
             };
             let (hover, selected_bg) = (c.hover, c.selected);
             let selector = format!("bot-{}", bot.id);
@@ -1325,25 +1299,9 @@ impl AreaView {
                 let selected = self.is_selected(&key);
                 let (hover, selected_bg) = (c.hover, c.selected);
                 let selector = format!("elsewhere-{}", there.id);
-                let computer = there.computer.as_str();
                 // What waits for it or was refused; else what it's doing, as its computer last
-                // said, as a bot here reads ("1 at work · lab"), with where it lives after it.
-                let (line, waiting) = if there.waiting {
-                    (format!("Waiting for {computer}"), None)
-                } else if there.refused {
-                    (format!("{computer} didn’t take a change"), None)
-                } else if there.unfinished {
-                    ("Unfinished".to_owned(), None)
-                } else {
-                    // (Its computer away, what it last said isn't now: only where it lives.)
-                    match listed.now.as_ref().filter(|_| !listed.away).and_then(|now| doing_parts(now, self.now())) {
-                        Some(doing) => {
-                            let (words, waiting) = doing.into_parts();
-                            (format!("{words} · {computer}"), waiting)
-                        }
-                        None => (format!("On {computer}"), None),
-                    }
-                };
+                // said, with where it lives after it ("1 at work · lab").
+                let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
                 // Its computer away: the box's word on its name, muted, never a pill.
                 let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
                 let target = MoveTarget::new(MoveKind::Bot, &there.id);
@@ -1353,7 +1311,7 @@ impl AreaView {
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
                     None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
-                let mark = self.elsewhere_mark(listed, &there);
+                let mark = SidebarMark::elsewhere(listed);
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
                 let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
@@ -1419,7 +1377,7 @@ impl AreaView {
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
             // (Waiting on you, as the box says it, with a bot's mark: before what's unread.)
-            let asking = (group.asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::NeedsYou.trailing(&format!("group-{}", group.id), &c, Some(row_bg), cx));
+            let asking = (group.asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&format!("group-{}", group.id), &c, Some(row_bg), cx));
             let trailing = asking.or(detail).unwrap_or_else(|| {
                 let unread = group.unread.then(|| {
                     let dot = if selected {
@@ -1684,51 +1642,24 @@ pub fn computer_line(computer: &Computer) -> String {
     }
 }
 
-/// What a bot is doing, in words, from the box's facts: "1 at work, 1 waiting on you", "Waiting
-/// on you", "2 at work"; stopped where nothing waits on you ("Hit a usage limit", "Stopped on an
-/// error"); with none of them, "Last active 3h ago" from when its newest session last changed; none
-/// where the box says none of them (its row shows its job).
-#[cfg(test)]
-pub(crate) fn doing(now: &BotNow, at: f64) -> Option<String> {
-    doing_parts(now, at).map(|doing| doing.words)
-}
-
-/// A bot's [`doing`] words, with where in them what waits on you is: the only part drawn in the
-/// attention colour.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Doing {
-    pub words: String,
-    pub waiting: Option<std::ops::Range<usize>>,
-}
-
-impl Doing {
-    pub fn into_parts(self) -> (String, Option<std::ops::Range<usize>>) {
-        (self.words, self.waiting)
+/// What a bot's row says under its name, in its box's words. None: its job.
+///
+/// While the box can't be heard (not `fresh`), the same rule words what it last said, so "Last
+/// active 3h ago" keeps counting and a wake-up isn't said to be starting one still.
+fn said_line(said: Option<&Line>, row: bot_words::Row<'_>, fresh: bool, at: f64) -> Option<Line> {
+    if fresh {
+        // COMPAT(2027-03-11): a box from before `line` leaves it out. Goes with the app's other old-box fallbacks.
+        return said.cloned().or_else(|| row.line(at).0);
     }
+    let last = row.line(at).0?;
+    if last.waking { last.kept.map(|words| Line { words, ..Line::default() }) } else { Some(last) }
 }
 
-pub(crate) fn doing_parts(now: &BotNow, at: f64) -> Option<Doing> {
-    // Stopped, as the box says (its words in PROTOCOL.md), where nothing waits on you.
-    if now.state == kuvo_box::areas::BotState::Blocked {
-        return Some(Doing { words: if now.blocked_by.as_deref() == Some("limit") { "Hit a usage limit" } else { "Stopped on an error" }.to_owned(), waiting: None });
-    }
-    let at_work = (now.working > 0).then(|| format!("{} at work", now.working));
-    let waiting = (now.asking > 0).then(|| if now.working > 0 { format!("{} waiting on you", now.asking) } else { "Waiting on you".to_owned() });
-    Some(match (at_work, waiting) {
-        (Some(at_work), Some(waiting)) => {
-            let words = format!("{at_work}, {waiting}");
-            Doing { waiting: Some(words.len() - waiting.len()..words.len()), words }
-        }
-        (None, Some(waiting)) => Doing { waiting: Some(0..waiting.len()), words: waiting },
-        (Some(at_work), None) => Doing { words: at_work, waiting: None },
-        (None, None) => Doing {
-            words: match time::relative(now.finished?, at, time::Direction::Past).short.as_str() {
-                "now" => "Last active just now".to_owned(),
-                ago => format!("Last active {ago} ago"),
-            },
-            waiting: None,
-        },
-    })
+/// A line's words, with where in them what waits on you is: the only part drawn in the attention
+/// colour.
+fn line_parts(line: Line) -> (String, Option<std::ops::Range<usize>>) {
+    let waiting = line.waiting.as_deref().and_then(|waiting| line.words.find(waiting).map(|start| start..start + waiting.len()));
+    (line.words, waiting)
 }
 
 /// How soon a Work Queue still starting is read again, and the longest it waits between reads.
@@ -1783,8 +1714,8 @@ pub fn views(client: &BoxClient, live: bool, cx: &mut App) -> Vec<(Area, gpui::E
 
 #[cfg(test)]
 mod tests {
-    use super::{computer_line, doing, doing_parts};
-    use kuvo_box::areas::BotNow;
+    use super::{computer_line, line_parts, said_line};
+    use kuvo_box::areas::Bot;
 
     #[test]
     fn a_held_read_is_empty_without_an_area_error() {
@@ -1836,21 +1767,50 @@ mod tests {
         assert_eq!(line(r#"{"key":"a","name":"devbox","kind":"machine","reach":"away","title":"Can’t be reached","via":"relay","working":0,"limits":[]}"#), "Can’t be reached");
     }
 
+    const HOUR: f64 = 3_600_000.;
+
+    fn bot(more: serde_json::Value) -> Bot {
+        let mut row = serde_json::json!({ "id": "bot_mira", "session": "ses_mira", "name": "Mira", "look": { "color": "sky", "shape": "round", "face": "calm" } });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// Its words, and the part of them that waits on you.
+    fn line(bot: &Bot, fresh: bool) -> Option<(String, Option<String>)> {
+        let (words, waiting) = line_parts(said_line(bot.line.as_ref(), bot.row(), fresh, 4. * HOUR)?);
+        let waiting = waiting.map(|range| words[range].to_owned());
+        Some((words, waiting))
+    }
+
     #[test]
-    fn a_bot_says_what_its_doing_from_the_boxs_facts() {
-        let now = |working, asking, finished| BotNow { working, asking, finished, ..BotNow::default() };
-        let hour = 3_600_000.;
-        assert_eq!(doing(&now(1, 1, None), 0.).as_deref(), Some("1 at work, 1 waiting on you"));
-        assert_eq!(doing(&now(0, 1, None), 0.).as_deref(), Some("Waiting on you"));
-        assert_eq!(doing(&now(2, 0, None), 0.).as_deref(), Some("2 at work"));
-        assert_eq!(doing(&now(0, 0, Some(hour)), 4. * hour).as_deref(), Some("Last active 3h ago"));
-        assert_eq!(doing(&now(0, 0, Some(hour)), hour).as_deref(), Some("Last active just now"));
-        assert_eq!(doing(&now(0, 0, None), 0.), None, "a bot with no session listed shows its job");
-        // Only the part that waits on you is coloured: "1 at work" stays quiet.
-        let words = |n| doing_parts(&n, 0.).map(|doing| doing.waiting.map(|range| doing.words[range].to_owned()));
-        assert_eq!(words(now(1, 1, None)), Some(Some("1 waiting on you".into())));
-        assert_eq!(words(now(0, 1, None)), Some(Some("Waiting on you".into())));
-        assert_eq!(words(now(2, 0, None)), Some(None));
-        assert_eq!(words(now(0, 0, Some(hour))), Some(None));
+    fn a_bots_line_is_the_one_its_box_sends() {
+        let said = bot(serde_json::json!({
+            "now": { "working": 2, "asking": 0, "state": "working" },
+            "line": { "words": "3 at work, 2 waiting on you", "waiting": "2 waiting on you" },
+        }));
+        assert_eq!(line(&said, true), Some(("3 at work, 2 waiting on you".into(), Some("2 waiting on you".into()))), "never counted here");
+    }
+
+    /// COMPAT(2027-03-11): a box from before `line`.
+    #[test]
+    fn an_older_boxs_bot_is_worded_from_its_facts() {
+        let says = |now| line(&bot(serde_json::json!({ "now": now })), true);
+        assert_eq!(says(serde_json::json!({ "working": 1, "asking": 1, "state": "needsYou" })), Some(("1 at work, 1 waiting on you".into(), Some("1 waiting on you".into()))));
+        assert_eq!(says(serde_json::json!({ "working": 2, "asking": 0, "state": "working" })), Some(("2 at work".into(), None)));
+        assert_eq!(says(serde_json::json!({ "working": 0, "asking": 0, "finished": HOUR })), Some(("Last active 3h ago".into(), None)));
+        assert_eq!(says(serde_json::json!({ "working": 0, "asking": 0 })), None, "a bot with no session listed shows its job");
+    }
+
+    #[test]
+    fn a_line_its_box_cant_renew_keeps_counting_and_drops_its_wake_up() {
+        let quiet = bot(serde_json::json!({ "now": { "working": 0, "asking": 0, "finished": HOUR }, "line": { "words": "Last active 1h ago" } }));
+        assert_eq!(line(&quiet, true).unwrap().0, "Last active 1h ago");
+        assert_eq!(line(&quiet, false).unwrap().0, "Last active 3h ago");
+        let woken = bot(serde_json::json!({
+            "now": { "working": 1, "asking": 0, "state": "working", "waking": true },
+            "line": { "words": "Waking up…", "waking": true, "kept": "1 at work" },
+        }));
+        assert_eq!(line(&woken, true).unwrap().0, "Waking up…");
+        assert_eq!(line(&woken, false).unwrap().0, "1 at work");
     }
 }

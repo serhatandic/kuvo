@@ -212,10 +212,104 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     };
     announce(&mut view, "At work 1");
     step(&mut merged, &mut told, &view);
+    // Chats and Pinned follow a pin, a new chat and an archived one, row by row.
     let wholes = merged.wholes;
+    list.sessions.insert("ses_0020".into(), here("chat", "Pinned here", json!({"pinned": true})));
+    list.sessions.insert("ses_app2".into(), here("project", "App 2", json!({"project": "/work/app", "pinned": true, "updated": 9})));
+    list.sessions.insert("ses_newest".into(), here("chat", "", json!({"updated": 40})));
+    list.seq += 1;
+    set(&mut view, &list);
+    step(&mut merged, &mut told, &view);
+    let line = merged.line().unwrap();
+    assert_eq!(line.chats.as_ref().unwrap().shown[..2], ["ses_0020", "ses_newest"]);
+    assert_eq!(line.pinned.as_ref().unwrap().shown, ["ses_app2", "ses_0020"]);
+    assert_eq!(line.sessions["ses_newest"].display_title.as_deref(), Some("New Session"));
+    assert_eq!(line.sessions["ses_newest"].title.as_deref(), Some(""), "its title stays its own");
+    list.sessions.insert("ses_0020".into(), here("chat", "Pinned here", json!({"pinned": true, "archived": true})));
+    list.sessions.remove("ses_app2");
+    list.seq += 1;
+    set(&mut view, &list);
+    step(&mut merged, &mut told, &view);
+    let line = merged.line().unwrap();
+    assert_eq!(line.chats.as_ref().unwrap().shown[0], "ses_newest");
+    assert!(line.pinned.as_ref().unwrap().shown.is_empty());
+    assert_eq!(merged.wholes, wholes);
     for turn in 2..5 {
         announce(&mut view, &format!("At work {turn}"));
         assert_eq!(step(&mut merged, &mut told, &view), None);
     }
     assert_eq!(merged.wholes, wholes);
+}
+
+/// Chats and Pinned of all your computers, each row of one from an earlier Kuvo (which says neither
+/// the words to show nor those lists) named here: none, six and seven, and this computer's beside
+/// the other's.
+#[test]
+fn chats_and_pinned_are_cut_across_computers_with_an_older_ones_rows_named() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    list.projects.insert("/work/garden".into(), serde_json::from_value(json!({"asking": 0, "working": 0})).unwrap());
+    let cut = |view: &mut View, list: &LocalList, rows: Vec<Arc<Session>>| {
+        view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+        let value = Lists {
+            sessions: rows,
+            // (One it has no name for, in a folder of its own system.)
+            projects: vec![Project { directory: r"C:\work\billing".into(), facts: serde_json::from_value(json!({"asking": 0, "working": 0})).unwrap() }],
+            waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, bots: None, pull_reason: None,
+        };
+        view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value }));
+        view.sidebar(NOW).unwrap()
+    };
+    let more = |count: usize| json!({"cursor": "m5000.0", "count": count});
+    let said = |list: &Option<CutList>| serde_json::to_value(list).unwrap();
+
+    // None on either.
+    let line = cut(&mut view, &list, vec![]);
+    assert_eq!(said(&line.chats), json!({"shown": [], "total": 0}));
+    assert_eq!(said(&line.pinned), json!({"shown": [], "total": 0}));
+    let name = |line: &SidebarLine, folder: &str| {
+        let (_, project) = line.projects.iter().find(|(key, _)| key.ends_with(folder)).unwrap();
+        project.display_name.clone().unwrap()
+    };
+    assert_eq!(name(&line, "/work/garden"), "garden");
+    assert_eq!(line.projects["/work/garden"].name, None);
+    assert_eq!(name(&line, r"C:\work\billing"), "billing");
+
+    // Three here and three there: six, in one order, nothing more.
+    for n in [1, 3, 5] {
+        list.sessions.insert(format!("ses_{n}"), here("chat", &format!("Here {n}"), json!({"updated": n * 10})));
+    }
+    let there = |n: u64, facts: Value| {
+        let mut row = (*there(&format!("ses_{n}"), "", json!({"updated": n * 10}))).clone();
+        row.facts.title = None;
+        for (field, value) in facts.as_object().unwrap() {
+            match field.as_str() {
+                "pinned" => row.facts.pinned = value.as_bool(),
+                "archived" => row.facts.archived = value.as_bool(),
+                other => panic!("{other}"),
+            }
+        }
+        Arc::new(row)
+    };
+    let three = vec![there(2, json!({})), there(4, json!({})), there(6, json!({}))];
+    let line = cut(&mut view, &list, three.clone());
+    assert_eq!(said(&line.chats), json!({"shown": ["ses_6", "ses_5", "ses_4", "ses_3", "ses_2", "ses_1"], "total": 6, "updated": 60}));
+    assert_eq!(line.sessions["ses_6"].display_title.as_deref(), Some("New Session"));
+    assert_eq!(line.sessions["ses_6"].title, None, "its title stays its own");
+    assert_eq!(line.sessions["ses_5"].display_title.as_deref(), Some("Here 5"));
+    let rows = view.sessions(NOW);
+    assert!(rows.sessions.iter().all(|row| row.facts.display_title.is_some()));
+    assert!(rows.projects.iter().all(|row| row.facts.display_name.is_some()));
+
+    // A seventh there, pinned and the oldest, and an archived one: the pinned first, one more to show.
+    let line = cut(&mut view, &list, [three, vec![there(0, json!({"pinned": true})), there(9, json!({"archived": true}))]].concat());
+    assert_eq!(said(&line.chats), json!({"shown": ["ses_0", "ses_6", "ses_5", "ses_4", "ses_3", "ses_2"], "total": 7, "updated": 60, "more": more(1)}));
+    assert_eq!(said(&line.pinned), json!({"shown": ["ses_0"], "total": 1, "updated": 0}));
+    let all = serde_json::to_value(page(&line.sessions, "chats", 5000, 0)).unwrap();
+    assert_eq!(all, json!({"project": "chats", "sessions": ["ses_0", "ses_6", "ses_5", "ses_4", "ses_3", "ses_2", "ses_1"], "total": 7, "more": null}));
 }

@@ -280,7 +280,7 @@ impl Bots {
     fn validate_place(&self, given: &Map<String, Value>) -> Result<String, (u16, String)> {
         let name = plain_name_of(given.get("name"));
         if name.is_empty() {
-            return Err((400, "A bot needs a name.".into()));
+            return Err((400, kuvo_protocol::bot_words::NEEDS_NAME.into()));
         }
         if self.inner.is_mac
             && given

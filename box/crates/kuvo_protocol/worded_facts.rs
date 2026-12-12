@@ -4,6 +4,11 @@
 use super::{Answers, Shape, reply_fields::add};
 use std::error::Error;
 
+/// What a bot's row says and how it's marked (`src/bot_words.rs`). A mark's kind is open: a
+/// client draws none for one it doesn't know.
+const BOT_LINE: &str = r#"{"object":{"words":"string","waiting?":"string","waking?":{"literal":true},"kept?":"string"}}"#;
+const BOT_MARK: &str = r#"{"object":{"kind":"string","words":"string","short?":"string"}}"#;
+
 fn time(
     answer: &mut Shape,
     path: &[&str],
@@ -133,7 +138,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     time(answer, &[rows, "*"], "wakesWords", "wakesShort")?;
                     add(answer, &[rows, "*"], "wakeScheduled", r#""string""#)?;
                     add(answer, &[rows, "*"], "wakeChip", r#""string""#)?;
+                    add(answer, &[rows, "*"], "line", BOT_LINE)?;
+                    add(answer, &[rows, "*"], "mark", BOT_MARK)?;
                 }
+                add(answer, &["bots", "*"], "modelWords", r#""string""#)?;
                 time(
                     answer,
                     &["elsewhere", "*"],
@@ -165,6 +173,30 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 )?;
             }
             _ => {}
+        }
+    }
+    // A Settings meter's window: when its `resetWords` next read otherwise (ms).
+    let pages: [(&str, u16, &[&str]); 9] = [
+        ("GET kuvo/settings/tabs/:tab", 200, &["sections", "*"]),
+        ("GET kuvo/settings/tabs/:tab/events", 200, &["sections", "*"]),
+        ("GET kuvo/settings/:section", 200, &[]),
+        ("GET kuvo/settings/:section/events", 200, &[]),
+        ("PATCH kuvo/settings/:section", 200, &[]),
+        ("PATCH kuvo/settings/:section", 409, &["page"]),
+        ("POST kuvo/settings/:section/:row/:action", 200, &[]),
+        ("POST kuvo/settings/:section/:row/:action", 409, &["page"]),
+        ("POST kuvo/settings/:section/:row/:action/check", 409, &["page"]),
+    ];
+    for (name, status, page) in pages {
+        let answer = answers
+            .routes
+            .iter_mut()
+            .find(|route| route.route == name)
+            .and_then(|route| route.answers.get_mut(&status))
+            .ok_or_else(|| format!("The exported {name} has no {status} answer"))?;
+        let rows = [page, &["groups", "*", "rows", "*"]].concat();
+        for row in [rows.clone(), [&rows[..], &["items", "*"]].concat()] {
+            add(answer, &[&row[..], &["windows", "*"]].concat(), "wordsChangeAt", r#""number""#)?;
         }
     }
     Ok(())

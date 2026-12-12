@@ -531,11 +531,11 @@ export function seedCodexAuth(home, account) {
   write(path.join(home, "auth.json"), JSON.stringify(account.type === "apiKey" ? {auth_mode:"apikey",OPENAI_API_KEY:"sk-fixture"} : {auth_mode:"chatgpt",tokens:{access_token:token,id_token:token,account_id:account.email}}));
 }
 
-export function seedCodexSession(home, id, { directory = home, model = "gpt-test", permissions, agent = "build", state, metadata } = {}) {
+export function seedCodexSession(home, id, { directory = home, model = "gpt-test", permissions, agent = "build", state, metadata, title = "Codex fixture", activity } = {}) {
   write(path.join(home, "agents/sessions", id, "session.json"), JSON.stringify({
-    id, title: "Codex fixture", projectID: "fixture", agent, ...(permissions && { permissions }), ...(metadata && { metadata }),
+    id, ...(title !== null && { title }), projectID: "fixture", agent, ...(permissions && { permissions }), ...(metadata && { metadata }),
     location: { directory }, model: { providerID: provider, id: model },
-    time: { created: 1, updated: 1 }, cost: 0,
+    time: { created: 1, updated: 1, ...(activity && { activity }) }, cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }));
   if (state) write(path.join(home, "agents/sessions", id, "agent.json"), JSON.stringify({ threads: { [provider]: { state } } }));

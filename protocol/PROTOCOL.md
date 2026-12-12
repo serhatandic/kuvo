@@ -673,6 +673,11 @@ failure `line`; a computer's `title`, `detail` and `notice`; account and service
 values (`reach`, `working`, `state`), never on the words. A write that sends `was` gets `409` if
 the session changed since it was read.
 
+A bot's row (`kuvo/bots`) is drawn as sent, one on another computer too. `line.waiting` is the part
+of `line.words` drawn as waiting on you; with `line.waking`, a client that can't hear the box shows
+`line.kept` (none: the job). `mark.kind` is open: none is drawn for one a client doesn't know. A
+refused change with `reason: "explained"` says all there is to say in its `message`: shown alone.
+
 A conversation's page says what a client would otherwise word or count (#5615). A turn's end
 (`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
 that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's tool steps and
@@ -749,8 +754,15 @@ words.
 - `since=<at>` resumes a list. A cursor the box can't resume from gets `full: true`. `pending`
   names places not read yet, and their sessions are never reported gone.
 - A client draws project sessions under their project, chats under Chats, and subagents under their
-  parent. It never sorts, slices or counts a project's list itself (`shown`, `total`, `more`).
+  parent. It never sorts, slices or counts a project's list, `chats` or `pinned` itself (`shown`,
+  `total`, `more`): "Show more" asks `kuvo/sessions/page` with the list's `more.cursor` and its
+  project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
+  (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- A client calls a session its `displayTitle` and a project its `displayName`, never words of its
+  own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
+  and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box
+  says none of them, and a newer box says them for an older computer's rows.
 - A session marked `kuvo.branchedFrom`, `kuvo.startedBy` or, on one from before handoffs went,
   `kuvo.handoffFrom` shows under that conversation when both are in the same list, newest first. A subagent is never grouped this way.
 - **Side chats.** A side chat is a session of its own, started with `POST kuvo/sessions {side}` on
@@ -1205,7 +1217,9 @@ What a client must know that the routes don't say.
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
-  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`.
+  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with
+  `wordsChangeAt` (Unix ms), when `resetWords` next read otherwise: a followed page or tab comes
+  again then, and a client that doesn't follow reads it again.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
@@ -1327,8 +1341,13 @@ What a client must know that the routes don't say.
   (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
   the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
   expired (a client opens its own Accounts; the tooltip names the computers holding the account);
-  `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
-  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
+  `lines[].resets` is the reset written short, how long from now ("2h 10m", "12d") under a day or
+  from six days, else its day and time ("Sat 08:00"). Every piece that names a moment has it
+  finished, in the user's time zone: draw its `words` ("resets Sat 08:00") in place of its `text`.
+  `data.wordsChangeAt` (Unix ms) is when the first of them reads otherwise: read the limits again
+  then while they're on screen. Each piece's own `wordsChangeAt` says when it does. An older box
+  sends `text`, `at` and `as` alone (`in`, `ago`, `time` or `date`), for the client to write; they
+  stay for older clients. `card.updated` (a shared
   item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
   `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
   where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
