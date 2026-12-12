@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
 - Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.
 
+- If Kuvo Account refuses to start a checkout, Plans now says why: you already have one open, or you've started too many in the last hour.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
