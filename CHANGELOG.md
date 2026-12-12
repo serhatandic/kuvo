@@ -14,6 +14,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- On an open Work Queue item, how long ago each comment and change was stays right while you read.
+- A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 
@@ -107,6 +109,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.
 - Computers now provide consistent file-size and relative-time wording for the Library, Work Queue, group chats, subagents, wake-ups and file cards.
+- Sizes and times read one way across the app (“2.5 MB”, “3h ago”, “in 3h”). A usage limit counts down in two units from an hour on (“Resets in 2h 30m”, “in 1d 4h”) and in minutes under it (“25m”).
 
 - Using a found OpenCode key now answers if OpenCode is missing or slow to start, instead of leaving the request waiting.
 - A bot’s Vault request stays open when its turn stops waiting or its computer restarts. It can be answered later or withdrawn by the bot; a waiting request no longer drops out of the bell after ten minutes.

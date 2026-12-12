@@ -48,6 +48,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The fold's key for what's deleted.
 pub const DELETED: &str = "deleted";
 
+/// The least time between two reads of an open item for its ages, however many change (ms).
+const AGES_APART: f64 = 15_000.;
+
+/// A wait for an age to change looks at the clock this often (ms): a timer stands still while the
+/// computer sleeps.
+const CLOCK_LOOK: f64 = 60_000.;
+
 /// The priority no mark is drawn for on a row: the one an item has when none was ever set.
 pub const NORMAL: &str = "normal";
 
@@ -344,6 +351,8 @@ pub struct QueueView {
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
     this_box: String,
+    /// The clock an open item's next read is timed by (tests); the app's own otherwise. Ages are
+    /// drawn in the box's words, never counted from it.
     now: Option<f64>,
     rows: Vec<Row>,
     list: ListState,
@@ -547,8 +556,13 @@ impl QueueView {
         }
     }
 
+    /// The clock an open item's next read is timed by (tests).
     pub fn set_now(&mut self, now: f64) {
         self.now = Some(now);
+    }
+
+    fn now(&self) -> f64 {
+        self.now.unwrap_or_else(time::now_ms)
     }
 
     pub fn set_this_box(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -556,10 +570,6 @@ impl QueueView {
             self.this_box = name.to_owned();
             self.rebuild(cx);
         }
-    }
-
-    fn now(&self) -> f64 {
-        self.now.unwrap_or_else(time::now_ms)
     }
 
     /// The day `offset` days from today, as the box writes a day. Today is the box's (`today` on
@@ -581,6 +591,12 @@ impl QueueView {
             // asked for again, or it would show what was until you changed something.)
             if !self.narrowing().is_empty() {
                 self.search(cx);
+            }
+            // COMPAT(2027-03-11): a box from before `wordsChangeAt` words ages anew on the list alone:
+            // the item shown is read again with them. (A newer one's is read at its own moment,
+            // `keep_ages`.)
+            if self.whole().is_some_and(|whole| whole.words_change_at.is_none() && self.queue().and_then(|list| list.items.iter().find(|each| each.id == whole.item.id)).is_some_and(|listed| listed.updated.at == whole.item.updated.at && listed.updated.at_words != whole.item.updated.at_words)) {
+                self.read_ages(cx);
             }
             self.rebuild(cx);
         }
@@ -764,12 +780,35 @@ impl QueueView {
         self.rebuild(cx);
     }
 
-    /// Reads the item shown, whole (again, each time it's shown).
+    /// Reads the item shown, whole (again, each time it's shown). What's being written on its page
+    /// keeps the item it's written over (`keeps_shown`).
     pub fn read(&mut self, cx: &mut Context<Self>) {
+        self.read_shown(false, cx);
+    }
+
+    /// Reads it as it is now, also while something on its page is being written: the box answered a
+    /// change made here, or refused one, and the page goes on from what's there now. The words being
+    /// written stay in their fields.
+    fn read_newest(&mut self, cx: &mut Context<Self>) {
+        self.read_shown(true, cx);
+    }
+
+    fn read_shown(&mut self, newest: bool, cx: &mut Context<Self>) {
         let Shown::Item(item) = self.shown.clone() else { return };
+        // (One asked before this answers with no more than this does; this never takes the place of a
+        // read a change waits for.)
+        self.tasks.remove("read-ages");
+        if newest {
+            self.tasks.remove("read-again");
+        }
         let asked = item.clone();
-        self.run("read-item", move |client| client.work_item(&asked), move |this, read, cx| {
+        self.run(if newest { "read-item" } else { "read-again" }, move |client| client.work_item(&asked), move |this, read, cx| {
             if this.shown == Shown::Item(item) {
+                if !newest && let Ok(value) = &read && this.keeps_shown(value) {
+                    // (Its computer didn't bring the rest: asked again in a moment, as ever.)
+                    this.read_rest(value.partial, cx);
+                    return;
+                }
                 this.whole = match (read, &this.whole) {
                     (Ok(value), _) => {
                         this.read_whole(&value, cx);
@@ -787,6 +826,48 @@ impl QueueView {
         }, cx);
     }
 
+    /// Reads the item shown again when the first of its ages changes, as the box says
+    /// (`wordsChangeAt`). Asked for as its page is drawn, so one that's off screen isn't read.
+    fn keep_ages(&mut self, cx: &mut Context<Self>) {
+        if !self.live { return; }
+        let due = self.whole().and_then(|whole| whole.words_change_at).map(|at| at.max(self.page.ages_read + AGES_APART));
+        if self.page.ages_due == due { return; }
+        self.page.ages_due = due;
+        let Some(due) = due else {
+            self.tasks.remove("ages");
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(left) = this.read_with(cx, |this, _| due - this.now()) else { return };
+                if left <= 0. { break; }
+                cx.background_executor().timer(std::time::Duration::from_millis(left.min(CLOCK_LOOK).ceil() as u64)).await;
+            }
+            this.update(cx, |this, cx| this.read_ages(cx)).ok();
+        });
+        self.tasks.insert("ages".into(), task);
+    }
+
+    /// Reads the item shown again for its ages. What's shown stays where the answer is older or
+    /// brings less, or where something on its page is being written over it (`keeps_shown`).
+    fn read_ages(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.whole().map(|whole| whole.item.id.clone()) else { return };
+        self.page.ages_read = self.now();
+        let asked = item.clone();
+        self.run("read-ages", move |client| client.work_item(&asked), move |this, read, cx| {
+            let (Ok(value), Some(shown)) = (read, this.whole().filter(|whole| whole.item.id == item)) else { return };
+            if value.item.updated.at < shown.item.updated.at || brings_less(&value, shown) || this.keeps_shown(&value) { return; }
+            this.read_whole(&value, cx);
+            this.whole = Reading::Ready(value);
+        }, cx);
+    }
+
+    /// Whether the item shown stays as it is over `read`, the same one read again: something on its
+    /// page is being written, and it changed elsewhere or the read brings less of it.
+    fn keeps_shown(&self, read: &Whole) -> bool {
+        self.being_written() && self.whole().is_some_and(|shown| shown.item.id == read.item.id && (shown.item.updated.at != read.item.updated.at || brings_less(read, shown)))
+    }
+
     /// An item read whole: what every list shows of it is this, at once (and the box's counts are
     /// read again); one whose computer answers but whose read didn't bring the rest is read again
     /// in a moment.
@@ -800,7 +881,12 @@ impl QueueView {
         if moved {
             cx.emit(QueueEvent::Changed);
         }
-        if whole.partial && self.live && self.page.rereads < 5 {
+        self.read_rest(whole.partial, cx);
+    }
+
+    /// Reads the item shown again in a moment where its computer didn't bring the rest (`partial`).
+    fn read_rest(&mut self, partial: bool, cx: &mut Context<Self>) {
+        if partial && self.live && self.page.rereads < 5 {
             self.page.rereads += 1;
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
@@ -1386,7 +1472,7 @@ impl QueueView {
         self.search(cx);
         // The item's page: what it says now, whole.
         if self.shown == Shown::Item(id) {
-            self.read(cx);
+            self.read_newest(cx);
         }
     }
 
@@ -1528,7 +1614,7 @@ impl QueueView {
                         this.sheet_error = Some(why);
                         // (A comment gone or changed meanwhile, as it may be: read again.)
                         if matches!(sent, Sheet::DeleteNote { .. }) {
-                            this.read(cx);
+                            this.read_newest(cx);
                         }
                         // The keyboard goes back to its first field, to put it right.
                         this.wants_focus = Some(match sent {
@@ -1544,6 +1630,12 @@ impl QueueView {
         );
         self.rebuild(cx);
     }
+}
+
+/// Whether `read` brings less of an item than `shown` does: its computer went away, or didn't bring
+/// the rest.
+fn brings_less(read: &Whole, shown: &Whole) -> bool {
+    (read.told && !shown.told) || (read.partial && !shown.partial)
 }
 
 /// Puts an item read whole in place of an older copy in a view; whether that moved anything.
@@ -1567,38 +1659,11 @@ fn merge(wanted: &mut ItemChange, later: &ItemChange) {
     wanted.remove_inline_images.extend(later.remove_inline_images.iter().cloned());
 }
 
-/// "3h ago", or "just now".
-fn ago(then: f64, now: f64) -> String {
-    let ago = time::ago(then, now);
-    if ago == "now" || ago.is_empty() { "just now".to_owned() } else { format!("{ago} ago") }
-}
-
 /// An outside source by name, from its kind (one this doesn't know, as the box wrote it).
 pub fn source_name(kind: &str) -> String {
     match kind {
         "github" => "GitHub issues".to_owned(),
         "github-pr" => "GitHub pull requests".to_owned(),
         other => other.to_owned(),
-    }
-}
-
-/// A file's size, in a few characters.
-fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1_048_576 => format!("{} KB", bytes / 1024),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_files_size_and_a_time_ago_read_short() {
-        assert_eq!((size_words(512), size_words(184_320), size_words(1_258_291)), ("512 B".into(), "180 KB".into(), "1.2 MB".into()));
-        let hour = 3_600_000.;
-        assert_eq!(ago(hour, 4. * hour), "3h ago");
     }
 }

@@ -834,7 +834,7 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
         Can::Update if facts.busy => "An update is under way.".to_owned(),
         // (Sparkle couldn't start: it said why once, in its own window.)
         Can::Update if !facts.can_check => "Kuvo can’t check for updates now.".to_owned(),
-        Can::Update => crate::time::last_checked(facts.checked, yours.now),
+        Can::Update => facts.checked.map_or_else(|| "Not checked yet.".to_owned(), |checked| format!("Last checked {}.", crate::time::relative(checked, yours.now, crate::time::Direction::Past).words)),
     };
     let control = if !facts.updates() {
         Control::None

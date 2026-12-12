@@ -1822,7 +1822,7 @@
     },
     "GET kuvo/work-queue/items/:item": {
       "area": "work-queue",
-      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size."
+      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size. `wordsChangeAt`: when the first of those ages next changes (ms), to read the item again then while it's open."
     },
     "GET kuvo/work-queue/items/:item/files/:name": {
       "area": "work-queue",

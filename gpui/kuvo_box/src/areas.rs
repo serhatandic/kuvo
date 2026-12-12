@@ -254,6 +254,17 @@ pub struct Bot {
     pub paused: bool,
     #[serde(default)]
     pub wakes: Option<f64>,
+    /// Its next wake as the box words it: "in 3h" (`due now` once due), and "3h" for a badge.
+    #[serde(default, rename = "wakesWords")]
+    pub wakes_words: Option<String>,
+    #[serde(default, rename = "wakesShort")]
+    pub wakes_short: Option<String>,
+    /// Its conversation's wake chip, as the box words it ("Waking up…", "Wakes in 3h"), and the
+    /// same without its waking, for when that isn't fresh.
+    #[serde(default, rename = "wakeChip")]
+    pub wake_chip: Option<String>,
+    #[serde(default, rename = "wakeScheduled")]
+    pub wake_scheduled: Option<String>,
     #[serde(default)]
     pub watching: usize,
     #[serde(default)]
@@ -344,6 +355,9 @@ pub struct Computer {
     /// When it was last heard from (Unix ms), where it's away.
     #[serde(default, rename = "lastSeen", deserialize_with = "millis")]
     pub last_seen: Option<i64>,
+    /// The same as the box words it: "5m ago".
+    #[serde(default, rename = "lastSeenWords")]
+    pub last_seen_words: Option<String>,
     /// A rented sandbox: its plan, state and renewal. None on your own computers.
     #[serde(default, deserialize_with = "readable_one")]
     pub sandbox: Option<crate::plans::Rental>,
@@ -673,6 +687,9 @@ pub struct AtWork {
     pub agent: Option<String>,
     #[serde(default, deserialize_with = "millis")]
     pub since: Option<i64>,
+    /// How long, as the box words it for a row: "3h", "now".
+    #[serde(default, rename = "sinceShort")]
+    pub since_short: Option<String>,
     #[serde(default)]
     pub waiting: bool,
 }

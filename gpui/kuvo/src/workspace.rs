@@ -1919,13 +1919,12 @@ impl Workspace {
     /// Counts the sidebar's times from `now` (shots, so they read the same each time).
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
-        self.panel.update(cx, |panel, _| panel.set_now(now));
         self.refresh_conversation_wakes(cx);
         if let Some(view) = self.conversation().cloned() {
-            view.update(cx, |view, _| view.set_now(now));
+            view.update(cx, |view, cx| view.set_now(now, cx));
         }
         if let Some(chat) = &self.bot_chat {
-            chat.view.clone().update(cx, |view, _| view.set_now(now));
+            chat.view.clone().update(cx, |view, cx| view.set_now(now, cx));
         }
         self.rings.update(cx, |rings, _| rings.set_now(now));
         self.insights.update(cx, |insights, _| insights.set_now(now));
@@ -2292,7 +2291,7 @@ impl Workspace {
             view.set_show_in_panel(show_in_panel);
             view.set_ask_aside(ask_aside);
             if let Some(now) = now {
-                view.set_now(now);
+                view.set_now(now, cx);
             }
         });
     }
@@ -2656,16 +2655,15 @@ impl Workspace {
     }
 
     fn wire_wakes(&self, view: &Entity<ConversationView>, session: &str, cx: &mut Context<Self>) {
-        let status = self.area_view(Area::Bots).and_then(|area| {
+        // (Its waking is only said while the box's bots are fresh.)
+        let label = self.area_view(Area::Bots).and_then(|area| {
             let area = area.read(cx);
             let Reading::Ready(bots) = area.bots() else { return None };
             let bot = bots.bots.iter().find(|bot| bot.session == session)?;
-            let mut status = crate::wakes::Status::from(bot);
-            status.waking &= area.has_fresh_bots();
-            Some(status)
+            if area.has_fresh_bots() { bot.wake_chip.clone() } else { bot.wake_scheduled.clone() }
         });
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
-        view.update(cx, |view, cx| view.set_wakes(status, computer, self.now, cx));
+        view.update(cx, |view, cx| view.set_wakes(label, computer, cx));
     }
 
     fn tick_wake_labels(&self, cx: &mut Context<Self>) {
@@ -2678,10 +2676,6 @@ impl Workspace {
         }
         if self.area == Area::Bots && let Some(area) = self.area_view(Area::Bots) {
             area.update(cx, |_, cx| cx.notify());
-        }
-        let chat = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
-        if let Some(chat) = chat {
-            chat.update(cx, |view, cx| view.tick_wakes(cx));
         }
     }
 
@@ -3752,8 +3746,8 @@ impl Workspace {
     }
 
     #[cfg(feature = "stand-in")]
-    pub fn library_sample(&mut self, slug: &str, now: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.library.update(cx, |view, cx| view.sample(slug, now, window, cx));
+    pub fn library_sample(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.library.update(cx, |view, cx| view.sample(slug, window, cx));
         self.show_area(Area::Library, window, cx);
     }
 

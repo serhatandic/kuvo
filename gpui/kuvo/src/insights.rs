@@ -511,7 +511,7 @@ impl InsightsView {
         // (When the box last counted what's shown, as it says; quiet, and not while "Updating…" is.)
         let counted = self.summary.as_ref().filter(|_| !updating).and_then(|summary| summary.counted_at).map(|at| {
             let now = self.now.unwrap_or_else(crate::time::now_ms);
-            match crate::time::ago(at, now).as_str() {
+            match crate::time::relative(at, now, crate::time::Direction::Past).short.as_str() {
                 "now" => "Updated just now".to_owned(),
                 ago => format!("Updated {ago} ago"),
             }

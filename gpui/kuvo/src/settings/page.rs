@@ -883,8 +883,8 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-            // (The box's words; an older box's time, in this app's.)
-            let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now))));
+            // (The box's words; an older box's time, by the same countdown rule.)
+            let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::relative(at, now, time::Direction::Future).short)));
             div()
                 .debug_selector(move || selector)
                 .flex()
@@ -901,7 +901,10 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
                 .child(kuvo_ui::Meter::new(meter.share).color(color))
-                .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
+                .children(resets.map(|resets| {
+                    let selector = format!("{key}-window-{ix}-{resets}");
+                    div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)
+                }))
         }))
         .into_any_element()
 }

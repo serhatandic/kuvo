@@ -13,6 +13,7 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   const file = path.join(box.home, "notes.txt");
   write(file, "a".repeat(1500));
   const at = Date.now() - 3.5 * 3600000;
+  const lately = Date.now() - 25.2 * 60000;
   const library = "lib_" + "a".repeat(24);
   write(path.join(box.home, "library", "log.jsonl"), JSON.stringify({
     formatVersion: 1, id: library, path: file, name: "notes.txt", kind: "document",
@@ -24,7 +25,7 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   write(path.join(box.home, "run", "work-queue", "queues", "usr_you.json"), JSON.stringify({
     formatVersion: 1, owner: "usr_you", items: [{
       id: item, owner: "usr_you", title: "Notes", status: "todo", priority: "normal", order: 1,
-      number: 1, created: stamp, updated: stamp, notes: [{ at, by: stamp.by, text: "A note" }],
+      number: 1, created: stamp, updated: stamp, notes: [{ at, by: stamp.by, text: "A note" }, { at: lately, by: stamp.by, text: "A later note" }],
       files: [{ name: "notes.txt", type: "text/plain", size: 1500 }],
     }]
   }));
@@ -52,6 +53,8 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   assert.deepEqual([kept.files[0].size, kept.files[0].sizeWords], [1500, "1.5 KB"]);
   assert.equal(kept.notes[0].atWords, "3h ago");
   assert.equal(kept.activity[0].atWords, "3h ago");
+  // The later comment's age changes hours before the item's last update's does.
+  assert.deepEqual([kept.notes[1].atWords, kept.wordsChangeAt], ["25m ago", lately + 26 * 60000]);
   const follow = await openLine(resident, "?owner=all&glance=1", "kuvo/work-queue/events");
   try {
     const { value } = await follow.frames().next();

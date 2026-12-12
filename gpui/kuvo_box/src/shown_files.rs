@@ -155,6 +155,9 @@ pub fn guess_type(path: &str) -> (FileKind, &'static str) {
 pub struct FileInfo {
     pub name: String,
     pub size: u64,
+    /// The size as the box words it: "2.5 MB".
+    #[serde(rename = "sizeWords", default)]
+    pub size_words: Option<String>,
     pub kind: FileKind,
     pub mime: String,
 }
@@ -387,7 +390,7 @@ mod tests {
         let present = BoxClient::new(BoxAnswer(Ok(response(
             200,
             json!({
-                "exists": true, "name": "report.pdf", "size": 42, "kind": "pdf", "mime": "application/pdf"
+                "exists": true, "name": "report.pdf", "size": 42, "sizeWords": "42 B", "kind": "pdf", "mime": "application/pdf"
             }),
         ))));
         assert_eq!(
@@ -395,6 +398,7 @@ mod tests {
             FileInfo {
                 name: "report.pdf".into(),
                 size: 42,
+                size_words: Some("42 B".into()),
                 kind: FileKind::Pdf,
                 mime: "application/pdf".into(),
             }

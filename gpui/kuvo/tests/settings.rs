@@ -1549,6 +1549,30 @@ fn lowering_a_budget_asks_before_sending_and_cancel_sends_nothing(cx: &mut TestA
     assert_eq!(sent[0]["confirmed"],json!(true));
 }
 
+/// When a window of use starts over: in its box's words, or, from an older box that sends its time
+/// alone, as a countdown by the same rule. One that says neither says nothing.
+#[gpui::test]
+fn a_usage_window_says_when_it_resets_from_an_older_box_too(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let resets = NOW + (2. * 60. + 30.) * 60_000.;
+    stand_in.add_settings_section(json!({"id":"metered","title":"Metered","group":"System","icon":"sliders"}), json!({
+        "id":"metered","title":"Metered","groups":[{"id":"plan","title":"Plan","rows":[{
+            "id":"reads","title":"This month","kind":"meter","windows":[
+                {"title":"Worded","used":0.42,"resets":resets,"resetWords":"Resets in 2h 29m"},
+                {"title":"Older","used":0.42,"resets":resets},
+                {"title":"Days away","used":0.42,"resets":NOW + 28. * 3_600_000.},
+                {"title":"Unsaid","used":0.42}
+            ]
+        }]}]
+    }));
+    let (workspace, cx) = open(cx, stand_in);
+    section(&workspace, cx, "metered");
+    assert!(shown(cx, "row-reads-window-0-Resets in 2h 29m"), "the box's words as they are");
+    assert!(shown(cx, "row-reads-window-1-Resets in 2h 30m"));
+    assert!(shown(cx, "row-reads-window-2-Resets in 1d 4h"));
+    assert!(shown(cx, "row-reads-window-3"));
+}
+
 #[gpui::test]
 fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

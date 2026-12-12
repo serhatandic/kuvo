@@ -137,6 +137,11 @@ pub struct Elsewhere {
     pub paused: bool,
     #[serde(default)]
     pub wakes: Option<f64>,
+    /// Its next wake as the box words it: "in 3h" (`due now` once due), and "3h" for a badge.
+    #[serde(default, rename = "wakesWords")]
+    pub wakes_words: Option<String>,
+    #[serde(default, rename = "wakesShort")]
+    pub wakes_short: Option<String>,
     /// Its making never finished there: there only to be deleted.
     #[serde(default)]
     pub unfinished: bool,
