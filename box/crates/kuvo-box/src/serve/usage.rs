@@ -658,7 +658,7 @@ pub fn notices(service: &Service, notices: Notices) {
                 "Projected to finish before the limit resets.",
             ),
         };
-        let mut data = json!({"notice":fact.id,"row":fact.row,"at":fact.at.to_string()});
+        let mut data = json!({"notice":fact.id,"row":fact.row,"open":fact.open,"at":fact.at.to_string()});
         if delivery == kuvo_setup::usage_notices::Delivery::InKuvo {
             data["system"] = json!("0");
         }
@@ -694,6 +694,44 @@ pub fn notices(service: &Service, notices: Notices) {
             )
             .is_some()
     }));
+}
+
+// Peer readings through the limits service and the actual notification history.
+// The computer forwarding them has no account of its own.
+#[tokio::test]
+async fn usage_notices_open_the_account_that_crossed_each_limit() {
+    use kuvo_services::usage::{limits_peers::Reading, settings};
+
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let service = Service::new(home.path().to_owned(),
+        settings::Service::new(home.path().to_owned(), setup.handle()),
+        Default::default(), "Studio".into(), "studio".into());
+    let history = Notices::new(home.path());
+    notices(&service, history.clone());
+    let at = limits::now();
+    let scope = Some("set_fixture");
+    service.peer_roster(&[("office".into(), "Office".into())].into(), scope, at);
+    let milestones = [Milestone::UnderTenPercent, Milestone::HealthyToClose, Milestone::CloseToRunningOut];
+    let alerts: Vec<_> = milestones.iter().map(|milestone| json!({
+        "id": format!("usage_{milestone:?}"), "row":"claude#abcdefabcdefabcd",
+        "service":"claude", "window":"five_hour", "milestone":milestone, "at":at,
+        "remaining":0.08, "resetsAt":at+3600000, "forwarder":"studio"
+    })).collect();
+    let reading = Reading::from(&json!({"at":at, "noticeSetup":scope, "accounts":[{
+        "provider":"claude-code@work", "account":"work", "agent":"claude", "service":"claude",
+        "identity":"abcdefabcdefabcd", "checked":at, "notices":alerts,
+        "windows":[{"id":"five_hour","used":0.92,"minutes":300,"resetsAt":at+3600000,"read":at,"source":"usage"}]
+    }]}), at, scope).unwrap();
+    service.take_peer("office", "Office", reading, at);
+
+    let kept = history.read();
+    assert_eq!(kept.iter().map(|entry| entry.notice.title.as_str()).collect::<Vec<_>>(),
+        ["Almost Out", "Cutting It Close", "Will Run Out"]);
+    for entry in kept {
+        assert_eq!(entry.notice.data["open"], "usage:claude#abcdefabcdefabcd|office|account-agents-claude-code@work");
+    }
 }
 
 pub struct ResetPort {

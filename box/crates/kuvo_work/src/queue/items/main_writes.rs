@@ -701,6 +701,8 @@ impl Writer {
         let mut data = serde_json::Map::new();
         if let Some(session) = &entry.session {
             data.insert("session".into(), session.clone().into());
+        } else if !entry.shown.create && !entry.shown.item.is_empty() {
+            data.insert("open".into(), format!("item:{}", entry.shown.item).into());
         }
         crate::notices::Notices::new(home).tell(crate::notices::Notice {
             title: format!("{} didn't take a Work Queue change", entry.main),

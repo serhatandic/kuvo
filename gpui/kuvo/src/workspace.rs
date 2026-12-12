@@ -666,6 +666,13 @@ impl Workspace {
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
+        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
+            let place = crate::settings::box_key(&target.computer, "accounts");
+            this.show_setting(&place, window, cx);
+            if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
+                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, cx));
+            }
+        }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
             if window.is_window_active() {
