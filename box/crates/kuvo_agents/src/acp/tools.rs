@@ -93,13 +93,16 @@ const ANNOTATIONS: [&str; 2] = ["toolSummary", "toolAction"];
 /// The call's arguments as the tool gets them: without Antigravity's own notes.
 fn arguments(call: &Call) -> Value {
     match raw(call) {
-        Value::Object(fields) if ANNOTATIONS.iter().any(|key| fields.contains_key(*key)) => {
-            let mut fields = fields.clone();
-            fields.retain(|key, _| !ANNOTATIONS.contains(&key.as_str()));
-            Value::Object(fields)
-        }
+        Value::Object(fields) => Value::Object(without_notes(fields)),
         raw => raw.clone(),
     }
+}
+
+/// `fields` without Antigravity's own notes.
+pub(crate) fn without_notes(fields: &Map<String, Value>) -> Map<String, Value> {
+    let mut fields = fields.clone();
+    fields.retain(|key, _| !ANNOTATIONS.contains(&key.as_str()));
+    fields
 }
 
 /// What Antigravity says a call does, in its own words.
@@ -179,14 +182,8 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
             with(&Value::Null, [("query", Some(raw["query"].clone()))]),
         );
     }
-    // Antigravity's `call_mcp_tool`, an `execute` call naming an MCP server's tool and its
-    // arguments: one of Kuvo Code's by the app's name, another server's by server and tool.
-    if let (Some(server), Some(tool)) = (text(&raw["ServerName"]), text(&raw["ToolName"])) {
-        let args = raw.get("Arguments").filter(|args| args.is_object()).cloned().unwrap_or_else(|| json!({}));
-        let own = [TOOL_SERVER_NAME, kuvo_store::own_tools::OLD_SERVER].contains(&server)
-            && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (tool.starts_with("integration_") && b == b'-'));
-        let name = if own { format!("{TOOL_SERVER_NAME}_{tool}") } else { plain_name(&format!("{server}_{tool}")) };
-        return (name, args);
+    if let Some(called) = called_mcp_tool(raw) {
+        return called;
     }
     match kind(call) {
         "execute" => {
@@ -283,12 +280,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     }
     // (Antigravity names it beside its title too: `mcp_kuvo_queue_show`.)
     let named = call.get("name").and_then(Value::as_str);
-    if let Some(name) = [Some(title), named, tool]
-        .into_iter()
-        .flatten()
-        .find_map(|text| server_prefixed(text, known))
-        && (name.starts_with("integration_") || known.has(&name) != Some(false))
-    {
+    if let Some(name) = own_tool([Some(title), named, tool].into_iter().flatten(), known) {
         // (call_tool and integration_call have an `arguments` of their own: named by the agent,
         // their input is as it came, not what's in it.)
         let own = [kuvo_store::own_tools::CALL, "integration_call"].contains(&name.as_str());
@@ -307,6 +299,41 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         fields.entry("description").or_insert(summary);
     }
     (plain_name(titled.unwrap_or(title)), input)
+}
+
+/// What Antigravity's `call_mcp_tool` runs, from its input: the MCP server's tool it names and that
+/// tool's arguments. One of Kuvo Code's by the app's name, another server's by server and tool.
+fn called_mcp_tool(input: &Value) -> Option<(String, Value)> {
+    let (server, tool) = (text(&input["ServerName"])?, text(&input["ToolName"])?);
+    let args = input.get("Arguments").filter(|args| args.is_object()).cloned().unwrap_or_else(|| json!({}));
+    let own = [TOOL_SERVER_NAME, kuvo_store::own_tools::OLD_SERVER].contains(&server)
+        && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (tool.starts_with("integration_") && b == b'-'));
+    let name = if own { format!("{TOOL_SERVER_NAME}_{tool}") } else { plain_name(&format!("{server}_{tool}")) };
+    Some((name, args))
+}
+
+/// The tool of Kuvo Code's that one of `texts` names with its server.
+fn own_tool<'a>(texts: impl IntoIterator<Item = &'a str>, known: &KnownTools) -> Option<String> {
+    texts
+        .into_iter()
+        .find_map(|text| server_prefixed(text, known))
+        .filter(|name| name.starts_with("integration_") || known.has(name) != Some(false))
+}
+
+/// A call of an MCP server's tool as Antigravity's own record has it (a subagent's calls come only
+/// from there): named and with the arguments as [`kuvo_tool`] gives the same call over ACP. `input`
+/// is without its notes. `None` for a tool of its own, and for a call whose arguments can't be
+/// read, which mustn't pass for one made without any.
+pub(crate) fn recorded_mcp_call(name: &str, input: &Map<String, Value>) -> Option<(String, Value)> {
+    if name == "call_mcp_tool" {
+        return match input.get("Arguments") {
+            None | Some(Value::Null | Value::Object(_)) => called_mcp_tool(&Value::Object(input.clone())),
+            Some(_) => None,
+        };
+    }
+    // (The record gives a tool's exact name: one without the server's is Antigravity's own.)
+    let own = own_tool(name.starts_with("mcp_").then_some(name), &KnownTools::default())?;
+    Some((format!("{TOOL_SERVER_NAME}_{own}"), Value::Object(input.clone())))
 }
 
 /// A name as the app takes a tool's: lower case, words joined by single underscores.

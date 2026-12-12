@@ -1,5 +1,6 @@
 //! The native agent's own records. One deadline already follows prompt completion; the same
 //! read discovers its children and projects their changed steps. No extra process or timer.
+use super::tools;
 use crate::{
     session::{
         Delivery, EventEnvelope, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError,
@@ -251,12 +252,15 @@ impl Tool {
     }
 }
 fn followed_tool(id: String, call: &Call) -> Tool {
-    let mut args = call
-        .args
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "toolAction" | "toolSummary"))
-        .map(|(key, value)| (key.clone(), decoded(value)))
-        .collect::<Map<_, _>>();
+    let mut args = tools::without_notes(&call.args);
+    for value in args.values_mut() {
+        *value = decoded(value);
+    }
+    // (As it is, nothing added or left out: the box finds whose call it serves by its exact
+    // name and arguments.)
+    if let Some((name, input)) = tools::recorded_mcp_call(&call.name, &args) {
+        return Tool { id, name, input };
+    }
     let description = call
         .args
         .get("toolSummary")
@@ -294,7 +298,7 @@ fn followed_tool(id: String, call: &Call) -> Tool {
         "search_web" => ("websearch", json!({"query":at(&["query","Query"])})),
         name => {
             if !description.is_null() {
-                args.insert("description".into(), description);
+                args.entry("description").or_insert(description);
             }
             (
                 if name.is_empty() { "tool" } else { name },
@@ -791,5 +795,99 @@ impl Records {
             child.end(child_outcome.clone()).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::tools::{KnownTools, kuvo_tool};
+
+    /// A subagent's call, from a line of its record as `agy` writes one: each argument's value is
+    /// JSON of its own in a string.
+    fn recorded(name: &str, args: Value) -> (String, Value) {
+        let args: Map<_, _> = args
+            .as_object()
+            .expect("arguments")
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::from(value.to_string())))
+            .collect();
+        written(name, Value::Object(args))
+    }
+
+    fn written(name: &str, args: Value) -> (String, Value) {
+        let line = json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":name,"args":args}]});
+        let step: Step = serde_json::from_str(&line.to_string()).expect("a step");
+        let tool = followed_tool("call".into(), &step.calls[0]);
+        (tool.name, tool.input)
+    }
+
+    /// The same call as `agy` says it over ACP, for its own conversation.
+    fn over_acp(name: &str, input: Value) -> (String, Value) {
+        let wrapped = name == "call_mcp_tool";
+        let call = json!({"toolCallId":"call","name":name,"kind":if wrapped { "execute" } else { "other" },
+            "title":if wrapped { "MCP Tool".to_owned() } else { format!("Run {name}") },"rawInput":input});
+        kuvo_tool(call.as_object().expect("a call"), &KnownTools::default())
+    }
+
+    // (The box serves a Work Queue or Vault call only where the conversation, or a subagent of its,
+    // has that very call running: by its tool's name and exactly the arguments the tool got.)
+    #[test]
+    fn a_subagents_call_of_kuvos_tools_is_the_one_its_conversation_would_show() {
+        let calls = [
+            ("queue_show", json!({"item":"#5"})),
+            // (Text that reads as a number stays text, and a null that clears a field stays.)
+            ("queue_show", json!({"item":"5"})),
+            ("queue_update", json!({"item":5,"due":null,"labels":["Bug"]})),
+            ("vault_items", json!({})),
+            // (Its `arguments` are a field of its own, not a wrapper.)
+            ("call_tool", json!({"name":"queue_labels","arguments":{"queue":"mine"}})),
+        ];
+        for (tool, args) in calls {
+            let expected = (format!("kuvo_{tool}"), args.clone());
+            let mut noted = args.clone();
+            noted["toolSummary"] = json!("What it does");
+            noted["toolAction"] = json!("Doing it");
+            let named = format!("mcp_kuvo_{tool}");
+            assert_eq!(recorded(&named, noted.clone()), expected);
+            assert_eq!(over_acp(&named, noted), expected);
+            let wrapped = json!({"Arguments":args,"ServerName":"kuvo","ToolName":tool,"toolSummary":"What it does"});
+            assert_eq!(recorded("call_mcp_tool", wrapped.clone()), expected);
+            assert_eq!(over_acp("call_mcp_tool", wrapped), expected);
+        }
+    }
+
+    #[test]
+    fn a_subagents_other_calls_never_pass_for_kuvos() {
+        // A tool of its own by the same name, or another server's.
+        assert_eq!(recorded("queue_show", json!({"item":"#5"})).0, "queue_show");
+        assert_eq!(recorded("mcp_other_queue_show", json!({"item":"#5"})).0, "mcp_other_queue_show");
+        assert_eq!(
+            recorded("call_mcp_tool", json!({"Arguments":{"item":"#5"},"ServerName":"other","ToolName":"queue_show"})),
+            ("other_queue_show".into(), json!({"item":"#5"}))
+        );
+        // An argument the tool has no field for still counts.
+        assert_eq!(recorded("mcp_kuvo_vault_items", json!({"kind":"key"})).1, json!({"kind":"key"}));
+        // Arguments cut short aren't a call without any, and one that names no tool isn't Kuvo's.
+        let cut = written("call_mcp_tool", json!({"Arguments":"{\"item\":\"#","ServerName":"\"kuvo\"","ToolName":"\"vault_items\""}));
+        assert_eq!(cut.0, "call_mcp_tool");
+        assert_eq!(recorded("call_mcp_tool", json!({"Arguments":{},"ServerName":"kuvo"})).0, "call_mcp_tool");
+    }
+
+    #[test]
+    fn a_subagents_own_tools_keep_their_words() {
+        assert_eq!(
+            recorded("schedule", json!({"DurationSeconds":1,"toolSummary":"Set a timer","toolAction":"Waiting"})),
+            ("schedule".into(), json!({"DurationSeconds":1,"description":"Set a timer"}))
+        );
+        assert_eq!(
+            recorded("run_command", json!({"CommandLine":"ls","toolSummary":"List files"})),
+            ("shell".into(), json!({"command":"ls","description":"List files"}))
+        );
+        // (A description the call itself gives isn't replaced by the note.)
+        assert_eq!(
+            recorded("mcp_other_make", json!({"description":"Its own","toolSummary":"Make one"})).1,
+            json!({"description":"Its own"})
+        );
     }
 }
