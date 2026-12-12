@@ -30,7 +30,7 @@ use gpui::{
 use kuvo_box::{
     approval::{Approval, Shown as ApprovalShown},
     client::BoxClient,
-    models::{Offered, OfferedModel, Side, Speed, Starred, effort_title},
+    models::{Offered, OfferedModel, ProviderGroup, Side, Speed, Starred, effort_title},
     typed::ModelRef,
 };
 use kuvo_ui::{
@@ -141,10 +141,10 @@ impl Entry {
     }
 }
 
-/// One of the rail's providers: those drawn with one mark sit together (OpenCode Zen and OpenCode
-/// Go).
+/// A provider in the strip, optionally under a group the computer names.
 #[derive(Clone, Debug)]
 pub struct RailEntry {
+    pub group: Option<ProviderGroup>,
     pub id: SharedString,
     pub name: SharedString,
     pub mark: Option<&'static str>,
@@ -214,7 +214,7 @@ impl SignedOut {
             None => {
                 let mark = kuvo_ui::icon::provider_mark(&self.provider).map(|(_, path)| path);
                 let color = kuvo_ui::icon::provider_mark_color(&self.provider);
-                catalog.rails.push(RailEntry { id, name: self.agent.clone(), mark, color, accounts: Vec::new() });
+                catalog.rails.push(RailEntry { group: None, id, name: self.agent.clone(), mark, color, accounts: Vec::new() });
             }
         }
         catalog
@@ -251,21 +251,31 @@ impl Catalog {
         for model in offered.models.iter().filter(|model| model.is_offered() && keep(model)) {
             let provider = offered.providers.iter().find(|each| each.id == model.provider_id);
             let name = provider.map(|each| each.name.clone()).unwrap_or_else(|| model.provider_id.clone());
-            let (group, mark) = match kuvo_ui::icon::provider_mark(&model.provider_id) {
-                Some((group, path)) => (group.to_owned(), Some(path)),
-                None => (model.provider_id.clone(), None),
+            let group = provider.and_then(|each| each.group.as_ref());
+            let mark = kuvo_ui::icon::provider_mark(&model.provider_id);
+            // A grouped provider has its own heading even when it shares a mark (Zen and Go).
+            let id = match (group, mark) {
+                (None, Some((service, _))) => service,
+                _ => model.provider_id.as_str(),
             };
             let account = provider.and_then(|each| each.account.as_ref());
-            let rail = match catalog.rails.iter().position(|rail| rail.id.as_ref() == group) {
+            let rail = match catalog.rails.iter().position(|rail| rail.id.as_ref() == id) {
                 Some(at) => at,
                 None => {
                     // (A coding agent's rail is its agent's, not its first account's.)
                     let rail_name = account.map_or(&name, |account| &account.agent_name).clone();
-                    catalog.rails.push(RailEntry { id: group.into(), name: rail_name.into(), mark, color: kuvo_ui::icon::provider_mark_color(&model.provider_id), accounts: Vec::new() });
+                    catalog.rails.push(RailEntry {
+                        group: group.cloned(),
+                        id: id.to_owned().into(),
+                        name: rail_name.into(),
+                        mark: mark.map(|(_, path)| path),
+                        color: kuvo_ui::icon::provider_mark_color(&model.provider_id),
+                        accounts: Vec::new(),
+                    });
                     catalog.rails.len() - 1
                 }
             };
-            let mut line = provider.map_or(name, kuvo_box::models::Provider::named);
+            let mut line = group.map_or_else(|| provider.map_or(name, kuvo_box::models::Provider::named), |group| group.heading.clone());
             if model.free {
                 line.push_str(" · Free");
             }
@@ -1384,7 +1394,11 @@ impl ModelPicker {
                         let rail = &self.catalog.rails[entry.rail];
                         let current = self.current.as_ref().is_some_and(|current| entry.is(&current.provider_id, &current.id));
                         let star = stars.then(|| (ix, self.is_starred(entry)));
-                        let detail = entry.detail.clone().filter(|_| !(switched && entry.switched)).or_else(|| mixed.then(|| rail.name.clone()));
+                        let detail = if mixed && rail.group.is_some() {
+                            Some(entry.line.clone())
+                        } else {
+                            entry.detail.clone().filter(|_| !(switched && entry.switched)).or_else(|| mixed.then(|| rail.name.clone()))
+                        };
                         (format!("model-row-{}/{}", entry.reference.provider_id, entry.reference.id), entry.name.clone(), detail, Some((rail.mark, rail.color)), current, star, entry.switched)
                     }
                     Row::More => unreachable!(),
@@ -1487,12 +1501,33 @@ impl ModelPicker {
             picker_header("model-rail", star, false)
         });
         let mut items: Vec<AnyElement> = Vec::new();
+        let mut previous = None;
         for (ix, rail) in self.catalog.rails.iter().enumerate() {
+            let group_id = rail.group.as_ref().map(|group| &group.id);
+            if previous != group_id {
+                if previous.is_some() {
+                    items.push(kuvo_ui::Divider::horizontal().inset().strong().selector("model-group-divider").into_any_element());
+                }
+                if let Some(group) = &rail.group {
+                    let selector = format!("model-group-{}", group.id);
+                    let name = group.name.clone();
+                    items.push(div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .flex().flex_none().items_center().justify_center().w_full()
+                        .children(kuvo_ui::icon::Mark::of_service(&group.id).map(|mark| mark.icon_size(IconSize::Nav).color(c.text_muted)))
+                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(name.clone()).build(cx))
+                        .into_any_element());
+                    items.push(kuvo_ui::Divider::horizontal().inset().into_any_element());
+                }
+                previous = group_id;
+            }
             let mark = match rail.mark {
                 Some(path) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Medium).color(rail.color.unwrap_or(c.text)).into_any_element(),
                 None => div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(rail.name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default()).into_any_element(),
             };
-            items.push(button(format!("model-rail-{}", rail.id), Shown::Rail(ix), rail.name.clone(), mark, cx).into_any_element());
+            let tip = rail.group.as_ref().map_or_else(|| rail.name.clone(), |group| group.heading.clone().into());
+            items.push(button(format!("model-rail-{}", rail.id), Shown::Rail(ix), tip, mark, cx).into_any_element());
         }
         div()
             .flex()
@@ -1502,7 +1537,7 @@ impl ModelPicker {
             .border_r_1()
             .border_color(c.border)
             .children(header)
-            .child(div().id("model-rail").flex().flex_col().flex_1().min_h_0().items_center().gap(space::S1).py(space::S2).overflow_y_scroll().children(items))
+            .child(div().id("model-rail").flex().flex_col().flex_1().min_h_0().gap(space::S1).py(space::S2).overflow_y_scroll().children(items))
             .into_any_element()
     }
 
@@ -1851,6 +1886,14 @@ impl Render for ModelPicker {
         let searching = !self.query.trim().is_empty();
         // (The line in the accent while it's searching every provider's.)
         let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().header().accented(searching);
+        let heading = match self.shown {
+            Shown::Rail(ix) if !searching && rows > 0 => self.catalog.rails.get(ix).and_then(|rail| rail.group.as_ref()).map(|group| {
+                let selector = format!("model-heading-{}", group.heading);
+                div().debug_selector(move || selector).px(space::S3).pt(space::S2)
+                    .text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(group.heading.clone())
+            }),
+            _ => None,
+        };
         let middle = div()
             .flex()
             .flex_col()
@@ -1866,6 +1909,7 @@ impl Render for ModelPicker {
                 };
                 div().px(space::S3).pt(space::S2).child(notice)
             }))
+            .children(heading)
             .children(self.account_switch(cx))
             .children(signed_out)
             .child(div().relative().child(list).children(self.account_list(cx)))

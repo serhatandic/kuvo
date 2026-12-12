@@ -3817,3 +3817,18 @@ fn show_logs_saves_the_selected_computers_snapshot_here(cx: &mut TestAppContext)
     assert!(settings(&workspace, cx).read_with(cx, |view, _| view.problem().is_some()));
     assert!(stand_in.seen_at("POST", action).is_empty());
 }
+
+#[gpui::test]
+fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_offered_answer(json!({
+        "known":{"engine":true,"agents":true},
+        "providers":[{"id":"openai","name":"OpenAI","group":{"id":"opencode","name":"OpenCode","heading":"OpenAI · through OpenCode"}}],
+        "models":[{"providerID":"openai","id":"gpt-6","name":"GPT-6","side":"engine","aliases":[],"efforts":[]}]
+    }));
+    let (workspace, cx) = open(cx, stand_in);
+    let _view = section(&workspace, cx, "new-sessions");
+    click(cx, "row-new-model-menu");
+    click(cx, "model-rail-openai");
+    assert!(shown(cx, "model-heading-OpenAI · through OpenCode"));
+}

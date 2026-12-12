@@ -122,7 +122,7 @@ describe("OpenCode's models", { skip }, () => {
     assert.deepEqual(answer.providers.filter(each => ["opencode", "freebie", "gateway", "standin"].includes(each.id)), [
       { id: "opencode", name: providerName }, { id: "freebie", name: "Freebie" },
       { id: "gateway", name: "gateway" }, { id: "standin", name: "Stand-in (labelled test model)" },
-    ]);
+    ].map(provider => ({ ...provider, group: { id: "opencode", name: "OpenCode", heading: `${provider.name} · through OpenCode` } })));
     const efforts = (await offered("?for=defaults")).models.find(each => each.providerID === "gateway" && each.id === "effort");
     assert.deepEqual(efforts?.efforts, ["low", "high"]);
     assert.deepEqual((await offered("?provider=gateway&model=effort&variant=high")).starting, { providerID: "gateway", id: "effort", variant: "high" });

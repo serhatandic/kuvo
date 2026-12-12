@@ -196,11 +196,21 @@ pub struct Unavailable {
 
 }
 
+/// A group on the provider strip and this provider's heading within it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProviderGroup {
+    pub id: String,
+    pub name: String,
+    pub heading: String,
+}
+
 /// A provider of the models offered, named as its side names it (`models.offered.providers`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub group: Option<ProviderGroup>,
     /// Its account's own label (a coding agent's second sign-in, "Work").
     #[serde(default)]
     pub label: Option<String>,

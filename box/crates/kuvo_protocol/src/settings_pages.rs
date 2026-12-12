@@ -22,6 +22,25 @@ pub mod worktrees;
 
 use serde_json::{Value, json};
 
+/// Keep the picker's provider description once, on its first model, even in
+/// settings pages that repeat the same catalog for several controls.
+pub fn model_choices(offered: &Value) -> Vec<Value> {
+    let mut providers: std::collections::HashMap<_, _> = offered["providers"]
+        .as_array().into_iter().flatten()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect();
+    offered["models"].as_array().into_iter().flatten().filter_map(|model| {
+        let provider = model["providerID"].as_str()?;
+        let id = model["id"].as_str()?;
+        let title = model["name"].as_str().unwrap_or(id);
+        let mut choice = json!({"id":format!("{provider}/{id}"),"title":title,"model":{"providerID":provider,"id":id}});
+        if let Some(row) = providers.remove(provider).filter(|row| row["group"].is_object()) {
+            choice["modelProvider"] = json!({"id":provider,"name":row["name"],"group":row["group"]});
+        }
+        Some(choice)
+    }).collect()
+}
+
 /// A page: its id, its title and its groups.
 pub fn page(id: &str, title: &str, groups: Vec<Value>) -> Value {
     json!({ "id": id, "title": title, "groups": groups })
