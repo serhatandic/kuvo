@@ -740,6 +740,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/samples/cache/clear").len(), 1);
     click(cx, "row-cache-show");
     assert!(stand_in.seen_at("POST", "kuvo/settings/samples/cache/show").is_empty());
+    assert!(shown(cx, "row-cache-why"));
     assert_eq!(view.read_with(cx, |view, _| view.row_why("row-cache")).as_deref(), Some("A build is using it now."));
     // What only an installed app does says the box's why; a page opens; a section opens in Settings.
     assert_eq!(view.read_with(cx, |view, _| view.row_why("row-background")).as_deref(), Some("Only a Mac keeps working with the app closed."));
