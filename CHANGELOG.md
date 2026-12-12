@@ -6,7 +6,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card, which shows how much is used and where it pauses, and says when a stricter cap applies. Waiting messages say whose cap paused them, and Send Now still sends one past it.
+- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.

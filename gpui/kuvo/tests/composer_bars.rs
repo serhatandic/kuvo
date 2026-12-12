@@ -1527,6 +1527,25 @@ fn activity_scrolls_with_the_wheel_and_a_click_on_its_edge_keeps_our_place(cx: &
     assert!(bounds(cx, "activity-customize").unwrap().bottom() <= card.bottom());
 }
 
+/// The Sessions heading is drawn as its box words it, never made of its rows: whole in a wide card,
+/// its shorter words in a narrow one.
+#[gpui::test]
+fn the_sessions_heading_is_drawn_as_the_box_words_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_background("ses_signup", json!({ "activity": {
+        "working": 1, "asking": 0, "sessions": [{ "session": "ses_cms", "title": "Move the blog", "state": "working" }],
+        "words": [{ "text": "Two need a look", "short": "Two", "attention": true }, { "text": ", five busy" }],
+    } }), &[]);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-session-ses_cms"));
+    assert!(shown(cx, "activity-sessions-words-Two need a look, five busy"), "as sent");
+    assert!(shown(cx, "activity-sessions-words-waiting") && shown(cx, "activity-sessions-words-working"));
+    cx.simulate_resize(size(px(720.), px(900.)));
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-sessions-words-Two, five busy"), "its shorter words in a narrow card");
+}
+
 /// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it; the
 /// Sessions heading says what waits on you first and whole, the working count giving way before
 /// Stop All; and the pictures' "+N" tile stays within the card.

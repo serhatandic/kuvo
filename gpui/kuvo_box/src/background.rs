@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::bots::{WorkSession, WorkState};
+use crate::display_words::{self, CountPiece};
 use crate::error::{Error, Refusal, Result};
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -51,9 +52,24 @@ pub struct Activity {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub working: usize,
     pub asking: usize,
+    /// The heading over its sessions, as its box words it (none from an older box:
+    /// [`Activity::heading`]).
+    #[serde(default)]
+    pub words: Option<Vec<CountPiece>>,
     pub sessions: Vec<ActivitySession>,
     #[serde(default, rename = "lastSeenSessions")]
     pub last_seen_sessions: Vec<LastSeenSession>,
+}
+
+impl Activity {
+    /// The words of the heading over its sessions, not its subagents: its box's, as sent.
+    pub fn heading(&self) -> Vec<CountPiece> {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        self.words.clone().unwrap_or_else(|| {
+            let (asking, working): (Vec<_>, Vec<_>) = self.sessions.iter().filter(|row| !row.subagent).partition(|row| row.state == WorkState::Asking);
+            display_words::at_work(working.len(), asking.len())
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -225,6 +241,32 @@ mod tests {
         assert_eq!(end_of("half a line\nwhole one\nlast\n", true), "whole one\nlast");
         assert_eq!(end_of("\u{FFFD}one long line with no end", true), "one long line with no end");
         assert_eq!(end_of("all of it\n", false), "all of it");
+    }
+
+    /// The heading is its box's words as sent, whatever its rows say; only a box that sends none
+    /// has it made here, of its sessions and not its subagents.
+    #[test]
+    fn the_sessions_heading_is_the_boxs_or_an_older_boxs_counts() {
+        let heading = |words: serde_json::Value, states: &[(&str, bool)]| {
+            let sessions: Vec<_> = states.iter().map(|(state, subagent)| json!({ "session": "ses_a", "title": "Look", "state": state, "subagent": subagent })).collect();
+            let mut activity = json!({ "working": 0, "asking": 0, "sessions": sessions });
+            if !words.is_null() {
+                activity["words"] = words;
+            }
+            let activity: Activity = serde_json::from_value(activity).unwrap();
+            let line = |roomy| activity.heading().iter().map(|piece| piece.fitting(roomy)).collect::<String>();
+            (line(true), line(false))
+        };
+        let said = |wide: &str, narrow: &str| (wide.to_owned(), narrow.to_owned());
+        let mixed = [("working", false), ("asking", false), ("working", false), ("asking", true)];
+        let sent = json!([{ "text": "One needs you", "short": "One", "attention": true }, { "text": ", two busy" }]);
+        assert_eq!(heading(sent, &mixed), said("One needs you, two busy", "One, two busy"), "as sent");
+        assert_eq!(heading(json!([]), &mixed), said("", ""), "a box that says nothing is drawn saying nothing");
+
+        let none = serde_json::Value::Null;
+        assert_eq!(heading(none.clone(), &mixed), said("1 waiting for you · 2 working", "1 waiting · 2 working"), "an older box");
+        assert_eq!(heading(none.clone(), &[("working", true)]), said("", ""), "an older box, only subagents");
+        assert_eq!(heading(none, &[]), said("", ""), "an older box, none");
     }
 
     #[test]

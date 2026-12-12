@@ -610,6 +610,29 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// The caps it holds turns at, as its usage settings keep them (it advertises them then).
+    pub fn set_caps(&self, caps: Option<settings::Caps>) {
+        self.state().settings.caps = caps;
+    }
+
+    /// The caps, or how much of the plan is used, change elsewhere (another computer, a new
+    /// reading): the limits' followers hear it.
+    pub fn change_caps_elsewhere(&self, caps: settings::Caps) {
+        let mut state = self.state();
+        state.settings.caps = Some(caps);
+        state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// The caps as kept now.
+    pub fn caps(&self) -> Option<settings::Caps> {
+        self.state().settings.caps.clone()
+    }
+
+    /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
+    pub fn set_usage_groups(&self, groups: Vec<Value>) {
+        self.state().settings.usage_groups = groups;
+    }
+
     /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
     pub fn show_mcp(&self) {
         self.state().settings.mcp.on = true;
@@ -4166,6 +4189,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
+                if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

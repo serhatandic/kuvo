@@ -30,6 +30,7 @@ mod opencode_server;
 mod ownership;
 mod parts;
 pub use parts::parts_metadata;
+mod plan_meters;
 mod proxy;
 mod queue;
 mod raw_prompts;
@@ -80,14 +81,15 @@ pub const FEATURES: &[&str] = &[
 pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
 pub use send_result::{SEND_RESULT_FEATURE, SendOutcome, SendResult};
 pub use agent_models::{
-    AgentCatalog, AgentModel, AgentModelSource, CatalogRead, ModelAccount, PlanAccount, PlanCap,
+    AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, ModelAccount, PlanAccount, PlanCap,
+    PlanMeter, PlanReading,
 };
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
 pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};

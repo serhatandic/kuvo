@@ -46,6 +46,8 @@ pub(super) mod turns;
 mod move_tests;
 #[cfg(test)]
 mod bot_seen_tests;
+#[cfg(test)]
+mod cap_line_tests;
 
 /// What a resident making way leaves for the next about the coding agents'
 /// turns that go on.
@@ -241,6 +243,10 @@ impl AgentModelSource for Models {
 
     fn plan_cap(&self, provider: &str, model: &str, conversations: &[String]) -> Option<kuvo_engine::PlanCap> {
         self.limits.as_ref()?.plan_cap(provider, model, conversations)
+    }
+
+    fn plan_meters(&self, provider: &str, model: &str, conversations: &[String]) -> Option<Vec<kuvo_engine::PlanMeter>> {
+        self.limits.as_ref()?.plan_meters(provider, model, conversations)
     }
 
     fn plan_cap_cleared(&self, provider: &str, _model: &str, conversations: &[String], held: &kuvo_engine::PlanCap) -> bool {

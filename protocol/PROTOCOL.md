@@ -1514,8 +1514,16 @@ Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from 
 and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
 Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
 For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
-`data.conversationCaps.rows`; PUT the same URL with `{window,value,based}` (window
-`session` or `weekly`, a row choice ID, its version). A 409 requires rereading.
+`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
+`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
+`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
+draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
+`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
+`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
+`{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
+`inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
+answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
-A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection;
+A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
+optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;
 draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.

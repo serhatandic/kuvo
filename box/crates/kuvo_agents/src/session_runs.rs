@@ -344,6 +344,11 @@ struct Conversation {
     /// Its agent's process ended under the last turn: what waits goes on, in
     /// order, once uncertain handoffs are settled.
     continue_after_exit: bool,
+    /// The box looks at whether the line may go on (`LineGate`): nothing goes by itself until it
+    /// answers. Over once a turn starts, or a Stop.
+    asked: Option<Asked>,
+    /// The box's answer is being followed: the line doesn't ask again.
+    cleared: bool,
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
     handing: BTreeMap<String, Arc<AtomicBool>>,
@@ -385,6 +390,18 @@ fn idle_close() -> Duration {
 /// How long a turn asked to stop is waited for before its conversation goes without it.
 const STOP_GRACE: Duration = Duration::from_secs(8);
 
+/// Asked before a conversation's line starts its next message by itself after a turn. True: the
+/// box says later whether it goes (`SessionRuns::go_on`). It answers at once, as this actor
+/// waits for it.
+pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// What the line was about to go on with as it asked the box, for when it may.
+struct Asked {
+    ended: Option<bool>,
+    go: bool,
+    after_exit: bool,
+}
+
 #[derive(Clone)]
 pub struct SessionRuns {
     agents: ResidentAgents,
@@ -399,6 +416,7 @@ pub struct SessionRuns {
     restoring: Arc<update::Restorings>,
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
+    line_gate: Arc<std::sync::OnceLock<LineGate>>,
 }
 
 impl SessionRuns {
@@ -531,8 +549,10 @@ impl SessionRuns {
             location,
         });
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
+        let line_gate = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             limits,
+            line_gate: line_gate.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -563,7 +583,19 @@ impl SessionRuns {
             restoring,
             said_before,
             turn_ends,
+            line_gate,
         }
+    }
+
+    /// The box's word on what a line may start by itself, attached once the box has its queues.
+    pub fn use_line_gate(&self, gate: LineGate) {
+        let _ = self.line_gate.set(gate);
+    }
+
+    /// The box's answer to a line that asked: its next message goes (`goes`), or waits. False if
+    /// it doesn't wait for one any more.
+    pub async fn go_on(&self, session: &str, goes: bool) -> io::Result<bool> {
+        self.line(|reply| line::Request::GoOn { session: session.to_owned(), goes, reply }).await
     }
 
     /// Make way for the next resident: start nothing more, keep what waits
@@ -1350,6 +1382,7 @@ impl SessionRuns {
 struct Service {
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
+    line_gate: Arc<std::sync::OnceLock<LineGate>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,
@@ -1828,7 +1861,7 @@ impl Service {
             Command::RentalBusy { reply } => {
                 let busy = !state.preparations.is_empty() || !state.files.is_empty() || !state.turns.is_empty()
                     || state.conversations.values().any(|c| !matches!(c.doing, Doing::Idle)
-                        || c.go || c.continue_after_exit || c.editing || c.checking || c.own.is_some()
+                        || c.go || c.continue_after_exit || c.asked.is_some() || c.editing || c.checking || c.own.is_some()
                         || c.recovered.is_some() || !c.handing.is_empty()
                         || !c.child_inputs.is_empty() || !c.waiting_files.is_empty())
                     || !state.parked.is_empty()
@@ -2097,6 +2130,7 @@ impl Service {
                 let conversation = state.conversation(&session);
                 conversation.doing = Doing::Files;
                 conversation.editing = true;
+                conversation.asked = None;
                 let service = self.clone();
                 state.files.spawn(async move {
                     let result = async {
@@ -2215,6 +2249,7 @@ impl Service {
         if !matches!(input.kind, TurnKind::AgentStarted) {
             conversation.decline_own = false;
         }
+        conversation.asked = None;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
@@ -2589,7 +2624,9 @@ impl Service {
 
     fn emit_idle(&self, state: &mut State, session: &str) {
         self.arm_idle(state, session);
-        if matches!(state.conversation(session).doing, Doing::Idle) {
+        let conversation = state.conversation(session);
+        // (Where the box is asked, its answer may start the next turn at once: said after it.)
+        if matches!(conversation.doing, Doing::Idle) && conversation.asked.is_none() {
             let _ = self.events.send(InboxEvent::Idle {
                 session: session.to_owned(),
             });
