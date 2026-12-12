@@ -121,19 +121,25 @@ struct Counted {
     /// on renews the whole copy once, as an unmatched cache does.
     #[serde(default)]
     counts_on: bool,
+    /// The computers known to follow this count: one of them at `position` got there by it. Absent
+    /// in what an earlier release wrote, which took any computer at `position` as holding these rows:
+    /// none is known then, and each still there gets the whole queue once.
+    #[serde(default)]
+    known: Vec<String>,
 }
 
 fn counted_path(store: &Store) -> PathBuf {
     store.root.join("main-counted.json")
 }
 
-pub fn counted_digests(store: &Store, mark: &MainMark) -> Option<HashMap<String, String>> {
+/// The fingerprints counted at `mark`, and the computers known to follow that count.
+pub fn counted(store: &Store, mark: &MainMark) -> Option<(HashMap<String, String>, Vec<String>)> {
     let counted: Counted = read_state(&counted_path(store)).ok().flatten()?;
-    (counted.counts_on && counted.position == *mark).then_some(counted.rows)
+    (counted.counts_on && counted.position == *mark).then_some((counted.rows, counted.known))
 }
 
-pub fn write_counted(store: &Store, mark: &MainMark, rows: HashMap<String, String>) -> Result<(), Error> {
-    write_state(&counted_path(store), &Counted { position: mark.clone(), rows, counts_on: true })?;
+pub fn write_counted(store: &Store, mark: &MainMark, rows: HashMap<String, String>, known: Vec<String>) -> Result<(), Error> {
+    write_state(&counted_path(store), &Counted { position: mark.clone(), rows, counts_on: true, known })?;
     write_main(store, mark)
 }
 
@@ -883,6 +889,23 @@ mod tests {
         let mut all: Vec<_> = items.iter().map(|item| (item.owner.clone(), item.title.clone())).collect();
         all.sort();
         all
+    }
+
+    /// The computers known to follow a count are read back with it. A count an earlier release saved
+    /// names none, and is gone on from all the same.
+    #[test]
+    fn a_saved_count_names_the_computers_known_to_follow_it() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mark = MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true };
+        let rows = HashMap::from([("wqi_a".to_owned(), "digest".to_owned())]);
+        write_counted(&store, &mark, rows.clone(), vec!["member".into()]).unwrap();
+        assert_eq!(counted(&store, &mark), Some((rows.clone(), vec!["member".into()])));
+        let mut saved: Value = serde_json::from_slice(&fs::read(counted_path(&store)).unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("known");
+        fs::write(counted_path(&store), serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(counted(&store, &mark), Some((rows, Vec::new())));
+        assert_eq!(counted(&store, &MainMark { seq: 8, ..mark }), None, "another position's");
     }
 
     /// A local edit refused while its items can't be written is told it wasn't made, so it never is:

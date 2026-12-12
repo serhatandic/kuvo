@@ -82,13 +82,19 @@ struct MainSide {
     setup: String,
     term: u64,
     seq: u64,
-    /// The count it was primed at, before it sent anything.
-    primed: u64,
+    /// Where this count last began to be sent from: the saved count it went on from, or the position
+    /// it renewed the whole copy at or counted past a computer to. One before it gets the whole queue.
+    base: u64,
     /// Asked where they stand before anything else was sent to them, and not heard from yet.
     asked: HashSet<ComputerKey>,
     /// The computers whose place in the count is known, each with the position its copy is this
     /// count's from: only from there on does it hold a change it says it holds.
     known: HashMap<ComputerKey, u64>,
+    /// The computers whose place was known when the count it went on from was saved: one of them is
+    /// at that very position by this count. (Any other there may have been left by an earlier one.)
+    trusted: HashSet<ComputerKey>,
+    /// One became known that the saved count doesn't name yet.
+    unsaved: bool,
     /// Each item as last sent: its hash.
     sent: HashMap<String, String>,
     // The store shares the parsed rows until the files change. An unchanged
@@ -105,11 +111,27 @@ struct MainSide {
 }
 
 impl MainSide {
-    /// Whether a computer that says it's at `at` didn't get there by this count: it's past it, or,
-    /// the first time it's heard, past where the count stood before anything was sent. (Its first
-    /// answer is from before it got any of it: `ask_where`.)
+    /// Whether a computer that says it's at `at` may not have got there by this count: it's past it,
+    /// or, the first time it's heard, where the count began to be sent from or further. (Its first
+    /// answer is from before it got any of it: `ask_where`. One before that gets the whole queue, and
+    /// one the saved count names is at that position by this count.)
     fn strays(&self, key: &ComputerKey, at: (u64, u64)) -> bool {
-        at.0 == self.term && (at.1 > self.seq || (at.1 > self.primed && !self.known.contains_key(key)))
+        let first = || at.1 > self.base || (at.1 == self.base && !self.trusted.contains(key));
+        at.0 == self.term && (at.1 > self.seq || (!self.known.contains_key(key) && first()))
+    }
+
+    /// A computer's place is known: it holds this count's changes from `from` on.
+    fn learn(&mut self, key: ComputerKey, from: u64) {
+        self.known.insert(key, from);
+        self.unsaved |= !self.trusted.contains(&key);
+    }
+
+    /// The computers the saved count names: at its position, one of them is there by this count.
+    fn named(&self) -> Vec<String> {
+        let mut named: Vec<_> = self.known.keys().chain(&self.trusted).map(|key| kuvo_wire::keys::encode(key)).collect();
+        named.sort();
+        named.dedup();
+        named
     }
 
     /// Whether a computer that says it's at `at` holds this count's changes up to there.
@@ -477,28 +499,29 @@ impl Copies {
         if main.term != term || main.setup != setup {
             let (mark, counted) = self.blocking(|store| {
                 let mark = files::checked_main(store)?;
-                let counted = mark.as_ref().and_then(|mark| files::counted_digests(store, mark));
+                let counted = mark.as_ref().and_then(|mark| files::counted(store, mark));
                 Ok((mark, counted))
             }).await?;
             let mark = mark.filter(|mark| mark.setup == setup && mark.term == term);
             let seq = mark.as_ref().map_or(0, |mark| mark.seq);
-            if let Some(sent) = mark.and(counted) {
+            if let Some((sent, named)) = mark.and(counted) {
                 // A restart is not a change of authority. Resume counting
                 // from the last durable position and publish any writes
                 // that happened before the previous process could count them.
-                *main = MainSide { setup: setup.into(), term, seq, primed: seq, sent, ..MainSide::default() };
+                let trusted: HashSet<ComputerKey> = named.iter().filter_map(|key| kuvo_wire::keys::decode_exact::<32>(key)).collect();
+                *main = MainSide { setup: setup.into(), term, seq, base: seq, sent, trusted, ..MainSide::default() };
             } else {
                 // COMPAT(2027-03-11): The old format has no counted fingerprints; renew its copy
                 // once without claiming to know which rows changed.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-                let primed = seq;
                 let seq = seq + 1;
                 let items = self.blocking(Store::shared_items).await?;
                 let sent: HashMap<_, _> = items.iter().map(|item| (item.id.clone(), hash(&item.owner, &item.saved))).collect();
                 let mark = MainMark { setup: setup.into(), term, seq, ready: true };
                 let counted = sent.clone();
-                self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
-                *main = MainSide { setup: setup.into(), term, seq, primed, sent, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
+                // (No computer is at this position by this count yet.)
+                self.blocking(move |store| files::write_counted(store, &mark, counted, Vec::new())).await?;
+                *main = MainSide { setup: setup.into(), term, seq, base: seq, sent, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
                 drop(guard);
                 let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
                 let online = self.online();
@@ -508,6 +531,12 @@ impl Copies {
                 }
                 return Ok(seq);
             }
+        }
+        if main.unsaved {
+            let mark = MainMark { setup: setup.into(), term, seq: main.seq, ready: true };
+            let (sent, named) = (main.sent.clone(), main.named());
+            self.blocking(move |store| files::write_counted(store, &mark, sent, named)).await?;
+            main.unsaved = false;
         }
         let items = self.blocking(Store::shared_items).await?;
         if main.items.as_ref().is_some_and(|before| std::ptr::eq(before.as_ptr(), Arc::as_ptr(&items))) {
@@ -530,8 +559,8 @@ impl Copies {
         }
         let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
         let mark = MainMark { setup: setup.into(), term, seq: delta.seq, ready: true };
-        let counted = current.clone();
-        self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
+        let (counted, named) = (current.clone(), main.named());
+        self.blocking(move |store| files::write_counted(store, &mark, counted, named)).await?;
         main.sent = current;
         main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
@@ -565,7 +594,8 @@ impl Copies {
     /// on (`MainSide::known`). Where an earlier count of this term did (an earlier release started
     /// again from 0 as it took the queue over a second time), its rows aren't known to be the main's:
     /// the main counts on past it, so that computer takes its changes again. Its next ask from there
-    /// gets the whole queue, and it holds nothing until then. True where it counted past.
+    /// gets the whole queue, and it holds nothing until then. True where it counted past. (Every other
+    /// computer before the new position gets the whole queue too, so it's counted past once for all.)
     ///
     /// Only for a main that's caught up: its rows are the ones that count in its term (a copy of this
     /// term is only ever of them), and a computer's own changes are on their way to it apart from its
@@ -578,7 +608,10 @@ impl Copies {
             main = self.0.main.lock().await;
         }
         if main.setup == setup && main.term == term && !main.strays(&from, at) {
-            main.known.entry(from).or_insert(0);
+            if !main.known.contains_key(&from) {
+                let base = main.base;
+                main.learn(from, base);
+            }
             return Ok(false);
         }
         drop(main);
@@ -595,10 +628,18 @@ impl Copies {
         let counted = main.seq;
         let seq = counted.max(at.1) + 1;
         let mark = MainMark { setup: setup.into(), term, seq, ready: true };
-        let sent = main.sent.clone();
-        self.blocking(move |store| files::write_counted(store, &mark, sent)).await?;
+        // (Named too: it can be at the new position only by this count. Known only once that's
+        // saved: where it can't be, the computer is counted past when it's next heard.)
+        let (sent, mut named) = (main.sent.clone(), main.named());
+        let key = kuvo_wire::keys::encode(&from);
+        if !named.contains(&key) {
+            named.push(key);
+        }
+        self.blocking(move |store| files::write_counted(store, &mark, sent, named)).await?;
         main.seq = seq;
-        main.known.insert(from, seq);
+        main.base = seq;
+        main.learn(from, seq);
+        main.unsaved = false;
         // (What it kept to send is of the count before: an ask from there gets the whole queue.)
         main.history.clear();
         main.full_offers.clear();
@@ -1057,25 +1098,33 @@ impl Copies {
 mod tests {
     use super::*;
 
-    /// A main primed at 7 of term 3 that has counted one change since: a computer found at 8 as it's
-    /// first heard was left there by an earlier count, and holds nothing until it has the whole queue.
+    /// A main that went on from 7 of term 3 and has counted one change since: a computer found at 8 as
+    /// it's first heard was left there by an earlier count, as may be one at 7 the saved count doesn't
+    /// name. They hold nothing until they have the whole queue.
     #[test]
     fn only_a_copy_this_count_brought_there_holds_its_changes() {
-        let (followed, stuck, behind) = ([1; 32], [2; 32], [3; 32]);
-        let mut main = MainSide { setup: "lab".into(), term: 3, seq: 8, primed: 7, ..MainSide::default() };
+        let (followed, stuck, behind, unnamed) = ([1; 32], [2; 32], [3; 32], [4; 32]);
+        let trusted = HashSet::from([followed, stuck]);
+        let mut main = MainSide { setup: "lab".into(), term: 3, seq: 8, base: 7, trusted, ..MainSide::default() };
         assert!(!main.holds(&followed, (3, 8)), "not heard from yet");
         // One that was with the main, and one a term behind, then take the change.
         for (key, at) in [(followed, (3, 7)), (behind, (2, 40))] {
             assert!(!main.strays(&key, at));
-            main.known.insert(key, 0);
+            main.learn(key, 7);
             assert!(!main.strays(&key, (3, 8)));
             assert!(main.holds(&key, (3, 8)));
         }
         assert!(!main.holds(&behind, (2, 40)), "another term's changes");
         // One already at the main's next count: counted past, to 9.
         assert!(main.strays(&stuck, (3, 8)));
-        main.seq = 9;
-        main.known.insert(stuck, 9);
+        assert!(main.strays(&unnamed, (3, 7)), "the saved count doesn't name it");
+        (main.seq, main.base) = (9, 9);
+        main.learn(stuck, 9);
+        // The other one is before the new count: it gets the whole queue without counting past again.
+        assert!(!main.strays(&unnamed, (3, 7)));
+        main.learn(unnamed, 9);
+        assert!(!main.holds(&unnamed, (3, 8)));
+        assert!(main.holds(&unnamed, (3, 9)));
         assert!(!main.holds(&stuck, (3, 8)), "what it said before it had the whole queue");
         assert!(main.holds(&stuck, (3, 9)));
         assert!(main.strays(&followed, (3, 10)), "past the count");

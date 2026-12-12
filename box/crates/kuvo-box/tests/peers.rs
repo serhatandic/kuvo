@@ -5172,13 +5172,26 @@ async fn a_main_counting_on_from_an_earlier_release_sends_its_members_the_whole_
     }).await.expect("the member took the whole queue from a main counting on from an earlier release");
 }
 
-/// A main starts again in its term with its member exactly one change ahead of it, left there with
-/// other rows by an earlier count. The main's own next count is that very position: the member says
-/// it holds it, and is neither taken at its word nor left behind. The main counts past it, and it
-/// takes the whole queue and the changes after. `earlier`: the main's count is as a release before
-/// `counts_on` kept it, so its first count renews the whole copy; else it goes on from its count
-/// with a change it hadn't counted as it stopped.
-async fn a_member_one_change_ahead_of_a_restarted_main_follows_it(earlier: bool) {
+/// How a main starts again with its member at the very position it counts, or counts next.
+#[derive(Clone, Copy, PartialEq)]
+enum Restarted {
+    /// Its count is as a release before `counts_on` kept it: its first count renews the whole copy,
+    /// at the member's position.
+    JustUpdated,
+    /// It goes on from its count with a change it hadn't counted as it stopped: the next count is the
+    /// member's position.
+    Uncounted,
+    /// Its count is as a release with `counts_on` but no known computers kept it, at the member's
+    /// position already.
+    FromCountingOn,
+    /// Just updated, it renewed the whole copy with the member away, then started again.
+    Twice,
+}
+
+/// A main starts again in its term with its member at the position the main counts, left there with
+/// other rows by an earlier count. The member says it holds it, and is neither taken at its word nor
+/// left behind: the main counts past it, and it takes the whole queue and the changes after.
+async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarted) {
     time::timeout(Duration::from_secs(120), async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5237,39 +5250,65 @@ async fn a_member_one_change_ahead_of_a_restarted_main_follows_it(earlier: bool)
         retitle(&member, "copy/queues", "Missed changes");
         let mut mark = read(&member, "run/work-queue/copy/state.json");
         assert_eq!(mark["seq"].as_u64(), Some(before));
-        mark["seq"] = (before + 1).into();
+        let left_at = if restarted == Restarted::FromCountingOn { before } else { before + 1 };
+        mark["seq"] = left_at.into();
         write(&member, "run/work-queue/copy/state.json", mark);
-        let expected = if earlier {
+        let without = |field: &str| {
             let mut counted = read(&main, "run/work-queue/main-counted.json");
-            counted.as_object_mut().unwrap().remove("counts_on");
+            assert!(counted.as_object_mut().unwrap().remove(field).is_some(), "{counted}");
             write(&main, "run/work-queue/main-counted.json", counted);
-            "On the main"
-        } else {
-            retitle(&main, "queues", "Not counted yet");
-            "Not counted yet"
         };
+        let mut expected = "On the main";
+        match restarted {
+            Restarted::JustUpdated => without("counts_on"),
+            Restarted::Uncounted => {
+                retitle(&main, "queues", "Not counted yet");
+                expected = "Not counted yet";
+            }
+            Restarted::FromCountingOn => without("known"),
+            Restarted::Twice => {
+                without("counts_on");
+                let (mut alone, _) = start(&main).await;
+                while read(&main, "run/work-queue/main.json")["seq"] != left_at {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                alone.kill().await.unwrap();
+            }
+        }
         let (_b_process, b) = start(&member).await;
         shown_on(b.clone(), "Missed changes").await;
         let (_a_process, a) = start(&main).await;
         shown_on(b.clone(), expected).await;
-        // Past the member's position, once: it was the main's own next count.
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 2);
-        member_at(before + 2).await;
+        // Past the member's position, once.
+        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], left_at + 1);
+        member_at(left_at + 1).await;
+        // The main's saved count names it now, so its next start has nothing to send again.
+        assert_eq!(read(&main, "run/work-queue/main-counted.json")["known"], json!([encode(&public(2))]));
         // And the changes after go on as ever.
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"Afterwards"})), true).await;
         assert_eq!(code, 200, "{edited}");
         shown_on(b.clone(), "Afterwards").await;
-    }).await.expect("the member one change ahead took the restarted main's queue");
+    }).await.expect("the member left at the restarted main's count took its queue");
 }
 
 #[tokio::test]
 async fn a_member_one_change_ahead_of_a_main_just_updated_gets_the_whole_queue() {
-    a_member_one_change_ahead_of_a_restarted_main_follows_it(true).await;
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::JustUpdated).await;
 }
 
 #[tokio::test]
 async fn a_member_one_change_ahead_of_a_main_with_an_uncounted_change_gets_the_whole_queue() {
-    a_member_one_change_ahead_of_a_restarted_main_follows_it(false).await;
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Uncounted).await;
+}
+
+#[tokio::test]
+async fn a_member_left_at_the_saved_count_of_a_main_updated_from_one_that_counts_on_gets_the_whole_queue() {
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::FromCountingOn).await;
+}
+
+#[tokio::test]
+async fn a_member_left_at_the_saved_count_of_a_main_started_twice_since_its_update_gets_the_whole_queue() {
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Twice).await;
 }
 
 // A's routes must act on B's own projects, not on matching paths in A's list.
