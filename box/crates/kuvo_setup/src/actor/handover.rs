@@ -45,7 +45,7 @@ impl Owner {
                 if let Some(peer) = self.host(from) {
                     let tip = epoch != Some(setup.position.epoch)
                         || value.get("wantsTip") == Some(&Value::Bool(true));
-                    self.publish_to(peer, tip, value["marketplaceSequence"].as_u64()).await?;
+                    self.publish_to(peer, tip, self.link.marketplace_peer_sequence(value)).await?;
                 }
             }
             Some("lease-changed")
@@ -150,7 +150,7 @@ impl Owner {
                 }
                 self.send_authority(from, json!({
                     "kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign,
-                    "marketplaceSequence": self.link.marketplace_sequence(),
+                    "marketplaceSequence": self.link.marketplace_sequence(), "largeSkills": true,
                 })).await;
             }
             Some("handover-confirm")
@@ -170,7 +170,7 @@ impl Owner {
                 {
                     let result = if sign.as_deref() != value.get("sign").and_then(Value::as_str) {
                         Ok(Refused::SignChanged.response())
-                    } else if !self.link.marketplace_ready(value["marketplaceSequence"].as_u64()) {
+                    } else if !self.link.marketplace_ready(self.link.marketplace_peer_sequence(value)) {
                         Ok(Refused::Failed.response())
                     } else if pending.submitter.current(&self.link) {
                         self.finish_handover(&pending.target, pending.epoch, pending.unlink.is_some())

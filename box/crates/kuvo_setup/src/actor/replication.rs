@@ -226,7 +226,7 @@ impl Owner {
                 &primary,
                 json!({
                     "kind": "available", "wantsTip": wants_tip,
-                    "marketplaceSequence": self.link.marketplace_sequence(),
+                    "marketplaceSequence": self.link.marketplace_sequence(), "largeSkills": true,
                 }),
             )
             .await;
@@ -331,6 +331,10 @@ impl Owner {
                 Role::Member
             };
             next.setup = Some(new_setup(cert.setup.clone(), sign, role));
+            if let Some(entry) = shared.get(&SharedKind::MarketplaceInstallations) {
+                crate::marketplace_data::parse_installations(Some(&entry.value))
+                    .map_err(|_| Error::Invalid("Marketplace checkpoint"))?;
+            }
             self.link.keep_newer_marketplace(&mut shared);
             next.shared = shared;
             next.shared_outcomes.extend(outcomes);
@@ -705,6 +709,10 @@ impl Owner {
             return Ok(());
         }
         validate_shared(&replica.replica)?;
+        if let Some(entry) = replica.replica.get(&SharedKind::MarketplaceInstallations) {
+            crate::marketplace_data::parse_installations(Some(&entry.value))
+                .map_err(|_| Error::Invalid("Marketplace replica"))?;
+        }
         membership(&replica.replica, &setup.position, &setup.sign)?;
         if replica.replica.keys().any(|kind| !kind.published())
             || replica.replica.iter().any(|(kind, entry)| {

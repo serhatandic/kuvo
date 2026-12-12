@@ -169,11 +169,18 @@ pub(crate) fn build(
         preserve(files, &page)?;
         archives.push(digest(&page));
     }
+    // Every member must be able to verify leadership, even on older versions.
+    // Keep extended libraries on the revision-gated replica path. The successor
+    // retains its accepted copy through take_tip, as do up-to-date members.
+    let shared: std::collections::BTreeMap<_, _> = link.shared.iter()
+        .filter(|(kind, entry)| **kind != crate::SharedKind::MarketplaceInstallations
+            || !crate::marketplace_data::needs_large_skills(&entry.value))
+        .collect();
     let checkpoint = documents::verify(documents::sign(
         &identity.seed,
         Kind::SetupCheckpoint,
         next.epoch,
-        object(json!({"id": next.id, "shared": link.shared, "archives": archives})),
+        object(json!({"id": next.id, "shared": shared, "archives": archives})),
     )?)?;
     let certificate = Certificate {
         setup: next,

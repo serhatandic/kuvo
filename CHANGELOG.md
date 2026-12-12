@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
+
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.

@@ -164,7 +164,7 @@ impl MarketplaceService {
         else { return Ok(()) };
         let (status, value) = tokio::time::timeout(wait, self.peers.forward(&main.key, PeerAct {
             method: "GET".into(), item: "installation-snapshot".into(),
-            body: json!({"sequence": setup.sequence}),
+            body: json!({"sequence": setup.sequence, "largeSkills": true}),
         })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
         if status != 200 { return Err((status, value)); }
         if !value.is_null() {

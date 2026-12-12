@@ -8,6 +8,7 @@ use std::{
 
 use futures_util::StreamExt;
 use http::StatusCode;
+use kuvo_setup::marketplace_data::{GITHUB_BYTES, GITHUB_FILES, README_BYTES};
 use kuvo_protocol::routes::{
     get_kuvo_skill_library, get_kuvo_skill_library_owner_name,
     get_kuvo_skill_library_owner_name_about, post_kuvo_skill_library_install,
@@ -23,7 +24,7 @@ use crate::config::in_test_folder;
 
 use super::{
     names::{SkillAbout, decode_uri_component, is_github_folder, is_relative_file, skill_about},
-    store::{SKILL_FILE_LIMIT, SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, named_package, pack_file},
+    store::{SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, named_package, pack_file},
 };
 
 const SEG: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -49,12 +50,17 @@ pub struct SkillRepository {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct RepositorySkill { pub name: String, pub path: String, pub files: Vec<String> }
+pub struct RepositorySkill {
+    pub name: String, pub path: String, pub files: Vec<String>,
+    /// In file order. Never trusted as the download bound.
+    #[serde(skip_serializing)] sizes: Vec<Option<u64>>,
+    #[serde(skip_serializing)] unsupported: bool,
+}
 
 #[derive(Deserialize)]
 struct GitHubTree { #[serde(default)] tree: Vec<GitHubTreeEntry>, #[serde(default)] truncated: bool }
 #[derive(Deserialize)]
-struct GitHubTreeEntry { #[serde(rename = "type")] kind: Option<String>, mode: Option<String>, path: String }
+struct GitHubTreeEntry { #[serde(rename = "type")] kind: Option<String>, mode: Option<String>, path: String, #[serde(default)] size: Option<u64> }
 
 pub struct SkillLibrary {
     api: String, raw: String, client: reqwest::Client,
@@ -102,8 +108,7 @@ impl SkillLibrary {
             return Ok(repo);
         }
         let resp = self.github(&format!("{}/repos/{}/{}", self.api, utf8_percent_encode(owner, SEG), utf8_percent_encode(name, SEG)), true).await?;
-        let info = (resp.status() == StatusCode::OK).then(|| resp.json::<Value>());
-        let info = match info { Some(f) => f.await.ok(), None => None };
+        let info: Option<Value> = if resp.status() == StatusCode::OK { Some(github_json(resp, 512 * 1024).await?) } else { None };
         let Some(branch) = info.as_ref().and_then(|v| v.get("default_branch")?.as_str()) else {
             return Err(SkillFailure::new(404, format!("{owner}/{name} wasn’t found on GitHub.")));
         };
@@ -118,24 +123,31 @@ impl SkillLibrary {
     pub(crate) async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
         let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), true).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{} wasn’t found on GitHub.", repo.id))); }
-        let tree: GitHubTree = resp.json().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        let files: Vec<String> = tree.tree.into_iter().filter(|e| e.kind.as_deref() == Some("blob") && e.mode.as_deref() != Some("120000")).map(|e| e.path).collect();
-        fn dirname(f: &str) -> &str { f.rfind('/').map_or("", |i| &f[..i]) }
-        let folders: HashSet<String> = files.iter().filter(|f| f.rsplit('/').next() == Some("SKILL.md")).map(|f| dirname(f).into()).filter(|d: &String| !d.is_empty()).collect();
-        let is_root = files.iter().any(|f| f == "SKILL.md");
-        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for f in &files {
-            let mut dir = dirname(f);
+        let tree: GitHubTree = github_json(resp, 8 * 1024 * 1024).await?;
+        fn dirname(f: &str) -> &str { f.rsplit_once('/').map_or("", |(dir, _)| dir) }
+        let regular = |e: &GitHubTreeEntry| e.kind.as_deref() == Some("blob") && e.mode.as_deref() != Some("120000");
+        let folders: HashSet<String> = tree.tree.iter().filter(|e| regular(e) && e.path.ends_with("/SKILL.md")).map(|e| dirname(&e.path).into()).collect();
+        let is_root = tree.tree.iter().any(|e| regular(e) && e.path == "SKILL.md");
+        #[derive(Default)]
+        struct Contents { files: Vec<String>, sizes: Vec<Option<u64>>, unsupported: bool }
+        let mut by_folder = BTreeMap::<String, Contents>::new();
+        for entry in tree.tree {
+            if entry.kind.as_deref() == Some("tree") { continue; }
+            let mut dir = dirname(&entry.path);
             while !dir.is_empty() && !folders.contains(dir) { dir = dirname(dir); }
-            if !dir.is_empty() { by_folder.entry(dir.into()).or_default().push(f.clone()); }
-            else if is_root && !f.starts_with('.') { by_folder.entry(String::new()).or_default().push(f.clone()); }
+            if dir.is_empty() && (!is_root || entry.path.starts_with('.')) { continue; }
+            let Contents { files, sizes, unsupported } = by_folder.entry(dir.into()).or_default();
+            if !regular(&entry) { *unsupported = true; continue; }
+            files.push(entry.path);
+            sizes.push(entry.size);
         }
         let mut sorted: Vec<String> = folders.into_iter().collect();
         sorted.sort();
         if is_root { sorted.insert(0, String::new()); }
         let skills: Vec<RepositorySkill> = sorted.into_iter().map(|folder| {
             let name = if folder.is_empty() { repo.name.clone() } else { folder.rsplit('/').next().unwrap_or(&folder).into() };
-            RepositorySkill { name, files: by_folder.remove(&folder).unwrap_or_default(), path: folder }
+            let Contents { files, sizes, unsupported } = by_folder.remove(&folder).unwrap_or_default();
+            RepositorySkill { name, files, sizes, unsupported, path: folder }
         }).collect();
         let is_hidden = |s: &RepositorySkill| s.path.split('/').any(|p| p.starts_with('.'));
         let shown: HashSet<String> = skills.iter().filter(|s| !is_hidden(s)).map(|s| s.name.clone()).collect();
@@ -150,7 +162,8 @@ impl SkillLibrary {
         let file = if folder.is_empty() { "SKILL.md".into() } else { format!("{folder}/SKILL.md") };
         let Ok(resp) = self.github(&self.raw_url(repo, &file), false).await else { return SkillAbout::default() };
         if resp.status() != StatusCode::OK { return SkillAbout::default(); }
-        let Ok(text) = resp.text().await else { return SkillAbout::default() };
+        let Ok(bytes) = limited_bytes(resp, README_BYTES).await else { return SkillAbout::default() };
+        let text = String::from_utf8_lossy(&bytes);
         let about = skill_about(&text);
         if let Ok(mut map) = self.abouts.lock() { if map.len() > 5_000 { map.clear(); } map.insert(key, about.clone()); }
         about
@@ -180,13 +193,13 @@ impl SkillLibrary {
             }
         }
         let (Some(repo_str), Some(folder_str)) = (repo, folder) else { return Err(SkillFailure::new(400, "Give a GitHub repository, a skill folder, and optionally a branch, tag or commit.")); };
-        if !is_repo_id(&repo_str) || !is_github_folder(&folder_str) || bad_ref {
+        if !is_repo_id(&repo_str) || !is_github_folder(&folder_str) || bad_ref || r#ref.as_ref().is_some_and(|r| r.len() > 240) {
             return Err(SkillFailure::new(400, "Give a GitHub repository, a skill folder, and optionally a branch, tag or commit."));
         }
         let (owner, name) = repo_str.split_once('/').unwrap();
         let known = self.repository(owner, name).await?;
         let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(r#ref.as_deref().unwrap_or(&known.branch), SEG)), true).await?;
-        let commit = if resp.status().is_success() { resp.json::<Value>().await.ok().and_then(|v| v.get("sha")?.as_str().filter(|s| is_commit_id(s)).map(str::to_owned)) } else { None };
+        let commit = if resp.status().is_success() { github_json::<Value>(resp, 8 * 1024 * 1024).await?.get("sha").and_then(Value::as_str).filter(|s| is_commit_id(s)).map(str::to_owned) } else { None };
         let Some(commit) = commit else { return Err(SkillFailure::new(404, "GitHub could not resolve that version.")); };
         let pinned = SkillRepository { branch: commit.clone(), ..known };
         let (skills, partial) = self.skills_in(&pinned).await?;
@@ -197,13 +210,31 @@ impl SkillLibrary {
             return Err(SkillFailure::new(404, if folder_str.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
         };
         let folder_str = entry.path.clone();
-        let (mut files, mut left) = (Vec::new(), if legacy { 20 * 1024 * 1024 } else { SKILL_FILE_LIMIT });
-        for file in &entry.files {
+        let limit = if legacy { 20 * 1024 * 1024 } else { GITHUB_BYTES };
+        let too_large = || SkillFailure::new(422, format!("“{}” is too large to add. Choose a skill of {} MiB or less.", entry.name, limit / (1024 * 1024)));
+        if !legacy && entry.unsupported {
+            return Err(SkillFailure::new(422, "This skill contains a link or submodule. Choose a skill with regular files only."));
+        }
+        if !legacy && entry.files.len() > GITHUB_FILES {
+            return Err(SkillFailure::new(422, format!("“{}” has {} files. Choose a skill with at most {GITHUB_FILES} files.", entry.name, entry.files.len())));
+        }
+        let listed = entry.sizes.iter().flatten().copied().fold(0u64, u64::saturating_add);
+        if listed > limit as u64 { return Err(too_large()); }
+        let (mut files, mut left) = (Vec::new(), limit);
+        for (file, expected) in entry.files.iter().zip(&entry.sizes) {
             let rel = if folder_str.is_empty() { file.as_str() } else { &file[folder_str.len() + 1..] };
-            if !is_relative_file(rel) || (!legacy && files.len() >= 100) { return Err(SkillFailure::new(422, "The skill has an unsupported path or too many files.")); }
+            if !is_relative_file(rel) || rel.contains(':') { return Err(SkillFailure::new(422, "The skill has an unsupported path.")); }
             let resp = self.github(&self.raw_url(&pinned, file), false).await?;
-            if !resp.status().is_success() { return Err(SkillFailure::new(404, format!("{rel} couldn’t be read at that commit."))); }
-            let bytes = limited_bytes(resp, left).await?;
+            if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{rel} couldn’t be read at that commit."))); }
+            let cap = if !legacy && rel == "SKILL.md" { left.min(README_BYTES) } else { left };
+            let bytes = limited_bytes(resp, cap).await.map_err(|e| {
+                if e.status != 422 { e }
+                else if cap < left { SkillFailure::new(422, "SKILL.md is too large. Choose a skill with a SKILL.md file of 1 MiB or less.") }
+                else { too_large() }
+            })?;
+            if !legacy && expected.is_some_and(|size| size != bytes.len() as u64) {
+                return Err(SkillFailure::new(502, format!("GitHub returned a different size for {rel}. Try again.")));
+            }
             left = left.saturating_sub(bytes.len());
             files.push(pack_file(rel, &bytes));
         }
@@ -211,6 +242,13 @@ impl SkillLibrary {
         pkg.source = Some(SkillSource { repository: repo_str, path: folder_str, commit, r#ref });
         Ok(pkg)
     }
+}
+
+async fn github_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response, limit: usize) -> Result<T, SkillFailure> {
+    let bytes = limited_bytes(resp, limit).await.map_err(|e| if e.status == 422 {
+        SkillFailure::new(422, "GitHub returned too much repository information. Try a smaller repository.")
+    } else { e })?;
+    serde_json::from_slice(&bytes).map_err(|_| SkillFailure::new(502, "GitHub returned an unreadable reply. Try again."))
 }
 
 pub(crate) async fn limited_bytes(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, SkillFailure> {
@@ -270,3 +308,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>, library: Arc<Skil
         }
     });
 }
+
+#[cfg(test)]
+#[path = "library_tests.rs"]
+mod tests;

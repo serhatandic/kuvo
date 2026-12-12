@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs, io::{self, Read}, path::{Path, PathBuf}, sync::Arc,
     time::Duration,
 };
@@ -50,17 +50,11 @@ impl SkillFailure {
 }
 
 pub use kuvo_setup::marketplace_data::{sha256_hex, pack_file, is_commit_id, is_repo_id, valid_skill_source};
+// Local import enforces its smaller budget while reading. The shared projector
+// also writes GitHub packages, already validated against their origin's limit.
 pub fn valid_skill_files(files: &[SkillFile]) -> bool {
-    if files.is_empty() || files.len() > SKILL_MAX_FILES { return false; }
-    let (mut seen, mut total, mut has_md) = (HashSet::new(), 0usize, false);
-    for f in files {
-        if !is_relative_file(&f.path) || !seen.insert(&f.path) { return false; }
-        if f.path == "SKILL.md" { has_md = true; }
-        let Ok(bytes) = STANDARD.decode(&f.data) else { return false };
-        total = total.saturating_add(bytes.len());
-        if total > SKILL_FILE_LIMIT || sha256_hex(&bytes) != f.sha256 { return false; }
-    }
-    has_md
+    use kuvo_setup::marketplace_data::{valid_files, GITHUB_FILES, GITHUB_BYTES};
+    valid_files(files, GITHUB_FILES, GITHUB_BYTES)
 }
 
 pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPackage, SkillFailure> {
@@ -74,17 +68,28 @@ pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPacka
     Ok(SkillPackage { name, files, source: None })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadKind { Folder, Legacy, GitHubArchive }
+
 pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
+    read_package(folder, ReadKind::Folder)
+}
+
+pub(crate) fn github_archive(folder: &Path) -> Result<SkillPackage, SkillFailure> {
+    read_package(folder, ReadKind::GitHubArchive)
+}
+
+fn read_package(folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFailure> {
     if !folder.is_absolute() || !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."));
     }
     let (mut files, mut size) = (Vec::new(), 0usize);
-    read_local_dir(folder, "", &mut files, &mut size, false)?;
+    read_local_dir(folder, "", &mut files, &mut size, kind)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     named_package(&fb, files)
 }
 
-fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, strict: bool) -> Result<(), SkillFailure> {
+fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, kind: ReadKind) -> Result<(), SkillFailure> {
     let dir = if prefix.is_empty() { root.to_path_buf() } else { root.join(prefix) };
     for entry in fs::read_dir(&dir).map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))? {
         let entry = entry.map_err(|e| SkillFailure::new(422, e.to_string()))?;
@@ -93,33 +98,37 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
             // An older skill's own: where it came from (read apart), and Finder's folder notes.
             let file = entry.file_type().is_ok_and(|kind| kind.is_file());
             let known = file && ((prefix.is_empty() && name == SKILL_SOURCE_FILE) || name == ".DS_Store");
-            if strict && !known { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
+            if kind == ReadKind::Legacy && !known { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
             continue;
         }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = entry.file_type().map_err(|e| SkillFailure::new(422, e.to_string()))?;
-        if !is_relative_file(&rel) || rel.split('/').count() > 12 || (!ft.is_dir() && !ft.is_file()) {
+        if !is_relative_file(&rel) || (kind != ReadKind::GitHubArchive && rel.split('/').count() > 12) || (!ft.is_dir() && !ft.is_file()) {
             return Err(SkillFailure::new(422, "Skill folders can contain regular files and folders only."));
         }
         if ft.is_dir() {
             if !fs::symlink_metadata(entry.path()).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) { return Err(SkillFailure::new(422, "Skill folders cannot contain links.")); }
-            read_local_dir(root, &rel, files, size, strict)?; continue;
+            read_local_dir(root, &rel, files, size, kind)?; continue;
         }
-        let bytes = read_regular_nofollow(&root.join(&rel), files.len(), *size)?;
+        let bytes = read_regular_nofollow(&root.join(&rel), files.len(), *size, kind)?;
         *size += bytes.len();
         files.push(pack_file(&rel, &bytes));
     }
     Ok(())
 }
 
-fn read_regular_nofollow(path: &Path, count: usize, size: usize) -> Result<Vec<u8>, SkillFailure> {
+fn read_regular_nofollow(path: &Path, count: usize, size: usize, kind: ReadKind) -> Result<Vec<u8>, SkillFailure> {
     let mut opts = fs::OpenOptions::new();
     kuvo_os::files::no_follow(opts.read(true));
     let only = || SkillFailure::new(422, "Skill folders can contain regular files and folders only.");
     let mut file = opts.open(path).map_err(|_| only())?;
     let meta = file.metadata().map_err(|_| only())?;
     let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-    if !meta.is_file() || count >= SKILL_MAX_FILES || size.saturating_add(len) > SKILL_FILE_LIMIT {
+    let (max_files, max_bytes) = if kind == ReadKind::GitHubArchive {
+        use kuvo_setup::marketplace_data::{GITHUB_FILES, GITHUB_BYTES};
+        (GITHUB_FILES, GITHUB_BYTES)
+    } else { (SKILL_MAX_FILES, SKILL_FILE_LIMIT) };
+    if !meta.is_file() || count >= max_files || size.saturating_add(len) > max_bytes {
         return Err(SkillFailure::new(422, "The skill is too large to share with the setup."));
     }
     let mut buf = vec![0u8; len];
@@ -309,7 +318,7 @@ impl SkillStore {
         if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() { return Ok(None); }
         let mut list = Vec::new();
         let mut size = 0;
-        read_local_dir(&folder, "", &mut list, &mut size, true)?;
+        read_local_dir(&folder, "", &mut list, &mut size, ReadKind::Legacy)?;
         list.sort_by(|a,b| a.path.cmp(&b.path));
         if !kuvo_setup::marketplace_data::valid_catalog_skill_files(&list) {
             return Err(SkillFailure::new(422, "This old skill cannot be shared without losing files."));

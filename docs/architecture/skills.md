@@ -11,23 +11,42 @@ its own skills independently.
 
 ## Sharing installed skills
 
-The v1 installation library has a 2 MiB budget for its compact JSON, including
-base64 file contents, integrations and removals. Each skill still has at most
-100 files and 64 KiB of content in total. The rest of the setup keeps its own
-space. Signed snapshots, replicas, leadership checkpoints and work brought by
-a joining computer can carry the entire library.
+GitHub imports can have 160 regular files and 3 MiB of decoded content,
+including up to 1 MiB for `SKILL.md` (the folder scanner's limit). The editor,
+catalog and local imports keep their 100 files and 64 KiB limit. GitHub repository
+metadata is bounded at 512 KiB, commit and tree replies at 8 MiB each. Only the
+selected skill is fetched at the resolved commit. Listed sizes can rule out a
+download early. Streamed bytes count against a single budget even if sizes are
+missing or understated. A partial tree or unsupported entry fails the import.
+Files with a listed size must match it. An install uses the previewed bytes.
+The in-memory cache holds at most 12 previews for up to 15 minutes, evicting
+the oldest first above 8 MiB plus 1 KiB for per-file base64 padding.
 
-Members report their Marketplace revision in `marketplaceSequence` on their
-`available` message, using zero before the first installation. Above the old
-110 KiB limit, the main includes the library in a replica when a member reports
-an earlier revision. This keeps routine lease traffic small. Older members
-still receive ordinary settings and can catch up on larger libraries once
-updated. An explicit Marketplace read can also request the signed snapshot.
+The signed v1 installation library has 4.25 MiB for compact JSON including
+base64 file contents, paths, hashes, integrations and removal records. A 3 MiB
+package needs about 4 MiB before metadata. A full library may need space freed
+before another skill fits. A failed save keeps the previous revision. Signed
+snapshots encode the JSON again, and peer mail encodes that envelope once more.
+The library uses at most 5,941,932 bytes of the 6,000,000-byte mail payload
+before envelope fields (200 parts of 40,000 base64 characters). The original
+512 KiB budget for unrelated signed data stays separate. Joining work uses
+the larger allowance only on the work path, never for credentials.
 
-Before handing over a larger library, the main checks that the successor
-confirms the same Marketplace revision. If an automatic takeover brings
-a checkpoint with a missing or older library, a computer keeps its newer
-accepted copy. A removal travels as a newer revision.
+Members report `marketplaceSequence` (zero before the first installation)
+and `largeSkills: true` on availability and handover confirmation. Above
+110 KiB or beyond the old per-skill limits the main includes the library in
+a signed replica only for a member behind it. A library exceeding 2 MiB or
+the old per-skill limits requires the large-skills flag, also on explicit
+snapshot requests. Before forwarding a large installation or restore, a member
+asks the main for `large-skills` support. Older computers keep receiving ordinary settings and
+catch up after updating. No partial library is signed for an older reader.
+
+Leadership checkpoints keep the previous limits so older computers can
+verify the leadership chain. A larger library travels separately in a
+signed replica or snapshot. A planned handover requires the successor to
+confirm its copy first. During automatic takeover a missing or older
+checkpoint entry leaves a computer's newer accepted copy in place.
+A removal travels as a newer revision.
 
 ## Delivery to agents
 

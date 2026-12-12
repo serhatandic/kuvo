@@ -11,7 +11,10 @@ const DOMAIN: &[u8] = b"kuvo-link doc v1\0";
 pub const MAX_BYTES: usize = 512 * 1024;
 /// Only an installation library in a setup replica, snapshot or checkpoint gets
 /// this additional space. All other signed content keeps the original budget.
-pub const MARKETPLACE_BYTES: usize = 2 * 1024 * 1024;
+// A signed snapshot is base64 again inside peer mail (200 x 40,000 bytes).
+// 4.25 MiB leaves over 50 KiB for both JSON envelopes before the outer encoding.
+pub const MARKETPLACE_BYTES: usize = 4352 * 1024;
+pub const PREVIOUS_MARKETPLACE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SETUP_BYTES: usize = MAX_BYTES + MARKETPLACE_BYTES;
 const MAX_ENCODED: usize = (MAX_SETUP_BYTES * 4).div_ceil(3);
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
@@ -88,7 +91,8 @@ fn check_size(len: usize, kind: Kind, body: &Map<String, Value>) -> Result<(), E
     }
     .ok_or(Error::Size)?;
     let size = serde_json::to_vec(value).map_err(|_| Error::Shape)?.len();
-    if size > MARKETPLACE_BYTES || len.saturating_sub(size) > MAX_BYTES {
+    let budget = if kind == Kind::SetupCheckpoint { PREVIOUS_MARKETPLACE_BYTES } else { MARKETPLACE_BYTES };
+    if size > budget || len.saturating_sub(size) > MAX_BYTES {
         return Err(Error::Size);
     }
     Ok(())
