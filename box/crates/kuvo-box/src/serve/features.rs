@@ -184,6 +184,7 @@ pub(super) fn advertised(
         "queue.once",
         "queue.steer",
         "queue.stop.arriving",
+        "queue.stop.turn",
         "queue.waits",
         "sessions.actions",
         "sessions.archived-groups",

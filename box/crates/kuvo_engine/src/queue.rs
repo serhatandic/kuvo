@@ -1269,6 +1269,7 @@ async fn holding(
     engine: &Engine,
     session: &str,
     given: Vec<String>,
+    turn: Option<String>,
     stopping: bool,
     caller: Option<(&kuvo_server::Caller, &tokio_util::sync::CancellationToken)>,
 ) -> Result<Value, Refusal> {
@@ -1299,13 +1300,13 @@ async fn holding(
         let _turn = tokio::time::timeout(std::time::Duration::from_secs(10), engine.turn(session))
             .await
             .ok();
-        return hold_admitted(engine, lease.target(), session, given, Hold::UserStop).await;
+        return hold_admitted(engine, lease.target(), session, given, turn, Hold::UserStop).await;
     }
     let _turn = engine.turn(session).await;
     if let Some((caller, cancel)) = caller {
         crate::consent::current(caller, cancel)?;
     }
-    hold_admitted(engine, lease.target(), session, given, Hold::Queue).await
+    hold_admitted(engine, lease.target(), session, given, None, Hold::Queue).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1323,14 +1324,17 @@ pub(crate) async fn hold_on(
     how: Hold,
 ) -> Result<Value, Refusal> {
     let _admitted = crate::session_move::admit(engine, session, None).await?;
-    hold_admitted(engine, target, session, given, how).await
+    hold_admitted(engine, target, session, given, None, how).await
 }
 
+/// `turn`: the one a Stop is for, where it says. Another begun since (but by a message of `given`,
+/// which the Stop took with it) goes on; what waits is held all the same.
 async fn hold_admitted(
     engine: &Engine,
     target: Target<'_>,
     session: &str,
     given: Vec<String>,
+    turn: Option<String>,
     how: Hold,
 ) -> Result<Value, Refusal> {
     if how == Hold::UserStop || !given.is_empty() {
@@ -1384,9 +1388,14 @@ async fn hold_admitted(
         .await
         .map_err(save_failed)?;
     if how != Hold::Queue {
-        interrupt(engine, target, session, false)
-            .await
-            .map_err(queue_failed)?;
+        match turn {
+            Some(turn) => {
+                let turns = given.into_iter().chain([turn]).collect();
+                target.interrupt_turns(session, turns).await
+            }
+            None => interrupt(engine, target, session, false).await,
+        }
+        .map_err(queue_failed)?;
     }
     Ok(queue.shown(&engine.home))
 }
@@ -2067,10 +2076,11 @@ where
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    let turn = given.get("turn").and_then(Value::as_str).filter(|_| stopping).map(str::to_owned);
     // (A session someone started stops as their work does: what it left running and its lead too.)
     let stops = engine.work_stops.get().filter(|_| stopping);
     if let Some(stopped) = match stops {
-        Some(stops) => stops.stop(&session, items.clone()).await,
+        Some(stops) => stops.stop(&session, items.clone(), turn.clone()).await,
         None => None,
     } {
         return Ok(RouteReply::json::<200>(sessions::typed(stopped?)?));
@@ -2080,6 +2090,7 @@ where
             engine,
             &session,
             items,
+            turn,
             stopping,
             Some((&call.request.caller, &call.cancel)),
         )
@@ -2645,12 +2656,13 @@ async fn acknowledge(
 impl Engine {
     /// Stop for a session someone started: what waits held and its turn stopped; `holds` (the
     /// user's Stop, or a turn that was under way) pauses its queue too, as Stop does, `items` the
-    /// messages sent as it came. The queue as it's left.
+    /// messages sent as it came, `turn` the one it's for, where it says. The queue as it's left.
     pub async fn stop_work(
         &self,
         session: &str,
         holds: bool,
         items: Vec<String>,
+        turn: Option<String>,
     ) -> Result<Value, Refusal> {
         if !sessions::valid_id(session) {
             return Err(Refusal::new(
@@ -2661,7 +2673,7 @@ impl Engine {
         if holds {
             // (Paused first, as Stop is: kept so even where what waits can't be held now.)
             self.pause_for_user(session, false).await?;
-            return holding(self, session, items, true, None).await;
+            return holding(self, session, items, turn, true, None).await;
         }
         let lease = command_target(self, session).await?;
         let _turn = self.turn(session).await;
@@ -2696,9 +2708,10 @@ pub type WorkStopped<'a> =
     std::pin::Pin<Box<dyn Future<Output = Option<Result<Value, Refusal>>> + Send + 'a>>;
 
 /// Stop on a session someone started, as their work stops: what it left running too, and its lead
-/// told. None for a session that isn't someone's work, which stops as any other.
+/// told. None for a session that isn't someone's work, and for a Stop that comes once another turn
+/// than `turn` is under way: either is as any other conversation's.
 pub trait WorkStops: Send + Sync {
-    fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a>;
+    fn stop<'a>(&'a self, session: &'a str, items: Vec<String>, turn: Option<String>) -> WorkStopped<'a>;
     /// A change to `bot`'s work made here (one of its sessions archived, say), for its clients.
     fn note_changed(&self, bot: &str);
 }

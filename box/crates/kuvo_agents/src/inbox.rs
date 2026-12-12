@@ -359,8 +359,10 @@ pub enum InboxEvent {
         revision: u32,
     },
     /// A turn started.
+    /// `turn`: the id of what began it.
     Started {
         session: String,
+        turn: String,
     },
     /// A turn ended: as its agent said, unless you stopped it (`stopped`).
     Ended {
@@ -449,10 +451,10 @@ impl InboxEvent {
                 let (kind, data) = told.words(session);
                 (session, kind, data)
             }
-            Self::Started { session } => (
+            Self::Started { session, turn } => (
                 session,
                 "session.execution.started",
-                json!({"sessionID": session}),
+                json!({"sessionID": session, "turn": turn}),
             ),
             Self::Ended {
                 session,
