@@ -76,7 +76,7 @@ pub struct VaultAskReply<'a> {
 
 const NOT_A_CLIENT: &str =
     "Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.";
-const EMPTY: &str = "There’s nothing in this computer’s vault to give it yet.";
+pub(super) const NOT_ASKED_KIND: &str = "That isn’t the kind of item it asked for.";
 const LOCKED: &str = "This computer’s vault is locked: unlock it to give it an item.";
 
 impl Resident {
@@ -181,6 +181,7 @@ impl Resident {
             if let Some(item) = reply.item {
                 let item = local.vault.item(item)?.ok_or_else(missing)?;
                 if !item.for_agents() { return Err(Error::refused(400, super::tools::NOT_FOR_AGENTS)); }
+                if !ask.accepts(&item) { return Err(Error::refused(400, NOT_ASKED_KIND)); }
             }
             if reply.cancel.is_cancelled() {
                 return Err(stopped());
@@ -374,9 +375,10 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                 None
             }
             AskKind::Item if locked => Some(LOCKED.into()),
-            AskKind::Item if items.is_empty() => Some(EMPTY.into()),
+            // (Only what it asked for: never a sign-in for an API key.)
+            AskKind::Item if !items.iter().any(|item| ask.accepts(item)) => Some(missing_note(ask)),
             AskKind::Item => {
-                let mut by_site: Vec<_> = items.iter().collect();
+                let mut by_site: Vec<_> = items.iter().filter(|item| ask.accepts(item)).collect();
                 by_site.sort_by_cached_key(|item| {
                     let matches = ask.site.as_deref().is_some_and(|site| {
                         item.sites.iter().any(|each| {
@@ -430,6 +432,17 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         of: None,
         group: ask.group.clone(),
     }
+}
+
+/// Why a request for an item offers none here, and where to add it: the Vault's Waiting for You
+/// row, whose Give… is that kind's add sheet, its name filled in, and gives it to the one that
+/// asked once it's saved.
+fn missing_note(ask: &Question) -> String {
+    let (what, one) = ask.wanted_words().map_or(("nothing".to_owned(), "something"), |what| (format!("no {what}"), "one"));
+    format!(
+        "There’s {what} in this computer’s Vault to give it yet. To add {one}, open Settings › Vault and choose Give… under Waiting for You: it’s saved, then given to {}.",
+        ask.bot_name.as_deref().unwrap_or("this conversation"),
+    )
 }
 
 fn choice(
@@ -496,6 +509,84 @@ mod tests {
         let only_mode = card(&Question { always: false, item_names: vec!["OPENAI_API_KEY".into()], ..question.clone() }, "ses_runner".into(), true, false, &[]);
         assert_eq!(only_mode.choices.len(), 2);
         assert_eq!(only_mode.title, "Runner wants to run a command with “OPENAI_API_KEY”");
+    }
+
+    /// #5845: a bot that asks for an API key is offered API keys only, never a website sign-in.
+    /// With none, its card says so and where to add one; an item of another kind can't answer it,
+    /// and the bot's call gets nothing until the person answers, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_for_an_api_key_offers_only_api_keys_and_waits_for_one() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("box");
+        let account = root.path().join("account");
+        let resident = Resident::new_fixture(&home, account.clone(), &account, None);
+        let add = |given: serde_json::Value| {
+            resident.with(|local| local.vault.add(given.as_object().unwrap().clone(), 1)).unwrap()
+        };
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        // (Made-up values: nothing here is a real sign-in or key.)
+        let sign_ins = [
+            add(serde_json::json!({"kind":"login","name":"billing.example.test","sites":["billing.example.test"],"values":{"password":"fixture-one"}})),
+            add(serde_json::json!({"kind":"login","name":"social.example.test","sites":["social.example.test"],"values":{"password":"fixture-two"}})),
+        ];
+        add(serde_json::json!({"kind":"note","name":"Release notes","values":{"text":"fixture note"}}));
+
+        let mut waiting = resident.session_waiting();
+        let book = resident.broker.asks.clone();
+        let answer = tokio::spawn(async move {
+            let question = Question {
+                kind: AskKind::Item,
+                session: Some("ses_root".into()),
+                bot: Some("bot_fixture".into()),
+                bot_name: Some("Foreman".into()),
+                need: Some("the fixture API key".into()),
+                want_kind: Some("api-key".into()),
+                want_name: Some("FIXTURE_API_KEY".into()),
+                always: true,
+                ..Question::default()
+            };
+            book.ask(question, &CancellationToken::new()).await
+        });
+        waiting.changed().await.unwrap();
+        let id = waiting.borrow_and_update()[0].id.clone();
+        let request = DispatchRequest {
+            method: Method::GET,
+            path: "kuvo/sessions/ses_root/asks".into(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let sessions = ["ses_root".to_owned()];
+        let card = |list: Vec<VaultAsk>| list.into_iter().next().expect("the card").card;
+        let offered = |card: &VaultCard| card.choices.iter().filter_map(|choice| choice.item.clone()).collect::<Vec<_>>();
+
+        // Only sign-ins and a note: nothing to give, and where to add one.
+        let shown = card(resident.session_asks(&sessions, &request).await.ok().unwrap());
+        assert!(offered(&shown).is_empty(), "a sign-in or a note is never offered for an API key");
+        assert_eq!(shown.choices.iter().map(|choice| choice.title.as_str()).collect::<Vec<_>>(), ["Don’t Allow"]);
+        let Nullable::Value(note) = &shown.note else { panic!("the card says why nothing's offered") };
+        assert_eq!(note, "There’s no API key in this computer’s Vault to give it yet. To add one, open Settings › Vault and choose Give… under Waiting for You: it’s saved, then given to Foreman.");
+        let cancel = CancellationToken::new();
+        let reply = |decision, item| VaultAskReply { session: "ses_root", id: &id, decision, item, request: &request, cancel: &cancel };
+        // (Ids aren't secret: a client that sends a sign-in's anyway is refused, and nothing's answered.)
+        for sign_in in &sign_ins {
+            let refused = resident.decide_session_ask(reply(VaultDecision::Once, Some(&sign_in.id))).await.err().expect("refused");
+            assert_eq!(refused.reply().status, StatusCode::BAD_REQUEST);
+        }
+        assert!(!answer.is_finished());
+        assert_eq!(resident.broker.asks.list()[0].id, id, "it still waits for the person");
+
+        // An API key added: it alone is offered, and the person's answer is the bot's.
+        let key = add(serde_json::json!({"kind":"key","name":"FIXTURE_API_KEY","values":{"value":"fixture-key-value"}}));
+        let shown = card(resident.session_asks(&sessions, &request).await.ok().unwrap());
+        assert_eq!(offered(&shown), [key.id.clone(), key.id.clone()], "Give and Always Give, of the key alone");
+        assert!(matches!(shown.note, Nullable::Null(_)));
+        resident.decide_session_ask(reply(VaultDecision::Once, Some(&key.id))).await.ok().expect("given");
+        let mut delivered = answer.await.unwrap().ok().expect("the answer");
+        assert!(delivered.decision == Decision::Once && delivered.item.as_deref() == Some(key.id.as_str()));
+        delivered.acknowledge().unwrap();
+        assert!(resident.decide_session_ask(reply(VaultDecision::Once, Some(&key.id))).await.is_err(), "answered once");
+        assert!(resident.broker.asks.list().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

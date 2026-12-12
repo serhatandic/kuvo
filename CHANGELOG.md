@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Pages in the browser panel no longer show green stripes or doubled text.
 - A Work Queue item's page no longer repeats its number above the title (it's in the bar at the top), and the title now starts level with Properties.
 
+- When a bot asks the Vault for one kind of item, such as an API key, its card offers only items of that kind, never a website sign-in. If you have none, the card says so and that Give… under Waiting for You in Settings › Vault adds one and gives it to the bot. The bot is never told you gave it nothing while its card is still waiting.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
 - Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.

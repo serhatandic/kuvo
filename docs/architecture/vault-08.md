@@ -116,6 +116,10 @@ elsewhere.
 - One A–Z list of every kind. A bot's `vault_ask` may name the `kind` and `name` it wants; its Give… is
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.
+- A conversation's card for a `vault_ask` that names a `kind` offers only items of that kind (an API
+  key is a key without an SSH private key); with none, its `note` points to Give… under Waiting for
+  You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
+  that stops first is told it stopped (a bot's ask stays waiting), never that nothing was given.
 - The Backup row and the import and restore steps are offered only to the app on the same computer. A
   page from an older box keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which
   the app still draws.

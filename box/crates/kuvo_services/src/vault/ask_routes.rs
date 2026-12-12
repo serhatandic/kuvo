@@ -62,20 +62,21 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .and_then(Value::as_str)
                 .filter(|item| !item.is_empty())
                 .map(str::to_owned);
-            if let Some(item) = &item {
-                let item = item.clone();
-                resident.block(move |local| {
-                    let item = local.vault.item(&item)?.ok_or_else(missing)?;
-                    if !item.for_agents() { return Err(Error::refused(400, super::tools::NOT_FOR_AGENTS)); }
-                    Ok(())
-                }).await?;
-            }
             let id = call
                 .param("id")
                 .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
             let id = id.ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
             let ask = resident.broker.asks.list().into_iter().find(|ask| ask.id == &*id)
                 .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            if let Some(item) = &item {
+                let (item, asked) = (item.clone(), ask.clone());
+                resident.block(move |local| {
+                    let item = local.vault.item(&item)?.ok_or_else(missing)?;
+                    if !item.for_agents() { return Err(Error::refused(400, super::tools::NOT_FOR_AGENTS)); }
+                    if !asked.accepts(&item) { return Err(Error::refused(400, super::session_asks::NOT_ASKED_KIND)); }
+                    Ok(())
+                }).await?;
+            }
             if decision == Decision::Always && (!ask.always || ask.group.is_some()) {
                 return Err(Error::refused(400, "This ask can be given once.").into());
             }
