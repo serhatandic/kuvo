@@ -1389,7 +1389,7 @@ async fn marketplace_twenty_full_skills_sync_and_reopen() {
     }
     // An over-capacity save must leave the last good revision intact.
     let refused = studio.installations.save(|mut state| {
-        for i in 21..26 {
+        for i in 21..53 {
             let mut skill = state.skills[0].clone();
             skill.name = format!("fixture-{i}");
             state.skills.push(skill);
@@ -2115,4 +2115,89 @@ async fn an_older_skill_deleted_on_one_computer_isnt_brought_back_by_another() {
     assert_eq!(row(&studio, "notes").await["detail"], "Only on Studio");
     for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
     server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_large_github_update_offline_sync_and_restore() {
+    use kuvo_setup::marketplace_data::{pack_file, SkillSource, GITHUB_BYTES};
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let mut skill = InstalledSkill {
+        name: "large".into(), origin: "github".into(), version: None,
+        source: Some(SkillSource {
+            repository: "fixture/skills".into(), path: "skills/large".into(),
+            commit: "a".repeat(40), r#ref: Some("main".into()),
+        }),
+        files: vec![pack_file("SKILL.md", b"---\nname: large\ndescription: Test\n---\nOriginal")],
+    };
+    assert_eq!(studio.save_skill_with_id(skill.clone(), None).await.0, 200);
+    let first = studio.installations.snapshot(None).await.unwrap();
+    member.handle().accept_marketplace_snapshot(first.clone()).await.unwrap();
+    let was = json!(skill_revision(&skill));
+    // Two existing skills leave room for a maximum-size GitHub package.
+    for name in ["one", "two"] {
+        let existing = InstalledSkill {
+            name: name.into(), files: vec![pack_file("SKILL.md", &vec![b'x';65536])],
+            source: None, origin: "folder".into(), version: None,
+        };
+        assert_eq!(studio.save_skill_with_id(existing, None).await.0, 200);
+    }
+    let mut doc = b"---\nname: large\ndescription: Test\n---\nUpdated".to_vec();
+    doc.resize(114980, b'x');
+    let raw = vec![42; GITHUB_BYTES - doc.len()];
+    skill.source.as_mut().unwrap().commit = "b".repeat(40);
+    skill.files = vec![pack_file("SKILL.md", &doc), pack_file("shared/data", &raw)];
+    let request = json!({"act":{"item":"save-skill", "body":{"skill":skill, "was":was}}});
+    assert!(kuvo_peers::work_queue_mails(request, 1).is_some());
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    let (status, result) = desk.save_skill_with_id(skill.clone(), Some(&was)).await;
+    desk_relay.stop().await;
+    drop(desk);
+    assert_eq!(status, 200, "{result}");
+    let folder = studio.skills.skills_dir.join("large");
+    assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
+    let mut bad = skill.clone();
+    bad.files[1].sha256 = "0".repeat(64);
+    let revision = json!(skill_revision(&skill));
+    assert_ne!(studio.save_skill_with_id(bad, Some(&revision)).await.0, 200);
+    let mut extra = skill.clone();
+    extra.name = "overflow".into();
+    assert_eq!(studio.save_skill_with_id(extra, None).await.0, 413);
+    assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
+
+    let ask = |body| PeerAct { method: "GET".into(), item: "installation-snapshot".into(), body };
+    assert_eq!(studio.marketplace_for_peer(ask(json!({"sequence":1}))).await.0, 409);
+    let (status, snapshot) = studio.marketplace_for_peer(ask(json!({"sequence":1,"largeSkills":true}))).await;
+    assert_eq!(status, 200);
+    let mails = kuvo_peers::work_queue_mails(json!({"acted":{"id":"fixture","status":200,"value":{"installationSnapshot":snapshot}}}), 1).unwrap();
+    assert!(mails.iter().all(|m| m.encode().len() <= kuvo_wire::mail::MAX_PLAINTEXT));
+    let mut corrupt = snapshot.clone();
+    corrupt["s"] = json!("A".repeat(86));
+    assert!(member.handle().accept_marketplace_snapshot(corrupt).await.is_err());
+    assert_eq!(member.handle().marketplace_setup().unwrap().sequence, 1);
+    member.handle().accept_marketplace_snapshot(snapshot.clone()).await.unwrap();
+    member.handle().accept_marketplace_snapshot(first).await.unwrap();
+    drop(member);
+    let home = root.path().join("Desk");
+    let member = start_setup(&home, "Desk").await;
+    let account = home.join("account");
+    let skills = Arc::new(SkillStore::for_home(&home, &account));
+    let store = InstallationsStore::new(&home, &account, Some(member.handle()), skills.clone(), ConfigPaths::for_home(&home, false));
+    assert_eq!(store.read().unwrap().skills.len(), 3);
+    assert!(store.project_skills(None, &[]).is_empty());
+    let path = skills.skills_dir.join("large/shared/data");
+    assert!(std::fs::read(&path).unwrap() == raw);
+
+    assert_eq!(studio.shared_mutation("remove-skill", &json!({"id":"large","was":revision})).await.0, 200);
+    member.handle().accept_marketplace_snapshot(studio.installations.snapshot(None).await.unwrap()).await.unwrap();
+    member.handle().accept_marketplace_snapshot(snapshot).await.unwrap();
+    assert!(store.project_skills(None, &[]).is_empty());
+    assert!(!path.exists());
+    let id = std::fs::read_dir(&studio.skills.trash_dir).unwrap().flatten()
+        .find(|e| e.path().is_dir()).unwrap().file_name().into_string().unwrap();
+    let (status, answer) = studio.skill_restore(&json!({"id":id})).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
+    relay.stop().await;
 }

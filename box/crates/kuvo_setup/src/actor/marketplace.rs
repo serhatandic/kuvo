@@ -23,11 +23,21 @@ pub struct MarketplaceSetup {
 // Libraries up to this size were shared by released computers on every heartbeat.
 pub(super) fn fits_legacy(entry: &Entry) -> bool {
     serde_json::to_vec(&entry.value).is_ok_and(|v| v.len() <= 110 * 1024)
+        && !crate::marketplace_data::needs_large_skills(&entry.value)
 }
 
 impl Link {
     pub(super) fn marketplace_sequence(&self) -> u64 {
         self.shared.get(&SharedKind::MarketplaceInstallations).map_or(0, |entry| entry.sequence)
+    }
+
+    pub(super) fn marketplace_peer_sequence(&self, message: &Value) -> Option<u64> {
+        let sequence = message["marketplaceSequence"].as_u64()?;
+        if message["largeSkills"] != true && self.shared.get(&SharedKind::MarketplaceInstallations)
+            .is_some_and(|e| crate::marketplace_data::needs_large_skills(&e.value)) {
+            return None;
+        }
+        Some(sequence)
     }
 
     pub(super) fn marketplace_ready(&self, sequence: Option<u64>) -> bool {

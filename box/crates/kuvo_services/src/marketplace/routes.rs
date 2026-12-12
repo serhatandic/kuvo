@@ -590,7 +590,7 @@ impl MarketplaceService {
             }
             "save-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
-                if !valid_installed_skill(&skill) { return Err(no(404, MISSING)); }
+                if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
                 let old = state.skills.iter().find(|s| s.name == skill.name);
                 if body["rejectTaken"] == true && (old.is_some() || self.files_on_this_box(&skill.name) || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name)) { return Err(no(409, "A skill already uses that name.")); }
                 if old.is_some_and(|o| skill_revision(o) == skill_revision(&skill)) { return Err((200, json!({ "installed": true }))); }
@@ -715,8 +715,21 @@ impl MarketplaceService {
             }
             if !p.present { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
             if !p.available { return no(409, &format!("{}, your main computer, needs a newer Kuvo Code for Marketplace changes. It updates by itself: try again once it has.", p.name)); }
+            // Older mains return "item missing" for packages they cannot parse.
+            // Check before sending a multi-megabyte mutation or restore to one.
+            let files = if item == "restore-skill" { &body["files"] } else { &body["skill"]["files"] };
+            if kuvo_setup::marketplace_data::needs_large_files(files) {
+                let (status, answer) = self.peers.forward(&p.key, PeerAct {
+                    method: "GET".into(), item: "large-skills".into(), body: json!({}),
+                }).await;
+                if status == 404 || (status == 200 && answer["largeSkills"] != true) {
+                    return no(409, &format!("{} needs a newer Kuvo Code to save larger skills. Try again after it updates.", p.name));
+                }
+                if status != 200 { return (status, answer); }
+            }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
+            body["largeSkills"] = json!(true);
             let changes_app = matches!(item, "save-app" | "replace-app" | "rename-app" | "remove-app");
             let wants_snapshot = changes_app || matches!(item, "edit-skill" | "adopt-skill");
             if p.supports_app_snapshot && wants_snapshot {
@@ -775,6 +788,16 @@ impl MarketplaceService {
         if act.method == "GET" && act.item == "skill-name-check" {
             return self.local_skill_name(&act.body).await;
         }
+        if act.method == "GET" && act.item == "large-skills" {
+            return (200, json!({"largeSkills": true}));
+        }
+        if act.body["largeSkills"] != true
+            && (act.item == "installation-snapshot" || act.body["wantSnapshot"] == true)
+            && self.installations.setup_state().and_then(|s| s.value)
+                .is_some_and(|value| kuvo_setup::marketplace_data::needs_large_skills(&value))
+        {
+            return no(409, "This computer needs a newer Kuvo Code to sync larger skills. Try again after it updates.");
+        }
         if act.method == "GET" && act.item == "installation-snapshot" {
             return match self.installations.snapshot(act.body["sequence"].as_u64()).await {
                 Ok(value) => (200, value),
@@ -822,7 +845,14 @@ impl MarketplaceService {
         let (now, id) = (Instant::now(), skill_revision(&skill));
         if let Ok(mut map) = self.previews.lock() {
             map.retain(|_, v| v.expires > now);
-            if map.len() >= 12 && let Some(k) = map.keys().next().cloned() { map.remove(&k); }
+            map.remove(&id);
+            // Keep the twelve-entry ceiling, with room for two full GitHub previews.
+            let size = |s: &InstalledSkill| s.files.iter().map(|f| f.data.len()).sum::<usize>();
+            let mut bytes = size(&skill) + map.values().map(|v| size(&v.skill)).sum::<usize>();
+            while map.len() >= 12 || bytes > 8 * 1024 * 1024 + 1024 {
+                let Some(oldest) = map.iter().min_by_key(|(_, v)| v.expires).map(|(k, _)| k.clone()) else { break };
+                if let Some(old) = map.remove(&oldest) { bytes -= size(&old.skill); }
+            }
             map.insert(id.clone(), PreviewEntry { skill: skill.clone(), expires: now + Duration::from_secs(15 * 60) });
         }
         (200, json!({ "preview": id, "skill": card_skill(&skill, false), "installed": false, "files": skill_md_first(&skill.files), "action": { "id": "install", "title": "Install Skill" } }))
@@ -1123,7 +1153,10 @@ impl MarketplaceService {
             };
             if std::fs::symlink_metadata(&arch.folder).is_ok() { return no(409, "A skill already uses that folder."); }
             let files = if removed.managed.is_some() {
-                match local_skill(&self.skills.trash_dir.join(id)) { Ok(pkg) => Some(pkg.files), Err(e) => return no(e.status, &e.message) }
+                let read = if removed.managed.as_ref().is_some_and(|m| m.origin == "github") {
+                    crate::skills::store::github_archive
+                } else { local_skill };
+                match read(&self.skills.trash_dir.join(id)) { Ok(pkg) => Some(pkg.files), Err(e) => return no(e.status, &e.message) }
             } else { None };
             return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
         }

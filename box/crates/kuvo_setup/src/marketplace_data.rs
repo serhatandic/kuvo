@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
 pub const SKILL_MAX_FILES: usize = 100;
+pub const GITHUB_BYTES: usize = 3 * 1024 * 1024;
+pub const GITHUB_FILES: usize = 160;
+// Stored folder discovery and Recently Deleted read instructions up to this size.
+pub const README_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillFile {
@@ -133,19 +137,24 @@ pub fn is_endpoint(value: &str) -> bool {
 }
 
 pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
-    if files.is_empty() || files.len() > SKILL_MAX_FILES {
+    valid_files(files, SKILL_MAX_FILES, SKILL_FILE_LIMIT)
+}
+
+pub fn valid_files(files: &[SkillFile], count: usize, limit: usize) -> bool {
+    if files.is_empty() || files.len() > count {
         return false;
     }
     let (mut total, mut paths) = (0usize, HashSet::new());
     for f in files {
-        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > 90_000 {
+        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > limit.div_ceil(3) * 4 {
             return false;
         }
         let Ok(bytes) = STANDARD.decode(&f.data) else {
             return false;
         };
         total = total.saturating_add(bytes.len());
-        if total > SKILL_FILE_LIMIT
+        if total > limit
+            || (f.path == "SKILL.md" && bytes.len() > README_BYTES)
             || STANDARD.encode(&bytes) != f.data
             || sha256_hex(&bytes) != f.sha256
             || !paths.insert(f.path.as_str())
@@ -162,6 +171,25 @@ pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
 
 /// Compact v1 JSON, including base64 file data, integrations and removal records.
 pub const MAX_BYTES: usize = kuvo_wire::documents::MARKETPLACE_BYTES;
+/// A peer that reports a revision may still only understand 2 MiB and small
+/// packages. Check even tiny libraries (101 empty files also require an update).
+pub fn needs_large_skills(value: &Value) -> bool {
+    value["skills"].as_array().is_some_and(|skills| {
+        skills.iter().any(|skill| needs_large_files(&skill["files"]))
+    }) || serde_json::to_vec(value).map_or(true, |json| json.len() > kuvo_wire::documents::PREVIOUS_MARKETPLACE_BYTES)
+}
+
+/// Read only lengths from an already packed package, without decoding it on every lease.
+pub fn needs_large_files(files: &Value) -> bool {
+    files.as_array().is_some_and(|files| {
+        files.len() > SKILL_MAX_FILES || files.iter().map(|file| {
+            let data = file["data"].as_str().unwrap_or_default();
+            let padding = data.len() - data.trim_end_matches('=').len();
+            (data.len() / 4 * 3).saturating_sub(padding)
+        }).sum::<usize>() > SKILL_FILE_LIMIT
+    })
+}
+
 pub const CORRUPT: &str = "The saved Marketplace data could not be read.";
 pub const FULL: &str =
     "Your setup’s Marketplace storage is full. Remove a skill before adding another.";
@@ -307,8 +335,12 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
 }
 
 pub fn valid_installed_skill(s: &InstalledSkill) -> bool {
-    is_item_id(&s.name)
-        && valid_catalog_skill_files(&s.files)
+    let valid = if s.origin == "github" {
+        valid_files(&s.files, GITHUB_FILES, GITHUB_BYTES)
+    } else {
+        valid_catalog_skill_files(&s.files)
+    };
+    valid && is_item_id(&s.name)
         && match s.origin.as_str() {
             "github" => s.source.as_ref().is_some_and(valid_skill_source),
             "catalog" => {
@@ -343,6 +375,9 @@ pub fn parse_installations(val: Option<&Value>) -> Result<Installations, String>
     };
     if val.get("format").and_then(Value::as_u64) != Some(1) {
         return Err(CORRUPT.into());
+    }
+    if serde_json::to_vec(val).map_or(usize::MAX, |v| v.len()) > MAX_BYTES {
+        return Err(FULL.into());
     }
     let parsed: Installations =
         serde_json::from_value(val.clone()).map_err(|_| CORRUPT.to_owned())?;

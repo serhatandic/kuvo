@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
+- You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
