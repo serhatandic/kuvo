@@ -718,6 +718,52 @@ mod notice_and_peer_tests {
         }
     }
 
+    /// Cursor's own checks read its plan's limits but never Grok Bot's, which only a ↻ asks for:
+    /// with a fresh total, the account is still unknown until Grok Bot's limit is read again.
+    #[tokio::test]
+    async fn a_cursor_account_is_unknown_while_its_grok_bot_limit_is_unread() {
+        let (_there_home, there, antigravity) = ag_fixture().await;
+        let (_here_home, here, _) = ag_fixture().await;
+        here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+        let cursor = Account {
+            service: Provider::Cursor, provider: "cursor".into(), ..antigravity
+        };
+        let limit = |id: &str, name: &str, used: f64, days: u32, reset: u64, read: u64| Window {
+            id: id.into(), used, minutes: Some(days * 1440), resets_at: Some(reset),
+            model: None, name: Some(name.into()), amount: None, read, source: Source::Usage,
+        };
+        let total = |read| limit("total", "Total usage", 0.2, 30, START + 20 * 24 * HOUR, read);
+        let bot = |read, used, reset| limit("grok_bot", "Grok Bot usage", used, 7, reset, read);
+        let reset = START + 2 * HOUR;
+        let (late, again) = (reset + HOUR, reset + 2 * HOUR);
+        let next = late + 48 * HOUR;
+        for (read, answer, partial, shown) in [
+            (START, vec![total(START), bot(START, 0.5, reset)], false, calm(50.)),
+            // Recent enough to count, then too old, then reset.
+            (START + 20 * MIN, vec![total(START + 20 * MIN)], true, calm(50.)),
+            (START + 31 * MIN, vec![total(START + 31 * MIN)], true, unknown()),
+            (reset + MIN, vec![total(reset + MIN)], true, unknown()),
+            (late, vec![total(late)], true, unknown()),
+            (late + MIN, vec![total(late + MIN), bot(late + MIN, 0.4, next)], false, calm(60.)),
+            // Unread again, then a ↻ that says there's no such limit any more.
+            (again, vec![total(again)], true, unknown()),
+            (again + MIN, vec![total(again + MIN)], false, calm(80.)),
+            (again + 2 * MIN, vec![total(again + 2 * MIN)], true, calm(80.)),
+        ] {
+            ag_read(&there, &cursor, answer, partial, read);
+            take_mail(&here, &there.peer_snapshot(None, read).wire(), read);
+            for service in [&there, &here] {
+                assert_eq!(figure(service, read), shown, "{} minutes in", (read - START) / MIN);
+                let answer = service.answer(read);
+                let lines = answer["data"]["rows"][0]["card"]["lines"].as_array().unwrap();
+                assert!(
+                    lines.iter().any(|line| line["window"] == "total" && line["stale"] != true),
+                    "{answer}"
+                );
+            }
+        }
+    }
+
     /// A limit one account left out is never another's, nor one whose account isn't known.
     #[tokio::test]
     async fn a_limit_left_out_stays_with_its_own_account() {
