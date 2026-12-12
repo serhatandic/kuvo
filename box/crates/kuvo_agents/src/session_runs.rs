@@ -36,7 +36,7 @@ mod line;
 mod routine;
 mod update;
 
-pub use update::{HandedTurn, Handover, NoticeRequests, Update};
+pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
@@ -1403,8 +1403,8 @@ impl Service {
                 }
             }
         }
-        let resumed = self.take_up(&mut state, update).await;
-        self.wake_saved(&mut state, &resumed).await;
+        let (resumed, retried) = self.take_up(&mut state, update).await;
+        self.wake_saved(&mut state, &resumed, &retried).await;
         loop {
             let deadline = state
                 .idle
@@ -2109,6 +2109,9 @@ impl Service {
             Err(_) => return Box::pin(self.handle(state, Command::StartFailed { session })).await,
         };
         let (turn, id) = (live.turn.clone(), live.id.clone());
+        if state.closing {
+            turn.close_retries();
+        }
         state.conversation(&session).doing = if stop {
             let stopping = turn.clone();
             tokio::spawn(async move {
@@ -2621,7 +2624,7 @@ impl Service {
                     }
                 }
             }
-            TurnKind::Recover { .. } => {
+            kind if matches!(kind, TurnKind::Recover { .. }) || input.is_retry() => {
                 self.store.open_snapshots(session).await.unwrap_or_default()
             }
             _ => vec![],
@@ -2641,6 +2644,8 @@ impl Service {
     ) -> io::Result<Live> {
         let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");
         let agent = if input.plan { "plan" } else { "build" };
+        // (A retry an earlier resident left: its turn is under way in the conversation.)
+        let retry = input.is_retry();
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
         let directory = header
             .directory()
@@ -2709,7 +2714,7 @@ impl Service {
             None
         };
         if let Some((kind, why, message)) = turned_away {
-            if shown.is_some() {
+            if shown.is_some() || retry {
                 let error = crate::session::TurnError {
                     kind: kind.into(),
                     message: message.clone(),
@@ -2762,7 +2767,7 @@ impl Service {
         {
             Ok(attempt) => attempt,
             Err(error) => {
-                if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
+                if shown.is_some() || retry || matches!(input.kind, TurnKind::Recover { .. }) {
                     let recorded = record_failed_start(
                         self.store.clone(),
                         session.into(),
@@ -2804,17 +2809,17 @@ impl Service {
         let pending_start = if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Recover { .. }) {
             self.store.line(session).await?.and_then(|line| line.into_iter().find(|waiting| {
                 waiting.id == input.id && match input.kind {
-                    TurnKind::Prompt(_) => waiting.start_state == Some(crate::inbox::StartState::Preparing),
-                    TurnKind::Recover { .. } => waiting.start_state == Some(crate::inbox::StartState::Handing),
+                    TurnKind::Prompt(_) if !retry => waiting.start_state == Some(crate::inbox::StartState::Preparing),
+                    TurnKind::Prompt(_) | TurnKind::Recover { .. } => waiting.start_state == Some(crate::inbox::StartState::Handing),
                     _ => false,
                 }
             }))
         } else {
             None
         };
-        let immediate_start = pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
+        let immediate_start = !retry && pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
-            TurnKind::Prompt(_) | TurnKind::Compact if !immediate_start => {
+            TurnKind::Prompt(_) | TurnKind::Compact if !immediate_start && !retry => {
                 self.leave_line(session, &input.id, row.clone(), None).await?;
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,

@@ -47,6 +47,8 @@ pub(crate) struct Projection {
     prior: BTreeMap<String, Value>,
     /// Earlier native attempts in an old recovered turn are not replayed.
     replay_from: u64,
+    /// How often its process went and it was tried again, under an earlier resident.
+    restarts: u32,
     /// What this turn used and cost, added to the session's as it ends.
     spent: Usage,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
@@ -163,6 +165,15 @@ impl Projection {
             (row["metadata"]["kuvo"]["nativeAttempt"] == true).then(|| index(id)).flatten()
         }).max().unwrap_or(0).max(replay_from);
         prior.retain(|id, _| index(id).is_some_and(|index| index > replay_from));
+        // A retry an earlier resident left goes on below all of the turn's rows.
+        let retry = input.is_retry();
+        let (mut replay_from, mut restarts) = (replay_from, 0);
+        if retry {
+            for row in store.turn_messages(&session, prefix.clone()).await? {
+                replay_from = replay_from.max(row["id"].as_str().and_then(index).unwrap_or(0));
+                restarts += u32::from(row["metadata"]["kuvo"]["nativeAttempt"] == true);
+            }
+        }
         let projection = Self {
             store,
             session,
@@ -178,6 +189,7 @@ impl Projection {
             last_notice: None,
             prior,
             replay_from,
+            restarts,
             spent: Usage::default(),
             summary: false,
             child: false,
@@ -229,6 +241,8 @@ impl Projection {
                 .await?;
         }
         let prompt = match &input.kind {
+            // (A retry's message is in the conversation already.)
+            TurnKind::Prompt(_) if retry => None,
             TurnKind::Prompt(prompt) => Some(shown.unwrap_or(prompt)),
             TurnKind::AgentStarted => shown,
             _ => None,
@@ -247,7 +261,12 @@ impl Projection {
         self.replay_from
     }
 
-    pub(crate) async fn restart_attempt(&mut self) -> io::Result<()> {
+    pub(crate) fn restarts(&self) -> u32 {
+        self.restarts
+    }
+
+    /// The row that marks where the next attempt begins.
+    pub(crate) async fn restart_attempt(&mut self) -> io::Result<String> {
         self.calls.clear();
         self.just_compacted = false;
         // The next holder replays only its own native attempt.
@@ -260,7 +279,7 @@ impl Projection {
             "time":{"created":now()}, "metadata":{"kuvo":{"notice":true,"nativeAttempt":true}}
         })]).await?;
         self.replay_from = self.next;
-        Ok(())
+        Ok(id)
     }
 
     pub(crate) async fn finish(&mut self, result: TurnResult) -> io::Result<()> {

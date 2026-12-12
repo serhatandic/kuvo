@@ -1,13 +1,14 @@
 //! Through a resident update: what the resident being replaced hands to the
 //! next, and how the next takes up the turns its agents went on with.
 
-use super::{Doing, Service, State};
+use super::{Doing, Live, Service, State, line::with_yours};
 use crate::{
     accounts::Provider,
     live_asks::{Ask, AskKey, Ended, PendingAsk},
     permissions::Allowance,
     runtime::AdoptedTurn,
-    session::TurnKind,
+    session::{ModelRef, PROCESS_CARRY_ON, Prompt, TurnKind},
+    session_store::SessionStore,
     turn_setup::turn_setup,
 };
 use kuvo_os::timer_fires::{self, Timer};
@@ -40,7 +41,43 @@ pub struct Handover {
     pub sessions: BTreeMap<String, HandedTurn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub children: BTreeMap<String, HandedChildren>,
+    /// The turns whose process is gone, to be tried again by the next resident alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retries: BTreeMap<String, HandedRetry>,
 }
+
+/// A turn that waited to start its agent again as the resident made way. Its process was confirmed
+/// gone, and no other was started: the next resident starts it, once.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HandedRetry {
+    pub turn: String,
+    /// The last row of the turn, written once its process was confirmed gone.
+    pub after: String,
+    /// The model it ran on, whatever was picked for the next turn since.
+    pub model: ModelRef,
+    /// The approvals you gave for the rest of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<Allowance>,
+}
+
+impl HandedRetry {
+    /// Whether the turn, with these rows since its message, is still where it was left: anything
+    /// it wrote after that means another attempt may have done work.
+    fn still_waits(&self, rows: &[Value]) -> bool {
+        let prefix = format!("msg_{}_", self.turn);
+        let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
+        let Some(last) = index(&self.after) else {
+            return false;
+        };
+        rows.iter().any(|row| {
+            row["id"] == self.after.as_str() && row["metadata"]["kuvo"]["nativeAttempt"] == true
+        }) && rows
+            .iter()
+            .filter_map(|row| index(row["id"].as_str()?))
+            .all(|index| index <= last)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct HandedChildren {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +124,10 @@ struct Saved {
 }
 
 impl Handover {
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.children.is_empty() && self.retries.is_empty()
+    }
+
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let saved = Saved {
             format: FORMAT.into(),
@@ -283,15 +324,26 @@ impl Service {
     /// Take up the turns an earlier resident left under way in held agents:
     /// each in its conversation, as a turn of the message that began it,
     /// sending nothing new. One whose conversation is gone or has moved on
-    /// is let go of. The conversations taken up.
-    pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
+    /// is let go of. Then the turns it left to be tried again. The conversations taken up, and
+    /// those tried again.
+    pub(super) async fn take_up(
+        &self,
+        state: &mut State,
+        update: Update,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
         // Subscribe before any resumed turn can replay and answer an ask.
         let ended = self.asks.ended();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
             let session = adopted.note.session.clone();
-            let resumed_turn = if state.conversation(&session).retired {
+            // (Its process was confirmed gone: what its holder still has of it is over.)
+            let over = update
+                .handover
+                .as_ref()
+                .and_then(|handover| handover.retries.get(&session))
+                .is_some_and(|retry| adopted.note.turn.as_deref() == Some(retry.turn.as_str()));
+            let resumed_turn = if over || state.conversation(&session).retired {
                 None
             } else {
                 let handed = update.handover.as_ref().and_then(|handover| handover.sessions.get(&session));
@@ -331,6 +383,19 @@ impl Service {
             self.spawn_start(state, session.clone(), input, policy, None, None, replay_from);
             resumed.insert(session);
         }
+        let mut retried = BTreeSet::new();
+        for (session, retry) in update.handover.map(|handover| handover.retries).unwrap_or_default() {
+            if resumed.contains(&session) {
+                continue;
+            }
+            if self.take_up_retry(state, &session, &retry).await.is_some() {
+                retried.insert(session);
+            } else if matches!(self.store.open_turn_for(&session, &retry.turn).await, Ok(Some(_))) {
+                // Closed as any turn a restart cut short, so what waited behind it goes.
+                eprintln!("Kuvo could not carry on with the interrupted turn in {session}.");
+                self.keep_line(&session, BTreeSet::new()).await;
+            }
+        }
         if !self.restoring.borrow().is_empty() {
             tokio::spawn(follow_replays(
                 self.restoring.clone(),
@@ -338,7 +403,55 @@ impl Service {
                 ended,
             ));
         }
-        resumed
+        (resumed, retried)
+    }
+
+    /// The turn an earlier resident left to be tried again, started here as another attempt of the
+    /// same turn. None if it was stopped, ended or went on since, or can't go on as it was.
+    async fn take_up_retry(&self, state: &mut State, session: &str, retry: &HandedRetry) -> Option<()> {
+        let _rental = kuvo_os::rental::enter().ok()?;
+        if state.conversation(session).retired {
+            return None;
+        }
+        let header = self.store.read(session).await.ok()??;
+        let folder = header.directory().map(PathBuf::from)?;
+        let mut fields = header.into_fields();
+        let set = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
+        if set("parentID") || set("revert") {
+            return None;
+        }
+        // (A turn that was stopped meanwhile has its end written: it isn't open.)
+        let open = self.store.open_turn_for(session, &retry.turn).await.ok()??;
+        if !matches!(open.start["type"].as_str(), Some("user" | "synthetic"))
+            || !retry.still_waits(&open.rows)
+        {
+            return None;
+        }
+        fields.insert("model".into(), serde_json::to_value(&retry.model).ok()?);
+        // (`Service::make_attempt` adds the message and its files, for an agent that never saw it.)
+        let carry_on = Prompt {
+            id: SessionStore::make_id("msg").ok()?,
+            text: PROCESS_CARRY_ON.into(),
+            files: Vec::new(),
+            synthetic: true,
+            card_answer: None,
+        };
+        let (mut input, policy) = turn_setup(
+            &self.settings.home,
+            folder,
+            &fields,
+            &retry.turn,
+            TurnKind::Prompt(carry_on),
+        )
+        .ok()?;
+        self.bot_memory(session, &fields, &mut input).await;
+        input.instructions = with_yours(
+            &self.settings.home,
+            self.store.instructions(session).await.unwrap_or_default(),
+        );
+        self.asks.remembered(session).send_replace(retry.always.clone());
+        self.spawn_start(state, session.to_owned(), input, policy, None, None, 0);
+        Some(())
     }
 
     /// Whether `turn` can go on in `session`: it's the conversation's last,
@@ -447,11 +560,25 @@ impl Service {
             }
         }
         let held = &held;
+        // First, so that no process is started again here once the rest is read.
+        // (Not one being stopped: its end is written here.)
+        let turns = state
+            .conversations
+            .iter()
+            .filter_map(|(session, conversation)| {
+                let live = conversation.doing.live()?.clone();
+                let goes_on = matches!(conversation.doing, Doing::Running(_))
+                    && !conversation.retired
+                    && !live.compacting;
+                Some((session.clone(), live, goes_on))
+            })
+            .collect::<Vec<_>>();
+        let retries = self.hand_over_retries(turns).await;
         if let Err(error) = self.asks.keep_unanswered().await {
             eprintln!("Kuvo could not keep the agents' asks for the next resident: {error}");
         }
         let pending = self.asks.pending().borrow().clone();
-        let mut handover = Handover::default();
+        let mut handover = Handover { retries, ..Default::default() };
         let busy = state
             .conversations
             .iter()
@@ -471,6 +598,9 @@ impl Service {
             })
             .collect::<Vec<_>>();
         for (session, turn, replay_from, handing) in busy {
+            if handover.retries.contains_key(&session) {
+                continue;
+            }
             if let Some(turn) = turn.filter(|_| held.contains(&session)) {
                 let asks = pending
                     .keys()
@@ -490,25 +620,7 @@ impl Service {
                 );
                 continue;
             }
-            let kept = self
-                .store
-                .edit_line(&session, move |line| {
-                    let mut kept = false;
-                    for input in &mut line.inputs {
-                        if input.steer_receipt.is_some()
-                            || handing.contains(&input.id)
-                            || input.is_compaction()
-                        {
-                            continue;
-                        }
-                        kept |= input.keep_for_next();
-                    }
-                    ((), kept)
-                })
-                .await;
-            if let Err(error) = kept {
-                eprintln!("Kuvo could not keep what waits in {session}: {error}");
-            }
+            self.keep_line(&session, handing).await;
         }
         for parent in self.store.background().child_parents() {
             let turn = handover
@@ -535,6 +647,53 @@ impl Service {
             }
         }
         handover
+    }
+
+    /// The turns waiting to start their agent again, left to the next resident, and no other
+    /// started again here. `turns`: every one under way, and whether it may go on there.
+    async fn hand_over_retries(
+        &self,
+        turns: Vec<(String, Live, bool)>,
+    ) -> BTreeMap<String, HandedRetry> {
+        let waiting = turns.into_iter().map(|(session, live, goes_on)| async move {
+            if !goes_on {
+                live.turn.close_retries();
+                return None;
+            }
+            let after = live.turn.hand_over_retry().await?;
+            let retry = HandedRetry {
+                turn: live.id,
+                after,
+                model: live.turn.control().model.clone(),
+                always: self.asks.saved_allowances(&session),
+            };
+            Some((session, retry))
+        });
+        futures_util::future::join_all(waiting).await.into_iter().flatten().collect()
+    }
+
+    /// What waits in `session`'s line kept for a resident that starts: it goes first there. Not
+    /// what's being handed to the agent (`handing`).
+    async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
+        let kept = self
+            .store
+            .edit_line(session, move |line| {
+                let mut kept = false;
+                for input in &mut line.inputs {
+                    if input.steer_receipt.is_some()
+                        || handing.contains(&input.id)
+                        || input.is_compaction()
+                    {
+                        continue;
+                    }
+                    kept |= input.keep_for_next();
+                }
+                ((), kept)
+            })
+            .await;
+        if let Err(error) = kept {
+            eprintln!("Kuvo could not keep what waits in {session}: {error}");
+        }
     }
 }
 

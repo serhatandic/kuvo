@@ -2715,8 +2715,14 @@ impl Service {
     /// As the resident starts: a turn an earlier one left unfinished (and
     /// no agent goes on with) is closed when it's first needed, uncertain handoffs are looked at,
     /// and what an earlier resident held for this one goes, each once.
-    /// `resumed`: the conversations whose turns go on here.
-    pub(super) async fn wake_saved(&self, state: &mut State, resumed: &BTreeSet<String>) {
+    /// `resumed`: the conversations whose turns go on here. `retried`: those whose turns are tried
+    /// again here, their process gone (and their subagents with it).
+    pub(super) async fn wake_saved(
+        &self,
+        state: &mut State,
+        resumed: &BTreeSet<String>,
+        retried: &BTreeSet<String>,
+    ) {
         let Ok(headers) = self.store.headers().await else {
             return;
         };
@@ -2747,6 +2753,7 @@ impl Service {
                 }
             }
         }
+        going_on.extend(retried.iter().cloned());
         for header in headers {
             let session = header.id().to_owned();
             // (Closed, and a title an older bridge kept with Codex's directives as words read, as
@@ -2851,7 +2858,7 @@ impl Service {
     /// A bot's conversation (`header`) as its turn starts: its own agent's memory off, what it's
     /// given of the bot's memory brought up to date, and what changed outside it said ahead of its
     /// message (`crate::bot_memory`).
-    async fn bot_memory(
+    pub(super) async fn bot_memory(
         &self,
         session: &str,
         header: &serde_json::Map<String, Value>,
@@ -2867,7 +2874,8 @@ impl Service {
         // (The agent it runs on, whichever account or OpenCode provider.)
         let agent = crate::accounts::Provider::of_model(&turn.model.provider)
             .map_or_else(|| turn.model.provider.clone(), |provider| provider.kind.name().to_owned());
-        let prompt = matches!(turn.kind, TurnKind::Prompt(_));
+        // (A retry's words may go unsaid, its agent having seen the message: nothing is said in them.)
+        let prompt = matches!(turn.kind, TurnKind::Prompt(_)) && !turn.is_retry();
         match self.store.memory_at_start(session, &self.settings.home, &agent, prompt).await {
             Ok(Some(Some(note))) => {
                 if let TurnKind::Prompt(prompt) = &mut turn.kind {
@@ -2883,7 +2891,7 @@ impl Service {
 /// What an agent is told as its turn starts: your instructions for every session (kept for all
 /// your computers), then Kuvo Code's own for its conversation, and a sentence on the skills you
 /// added (where there are any), a paragraph apart.
-fn with_yours(home: &std::path::Path, conversation: String) -> String {
+pub(super) fn with_yours(home: &std::path::Path, conversation: String) -> String {
     let given = kuvo_store::your_instructions::read(home);
     let queue = if [conversation.as_str(), given.as_str()].iter()
         .any(|text| kuvo_store::queue_session::choice(text) == Some(false)) {
