@@ -87,7 +87,9 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     async session(given) {
       // (A conversation's folder is there, as any real one's is: one gone is told so before its turn.)
       if (given.directory) fs.mkdirSync(given.directory, { recursive: true });
-      conversation({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
+      // (`minutesAgo`: last active that long before the scenario runs; `outcome`: how its last turn ended.)
+      const updated = given.minutesAgo === undefined ? given.updated : Date.now() - given.minutesAgo * 60_000;
+      conversation({ ...sessionOf({ ...given, updated }), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}), ...(given.outcome ? { outcome: given.outcome } : {}) });
       if (given.running) {
         await live();
         await agents.holdTurn(given.id);
@@ -95,6 +97,15 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       if (given.running) engine.running.add(given.id);
       engine.emit({ type: "session.created", data: { sessionID: given.id } });
       if (given.running) engine.emit({ type: "session.execution.started", data: { sessionID: given.id } });
+    },
+    // `count` conversations alike, each as `session` gives one: `#` in its id and title is its
+    // number from 1, and each is a minute older than the one before it, from `minutesAgo`.
+    async sessions(given) {
+      const { count, minutesAgo = 0, ...each } = given;
+      for (let n = 1; n <= count; n++) {
+        const numbered = text => text?.replaceAll("#", String(n));
+        await fixtures.session({ ...each, id: numbered(each.id), title: numbered(each.title), minutesAgo: minutesAgo + n });
+      }
     },
     bot(given) {
       const folder = botFolder(given.id);
