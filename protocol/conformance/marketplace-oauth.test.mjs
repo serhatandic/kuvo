@@ -351,7 +351,9 @@ test("a token entered once is checked, then kept on two other computers, never i
   assert.equal(await connection(c),"ready");
   assert.equal(await connection(a),"sign-in","Studio's own isn't touched");
   // The Vault on every computer lists each computer's token, its value hidden, managed in
-  // Integrations (#5638); Sign Out there takes its row away everywhere.
+  // Integrations (#5638); Sign Out there takes its row away everywhere. A row opens its own sheet
+  // there, with nothing to change: only the app on the computer that keeps the token has its value
+  // to read, and the page itself never has it.
   const vaultTokens = async box => {
     const page = await box.call("GET","kuvo/settings/vault",undefined,header);
     assert.equal(page.status,200,page.text);
@@ -362,8 +364,14 @@ test("a token entered once is checked, then kept on two other computers, never i
     assert.equal(items.at(-1),list);
     assert.match(list.title,/^\d+ integration tokens?$/);
     assert.equal(list.folded,true);
+    assert.ok(!page.text.includes(tokenFixture),"the page has a token");
     return list.items.map(r => {
-      assert.ok(!r.actions,"nothing to change it in the Vault");
+      assert.deepEqual(r.actions.map(action => action.id),["show"],"nothing to change it in the Vault");
+      const [field,...more] = r.actions[0].form.fields;
+      assert.deepEqual(more,[]);
+      assert.ok(field.can.why && field.value === undefined,"nothing to change in its sheet");
+      const here = r.line.startsWith(["Studio","Desk","Lab"][boxes.indexOf(box)] + " · ");
+      assert.equal(!!field.shows,here,`${r.line}: its value is only for the app on the computer that keeps it`);
       return [r.title,r.line,r.kind,r.integration,r.badge?.words];
     }).sort();
   };

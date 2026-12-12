@@ -152,8 +152,9 @@ pub struct FormSheet {
     resent: bool,
     /// Sent once the check that's under way says it's ready (an add read again as it was sent).
     send_when_checked: bool,
-    /// A secret's kept value being read (Show), or a file being chosen and read.
-    showing: Option<Task<()>>,
+    /// The field whose kept value is being read (Show), and its read: dropped, its answer lands
+    /// nowhere.
+    showing: Option<(String, Task<()>)>,
     /// This computer's own box, where a shared value's copy is read (`shows.local`); none where
     /// this window doesn't reach it.
     own: Option<BoxClient>,
@@ -311,6 +312,7 @@ impl FormSheet {
     /// from the page, it says so, and nothing's sent.
     fn read_again(&mut self, page: &kuvo_box::settings_pages::Page, saving: bool, cx: &mut Context<Self>) {
         self.rereads += 1;
+        self.page_read(page, cx);
         let found = page.action(&self.target.row, &self.target.action).and_then(|(row, action)| Some((row, action.form.clone()?)));
         let Some((row, mut fresh)) = found else {
             self.stale = true;
@@ -472,17 +474,8 @@ impl FormSheet {
     /// eye only reads.)
     pub fn show_or_hide(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(entity), Some(field)) = (self.texts.get(id).cloned(), self.form.fields.iter().find(|field| field.id == id).cloned()) else { return };
-        if self.revealed.remove(id) {
-            // A value Show read goes with Hide: shown again, it's asked for again.
-            let read = self.read.remove(id).is_some_and(|read| entity.read(cx).text() == read);
-            entity.update(cx, |text, cx| {
-                if read {
-                    text.set_text(String::new(), cx);
-                }
-                text.set_masked(!field.multi, cx);
-            });
-            cx.notify();
-            return;
+        if self.revealed.contains(id) {
+            return self.hide(id, cx);
         }
         // (One read at a time: a second Show waits for the first's answer.)
         if self.showing.is_some() && field.shows.is_some() && entity.read(cx).text().is_empty() {
@@ -519,7 +512,7 @@ impl FormSheet {
             }
             client.shown_secret(&shows).map(|text| Some(Ok(text)))
         };
-        let id = id.to_owned();
+        let (id, asked) = (id.to_owned(), id.to_owned());
         let then = move |this: &mut FormSheet, done: kuvo_box::Result<Option<Result<String, &'static str>>>, cx: &mut Context<FormSheet>| {
             this.showing = None;
             match done {
@@ -544,10 +537,56 @@ impl FormSheet {
             then(self, done, cx);
             return;
         }
-        self.showing = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move { work() }).await;
             this.update(cx, |this, cx| then(this, done, cx)).ok();
-        }));
+        });
+        self.showing = Some((asked, task));
+    }
+
+    /// Hides a secret. A value Show read goes with it: shown again, it's asked for again.
+    fn hide(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.revealed.remove(id);
+        let read = self.read.remove(id);
+        let Some(entity) = self.texts.get(id).cloned() else { return };
+        let read = read.is_some_and(|read| entity.read(cx).text() == read);
+        let multi = self.form.fields.iter().any(|field| field.id == id && field.multi);
+        entity.update(cx, |text, cx| {
+            if read {
+                text.set_text(String::new(), cx);
+            }
+            text.set_masked(!multi, cx);
+        });
+        cx.notify();
+    }
+
+    /// The page under it was read again (`page`). A kept value is shown only while the page still
+    /// offers it from the same place: its row or action gone, or its value kept elsewhere now, what
+    /// Show read goes from the sheet, and one still on its way never lands. Whether nothing's left
+    /// to look at: a sheet with nothing to change here, whose row went or whose value moved.
+    pub(super) fn page_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) -> bool {
+        // (Where it's read, not the check's words: an item renamed is still the same one.)
+        fn place(shows: &Option<kuvo_box::settings_pages::Shows>) -> Option<(&str, &str, bool)> {
+            shows.as_ref().map(|shows| (shows.route.as_str(), shows.field.as_str(), shows.local))
+        }
+        let fresh = page.action(&self.target.row, &self.target.action).and_then(|(_, action)| action.form.as_ref());
+        let mut moved = Vec::new();
+        for field in &mut self.form.fields {
+            let now = fresh.and_then(|form| form.fields.iter().find(|now| now.id == field.id)).and_then(|now| now.shows.clone());
+            if place(&field.shows) != place(&now) {
+                moved.push(field.id.clone());
+            }
+            field.shows = now;
+        }
+        for id in &moved {
+            if self.showing.as_ref().is_some_and(|(reading, _)| reading == id) {
+                self.showing = None;
+            }
+            if self.read.contains_key(id) {
+                self.hide(id, cx);
+            }
+        }
+        self.all_locked() && (fresh.is_none() || !moved.is_empty())
     }
 
     /// A file field's button: the system's picker, for one file; it's read, and sent with the
@@ -673,6 +712,11 @@ impl FormSheet {
     /// The line saying what changed while it was open, after it was read again.
     pub fn reread(&self) -> Option<&str> {
         self.reread.as_deref()
+    }
+
+    /// The section whose page it was opened from.
+    pub(super) fn section(&self) -> &str {
+        &self.target.section
     }
 
     /// The revision it sends as `was` now (for tests).
@@ -1278,7 +1322,8 @@ impl FormSheet {
                     // (Only where there's something to show: a kept value, or what's typed. A field
                     // whose value is kept on another computer has nothing until something's typed.)
                     let typed = !entity.read(cx).text().is_empty();
-                    let eye = !disabled && if field.multi { field.shows.is_some() && !typed } else { field.shows.is_some() || typed };
+                    // (One that can't be changed here is only looked at: its eye reads it, and hides it.)
+                    let eye = if disabled { field.shows.is_some() } else if field.multi { field.shows.is_some() && !typed } else { field.shows.is_some() || typed };
                     let (icon, label) = if revealed { (IconName::EyeOff, "Hide") } else { (IconName::Eye, "Show") };
                     let id = id.clone();
                     div()

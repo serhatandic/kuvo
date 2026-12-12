@@ -152,8 +152,8 @@ pub enum Act {
     Expand(String),
     /// Shows only a list's items under one of its filters (by the list's key; `all`: every one).
     Narrow { key: String, filter: String },
-    /// One of this app's own sheets a row offers, by its name (the Vault's import, backup and
-    /// restore), for the computer shown.
+    /// One of this app's own sheets a row offers, by its name (the Vault's import and export),
+    /// for the computer shown.
     Sheet(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),

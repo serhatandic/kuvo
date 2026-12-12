@@ -147,7 +147,7 @@ pub fn moment(ms: f64, now: f64) -> String {
     format!("{}, {}", date(ms, now), clock(ms))
 }
 
-/// A day and its time, as a backup row says when it ran: "Today at 04:00", "Yesterday at 04:00",
+/// A day and its time, as a box's `day` word says it: "Today at 04:00", "Yesterday at 04:00",
 /// else its date ("Dec 3 at 04:00").
 pub fn day_at(ms: f64, now: f64) -> String {
     let local = |ms: f64| {

@@ -523,6 +523,24 @@ fn what_lets_it_be_used_more_asks_its_you_before_its_sent(cx: &mut TestAppContex
     assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("wasn’t confirmed"))));
 }
 
+/// An item deleted on another computer while its sheet shows its kept password: the password goes
+/// from the sheet as it finds out, and what was typed stays.
+#[gpui::test]
+fn a_shown_value_goes_with_the_item_it_was_read_from(cx: &mut TestAppContext) {
+    let mut page = vault_page("l1", Some(("GitHub", "octo@example.com", "e1")), 0);
+    page["groups"][0]["rows"][0]["items"][0]["actions"][0]["form"]["fields"][2]["shows"] = json!({ "route": SHOWN, "field": "password" });
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, page, "item-v_abcdefghij", "edit");
+    vault.stand_in.show_vault();
+    type_in(&sheet, cx, "username", "me@example.com");
+    click(cx, "settings-form-password-show");
+    assert_eq!(value(&sheet, cx, "password"), json!("stand-in-password-abcdefghij"));
+    vault.becomes(vault_page("l2", None, 0));
+    click(cx, "settings-form-submit");
+    assert!(sheet.read_with(cx, |sheet, _| sheet.is_stale() && !sheet.reveals("password")));
+    assert_eq!((value(&sheet, cx, "password"), value(&sheet, cx, "username")), (json!(""), json!("me@example.com")));
+    assert!(!shown(cx, "settings-form-password-show"), "nothing to read again");
+}
+
 /// A form whose row was removed while it was open (another computer deleted the item) says so and
 /// sends nothing, then or later.
 #[gpui::test]
@@ -593,6 +611,10 @@ impl Transport for MovingVault {
 
     fn streams(&self) -> bool {
         false
+    }
+
+    fn here(&self) -> bool {
+        true
     }
 
     fn describe(&self) -> String {

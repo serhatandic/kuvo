@@ -17,14 +17,11 @@ use super::Settings;
 /// its form's checks, and its items' titles by row.
 const FIXTURE: &str = include_str!("vault.json");
 
-/// The Vault page as a box with keys, files, notes, import and backup draws it (#5656), with the
+/// The Vault page as a box with keys, files, notes, import and export draws it (#5656), with the
 /// drafts' made-up items: three items (`three`), twenty-four with a bot waiting and a token
 /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
 /// refused (`many`), and nothing yet (`empty`). (The page above is an older computer's.)
 const PAGES: &str = include_str!("vault-page.json");
-
-/// The password the stand-in's backup opens with (made up).
-pub const BACKUP_PASSWORD: &str = "made-up horse battery";
 
 #[derive(Clone, Debug)]
 pub struct Vault {
@@ -49,8 +46,7 @@ pub struct Vault {
     /// An item only another computer holds that isn't answering: its row, and the box's words
     /// refusing a change to it (#5646).
     pub unanswering: Option<(String, String)>,
-    /// What the Vault's own routes were sent (import, backup, restore), in order: the route, and
-    /// its body with any password as its length.
+    /// What the Vault's own routes were sent (import, export), in order: the route, and its body.
     pub calls: Vec<(String, Value)>,
 }
 
@@ -94,7 +90,7 @@ fn changed(row: &mut Value) {
 }
 
 impl Vault {
-    /// The page as a box with keys, files, notes, import and backup draws it: `three`, `many` or
+    /// The page as a box with keys, files, notes, import and export draws it: `three`, `many` or
     /// `empty` (#5656).
     pub fn drawn(&mut self, which: &str) {
         let pages: Value = serde_json::from_str(PAGES).expect("the Vault page fixture");
@@ -190,6 +186,44 @@ impl Vault {
             changed(row);
         });
         self.unanswering = (!answering).then(|| (id.to_owned(), format!("{holder} isn’t answering, so nothing was changed. Try again once it’s back.")));
+    }
+
+    /// Each integration token's row with its own sheet, as a box that shows them in the Vault
+    /// gives it. `here`: the key of the computer whose box this is, where the app asking is
+    /// on it too; none for an app on another computer, which is given no value to read.
+    pub fn token_sheets(&mut self, here: Option<&str>) {
+        rows_mut(&mut self.page, &mut |row| {
+            let Some(app) = row["integration"].as_str().map(str::to_owned) else { return };
+            let title = row["title"].as_str().unwrap_or_default().to_owned();
+            let line = row["line"].as_str().unwrap_or_default().to_owned();
+            let computer = line.split(" · ").next().unwrap_or_default().to_owned();
+            let sign_in = line.contains("Sign-in");
+            let mut field = json!({ "id": "token", "title": if sign_in { "Sign-in" } else { "Token" }, "kind": "secret", "multi": true, "mono": true, "placeholder": "••••••••",
+                "can": { "why": "Change or remove it in Marketplace › Integrations." } });
+            if sign_in {
+                field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
+            } else if here.is_some() && row["integrationComputer"].as_str() == here {
+                field["shows"] = json!({ "route": format!("kuvo/vault/items/v_{app:0<10}/values"), "field": "token", "reason": format!("show the token for {title}") });
+            } else {
+                field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+            }
+            row["actions"] = json!([{ "id": "show", "title": "Show…", "form": { "title": title, "line": format!("Kept on {computer}"), "submit": "Done", "fields": [field] } }]);
+        });
+    }
+
+    /// The integration token's row `id` is signed out elsewhere: its row goes.
+    pub fn token_signed_out(&mut self, id: &str) {
+        self.take_out(id);
+    }
+
+    /// The integration token's row `id` is kept as another item now (`item`): signed out, and
+    /// signed in again with another.
+    pub fn token_kept_as(&mut self, id: &str, item: &str) {
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] == json!(id) {
+                row["actions"][0]["form"]["fields"][0]["shows"]["route"] = json!(format!("kuvo/vault/items/{item}/values"));
+            }
+        });
     }
 
     /// The vault holds nothing yet, as a new one reads.
@@ -312,20 +346,37 @@ impl Vault {
         });
     }
 
-    /// The Vault's own routes (import, backup, restore), answered on this computer as the box
-    /// does, with made-up items; nothing is read or written on disk.
+    /// The Vault's own routes (import, export), answered on this computer as the box does, with
+    /// made-up items; nothing is read or written on disk.
     fn own_routes(&mut self, method: &str, segments: &[&str], body: &Value) -> (u16, Value) {
-        let mut kept = body.clone();
-        if let Some(password) = kept.get_mut("password") {
-            *password = json!(password.as_str().map(str::len).unwrap_or_default());
-        }
         let route = segments.join("/");
-        self.calls.push((format!("{method} {route}"), kept));
+        self.calls.push((format!("{method} {route}"), body.clone()));
         let path = body["path"].as_str().unwrap_or_default();
         match (method, &segments[2..]) {
             ("POST", ["import", "read"]) if path.contains("encrypted") => (400, json!({ "message": "This Bitwarden or Vaultwarden export is encrypted; export an unencrypted .json or .csv file instead.", "code": "encrypted_export", "source": "bitwarden", "sourceName": "Bitwarden",
                 "help": { "title": "How to export one from Bitwarden", "line": "Open Tools › Export Vault, choose .json (not .json (Encrypted)), and export again. Kuvo will offer to trash the file right after importing." } })),
             ("POST", ["import", "read"]) if path.contains("broken") => (400, json!({ "message": "That file isn’t an export Kuvo can read: Bitwarden, Vaultwarden, 1Password or Proton Pass.", "code": "unsupported_format" })),
+            // (Bitwarden's JSON, as Kuvo's own Export writes it: each kind, and what's like another.)
+            ("POST", ["import", "read"]) if path.contains("bitwarden-export") => {
+                let item = |id: &str, name: &str, kind: &str, more: Value| {
+                    let mut item = json!({ "id": id, "name": name, "kind": kind, "sites": [], "alreadyInVault": false, "duplicateInFile": false });
+                    for (key, value) in more.as_object().into_iter().flatten() {
+                        item[key] = value.clone();
+                    }
+                    item
+                };
+                let items = [
+                    item("i_github", "GitHub", "login", json!({ "site": "github.com", "sites": ["github.com"], "username": "octo@example.com", "alreadyInVault": true, "signInOnly": true, "credentialConflict": false })),
+                    item("i_gitlab", "GitLab", "login", json!({ "site": "gitlab.com", "sites": ["gitlab.com"], "username": "octo@example.com", "signInOnly": false, "credentialConflict": false })),
+                    item("i_github2", "GitHub (work)", "login", json!({ "site": "github.com", "sites": ["github.com"], "username": "octo@example.com", "signInOnly": true, "credentialConflict": true })),
+                    item("i_openai", "OpenAI", "key", json!({ "sourceKind": "api-key", "nameConflict": true })),
+                    item("i_deploy", "Deploy Key", "key", json!({ "sourceKind": "ssh-key", "nameConflict": false })),
+                    item("i_recovery", "GitHub Recovery Codes", "note", json!({ "sourceKind": "secure-note", "readable": false, "nameConflict": false })),
+                    item("i_contact", "App Review Contact", "note", json!({ "sourceKind": "secure-note", "readable": true, "nameConflict": false })),
+                    item("i_card", "Company Card", "note", json!({ "sourceKind": "card", "readable": false, "nameConflict": false })),
+                ];
+                (200, json!({ "token": "t_import0002", "source": "bitwarden", "sourceName": "Bitwarden", "format": "json", "items": items, "skipped": { "cards": 0, "identities": 0, "notes": 0, "other": 0, "archivedOrTrashed": 0, "total": 0 }, "leftOutFields": { "totp": 0, "notes": 0, "customFields": 0, "other": 2 } }))
+            }
             ("POST", ["import", "read"]) => {
                 let named = [("i_cloudflare", "Cloudflare", "dash.cloudflare.com", "ops@acme.dev", false), ("i_figma", "Figma", "figma.com", "design@acme.dev", false), ("i_github", "GitHub", "github.com", "octo@example.com", true), ("i_gitlab", "GitLab", "gitlab.com", "octo@example.com", false), ("i_linear", "Linear", "linear.app", "ops@acme.dev", false), ("i_namecheap", "Namecheap", "namecheap.com", "domains@acme.dev", false), ("i_oldstaging", "Old Staging", "staging.acme.internal", "admin", false), ("i_posthog", "PostHog", "us.posthog.com", "ops@acme.dev", false), ("i_stripe", "Stripe", "dashboard.stripe.com", "billing@acme.dev", false)];
                 let mut items: Vec<Value> = named.iter().map(|(id, name, site, user, already)| json!({ "id": id, "name": name, "site": site, "sites": [site], "username": user, "alreadyInVault": already, "duplicateInFile": false })).collect();
@@ -340,21 +391,12 @@ impl Vault {
                 let failed: Vec<Value> = ids.iter().filter(|id| **id == "i_oldstaging").map(|id| json!({ "sourceId": id, "name": "Old Staging", "reason": "Old Staging has no password in it." })).collect();
                 (200, json!({ "added": added, "failed": failed }))
             }
-            ("POST", ["import", "forget"]) | ("POST", ["backup", "forget"]) => (200, json!({})),
-            ("POST", ["backup"]) if body["password"].as_str().is_some_and(|password| password.chars().count() < 8) => (400, json!({ "message": "Use a password of at least 8 characters.", "code": "password_too_short" })),
-            ("POST", ["backup"]) => {
-                // (The page says when the last one was, as the box reads it again.)
-                if let Some(row) = self.page["groups"].as_array_mut().into_iter().flatten().flat_map(|group| group["rows"].as_array_mut().into_iter().flatten()).find(|row| row["id"] == json!("backup")) {
-                    row["title"] = json!("Last backup: today");
-                    changed(row);
-                }
-                (200, json!({ "path": path, "items": 17, "size": 24_576, "createdAt": 1_796_601_600_000u64, "excluded": [] }))
-            }
-            ("GET", ["backup", "last"]) => (200, json!({ "last": null })),
-            ("POST", ["backup", "open"]) if body["password"] != json!(BACKUP_PASSWORD) => (400, json!({ "message": "That password didn’t open this backup. Try again.", "code": "wrong_password" })),
-            ("POST", ["backup", "open"]) => (200, json!({ "token": "t_backup0001", "createdAt": 1_796_601_600_000u64, "computer": "This Mac", "total": 17, "toAdd": 14, "alreadyInVault": 3, "willRename": 0, "onlyHereCount": 2, "byKind": { "signIns": 8, "apiKeys": 4, "sshKeys": 1, "files": 1, "notes": 0 } })),
-            ("POST", ["backup", "restore"]) => (200, json!({ "added": (0..14).map(|n| json!({ "id": format!("v_restored{n:02}"), "name": format!("Item {n}"), "kind": "login", "renamed": false, "onlyHere": false })).collect::<Vec<_>>(),
-                "alreadyInVault": (["GitHub", "Linear", "Vercel"]).iter().enumerate().map(|(n, name)| json!({ "id": format!("v_kept000{n}"), "name": name, "kind": "login" })).collect::<Vec<_>>(), "failed": [] })),
+            ("POST", ["import", "forget"]) => (200, json!({})),
+            ("POST", ["export"]) if path.contains("exists") => (409, json!({ "message": "That file already exists. Choose a new name." })),
+            ("POST", ["export"]) => (200, json!({ "path": path, "items": 17, "excluded": [
+                { "name": "staging.env", "reason": "Files are not included in this format" },
+                { "name": "GitHub (Kuvo)", "reason": "Integration token" },
+            ] })),
             _ => refused(404, ""),
         }
     }
@@ -399,11 +441,11 @@ impl Settings {
                 return Some(refused(423, "This computer's vault is locked since it started again."));
             }
             let id = id.to_string();
-            let fields = ["password", "value", "text", "issuer_id"];
+            let fields = ["password", "value", "text", "issuer_id", "token"];
             self.vault.shown.push(id.clone());
             return Some((200, json!({ "values": fields.iter().map(|field| (field.to_string(), json!(made_up(&id, field)))).collect::<serde_json::Map<_, _>>() })));
         }
-        if let ["kuvo", "vault", "import" | "backup", ..] = segments {
+        if let ["kuvo", "vault", "import" | "export", ..] = segments {
             return Some(self.vault.own_routes(method, segments, body));
         }
         let ["kuvo", "settings", "vault", tail @ ..] = segments else { return None };

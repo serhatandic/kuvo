@@ -211,11 +211,43 @@ async fn integration_tokens(ctx: &Context) -> Option<(Value, Option<String>)> {
         (value.clone(), (age >= 30 || state.failed).then(|| if age < 60 { format!("Last read {age} sec ago") } else { format!("Last read {} min ago", age / 60) }))
     })
 }
+/// The action an integration token's row opens in place: its form only shows, and sends nothing.
+const SHOW_TOKEN: &str = "show";
+
+/// Whether `action` of the row `row` only shows an integration's token: nothing in its form can be
+/// changed, so there's nothing to check (and a check's page, read quietly, lists no tokens).
+pub(super) fn only_shows(row: &str, action: &str) -> bool {
+    row.starts_with("integration-") && action == SHOW_TOKEN
+}
+
+/// What an integration token's row opens, over the Vault page: the token of that
+/// integration on that computer, read by the vault's values route only when Show is pressed. Only
+/// the app on the computer that keeps it can show it (`local_caller`, vault-08.md); anywhere else,
+/// and for a sign-in, the field says why not, with nothing to read.
+fn token_form(kept: &Value, local_caller: bool) -> Value {
+    let (title, computer) = (text(&kept["title"]), text(&kept["computerName"]));
+    let sign_in = kept["auth"] == "oauth";
+    let mut field = json!({"id":"token","title":if sign_in {"Sign-in"} else {"Token"},"kind":"secret","multi":true,"mono":true,"placeholder":"••••••••",
+        "can":{"why":"Change or remove it in Marketplace › Integrations."}});
+    if sign_in {
+        field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
+    } else if kept["here"] != true || !local_caller {
+        field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+    } else if let Some(item) = kept["item"].as_str() {
+        field["shows"] = json!({"route":format!("kuvo/vault/items/{item}/values"),"field":"token","reason":format!("show the token for {title}")});
+    } else {
+        field["line"] = json!("Its value couldn’t be read just now. Open it again in a moment.");
+    }
+    json!({"title":title,"line":format!("Kept on {computer}"),"submit":"Done","fields":[field]})
+}
+
 /// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
-/// integration and the computer, its value hidden, opening the integration's sheet at that
-/// computer's row (`integrationComputer`). Nothing here
-/// changes or deletes it: that's Integrations'.
-fn integration_row(kept: &Value) -> Value {
+/// integration and the computer, its value hidden, opening its own sheet here (`token_form`).
+/// Nothing here changes or deletes it: that's Integrations'.
+/// COMPAT(2027-03-11): an app from before that sheet opens the integration's in Integrations, at
+/// that computer's row (`integration`, `integrationComputer`). Goes when all supported peers,
+/// clients and rollback releases use the replacement.
+fn integration_row(kept: &Value, local_caller: bool) -> Value {
     let (app, computer) = (text(&kept["app"]), text(&kept["computer"]));
     let what = if kept["auth"] == "oauth" { "Sign-in" } else { "Token" };
     let mut line = format!("{} · {what} ••••••••", text(&kept["computerName"]));
@@ -223,7 +255,8 @@ fn integration_row(kept: &Value) -> Value {
         line.push_str(&format!(" · {} refused it", text(&kept["title"])));
     }
     let mut row = json!({"id":format!("integration-{app}-{computer}"),"title":kept["title"],"line":line,"kind":"open","integration":app,"integrationComputer":computer,
-        "badge":{"words":"Managed in Integrations","tone":"quiet"}});
+        "badge":{"words":"Managed in Integrations","tone":"quiet"},
+        "actions":[{"id":SHOW_TOKEN,"title":"Show…","form":token_form(kept, local_caller)}]});
     if kept["refused"] == true { row["tone"] = json!("warning"); }
     if let Some(logo) = kept["logo"].as_str() { row["logo"] = json!(logo); }
     row
@@ -621,6 +654,12 @@ fn ask_row(ask: &Value, known: &Facts, confirms: bool, computer: &str) -> Value 
     }
     row["actions"] = json!(actions);
     row
+}
+/// An integration's token in the activity, by the integration's name (`titles`, by its id) rather
+/// than the name its vault item is kept under. None for anything else.
+fn token_name(item_name: &str, titles: &BTreeMap<String, String>) -> Option<String> {
+    let (app, _) = item_name.strip_prefix("Marketplace · ").filter(|_| crate::marketplace::connections::is_cred_name(item_name))?.rsplit_once(" · ")?;
+    Some(format!("{} token", titles.get(app).map_or(app, String::as_str)))
 }
 fn activity_sentence(entry: &Value) -> String {
     let what = text(&entry["what"]);
@@ -1154,9 +1193,11 @@ pub async fn read(ctx: &Context) -> Value {
     // changed only in Integrations. It asks every computer, so it isn't read for a search or a
     // form's check, and a page never waits long on it: past a moment, what was last heard is shown.
     let integration_tokens = if !ctx.searching && !ctx.quiet { integration_tokens(ctx).await } else { None };
+    let mut token_titles = BTreeMap::new();
     if let Some((kept, age)) = integration_tokens {
         let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
-        let items = tokens.iter().map(integration_row).collect::<Vec<_>>();
+        token_titles = tokens.iter().map(|kept| (text(&kept["app"]).to_owned(), text(&kept["title"]).to_owned())).collect();
+        let items = tokens.iter().map(|kept| integration_row(kept, local_caller)).collect::<Vec<_>>();
         if !items.is_empty() {
             let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens", items.len()) };
             let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."});
@@ -1190,8 +1231,17 @@ pub async fn read(ctx: &Context) -> Value {
         ]);
         pause["title"] = json!("Agents’ Access");
         groups.push(pause);
+        // Export: only from the app on this computer, where the file is written.
+        if local_caller && count > 0 {
+            let mut export = group("export", vec![json!({"id":"export","title":"Export Items","kind":"actions",
+                "line":"Save your items to a file in Bitwarden’s format, which other password managers and Kuvo can import.",
+                "actions":[{"id":"export","title":"Export…","sheet":"vault-export"}]})]);
+            export["title"] = json!("Export");
+            groups.push(export);
+        }
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}
+            if let Some(name)=entry["itemName"].as_str().and_then(|name|token_name(name,&token_titles)){entry["itemName"]=json!(name);}
             let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|{let at=at.to_zoned(zone.clone());format!("{}, {}",capitalized(&day_words(at.clone(),&now)),at.strftime("%-I:%M %p"))}).unwrap_or_default();
             let line=std::iter::once(when).chain(entry["computer"].as_str().map(str::to_owned)).chain(entry["why"].as_str().map(str::to_owned)).filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
             let mut row=json!({"id":format!("activity-{}",text(&entry["id"])),"title":activity_sentence(&entry),"line":line,"kind":"status"});
@@ -1574,7 +1624,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let id = text(&at["id"]);
     let form = &action["form"];
     let action = text(&action["id"]);
-    if id == "items" && action == "import" {
+    if (id == "items" && action == "import") || (id == "export" && action == "export") {
         // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
         // Goes when all supported peers, clients and rollback releases use the replacement.
         return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));
@@ -1883,15 +1933,63 @@ mod tests {
     }
 
     /// An integration's token is listed by the integration and the computer keeping it, its value
-    /// hidden; it opens the integration's sheet and offers nothing to change it here (#5638).
+    /// hidden; it opens its own sheet in the Vault, with nothing to change there (#5638).
     #[test]
-    fn an_integration_token_row_names_its_computer_hides_its_value_and_opens_integrations() {
-        let row = integration_row(&json!({"app":"github","title":"GitHub","auth":"token","computer":"k1","computerName":"Desk","here":false,"logo":"kuvo/marketplace/apps/github/logo"}));
+    fn an_integration_token_row_names_its_computer_hides_its_value_and_opens_in_the_vault() {
+        let kept = json!({"app":"github","title":"GitHub","auth":"token","computer":"k1","computerName":"Desk","here":false,"logo":"kuvo/marketplace/apps/github/logo"});
+        let mut row = integration_row(&kept, true);
+        let actions = row.as_object_mut().unwrap().remove("actions").unwrap();
+        // (What an app from before its sheet reads: the integration, at that computer's row.)
         assert_eq!(row, json!({"id":"integration-github-k1","title":"GitHub","line":"Desk · Token ••••••••","kind":"open","integration":"github","integrationComputer":"k1",
             "badge":{"words":"Managed in Integrations","tone":"quiet"},"logo":"kuvo/marketplace/apps/github/logo"}));
-        let refused = integration_row(&json!({"app":"notion","title":"Notion","auth":"oauth","computer":"k2","computerName":"hetzner","here":true,"refused":true}));
+        assert_eq!(actions.as_array().unwrap().len(), 1);
+        assert!(only_shows("integration-github-k1", actions[0]["id"].as_str().unwrap()) && !only_shows("item-v_abcdefghij", "show"));
+        assert_eq!((actions[0]["form"]["title"].as_str(), actions[0]["form"]["line"].as_str()), (Some("GitHub"), Some("Kept on Desk")));
+        assert!(actions[0]["form"]["fields"][0]["can"]["why"].is_string(), "nothing to change here");
+        let refused = integration_row(&json!({"app":"notion","title":"Notion","auth":"oauth","computer":"k2","computerName":"hetzner","here":true,"refused":true}), true);
         assert_eq!((refused["line"].as_str(), refused["tone"].as_str()), (Some("hetzner · Sign-in •••••••• · Notion refused it"), Some("warning")));
-        assert!(refused.get("actions").is_none() && refused.get("logo").is_none());
+        assert!(refused.get("logo").is_none());
+    }
+
+    /// Two computers each keep a token for the same integration: each one's page reads only its
+    /// own, for the app on that computer alone. The other computer's, an app elsewhere and a
+    /// sign-in get no route to read and a plain reason.
+    #[test]
+    fn a_token_is_read_only_by_the_app_on_the_computer_that_keeps_it() {
+        let kept = |computer: &str, here: bool, item: Option<&str>| {
+            let mut kept = json!({"app":"github","title":"GitHub","auth":"token","computer":format!("{computer}-key"),"computerName":computer,"here":here});
+            if let Some(item) = item { kept["item"] = json!(item); }
+            kept
+        };
+        // (As the page carries it: with its revisions, and only a values route that's the vault's.)
+        let field = |kept: &Value, local: bool| super::super::kit::row(integration_row(kept, local))["actions"][0]["form"]["fields"][0].clone();
+        for (computer, item) in [("Studio", "v_studio0001"), ("Desk", "v_desk000001")] {
+            let own = field(&kept(computer, true, Some(item)), true);
+            assert_eq!(own["shows"], json!({"route":format!("kuvo/vault/items/{item}/values"),"field":"token","reason":"show the token for GitHub"}));
+            assert!(own.get("value").is_none() && own.get("line").is_none());
+            for hidden in [field(&kept(computer, true, Some(item)), false), field(&kept(computer, false, None), true), field(&kept(computer, false, None), false)] {
+                assert!(hidden.get("shows").is_none(), "{hidden}");
+                assert_eq!(hidden["line"], format!("Its value is shown only in Kuvo on {computer}."));
+            }
+        }
+        // Named as another computer's, it's never read here, whatever else the list says.
+        assert!(field(&kept("Desk", false, Some("v_desk000001")), true).get("shows").is_none());
+        // Kept here, but its vault couldn't say where: said, not guessed.
+        let unread = field(&kept("Studio", true, None), true);
+        assert!(unread.get("shows").is_none() && unread["line"].as_str().unwrap().contains("couldn’t be read"));
+        let mut sign_in = kept("Studio", true, Some("v_studio0001"));
+        sign_in["auth"] = json!("oauth");
+        let sign_in = field(&sign_in, true);
+        assert!(sign_in.get("shows").is_none() && sign_in["line"].as_str().unwrap().contains("signed in through GitHub"));
+    }
+
+    /// A token looked at is named by its integration in the activity, not by its vault item's name.
+    #[test]
+    fn a_shown_token_is_named_by_its_integration_in_the_activity() {
+        let titles = BTreeMap::from([("github".to_owned(), "GitHub".to_owned())]);
+        assert_eq!(token_name("Marketplace · github · 0123456789abcdef", &titles).as_deref(), Some("GitHub token"));
+        assert_eq!(token_name("Marketplace · linear · 0123456789abcdef", &titles).as_deref(), Some("linear token"));
+        assert_eq!(token_name("Stripe", &titles), None);
     }
 
     #[test]
