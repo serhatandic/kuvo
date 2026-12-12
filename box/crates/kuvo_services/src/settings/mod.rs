@@ -170,7 +170,7 @@ impl Settings {
             Section::Advanced | Section::Accounts => vec![],
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Usage => vec![],
-            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
+            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec![

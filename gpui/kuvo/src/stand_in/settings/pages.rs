@@ -273,7 +273,9 @@ impl Settings {
         fn chosen(picked: &str) -> Option<&str> {
             Some(picked).filter(|picked| *picked != new_sessions::AUTOMATIC)
         }
-        stamped(new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking)))
+        let mut page = new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking));
+        new_sessions::add_access(&mut page, &self.approval.answer());
+        stamped(page)
     }
 
     /// As a box describes it (`kuvo_protocol::settings_pages::clock`): the zone set, else its own
@@ -338,7 +340,7 @@ impl Settings {
                 let picked = value.as_str().unwrap_or_default().to_owned();
                 if which == "agent" { self.new_agent = picked } else { self.new_thinking = picked }
             }
-            ("permissions", "default-mode") => {
+            ("permissions" | "new-sessions", "default-mode") => {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }

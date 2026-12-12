@@ -167,7 +167,6 @@ fn fast_is_offered_where_the_provider_has_it_and_kept_by_the_box(cx: &mut TestAp
     assert!(shown(cx, "model-permissions") && !shown(cx, "model-speed"));
     click(cx, "model-rail-codex");
     click(cx, "model-row-codex-cli/gpt-6-luna");
-    click(cx, "model-chip");
     assert!(shown(cx, "model-speed-standard"));
     click(cx, "model-speed-priority");
     assert!(shown(cx, "model-picker"), "a speed isn't a pick");

@@ -69,7 +69,9 @@ fn it_opens_on_the_models_provider_and_a_pick_puts_the_conversation_on_it(cx: &m
     assert!(!shown(cx, "model-row-openai/gpt-6"));
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
-    assert!(!shown(cx, "model-picker"), "a pick closes it");
+    assert!(shown(cx, "model-picker"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     // At its own effort, until one's picked beside it.
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "openai", "id": "gpt-6" })]);
     assert_eq!(chip(&workspace, cx).as_deref(), Some("GPT-6"));
@@ -956,4 +958,94 @@ fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut 
         workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
     });
     assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
+}
+
+fn choose_gpt(cx: &mut VisualTestContext) {
+    click(cx, "model-chip");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "model-effort-high"), "continue in GPT's reasoning column");
+}
+
+#[gpui::test]
+fn flow_click_then_thinking(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand.clone());
+    choose_gpt(cx);
+    click(cx, "model-effort-xhigh");
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(picked(&stand).last().unwrap(), &json!({"providerID":"openai","id":"gpt-6","variant":"xhigh"}));
+}
+
+#[gpui::test]
+fn flow_right_then_down_and_enter(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand.clone());
+    click(cx, "model-chip");
+    cx.simulate_input("gpt 6");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(shown(cx, "model-effort-xhigh"));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(picked(&stand).last().unwrap()["variant"], "medium");
+}
+
+#[gpui::test]
+fn flow_escape_keeps_the_model(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = conversation(cx, stand);
+    choose_gpt(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(chip(&workspace, cx).as_deref(), Some("GPT-6"));
+}
+
+#[gpui::test]
+fn flow_outside_keeps_the_model(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = conversation(cx, stand);
+    choose_gpt(cx);
+    cx.simulate_click(gpui::point(px(1200.), px(200.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(chip(&workspace, cx).as_deref(), Some("GPT-6"));
+}
+
+#[gpui::test]
+fn flow_enter_keeps_current_thinking(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand);
+    click(cx, "model-chip");
+    click(cx, "model-effort-high");
+    click(cx, "model-chip");
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert!(shown(cx, "model-chip-effort-High"));
+}
+
+#[gpui::test]
+fn flow_double_click_keeps_current_thinking(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand);
+    click(cx, "model-chip");
+    click(cx, "model-effort-high");
+    click(cx, "model-chip");
+    let row = "model-row-anthropic/claude-opus-5-5";
+    let position = bounds(cx, row).unwrap().center();
+    click(cx, row);
+    assert!(shown(cx, "model-picker"));
+    let button = gpui::MouseButton::Left;
+    let modifiers = Modifiers::default();
+    cx.simulate_event(gpui::MouseDownEvent { button, position, modifiers, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count: 2 });
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert!(shown(cx, "model-chip-effort-High"));
 }
