@@ -36,13 +36,14 @@ and its entry in the repo's `THIRD_PARTY_LICENSES.txt` (`scripts/third-party-lic
 | ring | Apache-2.0 AND ISC | The cryptography under that TLS | kuvo_box (through rustls) |
 | rustls-webpki | ISC | Checking the relay's certificate | kuvo_box (through rustls) |
 | webpki-roots | CDLA-Permissive-2.0 | The certificate authorities the relay's certificate is checked against (Mozilla's list, as data) | kuvo_box |
+| jpeg-decoder | MIT OR Apache-2.0 | Reading streamed browser pictures with separate colour scans | kuvo |
 | alacritty_terminal (with vte, and polling, rustix-openpty, signal-hook, home it builds with) | Apache-2.0 (vte, polling, signal-hook, home: MIT OR Apache-2.0; rustix-openpty: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) | The side panel's terminal: its screen, scrollback, selection and escape sequences (only its model of a terminal; the shell runs on the box) | kuvo |
 
 GPUI's `test-support` feature (Apache-2.0, same crate) is used only by the tests and the
 `shots` binary. `tempfile` (MIT OR Apache-2.0) gives `kuvo_box`'s tests and example folders of
 their own. Before the link, every crate `kuvo_box` used was already in the build (below); the link's are
-the first it adds. The app, `kuvo`, uses only crates already in the build and listed here, and
-`alacritty_terminal` (Apache-2.0) for its terminal, the first it adds. Zed's own terminal crates
+the first it adds. The app, `kuvo`, adds `alacritty_terminal` for its terminal and
+`jpeg-decoder` for its browser. Zed's own terminal crates
 (GPL-3.0) are never used or copied.
 
 GPUI also brings in other crates from Zed's repository, all Apache-2.0: `gpui_apple`,
@@ -293,6 +294,7 @@ platform crates, to be checked when the client is built there).
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 |
+| jpeg-decoder | 0.3.2 | MIT OR Apache-2.0 |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 |
 | lebe | 0.5.3 | BSD-3-Clause |

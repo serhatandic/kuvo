@@ -342,6 +342,12 @@ impl BrowserView {
         self.drawn
     }
 
+    /// The pixels the page element paints, for browser scenarios.
+    #[cfg(feature = "stand-in")]
+    pub fn page_pixels(&self) -> Option<&[u8]> {
+        self.shown_picture()?.image.as_bytes(0)
+    }
+
     /// The address field.
     pub fn address(&self) -> &Entity<TextField> {
         &self.address
@@ -1119,14 +1125,31 @@ pub fn shown_address(url: &str) -> String {
 
 /// Decodes a picture's JPEG into the pixels a window draws (BGRA).
 fn decode(frame: Frame) -> Decoded {
-    let image = image::load_from_memory_with_format(&frame.jpeg, image::ImageFormat::Jpeg).ok().map(|decoded| {
-        let mut pixels = decoded.into_rgba8();
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-    });
+    let image = page_image(&frame.jpeg).map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
     Decoded { frame, image }
+}
+
+// Chrome can send baseline 4:2:0 JPEGs with Y, Cb and Cr in separate scans. The image
+// crate's zune-jpeg 0.5.15 accepts these but leaves alternating rows green.
+fn page_image(jpeg: &[u8]) -> Option<image::RgbaImage> {
+    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    // The browser host caps the view at 3840 × 2160 CSS pixels and 2× scale.
+    if width > 7680 || height > 4320 {
+        return None;
+    }
+    let bytes = decoder.decode().ok()?;
+    let mut pixels = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, bytes)?),
+        jpeg_decoder::PixelFormat::L8 => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, bytes)?),
+        _ => return None,
+    }.into_rgba8();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(pixels)
 }
 
 fn hundredths(value: f64) -> f64 {
