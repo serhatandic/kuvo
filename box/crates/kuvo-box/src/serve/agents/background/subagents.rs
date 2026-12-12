@@ -13,12 +13,14 @@
 //! Commands a conversation or a subagent left running are never subagents: they're Processes.
 use super::Listed;
 use kuvo_agents::background::AT_WORK_LIMIT;
+use kuvo_protocol::display_words::{self, CountPiece};
 use kuvo_protocol::routes::{
     get_kuvo_work_subagents_session as panel,
     types::{
         GetKuvoWorkSubagentsSessionStatus200ActiveItem as Active,
         GetKuvoWorkSubagentsSessionStatus200DoneItem as Done,
         GetKuvoWorkSubagentsSessionStatus200DoneItemState as State,
+        GetKuvoWorkSubagentsSessionStatus200WordsItem as Piece,
     },
 };
 use serde::Deserialize;
@@ -338,16 +340,24 @@ fn listed(
             .then_with(|| b.session.cmp(&a.session))
     });
     done.truncate(DONE_MOST);
-    (panel::Status200 { active, done }, due)
+    (panel::Status200 { active, done, words: None, row_words: None }, due)
 }
 
-/// Only the client's read needs the wording deadline; at-work decisions do not.
+fn pieces(pieces: Vec<CountPiece>) -> Option<Vec<Piece>> {
+    Some(pieces.into_iter().map(|piece| Piece { text: piece.text, short: piece.short, attention: piece.attention.then_some(true) }).collect())
+}
+
+/// Only the client's read needs the words and their deadline; at-work decisions do not.
 fn worded(mut panel: panel::Status200, mut due: Option<u64>, now: u64) -> (panel::Status200, Option<u64>) {
     let mut age = |at: &serde_json::Number| {
-        let said = kuvo_protocol::display_words::age(at.as_f64()?, now as f64)?;
+        let said = display_words::age(at.as_f64()?, now as f64)?;
         due = due.into_iter().chain(said.changes_at.and_then(|at| u64::try_from(at).ok())).min();
         Some(said)
     };
+    let asking = panel.active.iter().filter(|row| row.asking).count();
+    let (working, done) = (panel.active.len() - asking, panel.done.len());
+    panel.words = pieces(display_words::at_work(working, asking));
+    panel.row_words = pieces(display_words::subagents_row(working, asking, done));
     for row in &mut panel.active {
         if let Some(said) = age(&row.since) {
             row.since_words = Some(said.words);
@@ -489,6 +499,34 @@ mod tests {
             let (read, _) = listed(|id| list.0.get(id).cloned(), &models, "ses_lead", Vec::new(), NOW);
             assert_eq!(read.active.iter().map(|row| (row.session.as_str(), row.asking)).collect::<Vec<_>>(), [("ses_ask", true)], "{agent}");
         }
+    }
+
+    /// The list says its own heading and row: how many wait on you and work, and how many are done
+    /// (or, with none done, the heading's words); nothing where there are none.
+    #[test]
+    fn the_list_words_its_heading_and_its_row() {
+        let words = |list: &List| {
+            let (read, due) = listed(|id| list.0.get(id).cloned(), &Models(Vec::new()), "ses_lead", Vec::new(), NOW);
+            let (read, _) = worded(read, due, NOW);
+            let said = serde_json::to_value(read).unwrap();
+            (said["words"].clone(), said["rowWords"].clone())
+        };
+        let asking = json!({ "text": "1 waiting for you", "short": "1 waiting", "attention": true });
+        assert_eq!(words(&List::new(true, &[])), (json!([]), json!([])), "none");
+
+        let mut list = List::new(true, &["ses_a", "ses_b"]);
+        list.child("codex", "ses_a", "ses_lead", true, None).child("codex", "ses_b", "ses_lead", true, None);
+        assert_eq!(words(&list), (json!([{ "text": "2 working" }]), json!([{ "text": "2 working" }])), "at work, none done");
+
+        list.fact("ses_b", "ownAsk", json!(true));
+        let mixed = json!([asking, { "text": " · 1 working" }]);
+        assert_eq!(words(&list), (mixed.clone(), mixed), "one waiting on you, said first");
+
+        list.child("codex", "ses_a", "ses_lead", false, Some("succeeded"));
+        assert_eq!(words(&list), (json!([asking]), json!([{ "text": "1 done" }])), "one done");
+
+        list.child("codex", "ses_b", "ses_lead", false, Some("failed"));
+        assert_eq!(words(&list), (json!([]), json!([{ "text": "2 done" }])), "all done");
     }
 
     /// An end never seen doesn't leave a subagent at work for good: a foreground one stops

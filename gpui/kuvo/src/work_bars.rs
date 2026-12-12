@@ -16,6 +16,7 @@ use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background};
 use kuvo_box::bots::{WorkSession, WorkState};
+use kuvo_box::display_words::CountPiece;
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
 use kuvo_box::{BoxClient, Follow, Where};
@@ -583,14 +584,17 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
     Some((service, path, color))
 }
 
-/// A heading's words from the box's counts, what waits on you first: ("1 waiting for you",
-/// " · 3 working"), "1 waiting" in a narrow card. The working words give way as room runs out, the
-/// waiting ones never do (#5314). The box should send them (#5293); until then, written here and
-/// only here.
-fn counts_words(working: usize, asking: usize, roomy: bool) -> (Option<String>, Option<String>) {
-    let waiting = (asking > 0).then(|| if roomy { format!("{asking} waiting for you") } else { format!("{asking} waiting") });
-    let working = (working > 0).then(|| if asking > 0 { format!(" · {working} working") } else { format!("{working} working") });
-    (waiting, working)
+/// A line of counts as one text for the room there is, and the part of it that waits on you.
+fn counts_line(pieces: &[CountPiece], roomy: bool) -> (String, Option<std::ops::Range<usize>>) {
+    let (mut line, mut attention) = (String::new(), None);
+    for piece in pieces {
+        let start = line.len();
+        line.push_str(piece.fitting(roomy));
+        if piece.attention && attention.is_none() {
+            attention = Some(start..line.len());
+        }
+    }
+    (line, attention)
 }
 
 impl Focusable for WorkBars {
@@ -1187,17 +1191,20 @@ impl ActivityCard {
         width <= px(0.) || width >= CARD_ROOMY
     }
 
-    /// A heading's counts, what waits on you first in the attention colour; the working count
-    /// gives way as room runs out, never the waiting one.
-    fn counts_meta(&self, selector: &str, working: usize, asking: usize, cx: &Context<Self>) -> AnyElement {
+    /// A heading's counts as its box words them, what waits on you in the attention colour; the
+    /// others give way as room runs out, never that one.
+    fn counts_meta(&self, selector: &str, pieces: &[CountPiece], cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let (waiting, working) = counts_words(working, asking, self.roomy());
-        let words = format!("{}{}", waiting.as_deref().unwrap_or(""), working.as_deref().unwrap_or(""));
-        let (all, waiting_selector, working_selector) = (format!("{selector}-{words}"), format!("{selector}-waiting"), format!("{selector}-working"));
+        let roomy = self.roomy();
+        let all = format!("{selector}-{}", counts_line(pieces, roomy).0);
         div().debug_selector(move || all).w_full().min_w_0().flex().overflow_hidden()
             .text_ui(TypeSize::Caption).text_color(c.text_faint)
-            .children(waiting.map(|words| div().debug_selector(move || waiting_selector).flex_none().text_color(c.warning_text).child(words)))
-            .children(working.map(|words| div().debug_selector(move || working_selector).min_w_0().truncate().child(words)))
+            .children(pieces.iter().map(|piece| {
+                let words = piece.fitting(roomy).to_owned();
+                let selector = format!("{selector}-{}", if piece.attention { "waiting" } else { "working" });
+                let part = div().debug_selector(move || selector);
+                if piece.attention { part.flex_none().text_color(c.warning_text).child(words) } else { part.min_w_0().truncate().child(words) }
+            }))
             .into_any_element()
     }
 
@@ -1209,24 +1216,15 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let list = self.subagents.as_ref()?;
         let marks: Vec<Option<String>> = list.active.iter().map(|row| row.provider.clone()).chain(list.done.iter().map(|row| row.provider.clone())).collect();
-        let asking = list.active.iter().filter(|row| row.asking).count();
-        let (working, asking, done) = (list.active.len() - asking, asking, list.done.len());
-        if working + asking + done == 0 {
+        if list.active.is_empty() && list.done.is_empty() {
             return None;
         }
         // Each mark once, in the order they're listed (the newest at work first).
         let mut seen = HashSet::new();
         let marks: Vec<Option<String>> = marks.into_iter().filter(|mark| seen.insert(mark.clone())).take(SUBAGENT_MARKS).collect();
         // (What works and waits is said in its heading; its row says how many are done, or, with
-        // none done yet, the same words.)
-        let (waiting_words, working_words) = counts_words(working, asking, self.roomy());
-        let (label, attention) = if done > 0 {
-            (format!("{done} done"), None)
-        } else {
-            let waiting_words = waiting_words.unwrap_or_default();
-            let attention = (!waiting_words.is_empty()).then(|| 0..waiting_words.len());
-            (format!("{waiting_words}{}", working_words.unwrap_or_default()), attention)
-        };
+        // none done yet, the same words: both as its box words them.)
+        let (heading, (label, attention)) = (list.heading(), counts_line(&list.row(), self.roomy()));
         let icons = div().flex().flex_none().items_center().gap(px(2.)).children(marks.into_iter().map(|mark| {
             let (selector, face) = match mark.as_deref().and_then(session_mark) {
                 Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element()),
@@ -1262,7 +1260,7 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        let meta = (working + asking > 0).then(|| self.counts_meta("activity-subagents-words", working, asking, cx));
+        let meta = (!heading.is_empty()).then(|| self.counts_meta("activity-subagents-words", &heading, cx));
         Some(self.section(bars, Section::Subagents, meta, None, vec![row], cx))
     }
 
@@ -2327,13 +2325,12 @@ impl ActivityCard {
         let recent = &bars.recent_rows;
         if sessions.is_empty() && recent.is_empty() { return None; }
         let c = cx.theme().colors.clone();
-        let asking = sessions.iter().filter(|row| row.state == WorkState::Asking).count();
-        let working = sessions.len() - asking;
         let can_stop = bars.bot.is_some() && !sessions.is_empty();
 
         // ("1 waiting for you · 3 working", said once here and on no row: what waits on you first,
         // in the attention colour, and its row an attention dot.)
-        let meta = (!sessions.is_empty()).then(|| self.counts_meta("activity-sessions-words", working, asking, cx));
+        let heading = bars.activity().map(Activity::heading).unwrap_or_default();
+        let meta = (!sessions.is_empty()).then(|| self.counts_meta("activity-sessions-words", &heading, cx));
         let stop_all = can_stop.then(|| {
             Button::new("activity-stop-all", "Stop All")
                 .ghost()
@@ -3432,13 +3429,15 @@ mod tests {
         assert_eq!((told.get("d").map(String::as_str), told.get("e").map(String::as_str)), (Some("one/src"), Some("two/src")));
     }
 
+    /// A line is drawn as its box words it, shorter in a narrow card, only what waits on you marked.
     #[test]
-    fn mixed_activity_says_what_waits_on_you_first() {
-        let words = |working, asking, roomy| { let (a, b) = counts_words(working, asking, roomy); (a.as_deref().map(str::to_owned), b) };
-        assert_eq!(words(2, 1, true), (Some("1 waiting for you".into()), Some(" · 2 working".into())));
-        assert_eq!(words(2, 1, false), (Some("1 waiting".into()), Some(" · 2 working".into())), "a narrow card says it shorter");
-        assert_eq!(words(2, 0, true), (None, Some("2 working".into())));
-        assert_eq!(words(0, 3, true), (Some("3 waiting for you".into()), None));
+    fn a_line_of_counts_marks_only_what_waits_on_you() {
+        let pieces = |value: serde_json::Value| serde_json::from_value::<Vec<CountPiece>>(value).unwrap();
+        let mixed = pieces(json!([{ "text": "1 waiting for you", "short": "1 waiting", "attention": true }, { "text": " · 2 working" }]));
+        assert_eq!(counts_line(&mixed, true), ("1 waiting for you · 2 working".into(), Some(0..17)));
+        assert_eq!(counts_line(&mixed, false), ("1 waiting · 2 working".into(), Some(0..9)), "a narrow card says it shorter");
+        assert_eq!(counts_line(&pieces(json!([{ "text": "24 done" }])), false), ("24 done".into(), None));
+        assert_eq!(counts_line(&[], true), (String::new(), None));
     }
 
     #[test]
