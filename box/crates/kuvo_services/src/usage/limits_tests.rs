@@ -574,6 +574,182 @@ mod notice_and_peer_tests {
         assert_eq!(ag_shown(&b, at), newest);
     }
 
+    /// What agy answers when it leaves Gemini's week out: the other three limits.
+    fn ag_without_week(read: u64) -> Vec<Window> {
+        let mut answer = ag_answer(read, 0);
+        answer.retain(|limit| limit.id != "gemini-weekly");
+        if read >= START + 72 * HOUR {
+            answer.last_mut().unwrap().resets_at = Some(read + 72 * HOUR);
+        }
+        answer
+    }
+    /// All four again, with Gemini's new week 20% used.
+    fn ag_next_week(read: u64) -> Vec<Window> {
+        let mut answer = ag_without_week(read);
+        answer.push(ag_limit("gemini-weekly", read, 0.2, read + 100 * HOUR));
+        answer
+    }
+    /// The one account's figure, the same on its card and its ring: its tone and percent left.
+    fn figure(service: &Service, at: u64) -> (String, Option<f64>) {
+        let answer = service.answer(at);
+        assert_eq!(answer["data"]["rows"].as_array().unwrap().len(), 1, "{answer}");
+        let card = &answer["data"]["rows"][0]["card"];
+        let meter = &answer["data"]["rail"][0]["meter"];
+        assert_eq!((&meter["tone"], &meter["left"]), (&card["tone"], &card["left"]), "{answer}");
+        (
+            card["tone"].as_str().unwrap().into(),
+            card["left"].as_f64().map(|left| (left * 100.).round()),
+        )
+    }
+    fn unknown() -> (String, Option<f64>) {
+        ("unknown".into(), None)
+    }
+    fn calm(left: f64) -> (String, Option<f64>) {
+        ("calm".into(), Some(left))
+    }
+    /// The mail as a computer from before this wrote it: limits its partial readings left out
+    /// are gone once they reset, and only Claude's complete readings are marked.
+    fn older_mail(from: &Service, at: u64) -> Value {
+        let mut wire = from.peer_snapshot(None, at).wire();
+        for account in wire["accounts"].as_array_mut().unwrap() {
+            account.as_object_mut().unwrap().shift_remove("windowSetRead");
+            account["windows"].as_array_mut().unwrap()
+                .retain(|limit| limit["resetsAt"].as_u64().is_none_or(|reset| reset > at));
+        }
+        wire
+    }
+    fn take_mail(to: &Service, wire: &Value, at: u64) {
+        to.take_peer("peer", "Peer", Reading::from(wire, at, None).unwrap(), at);
+    }
+
+    /// A week that reset and wasn't in the answers since may be used up again: the room in the
+    /// other limits isn't the account's.
+    #[tokio::test]
+    async fn a_limit_left_out_after_its_reset_keeps_the_account_unknown_until_a_complete_reading() {
+        let (_home, service, account) = ag_fixture().await;
+        ag_read(&service, &account, ag_answer(START, START + 2 * HOUR), false, START);
+        let at = START + 3 * HOUR;
+        // (Also once the week is older than it lasts, so no longer listed.)
+        for read in [at, at + MIN, START + 8 * 24 * HOUR] {
+            ag_read(&service, &account, ag_without_week(read), true, read);
+            assert_eq!(figure(&service, read), unknown());
+            // What was read is still shown as current.
+            let answer = service.answer(read);
+            let lines = answer["data"]["rows"][0]["card"]["lines"].as_array().unwrap();
+            assert_eq!(lines.iter().filter(|line| line["stale"] != true).count(), 3, "{answer}");
+        }
+        let read = START + 8 * 24 * HOUR + MIN;
+        ag_read(&service, &account, ag_next_week(read), false, read);
+        assert_eq!(figure(&service, read), calm(80.));
+        // A complete answer without the week says it's gone, and later partial ones don't undo it.
+        ag_read(&service, &account, ag_without_week(read + MIN), false, read + MIN);
+        ag_read(&service, &account, ag_without_week(read + 2 * MIN), true, read + 2 * MIN);
+        assert_eq!(figure(&service, read + 2 * MIN), calm(90.));
+    }
+
+    /// The same through another computer, on this version or an older one that forgets the week.
+    #[tokio::test]
+    async fn a_limit_another_computer_left_out_after_its_reset_keeps_the_account_unknown() {
+        let peers = BTreeMap::from([("peer".into(), "Peer".into())]);
+        let current = |from: &Service, at: u64| from.peer_snapshot(None, at).wire();
+        for mail in [older_mail as fn(&Service, u64) -> Value, current] {
+            let at = START + 3 * HOUR;
+            // Who answers completely in the end: that computer, this one, or this one without a week.
+            for last in ["theirs", "ours", "ours, no week"] {
+                let (_there_home, there, account) = ag_fixture().await;
+                let (_here_home, here, _) = ag_fixture().await;
+                here.peer_roster(&peers, None, START);
+                ag_read(&there, &account, ag_answer(START, START + 2 * HOUR), false, START);
+                take_mail(&here, &mail(&there, START), START);
+                for read in [at, at + MIN] {
+                    ag_read(&there, &account, ag_without_week(read), true, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    assert_eq!(figure(&here, read), unknown(), "{last}");
+                }
+                let read = at + 2 * MIN;
+                if last == "theirs" {
+                    ag_read(&there, &account, ag_next_week(read), false, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    assert_eq!(figure(&here, read), calm(80.));
+                } else if last == "ours" {
+                    ag_read(&here, &account, ag_next_week(read), false, read);
+                    assert_eq!(figure(&here, read), calm(80.));
+                } else {
+                    ag_read(&here, &account, ag_without_week(read), false, read);
+                    assert_eq!(figure(&here, read), calm(90.));
+                    // Partial answers on either computer don't bring the week back.
+                    let read = read + MIN;
+                    ag_read(&there, &account, ag_without_week(read), true, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    ag_read(&here, &account, ag_without_week(read + MIN), true, read + MIN);
+                    assert_eq!(figure(&here, read + MIN), calm(90.));
+                }
+            }
+        }
+    }
+
+    /// An account with one limit is complete however its answers are marked, also as the limit's
+    /// next month is a day longer.
+    #[tokio::test]
+    async fn an_account_with_a_single_limit_stays_known_through_partial_answers() {
+        let (_there_home, there, antigravity) = ag_fixture().await;
+        let (_here_home, here, _) = ag_fixture().await;
+        here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+        let cursor = Account {
+            service: Provider::Cursor, provider: "cursor".into(), ..antigravity
+        };
+        let total = |read: u64, used: f64, days: u32, reset: u64| Window {
+            id: "total".into(), used, minutes: Some(days * 1440), resets_at: Some(reset),
+            model: None, name: Some("Total usage".into()), amount: None, read, source: Source::Usage,
+        };
+        let at = START + 3 * HOUR;
+        for (read, limit, partial, left) in [
+            (START, total(START, 0.4, 30, START + 2 * HOUR), false, 60.),
+            (at, total(at, 0.1, 31, at + 30 * 24 * HOUR), true, 90.),
+            (at + MIN, total(at + MIN, 0.1, 31, at + 30 * 24 * HOUR), true, 90.),
+        ] {
+            ag_read(&there, &cursor, vec![limit], partial, read);
+            take_mail(&here, &older_mail(&there, read), read);
+            for service in [&there, &here] {
+                assert_eq!(figure(service, read), calm(left));
+                let answer = service.answer(read);
+                assert_eq!(answer["data"]["rows"][0]["windows"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    /// A limit one account left out is never another's, nor one whose account isn't known.
+    #[tokio::test]
+    async fn a_limit_left_out_stays_with_its_own_account() {
+        let at = START + 3 * HOUR;
+        for (before, after) in [
+            (json!("abcdefabcdefabcd"), json!("fedcba9876543210")),
+            (Value::Null, Value::Null),
+        ] {
+            let (_there_home, there, account) = ag_fixture().await;
+            let (_here_home, here, _) = ag_fixture().await;
+            here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+            for (read, answer, partial, identity) in [
+                (START, ag_answer(START, START + 2 * HOUR), false, before),
+                (at, ag_without_week(at), true, after),
+            ] {
+                ag_read(&there, &account, answer, partial, read);
+                let mut wire = older_mail(&there, read);
+                wire["accounts"][0]["identity"] = identity;
+                take_mail(&here, &wire, read);
+            }
+            assert_eq!(figure(&here, at), calm(90.));
+        }
+        // Another account signed in on this computer.
+        let (_home, service, account) = ag_fixture().await;
+        ag_read(&service, &account, ag_answer(START, START + 2 * HOUR), false, START);
+        let other = Account {
+            identity: Some("fedcba9876543210".into()), sign_in: "other".into(), ..account
+        };
+        ag_read(&service, &other, ag_without_week(at), true, at);
+        assert_eq!(figure(&service, at), calm(90.));
+    }
+
     #[test]
     fn an_antigravity_limits_first_use_moves_its_reset_and_warns_once() {
         let milestone = Milestone::UnderTenPercent;
