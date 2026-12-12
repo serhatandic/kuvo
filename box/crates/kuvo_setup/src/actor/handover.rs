@@ -133,7 +133,7 @@ impl Owner {
                 // (Asked to unlink the main once it leads here, this computer keeps that first.)
                 let unlink = unlink_of(value).or_else(|| {
                     let guarded = &value["marketplaceHandover"];
-                    (guarded["sequence"].as_u64() == Some(self.link.marketplace_sequence()))
+                    (guarded["sequence"].as_u64() == Some(self.link.marketplace_reported()))
                         .then(|| unlink_of(guarded)).flatten()
                 });
                 if let Some(wipe) = unlink {
@@ -150,7 +150,7 @@ impl Owner {
                 }
                 self.send_authority(from, json!({
                     "kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign,
-                    "marketplaceSequence": self.link.marketplace_sequence(), "largeSkills": true,
+                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true,
                 })).await;
             }
             Some("handover-confirm")

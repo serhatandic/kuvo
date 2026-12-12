@@ -4,7 +4,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -188,6 +188,74 @@ pub fn needs_large_files(files: &Value) -> bool {
             (data.len() / 4 * 3).saturating_sub(padding)
         }).sum::<usize>() > SKILL_FILE_LIMIT
     })
+}
+
+/// Names the skills left out of a copy made for computers that can't read them. Released
+/// versions ignore the field and drop it when they save, so a list they change is theirs.
+const LEFT_OUT: &str = "skillsLeftOut";
+
+/// Whether this copy lacks skills the setup has. It never replaces a whole one.
+pub fn lacks_skills(value: &Value) -> bool {
+    value.get(LEFT_OUT).is_some()
+}
+
+fn left_out(value: &Value) -> BTreeSet<String> {
+    let names = value.get(LEFT_OUT).and_then(Value::as_array);
+    names.into_iter().flatten().filter_map(|name| name.as_str().map(str::to_owned)).collect()
+}
+
+/// The library without the skills an older computer can't read, saying which. Everything else
+/// stays: such a computer takes a missing integration as removed, and deletes its sign-in.
+/// None where each skill is one it can read.
+pub fn for_older_computers(value: &Value) -> Option<Value> {
+    let (large, kept): (Vec<&Value>, Vec<&Value>) = value["skills"]
+        .as_array()?
+        .iter()
+        .partition(|skill| needs_large_files(&skill["files"]));
+    if large.is_empty() {
+        return None;
+    }
+    let mut names = left_out(value);
+    names.extend(large.iter().filter_map(|skill| skill["name"].as_str().map(str::to_owned)));
+    let mut copy: Map<String, Value> = value
+        .as_object()?
+        .iter()
+        .filter(|(field, _)| !matches!(field.as_str(), "skills" | LEFT_OUT))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    copy.insert("skills".into(), json!(kept));
+    copy.insert(LEFT_OUT.into(), json!(names));
+    Some(Value::Object(copy))
+}
+
+/// Adds to `next` the skills of `previous` that whoever wrote `next` couldn't have had: larger
+/// ones, and those it says it left out. A removal always leaves a record, so a skill that is
+/// only missing wasn't removed. Returns the names added, within the library's size limit.
+pub fn keep_unknown_skills(previous: &Value, next: &mut Value) -> Vec<String> {
+    let missing = left_out(next);
+    let known = |next: &Value, name: &str| {
+        let named = |field: &str| next[field].as_array().into_iter().flatten()
+            .filter(|row| row["name"] == name).collect::<Vec<_>>();
+        !named("skills").is_empty()
+            || named("removedSkills").iter().any(|row| row["restored"] != true)
+    };
+    let size = |value: &Value| serde_json::to_vec(value).map_or(MAX_BYTES, |json| json.len());
+    let mut room = MAX_BYTES.saturating_sub(size(next));
+    let mut added = Vec::new();
+    for skill in previous["skills"].as_array().into_iter().flatten() {
+        let Some(name) = skill["name"].as_str() else { continue };
+        let unknown = needs_large_files(&skill["files"]) || missing.contains(name);
+        // (With the comma between two skills.)
+        let needs = size(skill) + 1;
+        if !unknown || known(next, name) || needs > room {
+            continue;
+        }
+        let Some(skills) = next["skills"].as_array_mut() else { break };
+        skills.push(skill.clone());
+        room -= needs;
+        added.push(name.to_owned());
+    }
+    added
 }
 
 pub const CORRUPT: &str = "The saved Marketplace data could not be read.";

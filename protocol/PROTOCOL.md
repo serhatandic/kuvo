@@ -328,8 +328,9 @@ copy on, and no clock decides anything.
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
   at most 512 KiB plus up to 4.25 MiB for the Marketplace installation value alone in a
-  `setup-shared` replica or snapshot. A `setup-checkpoint` manifest carries only libraries
-  compatible with the previous 2 MiB and 64 KiB per skill limits. See
+  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. A checkpoint never omits the
+  library: released versions take that as an empty one. Where skills are over the previous limits
+  (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
   [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
 - **Which copy wins.** A verified copy wins when it comes from an origin this box takes that kind
   from and has a higher `n`. At equal `n`, the copy whose bytes' SHA-256 sorts first wins, so every

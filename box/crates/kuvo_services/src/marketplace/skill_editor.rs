@@ -882,8 +882,8 @@ impl MarketplaceService {
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn share_legacy_skills(&self) -> bool {
         let _ = self.refresh_installations().await;
+        let mut waiting = self.return_kept_skills().await;
         let Ok(state) = self.read_state() else { return true };
-        let mut waiting = false;
         for name in self.skills.skill_folders() {
             if !valid_name(&name)
                 || !self.files_on_this_box(&name)
@@ -896,6 +896,23 @@ impl MarketplaceService {
                 Adoption::Later(_) => waiting = true,
                 Adoption::Shared | Adoption::Different(_) | Adoption::Refused(_) => {}
             }
+        }
+        waiting
+    }
+
+    /// Gives the main back the larger skills it lost while an older version led the setup. This
+    /// computer kept them, and its main takes them once it can. Says whether one still waits.
+    pub(super) async fn return_kept_skills(&self) -> bool {
+        let kept = match self.installations.setup_state() {
+            Some(setup) if !setup.main_here => setup.kept,
+            _ => return false,
+        };
+        if kept.is_empty() { return false; }
+        let Ok(state) = self.read_state() else { return true };
+        let mut waiting = false;
+        for skill in state.skills.into_iter().filter(|skill| kept.contains(&skill.name)) {
+            let (status, _) = self.save("adopt-skill", json!({"skill": skill}), &[]).await;
+            waiting |= status != 200;
         }
         waiting
     }

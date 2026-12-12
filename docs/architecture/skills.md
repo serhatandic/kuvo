@@ -38,15 +38,36 @@ and `largeSkills: true` on availability and handover confirmation. Above
 a signed replica only for a member behind it. A library exceeding 2 MiB or
 the old per-skill limits requires the large-skills flag, also on explicit
 snapshot requests. Before forwarding a large installation or restore, a member
-asks the main for `large-skills` support. Older computers keep receiving ordinary settings and
-catch up after updating. No partial library is signed for an older reader.
+asks the main for `large-skills` support.
 
-Leadership checkpoints keep the previous limits so older computers can
-verify the leadership chain. A larger library travels separately in a
-signed replica or snapshot. A planned handover requires the successor to
-confirm its copy first. During automatic takeover a missing or older
-checkpoint entry leaves a computer's newer accepted copy in place.
-A removal travels as a newer revision.
+A released version takes a library missing from a checkpoint as an empty one: it
+removes its skill folders and the integration sign-ins only it has. It can't read
+any of a library with one larger skill in it. So every copy such a version could
+see is made for it (`marketplace_data::for_older_computers`): the same revision,
+without the larger skills, which `skillsLeftOut` names. Released versions ignore that
+field. The copy goes in
+
+- every leadership checkpoint, whoever leads. If the rest is still over an older
+  computer's 512 KiB document limit, it refuses the checkpoint and keeps what it has;
+- an ordinary replica to a computer that is older, away or hasn't said what it
+  reads, up to 110 KiB. Over that the library is left out and the other settings go;
+- the replica a member keeps to pass on while the main is away. One with
+  larger skills is never kept for that (`document::cached`).
+
+An updated computer settles the library apart from the other settings
+(`Link::take_marketplace`), so a missing, older or partial one never replaces its own
+nor holds up the rest. It takes a newer one, and keeps the larger skills that list
+lacks without a removal record. While it has only a partial copy it reports the
+revision before it, so the main sends the whole one.
+
+Skills kept this way while an older version leads go back by themselves: in a new
+revision if their computer leads next (`share_kept_marketplace`), or through
+`adopt-skill` once the main has updated (`return_kept_skills`). Until then they are
+missing on the main and can't be changed or removed from a member.
+
+A planned handover requires the successor to read larger skills and confirm the
+whole library first. An automatic takeover doesn't wait for that. A removal travels
+as a newer revision with its record.
 
 ## Delivery to agents
 

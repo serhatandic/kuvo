@@ -330,3 +330,86 @@ async fn updated_computers_keep_larger_skills_and_settings_under_an_older_main()
     assert!(removal_for(&state, "large").is_some());
     task.abort();
 }
+
+#[tokio::test]
+async fn a_computer_gets_the_skills_it_lacks_once_it_can_read_them() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, mut member) = pair(root.path()).await;
+    save(&mut main, library(&[app("notes")], &[small("small")]));
+    let old = older(&member, &main);
+    let all = library(&[app("notes")], &[small("small"), many_files("large")]);
+    save(&mut main, all.clone());
+    let (main, main_task) = main.owner(None).unwrap();
+    let host = main
+        .host(&member.identity.as_ref().unwrap().public)
+        .unwrap();
+    let old = released::take_replica(&old, main.signed_replica(&host, None).unwrap()).unwrap();
+    assert_eq!(skills(&released::library(&old).unwrap()), ["small"]);
+
+    // The lead never goes to a computer that hasn't said it reads larger skills, nor to one
+    // that does and still lacks some.
+    let says = |message: Value| main.link.marketplace_peer_sequence(&message);
+    assert!(!main.link.marketplace_ready(None), "away, or not heard from");
+    assert!(
+        !main
+            .link
+            .marketplace_ready(says(json!({"marketplaceSequence": 2})))
+    );
+
+    // It updates, with the list the older version left.
+    member.link.shared = old.shared;
+    let (mut member, member_task) = member.owner(None).unwrap();
+    let available = |member: &Owner| {
+        says(json!({
+            "marketplaceSequence": member.link.marketplace_reported(), "largeSkills": true
+        }))
+    };
+    assert_eq!(available(&member), Some(1));
+    assert!(!main.link.marketplace_ready(available(&member)));
+    // The whole list, then the ordinary copy that may be passed on.
+    for sequence in [available(&member), None] {
+        let replica = main.signed_replica(&host, sequence).unwrap();
+        member
+            .take_replica(documents::verify(replica).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(member.link.value(KIND), Some(&all));
+    }
+    assert!(main.link.marketplace_ready(available(&member)));
+    let passed_on = document::cached(&member.link, Kind::SetupShared).unwrap();
+    assert!(!document::carries_large_skills(&passed_on));
+    main_task.abort();
+    member_task.abort();
+}
+
+#[tokio::test]
+async fn skills_kept_under_an_older_main_are_the_setups_once_their_computer_leads() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, _member) = pair(root.path()).await;
+    let all = library(&[app("notes")], &[small("small"), many_files("large")]);
+    save(&mut main, all);
+    let link = &mut main.link;
+    let changed = library(&[app("mail")], &[small("small")]);
+    let entry = Entry {
+        sequence: 2,
+        value: changed,
+        offline_edits: None,
+    };
+    let mut given = Shared::from([(KIND, entry)]);
+    let kept = link.take_marketplace(&mut given, false).unwrap();
+    assert_eq!(kept, ["large"]);
+    link.shared.extend(given);
+    link.note_kept_skills(kept);
+
+    let own = main.identity.as_ref().unwrap();
+    assert!(link.share_kept_skills(own).unwrap());
+    let state: Installations = serde_json::from_value(link.value(KIND).unwrap().clone()).unwrap();
+    assert_eq!(apps(&state), ["mail"]);
+    assert_eq!(skills(&state), ["small", "large"]);
+    assert_eq!(
+        link.marketplace_sequence(),
+        3,
+        "members with the same list without it take the new one"
+    );
+    assert!(!link.share_kept_skills(own).unwrap());
+}

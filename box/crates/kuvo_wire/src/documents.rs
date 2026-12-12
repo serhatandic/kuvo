@@ -91,8 +91,7 @@ fn check_size(len: usize, kind: Kind, body: &Map<String, Value>) -> Result<(), E
     }
     .ok_or(Error::Size)?;
     let size = serde_json::to_vec(value).map_err(|_| Error::Shape)?.len();
-    let budget = if kind == Kind::SetupCheckpoint { PREVIOUS_MARKETPLACE_BYTES } else { MARKETPLACE_BYTES };
-    if size > budget || len.saturating_sub(size) > MAX_BYTES {
+    if size > MARKETPLACE_BYTES || len.saturating_sub(size) > MAX_BYTES {
         return Err(Error::Size);
     }
     Ok(())

@@ -169,12 +169,16 @@ pub(crate) fn build(
         preserve(files, &page)?;
         archives.push(digest(&page));
     }
-    // Every member must be able to verify leadership, even on older versions.
-    // Keep extended libraries on the revision-gated replica path. The successor
-    // retains its accepted copy through take_tip, as do up-to-date members.
+    // Computers on older versions read this too, and take a value it leaves out as none at all.
+    // So a library with larger skills goes as the copy they can read, never missing. Updated
+    // computers keep their own whole one (`Link::take_marketplace`). One still too big for an
+    // older computer's document limit makes it refuse this checkpoint and keep what it has.
+    let library = link.marketplace_for_older_computers();
     let shared: std::collections::BTreeMap<_, _> = link.shared.iter()
-        .filter(|(kind, entry)| **kind != crate::SharedKind::MarketplaceInstallations
-            || !crate::marketplace_data::needs_large_skills(&entry.value))
+        .map(|(kind, entry)| (kind, match &library {
+            Some(copy) if *kind == crate::SharedKind::MarketplaceInstallations => copy,
+            _ => entry,
+        }))
         .collect();
     let checkpoint = documents::verify(documents::sign(
         &identity.seed,

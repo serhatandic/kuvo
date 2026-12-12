@@ -162,13 +162,23 @@ pub(crate) fn cached(link: &Link, kind: Kind) -> Option<Document> {
             doc.body.get("epoch").and_then(Value::as_u64) == Some(setup.position.epoch)
                 && doc.body.get("setup").and_then(Value::as_str) == Some(&setup.position.id)
         }
+        // (A copy with larger skills is only for the computer the main sent it to: an older
+        // one would keep it and then read no Marketplace at all.)
         Kind::SetupShared => {
             doc.n == setup.position.epoch
                 && doc.body.get("id").and_then(Value::as_str) == Some(&setup.position.id)
+                && !carries_large_skills(&doc)
         }
         _ => false,
     };
     current.then_some(doc)
+}
+
+pub(crate) fn carries_large_skills(doc: &Document) -> bool {
+    doc.body
+        .get("replica")
+        .and_then(|replica| replica.get("marketplaceInstallations")?.get("value"))
+        .is_some_and(crate::marketplace_data::needs_large_skills)
 }
 
 pub(crate) fn header(link: &Link, exports: &[Export]) -> Vec<DigestEntry> {

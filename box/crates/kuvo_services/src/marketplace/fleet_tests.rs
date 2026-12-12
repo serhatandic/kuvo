@@ -2201,3 +2201,136 @@ async fn marketplace_large_github_update_offline_sync_and_restore() {
     assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
     relay.stop().await;
 }
+
+/// A skill from GitHub with more files than older versions take.
+fn many_files(name: &str) -> InstalledSkill {
+    use kuvo_setup::marketplace_data::{pack_file, SkillSource};
+    let mut files = vec![pack_file("SKILL.md", format!("---\nname: {name}\ndescription: Test\n---\nMany files").as_bytes())];
+    files.extend((0..100).map(|i| pack_file(&format!("shared/{i}.md"), b"x")));
+    InstalledSkill {
+        name: name.into(), files, origin: "github".into(), version: None,
+        source: Some(SkillSource { repository: "fixture/skills".into(), path: name.into(), commit: "a".repeat(40), r#ref: None }),
+    }
+}
+
+fn one_file(name: &str) -> InstalledSkill {
+    InstalledSkill {
+        name: name.into(), source: None, origin: "folder".into(), version: None,
+        files: vec![kuvo_setup::marketplace_data::pack_file("SKILL.md", format!("---\nname: {name}\ndescription: Test\n---\nSmall").as_bytes())],
+    }
+}
+
+/// Leaves a stopped computer's library as an older version stores the copy made for it. `saved`:
+/// that version then led the setup and saved a change, so it's a newer list, without the note.
+fn left_by_an_older_version(home: &Path, saved: bool) {
+    let file = home.join("run/link.json");
+    let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let entry = &mut link["shared"]["marketplaceInstallations"];
+    let mut copy = kuvo_setup::marketplace_data::for_older_computers(&entry["value"]).unwrap();
+    if saved {
+        copy.as_object_mut().unwrap().retain(|field, _| field != "skillsLeftOut");
+        entry["sequence"] = json!(entry["sequence"].as_u64().unwrap() + 1);
+    }
+    entry["value"] = copy;
+    std::fs::write(file, link.to_string()).unwrap();
+}
+
+fn names(svc: &MarketplaceService) -> Vec<String> {
+    svc.installations.read().unwrap().skills.into_iter().map(|skill| skill.name).collect()
+}
+
+#[tokio::test]
+async fn an_older_computers_sign_in_and_small_skills_outlast_a_larger_skill() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (provider, client, server) = provider().await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
+    let (desk, vault, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), Some(member.handle())).await;
+    let (status, added) = ask(&studio, http::Method::POST, "custom", Some(json!({"title":"Token example","url":format!("{}/mcp", provider.origin),"auth":"token"}))).await;
+    assert_eq!(status, 200, "{added}");
+    assert_eq!(studio.save_skill_with_id(one_file("small"), None).await.0, 200);
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    let app = studio.require_app("token-example").unwrap();
+    let name = crate::marketplace::connections::credentials_name(&app);
+    let secret = "fixture-token-for-this-test-only-5814";
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let (status, message) = desk.receive_token(&app.id, &name, secret).await;
+    assert_eq!(status, 200, "{message}");
+    let token = || {
+        let (vault, name) = (vault.clone(), name.clone());
+        async move {
+            vault.with_vault(move |v| {
+                let Some(item) = v.named(&name)? else { return Ok(None) };
+                Ok(Some(v.values(&item.id)?["token"].expose().to_owned()))
+            }).await.unwrap()
+        }
+    };
+    assert_eq!(token().await.as_deref(), Some(secret));
+
+    // The main adds a larger skill, then Desk is left with the copy an older version reads.
+    assert_eq!(studio.save_skill_with_id(many_files("large"), None).await.0, 200);
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk_relay.stop().await;
+    drop(desk);
+    drop(member);
+    let home = root.path().join("Desk");
+    left_by_an_older_version(&home, false);
+    let member = start_setup(&home, "Desk").await;
+    let (desk, _, desk_relay) = computer_with_vault(root.path(), "Desk", network, client, Some(member.handle()), |_, _| vault.clone()).await;
+    desk.reconcile(None, &[]).await;
+    desk.connections.clean_removed_connections().await;
+    assert_eq!(names(&desk), ["small"]);
+    assert_eq!(token().await.as_deref(), Some(secret), "its sign-in is only on this computer");
+    assert!(desk.skills.skills_dir.join("small/SKILL.md").exists());
+
+    // Updated, it asks for what it lacks, and nothing it had is touched.
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    desk.connections.clean_removed_connections().await;
+    assert_eq!(names(&desk), ["small", "large"]);
+    assert!(desk.skills.skills_dir.join("small/SKILL.md").exists());
+    assert!(desk.skills.skills_dir.join("large/shared/99.md").exists());
+    assert_eq!(token().await.as_deref(), Some(secret));
+    relay.stop().await;
+    desk_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_main_gets_back_the_larger_skills_it_lost_while_an_older_version_led() {
+    for saved in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (main, member, network) = paired_setups(root.path()).await;
+        let (studio, _, relay) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+        for skill in [one_file("small"), many_files("large"), many_files("second")] {
+            assert_eq!(studio.save_skill_with_id(skill, None).await.0, 200);
+        }
+        let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), reqwest::Client::new(), Some(member.handle())).await;
+        desk.ask_main(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(names(&desk), ["small", "large", "second"]);
+
+        relay.stop().await;
+        drop(studio);
+        drop(main);
+        let home = root.path().join("Studio");
+        left_by_an_older_version(&home, saved);
+        let main = start_setup(&home, "Studio").await;
+        let (studio, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), Some(main.handle())).await;
+        studio.reconcile(None, &[]).await;
+        assert_eq!(names(&studio), ["small"]);
+
+        // Desk hears from it again. It kept both, and gives them back once.
+        desk.ask_main(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(names(&desk), ["small", "large", "second"], "saved: {saved}");
+        assert_eq!(member.handle().marketplace_setup().unwrap().kept, ["large", "second"]);
+        assert!(!desk.return_kept_skills().await, "nothing still waits");
+        assert_eq!(names(&studio), ["small", "large", "second"]);
+        assert!(studio.skills.skills_dir.join("large/shared/99.md").exists());
+        let (ours, theirs) = (main.handle().marketplace_setup().unwrap(), member.handle().marketplace_setup().unwrap());
+        assert_eq!((ours.sequence, ours.value), (theirs.sequence, theirs.value));
+        assert!(theirs.kept.is_empty());
+        relay.stop().await;
+        desk_relay.stop().await;
+    }
+}

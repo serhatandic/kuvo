@@ -85,7 +85,12 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
     let tip = checkpoint::build(&files, own, position, None, 2, link).unwrap();
     let (shared, _) =
         checkpoint::resolve(&files, &tip, &checkpoint::certificate(&tip).unwrap()).unwrap();
-    assert!(!shared.contains_key(&kind));
+    // The whole library goes apart; every version can read this copy of the same revision.
+    let copy = marketplace_data::for_older_computers(&library).unwrap();
+    assert!(!marketplace_data::needs_large_skills(&copy));
+    assert_eq!(copy["skills"].as_array().unwrap().len(), 21);
+    assert_eq!(shared[&kind].sequence, main.link.shared[&kind].sequence);
+    assert!(shared[&kind].value == copy);
     assert_eq!(
         main.link
             .marketplace_peer_sequence(&json!({"marketplaceSequence": 1})),
@@ -147,8 +152,8 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
         assert!(small.body["replica"].get("membershipAndAccess").is_some());
     }
     let mut stale = shared.clone();
-    member.link.keep_newer_marketplace(&mut stale);
-    assert!(stale[&kind].value == library);
+    assert!(member.link.take_marketplace(&mut stale, true).is_none());
+    assert!(!stale.contains_key(&kind), "the whole library here stays");
     drop(member);
     member_task.abort();
     main_task.abort();
@@ -183,7 +188,7 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
             Kind::SetupShared,
             1,
             object(json!({
-                "replica": stale, "padding": padding
+                "replica": shared, "padding": padding
             }))
         ),
         Err(documents::Error::Size)

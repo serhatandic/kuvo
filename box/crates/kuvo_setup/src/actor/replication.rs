@@ -74,6 +74,9 @@ impl Owner {
         {
             self.seed_subagents().await?;
         }
+        if self.can_write().is_ok() {
+            self.share_kept_marketplace().await?;
+        }
         self.offer_subagent_import().await?;
         if !self.lease_needed() {
             if !self.subagents_dirty { self.next = None; }
@@ -226,7 +229,7 @@ impl Owner {
                 &primary,
                 json!({
                     "kind": "available", "wantsTip": wants_tip,
-                    "marketplaceSequence": self.link.marketplace_sequence(), "largeSkills": true,
+                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true,
                 }),
             )
             .await;
@@ -335,8 +338,16 @@ impl Owner {
                 crate::marketplace_data::parse_installations(Some(&entry.value))
                     .map_err(|_| Error::Invalid("Marketplace checkpoint"))?;
             }
-            self.link.keep_newer_marketplace(&mut shared);
+            let kept = self.link.take_marketplace(&mut shared, true);
+            if !shared.contains_key(&SharedKind::MarketplaceInstallations)
+                && let Some(ours) = self.link.shared.get(&SharedKind::MarketplaceInstallations)
+            {
+                shared.insert(SharedKind::MarketplaceInstallations, ours.clone());
+            }
             next.shared = shared;
+            if let Some(kept) = kept {
+                next.note_kept_skills(kept);
+            }
             next.shared_outcomes.extend(outcomes);
             if role == Role::Primary
                 && let Some(claim) = next
@@ -703,7 +714,8 @@ impl Owner {
         {
             return Ok(());
         }
-        let replica: Replica = serde_json::from_value(Value::Object(doc.body))
+        let large_skills = document::carries_large_skills(&doc);
+        let mut replica: Replica = serde_json::from_value(Value::Object(doc.body))
             .map_err(|_| Error::Invalid("setup replica"))?;
         if replica.id != setup.position.id || replica.epoch != setup.position.epoch {
             return Ok(());
@@ -714,12 +726,15 @@ impl Owner {
                 .map_err(|_| Error::Invalid("Marketplace replica"))?;
         }
         membership(&replica.replica, &setup.position, &setup.sign)?;
+        // Settled apart: an older main's list can be behind or disagree for as long as it leads.
+        let kept = self.link.take_marketplace(&mut replica.replica, false);
         if replica.replica.keys().any(|kind| !kind.published())
             || replica.replica.iter().any(|(kind, entry)| {
-                self.link.shared.get(kind).is_some_and(|old| {
-                    old.sequence > entry.sequence
-                        || (old.sequence == entry.sequence && old.value != entry.value)
-                })
+                *kind != SharedKind::MarketplaceInstallations
+                    && self.link.shared.get(kind).is_some_and(|old| {
+                        old.sequence > entry.sequence
+                            || (old.sequence == entry.sequence && old.value != entry.value)
+                    })
             })
         {
             return Ok(());
@@ -735,17 +750,24 @@ impl Owner {
                 changed = true;
             }
         }
-        if replica.replica.iter().any(|(kind, entry)| {
-            self.link
-                .shared
-                .get(kind)
-                .is_none_or(|old| old.sequence < entry.sequence)
-        }) {
+        if kept.is_some()
+            || replica.replica.iter().any(|(kind, entry)| {
+                self.link
+                    .shared
+                    .get(kind)
+                    .is_none_or(|old| old.sequence < entry.sequence)
+            })
+        {
             next.shared.extend(replica.replica);
             changed = true;
         }
+        if let Some(kept) = kept {
+            next.note_kept_skills(kept);
+        }
+        // Kept to pass on while the main is away, so never one that only some can read. The
+        // main sends the ordinary copy right after it (`publish_to`).
         let envelope = json!(doc.envelope);
-        if next.extra.get("setupReplica") != Some(&envelope) {
+        if !large_skills && next.extra.get("setupReplica") != Some(&envelope) {
             next.extra.insert("setupReplica".into(), envelope);
             changed = true;
         }
@@ -792,6 +814,11 @@ impl Owner {
             }
             let doc = self.signed_replica(&peer, marketplace_sequence)?;
             self.send_doc(&peer, doc).await;
+            if self.link.marketplace_copy_is_large(marketplace_sequence) {
+                // This one it can pass on to any computer while the main is away.
+                let ordinary = self.signed_replica(&peer, None)?;
+                self.send_doc(&peer, ordinary).await;
+            }
         }
         Ok(())
     }
@@ -802,17 +829,16 @@ impl Owner {
         marketplace_sequence: Option<u64>,
     ) -> Result<documents::Envelope, Error> {
         let setup = self.link.setup()?;
+        // Don't resend megabytes on each lease renewal. An updated member reports its revision
+        // in "available" until it has the signed copy. Any other gets the list it can read, so
+        // an older one that takes over starts from the current integrations and skills.
+        let library = self.link.marketplace_copy(marketplace_sequence)
+            .map(|entry| (SharedKind::MarketplaceInstallations, entry));
         let replica: Shared = self
             .link
             .shared
             .iter()
-            .filter(|(kind, _)| kind.published())
-            // Don't resend megabytes on each lease renewal. An updated member
-            // reports its revision in "available" until it has the signed copy.
-            // Older members can still take the rest of the setup unchanged.
-            .filter(|(kind, entry)| **kind != SharedKind::MarketplaceInstallations
-                || marketplace_sequence.is_some_and(|seq| seq < entry.sequence)
-                || super::marketplace::fits_legacy(entry))
+            .filter(|(kind, _)| kind.published() && **kind != SharedKind::MarketplaceInstallations)
             .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
             .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
             .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
@@ -821,6 +847,7 @@ impl Owner {
             .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
             .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
             .map(|(kind, value)| (*kind, value.clone()))
+            .chain(library)
             .collect();
         let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
         outcomes.sort_by_key(|(_, outcome)| (outcome.epoch, outcome.sequence));

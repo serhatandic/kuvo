@@ -196,6 +196,8 @@ impl MarketplaceService {
         if !start { return; }
         let answered = self.ask_main(CHECK_WAIT).await.is_ok();
         self.list.with(|c| { c.checking = false; c.unanswered = !answered; });
+        // (A main back from an update can now keep what an older version of it couldn't.)
+        if answered { self.return_kept_skills().await; }
     }
 
     /// Keeps the list confirmed by itself: checks it after a start, a wake or a lost main, and
