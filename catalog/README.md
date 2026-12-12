@@ -1,9 +1,19 @@
 # Kuvo Marketplace catalog
 
-Apps, agents and skills available for free in Kuvo. Suggest additions or changes through [issues](https://github.com/serhatandic/kuvo-catalog/issues).
+This directory is the single source for Marketplace integrations, ready-made bots
+and skills. New Bot and Marketplace use the same bot list.
 
-- `apps/<id>/app.json` describes an official remote MCP server. Its publisher’s mark is stored as `logo.png`, with provenance in the manifest.
-- `agents/<id>/agent.json` describes a job, its dependencies, a suggested model and its optional routine.
-- `skills/<id>/` contains a manifest and the skill’s files, starting with `SKILL.md`.
+- `apps/<id>/app.json` describes a remote MCP server and records the source of
+  `logo.png`. Each logo belongs to its publisher and identifies the integration.
+- `agents/<id>/agent.json` describes a ready-made bot, its job, dependencies,
+  suggested model and routines. The list can be empty.
+- `skills/<id>/skill.json` describes a skill. The builder packages its `SKILL.md`.
 
-Increase the snapshot `revision` in `build.ts` whenever the list changes, even for a removal. A release with a newer revision takes precedence over older downloaded lists. Run `bun build.ts` here to regenerate `index.json`. The box embeds that same snapshot and can refresh from GitHub. App marks remain the property of their respective owners and identify the integrations.
+[build.ts](build.ts) combines these entries into [index.json](index.json).
+Kuvo embeds that snapshot in each release. The same file can be published
+separately at `https://api.kuvo.run/v1/marketplace` for updates between releases.
+Kuvo uses a downloaded snapshot only when its `revision` is higher than the
+bundled revision. A refresh must also be newer than the copy already saved.
+
+See [Contributing to the catalog](CONTRIBUTING.md) to suggest an entry or
+prepare and check a new revision.
