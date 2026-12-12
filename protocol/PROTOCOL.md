@@ -571,6 +571,9 @@ every client, and with no client connected.
 - When a run ends well, the next waiting message goes 1.5 s later, unless the queue is paused. A
   Stop, a failed run, or a queue found idle after an engine restart pauses it. Only Resume, Send
   Now or a message of yours sent as `steer` unpauses it; a letter, a wake-up or a note doesn't.
+- **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
+  id the box gives with `running` and in `session.execution.started`. Once another has begun, that
+  one goes on and only the queue is held. Without `turn`, whatever runs is stopped.
 - **A restart isn't a Stop.** A run cut short by a restart ends `interrupted` with
   `reason: "restart"`, and neither holds nor pauses the queue.
 - Order: `held` (in its order), then OpenCode's next step, then its queue, then what waits on the

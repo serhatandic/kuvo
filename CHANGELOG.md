@@ -97,6 +97,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo can hold new turns at a share of a plan’s 5-hour or weekly limit, with defaults, account caps and conversation overrides. Waiting messages go on after the reset.
 - Pressing Stop just as an agent finishes no longer says it couldn’t stop. What waits stays paused as usual.
+- Pressing Stop just as an agent finishes no longer stops the message that goes next. If that message had already started, it runs to its end, and the rest of the queue stays paused. The same for conversations on your other computers.
 - Kuvo no longer makes daily backups to another computer. Existing backup files stay where they are, and safety copies before updates or moves remain. The Vault exports readable Bitwarden JSON (except files), and imports sign-ins, notes, API and SSH keys.
 - After Stop and Resume, or rearranging messages during a turn, the agent takes waiting messages in the order shown in the queue.
 

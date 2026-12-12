@@ -98,6 +98,8 @@ pub(super) enum Request {
     Interrupt {
         session: String,
         resume: bool,
+        /// The turns it's for, where it names them: another one goes on (`Doing::is_past`).
+        only: Option<Vec<String>>,
         reply: Reply<Stopping>,
     },
     Compact {
@@ -398,9 +400,13 @@ impl Service {
             Request::Interrupt {
                 session,
                 resume,
+                only,
                 reply,
             } => {
                 let answer = async {
+                    if state.conversation(&session).doing.is_past(only.as_deref()) {
+                        return Ok(Stopping::Nothing);
+                    }
                     if !resume {
                         self.stop_line(state, &session).await?;
                     }

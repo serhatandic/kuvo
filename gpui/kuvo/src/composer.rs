@@ -334,6 +334,9 @@ pub struct Composer {
     field_held: bool,
     /// Whether the conversation has a run under way (Send turns to Stop with nothing written).
     running: bool,
+    /// Which run that is, as its box says: what Stop names, so one pressed as it ends never stops
+    /// the next.
+    turn: Option<String>,
     sending: bool,
     /// What starts a conversation or goes to a group chat now, until its box has it.
     starting: Option<Written>,
@@ -721,6 +724,7 @@ impl Composer {
             field,
             field_held: false,
             running: false,
+            turn: None,
             sending: false,
             starting: None,
             on_its_way: None,
@@ -1074,6 +1078,11 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// The run under way, as its box names it.
+    pub fn set_turn(&mut self, turn: Option<String>) {
+        self.turn = turn;
     }
 
     pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
@@ -2286,7 +2295,8 @@ impl Composer {
         let client = self.client.clone();
         // (What's still on its way goes with it: its box holds it as it comes.)
         let on_its_way: Vec<String> = self.on_its_way.iter().cloned().collect();
-        self.spawn(cx, move || client.stop_session(&id, &on_its_way), |this, result, cx| {
+        let turn = self.turn.clone();
+        self.spawn(cx, move || client.stop_session(&id, turn.as_deref(), &on_its_way), |this, result, cx| {
             if let Err(error) = result {
                 this.set_note(Note { text: format!("It didn’t stop: {error}").into(), warning: true }, cx);
                 cx.notify();

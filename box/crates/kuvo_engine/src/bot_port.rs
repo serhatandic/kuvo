@@ -154,6 +154,12 @@ impl BotEngine {
         Some(rows)
     }
 
+    /// The turn under way in a conversation here, one still starting too.
+    pub async fn current_turn(&self, session: &str) -> Option<String> {
+        let (source, _) = self.engine.agent_session(session).await.ok()??;
+        source.current_turn(session).await.ok()?
+    }
+
     /// What a coding agents' conversation left running besides its turn, stopped through its
     /// agent; `None` where it isn't here, or the agents aren't answering.
     pub async fn stop_agent_background(&self, session: &str) -> Option<bool> {

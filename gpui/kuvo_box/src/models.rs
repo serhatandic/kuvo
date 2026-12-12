@@ -510,11 +510,17 @@ impl BoxClient {
 
     /// Stops `session`'s run (`kuvo/sessions/<id>/stop`, `queue`): the box holds and pauses what
     /// waits to go, then stops the run, taking with it `on_their_way`, messages this client sent
-    /// that may not have reached it yet (`queue.stop.arriving`): none waits here for them.
-    pub fn stop_session(&self, session: &str, on_their_way: &[String]) -> Result<()> {
+    /// that may not have reached it yet (`queue.stop.arriving`): none waits here for them. `turn`,
+    /// the one that was on screen: a newer one begun by the time this arrives goes on
+    /// (`queue.stop.turn`; a box from before stops whatever runs). None stops whatever runs.
+    pub fn stop_session(&self, session: &str, turn: Option<&str>, on_their_way: &[String]) -> Result<()> {
         // (Those waiting to be sent again that never got there don't go after it.)
         self.transport().take_back(on_their_way);
-        let response = self.send(&Request::post(format!("kuvo/sessions/{}/stop", paths::segment(session)), json!({ "items": on_their_way })))?;
+        let mut body = json!({ "items": on_their_way });
+        if let Some(turn) = turn {
+            body["turn"] = json!(turn);
+        }
+        let response = self.send(&Request::post(format!("kuvo/sessions/{}/stop", paths::segment(session)), body))?;
         if response.is_success() { Ok(()) } else { Err(Error::Refused(Refusal::from_answer(response.status, &response.body))) }
     }
 

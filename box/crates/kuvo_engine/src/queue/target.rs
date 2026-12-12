@@ -116,6 +116,11 @@ impl Target<'_> {
         self.0.interrupt(session, resume).await.map(|_| ()).map_err(answered)
     }
 
+    /// Stop the turn under way only if it's one of `turns`.
+    pub(crate) async fn interrupt_turns(self, session: &str, turns: Vec<String>) -> Result<(), api::Error> {
+        self.0.interrupt_turns(session, turns).await.map(|_| ()).map_err(answered)
+    }
+
     pub(crate) async fn is_running(self, _engine: &Engine, session: &str) -> Result<bool, api::Error> {
         Ok(self.0.running_changes().is_some_and(|running| running.borrow().contains(session)))
     }
