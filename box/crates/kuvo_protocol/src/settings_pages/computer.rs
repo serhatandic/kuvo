@@ -73,7 +73,9 @@ pub fn page(computer: &Computer) -> Value {
                         "body": format!("{stops} Your other computers and devices can’t reach {where_} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."),
                         "button": "Stop Kuvo" } })
                 } else {
-                    json!({ "id": "stop", "title": "Stop Kuvo Here…", "can": { "why": format!("Stop it on {name} itself.") } })
+                    json!({ "id": "stop", "title": "Stop Kuvo…", "can": {
+                        "why": format!("Stopping Kuvo disconnects {name}, so you can only stop it there. Click the Kuvo icon in that Mac’s menu bar and choose “Stop Kuvo on this Mac…”.")
+                    } })
                 });
             }
             let mut state = json!({ "id": "state", "title": if running { "Running" } else { "Not running" }, "kind": "actions", "value": running, "line": line, "actions": actions });
