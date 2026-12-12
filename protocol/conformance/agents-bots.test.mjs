@@ -163,6 +163,41 @@ for (const [name, providerID, id, scripted] of agents) {
   });
 }
 
+test("Create Bot starts the saved job once, even when retried", { timeout: 120000 }, async () => {
+  const harness = await scriptedClaude({});
+  try {
+    write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    const listener = await harness.start();
+    const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
+    const make = body => ask("POST", "kuvo/bots", { model: { providerID: claude, id: "opus" }, startJob: true, ...body });
+    const details = "Watch the build.\n\n" + "Check each failure and report the first failing step.\n".repeat(12).trim();
+    const body = { name: "Scout", job: { details }, request: "create-scout" };
+    const refused = await make({ ...body, name: "" });
+    assert.equal(refused.status, 400);
+    const [made, retry] = await Promise.all([make(body), make(body)]);
+    assert.equal(made.status, 201, made.text);
+    const { bot, firstMessage } = made.json;
+    assert.equal(retry.json.bot.id, bot.id);
+    assert.equal(bot.jobDetails, details);
+    assert.equal(firstMessage, null);
+    assert.equal((await make(body)).json.bot.id, bot.id);
+    assert.equal(harness.saved(bot.session).metadata.kuvo.approval, "askFirst");
+    const rows = await harness.idles(bot.session);
+    assert.deepEqual(rows.filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.text), [details]);
+    assert.equal(harness.heard().filter(row => row.type === "user" && JSON.stringify(row).includes("Watch the build.")).length, 1);
+
+    const empty = await make({ name: "Blank", job: { details: "   " } });
+    assert.equal(empty.status, 201, empty.text);
+    assert.equal(empty.json.firstMessage, null);
+    assert.equal(empty.json.bot.jobDetails, "");
+    const greeting = await harness.idles(empty.json.bot.session);
+    assert.deepEqual(greeting.filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.type), ["synthetic"]);
+  } finally {
+    await harness.close();
+  }
+});
+
 // New Bot's typed field is authoritative even after a suggestion was picked.
 test("New Bot saves the edited job and clears a suggestion's personality", {
   timeout: 120000

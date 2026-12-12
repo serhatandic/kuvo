@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
+- Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.
 
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
@@ -15,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.
+- Create Bot saves the job you entered and starts the bot on it right away, leaving the composer empty.
 
 - Lists, conversations and wide content scroll again without bars along their edges.
 - A command's output no longer opens by itself while an agent works: each command stays a closed row showing whether it's running or failed, and its group's line says what's running. Open one to see its output; it stays open as it prints, and no other opens.

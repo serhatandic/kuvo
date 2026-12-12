@@ -4028,6 +4028,10 @@ impl StandIn {
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
         if let Some((status, value)) = state.bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, now) {
             state.sync_bots();
+            if let Some((session, text)) = state.bots.started_job.take() {
+                state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));
+                state.running.insert(session);
+            }
             return answer(status, value);
         }
         let (name, here) = (state.name(), !state.elsewhere);
