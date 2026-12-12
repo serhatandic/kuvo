@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - If Kuvo loses its connection to Codex, Cursor, Grok or Antigravity for a moment while the agent keeps running, the turn goes on where it was instead of ending with an error.
+- The browser panel shows sharper pictures when the browser runs on this computer. Clicks, typing and scrolling no longer wait for the next picture.
 
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
