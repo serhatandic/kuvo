@@ -18,6 +18,9 @@ fn stamp(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     time(answer, path, "atWords", "atShort")
 }
 
+/// A line of counts in pieces, drawn one right after the other (`display_words::CountPiece`).
+const COUNTS: &str = r#"{"list":{"object":{"text":"string","short?":"string","attention?":"bool"}}}"#;
+
 fn item(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     for field in ["created", "updated", "removed", "lastNote"] {
         stamp(answer, &[path, &[field]].concat())?;
@@ -127,6 +130,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 time(answer, &["active", "*"], "sinceWords", "sinceShort")?;
                 time(answer, &["done", "*"], "startedWords", "startedShort")?;
                 time(answer, &["done", "*"], "endedWords", "endedShort")?;
+                // The heading over them, and the one row that stands for them all.
+                add(answer, &[], "words", COUNTS)?;
+                add(answer, &[], "rowWords", COUNTS)?;
+            }
+            "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
+                // The heading over its sessions (its subagents are counted in their own).
+                add(answer, &["activity"], "words", COUNTS)?;
             }
             "GET kuvo/bots" | "GET kuvo/bots/events" => {
                 for rows in ["bots", "elsewhere"] {

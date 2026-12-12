@@ -78,6 +78,8 @@ test("the subagent panel lists active and finished work and follows it as a chil
       { session: "ses_explore", title: "Explore the auth code", started: base + 100, ended: base + 300, ...oldWords, state: "finished", model: "Claude Sonnet 4.5", provider: "claude" },
       { session: "ses_stopped", title: "Look for flaky tests", started: base + 150, ended: base + 250, ...oldWords, state: "stopped" },
     ],
+    // The Activity card's heading over them and its one row.
+    words: [{ text: "1 working" }], rowWords: [{ text: "4 done" }],
   };
   const reply = await request(record, "GET", route, undefined, headers);
   assert.equal(reply.status, 200, reply.text);
@@ -97,6 +99,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
     const ended = child.time.idle ?? child.time.updated;
     assert.ok(ended >= final.at(-1).time.created);
     assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, startedWords: "just now", startedShort: "now", ended, endedWords: "just now", endedShort: "now", state: "finished", model: "Sonnet", provider: "claude" });
+    assert.deepEqual([line.words, line.rowWords], [[], [{ text: "5 done" }]]);
     return;
   }
   assert.fail("The followed panel closed before the child ended");
@@ -128,16 +131,19 @@ test("the subagent panel lists a foreground child at work while its parent waits
     const answer = await request(claude.listener, "GET", route, undefined, headers);
     assert.equal(answer.status, 200, answer.text);
     assert.equal(offShape("GET", route, answer), null);
-    return { active: answer.json.active.map(row => row.session), done: answer.json.done.map(row => row.session) };
+    return { active: answer.json.active.map(row => row.session), done: answer.json.done.map(row => row.session), words: answer.json.words, row: answer.json.rowWords };
   };
-  await until(async () => {
+  const running = await until(async () => {
     const now = await listed();
-    return now.active.includes(child) && !now.done.includes(child);
+    return now.active.includes(child) && !now.done.includes(child) && now;
   }, "The running foreground child was not listed at work");
+  // (None done yet: the row says what the heading does.)
+  assert.deepEqual([running.words, running.row], [[{ text: "1 working" }], [{ text: "1 working" }]]);
   claude.go("foreground-finish");
   await claude.idles(parent);
-  await until(async () => {
+  const ended = await until(async () => {
     const now = await listed();
-    return now.active.length === 0 && now.done.includes(child);
+    return now.active.length === 0 && now.done.includes(child) && now;
   }, "The ended foreground child was not listed as done");
+  assert.deepEqual([ended.words, ended.row], [[], [{ text: "1 done" }]]);
 });

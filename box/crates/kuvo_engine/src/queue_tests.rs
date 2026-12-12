@@ -320,6 +320,9 @@ async fn configured_plan_cap_holds_a_letter_and_releases_it_after_reset() {
     let home = tempfile::tempdir().unwrap();
     let agents = Arc::new(Accepts::default());
     let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), crate::disk::now() + 3_600_000));
+    // (The bot whose cap it is, as its folder names it.)
+    std::fs::create_dir_all(home.path().join("bots/bot_mira")).unwrap();
+    std::fs::write(home.path().join("bots/bot_mira/bot.json"), r#"{"kuvo":1,"id":"bot_mira","name":"Mira"}"#).unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
         .with_agent_sessions(agents.clone()).with_agent_model_source(plans.clone());
     let letter = |id: &str| LetterPrompt {
@@ -336,7 +339,10 @@ async fn configured_plan_cap_holds_a_letter_and_releases_it_after_reset() {
     let (status, queue) = call(&dispatcher, Method::GET, &format!("kuvo/sessions/{SESSION}/queue"), Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{queue}");
     assert_eq!(queue["limit"]["cap"]["percent"], 80);
-    assert_eq!(queue["limit"]["said"]["title"], "Your usage cap");
+    assert_eq!(queue["limit"]["said"]["title"], "Paused at your cap");
+    assert_eq!(queue["limit"]["cap"]["from"], "bot");
+    // (Named as its bot's folder names it, in the words approved for it.)
+    assert_eq!(queue["limit"]["said"]["note"], "80% of the weekly limit is used: Mira’s own cap. Send Now sends a message past it.");
     let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
         json!({"id":"msg_usercap","words":"Hello","delivery":"queue"})).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -379,7 +385,97 @@ impl crate::AgentModelSource for CapReading {
         self.0.load(std::sync::atomic::Ordering::SeqCst).then(|| crate::PlanCap {
             account: "Max".into(), window: "Weekly".into(), percent: 80,
             resets_at: Some(self.1), window_key: "weekly".into(), account_key: "max".into(), minutes: 10080, read_at: 1,
+            from: Some("bot".into()), whose: Some("bot_mira".into()), name: None,
         })
+    }
+}
+
+/// Mira's conversation and one she started, on one account.
+struct MirasSessions;
+
+impl AgentSessionSource for MirasSessions {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            let kuvo = match id {
+                "ses_mira" => json!({"bot":"bot_mira"}),
+                "ses_child" => json!({"startedBy":"ses_mira"}),
+                _ => return Ok(None),
+            };
+            Ok(json!({"id":id,"metadata":{"kuvo":kuvo},"model":{"providerID":"max","id":"opus"}}).as_object().cloned())
+        })
+    }
+}
+
+/// Says a week at 64% held at Mira's 65%, and keeps whose caps it was asked for.
+#[derive(Default)]
+struct Metered {
+    asked: std::sync::Mutex<Vec<(String, String, Vec<String>)>>,
+    unread: bool,
+}
+
+impl crate::AgentModelSource for Metered {
+    fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn plan_identity(&self, _: &str) -> Option<String> {
+        (!self.unread).then(|| "claude#max".into())
+    }
+    fn plan_meters(&self, provider: &str, model: &str, conversations: &[String]) -> Option<Vec<crate::PlanMeter>> {
+        self.asked.lock().unwrap().push((provider.into(), model.into(), conversations.to_vec()));
+        Some(vec![crate::PlanMeter {
+            account: "Max".into(), minutes: 10080, reading: crate::PlanReading::Used(0.64),
+            cap: Some(crate::CapInForce { percent: 65, from: "lead", whose: Some("bot_mira".into()), name: None }),
+        }])
+    }
+}
+
+/// A session's meter counts the caps its turns are held at: its lead's and the lead's bot's too,
+/// the bot by its name.
+#[tokio::test]
+async fn a_sessions_plan_meter_counts_its_leads_caps_and_names_the_bot() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("bots/bot_mira")).unwrap();
+    std::fs::write(home.path().join("bots/bot_mira/bot.json"), r#"{"kuvo":1,"id":"bot_mira","name":"Mira"}"#).unwrap();
+    let plans = Arc::new(Metered::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(MirasSessions)).with_agent_model_source(plans.clone());
+    let meters = engine.plan_meters("ses_child").await.unwrap();
+    let cap = meters[0].cap.as_ref().unwrap();
+    assert_eq!((cap.percent, cap.name.as_deref()), (65, Some("Mira")));
+    assert_eq!(*plans.asked.lock().unwrap(), [("max".to_owned(), "opus".to_owned(),
+        vec!["ses_child".to_owned(), "ses_mira".to_owned(), "bot_mira".to_owned()])]);
+    // Not here, or on an account nothing was read of: none, rather than one with nothing used.
+    assert!(engine.plan_meters("ses_gone").await.is_none());
+    let unread = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(MirasSessions)).with_agent_model_source(Arc::new(Metered { unread: true, ..Default::default() }));
+    assert!(unread.plan_meters("ses_child").await.is_none());
+    // Her lead's saved state late: the cap that holds could be the lead's, so no other is named.
+    let late = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(LateLead(MirasSessions))).with_agent_model_source(Arc::new(Metered::default()));
+    assert!(late.plan_meters("ses_child").await.is_none());
+}
+
+/// `ses_mira`'s saved state never comes; the one she started is read as ever.
+struct LateLead(MirasSessions);
+
+impl AgentSessionSource for LateLead {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        self.0.inventory()
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        self.0.session(id)
+    }
+
+    fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<crate::PlanLimitContext>> {
+        if id == "ses_mira" { Box::pin(std::future::pending()) } else { self.0.plan_limit_context(id) }
     }
 }
 

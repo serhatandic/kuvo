@@ -585,6 +585,228 @@ mod notice_and_peer_tests {
         assert_eq!(ag_shown(&b, at), newest);
     }
 
+    /// What agy answers when it leaves Gemini's week out: the other three limits.
+    fn ag_without_week(read: u64) -> Vec<Window> {
+        let mut answer = ag_answer(read, 0);
+        answer.retain(|limit| limit.id != "gemini-weekly");
+        if read >= START + 72 * HOUR {
+            answer.last_mut().unwrap().resets_at = Some(read + 72 * HOUR);
+        }
+        answer
+    }
+    /// All four again, with Gemini's new week 20% used.
+    fn ag_next_week(read: u64) -> Vec<Window> {
+        let mut answer = ag_without_week(read);
+        answer.push(ag_limit("gemini-weekly", read, 0.2, read + 100 * HOUR));
+        answer
+    }
+    /// The one account's figure, the same on its card and its ring: its tone and percent left.
+    fn figure(service: &Service, at: u64) -> (String, Option<f64>) {
+        let answer = service.answer(at);
+        assert_eq!(answer["data"]["rows"].as_array().unwrap().len(), 1, "{answer}");
+        let card = &answer["data"]["rows"][0]["card"];
+        let meter = &answer["data"]["rail"][0]["meter"];
+        assert_eq!((&meter["tone"], &meter["left"]), (&card["tone"], &card["left"]), "{answer}");
+        (
+            card["tone"].as_str().unwrap().into(),
+            card["left"].as_f64().map(|left| (left * 100.).round()),
+        )
+    }
+    fn unknown() -> (String, Option<f64>) {
+        ("unknown".into(), None)
+    }
+    fn calm(left: f64) -> (String, Option<f64>) {
+        ("calm".into(), Some(left))
+    }
+    /// The mail as a computer from before this wrote it: limits its partial readings left out
+    /// are gone once they reset, and only Claude's complete readings are marked.
+    fn older_mail(from: &Service, at: u64) -> Value {
+        let mut wire = from.peer_snapshot(None, at).wire();
+        for account in wire["accounts"].as_array_mut().unwrap() {
+            account.as_object_mut().unwrap().shift_remove("windowSetRead");
+            account["windows"].as_array_mut().unwrap()
+                .retain(|limit| limit["resetsAt"].as_u64().is_none_or(|reset| reset > at));
+        }
+        wire
+    }
+    fn take_mail(to: &Service, wire: &Value, at: u64) {
+        to.take_peer("peer", "Peer", Reading::from(wire, at, None).unwrap(), at);
+    }
+
+    /// A week that reset and wasn't in the answers since may be used up again: the room in the
+    /// other limits isn't the account's.
+    #[tokio::test]
+    async fn a_limit_left_out_after_its_reset_keeps_the_account_unknown_until_a_complete_reading() {
+        let (_home, service, account) = ag_fixture().await;
+        ag_read(&service, &account, ag_answer(START, START + 2 * HOUR), false, START);
+        let at = START + 3 * HOUR;
+        // (Also once the week is older than it lasts, so no longer listed.)
+        for read in [at, at + MIN, START + 8 * 24 * HOUR] {
+            ag_read(&service, &account, ag_without_week(read), true, read);
+            assert_eq!(figure(&service, read), unknown());
+            // What was read is still shown as current.
+            let answer = service.answer(read);
+            let lines = answer["data"]["rows"][0]["card"]["lines"].as_array().unwrap();
+            assert_eq!(lines.iter().filter(|line| line["stale"] != true).count(), 3, "{answer}");
+        }
+        let read = START + 8 * 24 * HOUR + MIN;
+        ag_read(&service, &account, ag_next_week(read), false, read);
+        assert_eq!(figure(&service, read), calm(80.));
+        // A complete answer without the week says it's gone, and later partial ones don't undo it.
+        ag_read(&service, &account, ag_without_week(read + MIN), false, read + MIN);
+        ag_read(&service, &account, ag_without_week(read + 2 * MIN), true, read + 2 * MIN);
+        assert_eq!(figure(&service, read + 2 * MIN), calm(90.));
+    }
+
+    /// The same through another computer, on this version or an older one that forgets the week.
+    #[tokio::test]
+    async fn a_limit_another_computer_left_out_after_its_reset_keeps_the_account_unknown() {
+        let peers = BTreeMap::from([("peer".into(), "Peer".into())]);
+        let current = |from: &Service, at: u64| from.peer_snapshot(None, at).wire();
+        for mail in [older_mail as fn(&Service, u64) -> Value, current] {
+            let at = START + 3 * HOUR;
+            // Who answers completely in the end: that computer, this one, or this one without a week.
+            for last in ["theirs", "ours", "ours, no week"] {
+                let (_there_home, there, account) = ag_fixture().await;
+                let (_here_home, here, _) = ag_fixture().await;
+                here.peer_roster(&peers, None, START);
+                ag_read(&there, &account, ag_answer(START, START + 2 * HOUR), false, START);
+                take_mail(&here, &mail(&there, START), START);
+                for read in [at, at + MIN] {
+                    ag_read(&there, &account, ag_without_week(read), true, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    assert_eq!(figure(&here, read), unknown(), "{last}");
+                }
+                let read = at + 2 * MIN;
+                if last == "theirs" {
+                    ag_read(&there, &account, ag_next_week(read), false, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    assert_eq!(figure(&here, read), calm(80.));
+                } else if last == "ours" {
+                    ag_read(&here, &account, ag_next_week(read), false, read);
+                    assert_eq!(figure(&here, read), calm(80.));
+                } else {
+                    ag_read(&here, &account, ag_without_week(read), false, read);
+                    assert_eq!(figure(&here, read), calm(90.));
+                    // Partial answers on either computer don't bring the week back.
+                    let read = read + MIN;
+                    ag_read(&there, &account, ag_without_week(read), true, read);
+                    take_mail(&here, &mail(&there, read), read);
+                    ag_read(&here, &account, ag_without_week(read + MIN), true, read + MIN);
+                    assert_eq!(figure(&here, read + MIN), calm(90.));
+                }
+            }
+        }
+    }
+
+    /// An account with one limit is complete however its answers are marked, also as the limit's
+    /// next month is a day longer.
+    #[tokio::test]
+    async fn an_account_with_a_single_limit_stays_known_through_partial_answers() {
+        let (_there_home, there, antigravity) = ag_fixture().await;
+        let (_here_home, here, _) = ag_fixture().await;
+        here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+        let cursor = Account {
+            service: Provider::Cursor, provider: "cursor".into(), ..antigravity
+        };
+        let total = |read: u64, used: f64, days: u32, reset: u64| Window {
+            id: "total".into(), used, minutes: Some(days * 1440), resets_at: Some(reset),
+            model: None, name: Some("Total usage".into()), amount: None, read, source: Source::Usage,
+        };
+        let at = START + 3 * HOUR;
+        for (read, limit, partial, left) in [
+            (START, total(START, 0.4, 30, START + 2 * HOUR), false, 60.),
+            (at, total(at, 0.1, 31, at + 30 * 24 * HOUR), true, 90.),
+            (at + MIN, total(at + MIN, 0.1, 31, at + 30 * 24 * HOUR), true, 90.),
+        ] {
+            ag_read(&there, &cursor, vec![limit], partial, read);
+            take_mail(&here, &older_mail(&there, read), read);
+            for service in [&there, &here] {
+                assert_eq!(figure(service, read), calm(left));
+                let answer = service.answer(read);
+                assert_eq!(answer["data"]["rows"][0]["windows"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    /// Cursor's own checks read its plan's limits but never Grok Bot's, which only a ↻ asks for:
+    /// with a fresh total, the account is still unknown until Grok Bot's limit is read again.
+    #[tokio::test]
+    async fn a_cursor_account_is_unknown_while_its_grok_bot_limit_is_unread() {
+        let (_there_home, there, antigravity) = ag_fixture().await;
+        let (_here_home, here, _) = ag_fixture().await;
+        here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+        let cursor = Account {
+            service: Provider::Cursor, provider: "cursor".into(), ..antigravity
+        };
+        let limit = |id: &str, name: &str, used: f64, days: u32, reset: u64, read: u64| Window {
+            id: id.into(), used, minutes: Some(days * 1440), resets_at: Some(reset),
+            model: None, name: Some(name.into()), amount: None, read, source: Source::Usage,
+        };
+        let total = |read| limit("total", "Total usage", 0.2, 30, START + 20 * 24 * HOUR, read);
+        let bot = |read, used, reset| limit("grok_bot", "Grok Bot usage", used, 7, reset, read);
+        let reset = START + 2 * HOUR;
+        let (late, again) = (reset + HOUR, reset + 2 * HOUR);
+        let next = late + 48 * HOUR;
+        for (read, answer, partial, shown) in [
+            (START, vec![total(START), bot(START, 0.5, reset)], false, calm(50.)),
+            // Recent enough to count, then too old, then reset.
+            (START + 20 * MIN, vec![total(START + 20 * MIN)], true, calm(50.)),
+            (START + 31 * MIN, vec![total(START + 31 * MIN)], true, unknown()),
+            (reset + MIN, vec![total(reset + MIN)], true, unknown()),
+            (late, vec![total(late)], true, unknown()),
+            (late + MIN, vec![total(late + MIN), bot(late + MIN, 0.4, next)], false, calm(60.)),
+            // Unread again, then a ↻ that says there's no such limit any more.
+            (again, vec![total(again)], true, unknown()),
+            (again + MIN, vec![total(again + MIN)], false, calm(80.)),
+            (again + 2 * MIN, vec![total(again + 2 * MIN)], true, calm(80.)),
+        ] {
+            ag_read(&there, &cursor, answer, partial, read);
+            take_mail(&here, &there.peer_snapshot(None, read).wire(), read);
+            for service in [&there, &here] {
+                assert_eq!(figure(service, read), shown, "{} minutes in", (read - START) / MIN);
+                let answer = service.answer(read);
+                let lines = answer["data"]["rows"][0]["card"]["lines"].as_array().unwrap();
+                assert!(
+                    lines.iter().any(|line| line["window"] == "total" && line["stale"] != true),
+                    "{answer}"
+                );
+            }
+        }
+    }
+
+    /// A limit one account left out is never another's, nor one whose account isn't known.
+    #[tokio::test]
+    async fn a_limit_left_out_stays_with_its_own_account() {
+        let at = START + 3 * HOUR;
+        for (before, after) in [
+            (json!("abcdefabcdefabcd"), json!("fedcba9876543210")),
+            (Value::Null, Value::Null),
+        ] {
+            let (_there_home, there, account) = ag_fixture().await;
+            let (_here_home, here, _) = ag_fixture().await;
+            here.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, START);
+            for (read, answer, partial, identity) in [
+                (START, ag_answer(START, START + 2 * HOUR), false, before),
+                (at, ag_without_week(at), true, after),
+            ] {
+                ag_read(&there, &account, answer, partial, read);
+                let mut wire = older_mail(&there, read);
+                wire["accounts"][0]["identity"] = identity;
+                take_mail(&here, &wire, read);
+            }
+            assert_eq!(figure(&here, at), calm(90.));
+        }
+        // Another account signed in on this computer.
+        let (_home, service, account) = ag_fixture().await;
+        ag_read(&service, &account, ag_answer(START, START + 2 * HOUR), false, START);
+        let other = Account {
+            identity: Some("fedcba9876543210".into()), sign_in: "other".into(), ..account
+        };
+        ag_read(&service, &other, ag_without_week(at), true, at);
+        assert_eq!(figure(&service, at), calm(90.));
+    }
+
     #[test]
     fn an_antigravity_limits_first_use_moves_its_reset_and_warns_once() {
         let milestone = Milestone::UnderTenPercent;
@@ -1856,7 +2078,7 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
     let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
     let mut routes = Registry::new();
-    settings::register(&mut routes, prefs.clone());
+    settings::register(&mut routes, prefs.clone(), None);
     let dispatcher = routes.build(LineTiming::default());
     let put = |value: Value| {
         let dispatcher = dispatcher.clone();
@@ -1888,10 +2110,12 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
         "accounts":{(max.row("fixture-local")):{"weekly":80}},
         "conversations":{"ses_lead":{"weekly":70},"ses_child":{"weekly":95}}}})).await, StatusCode::OK);
     let cap = service.plan_cap_at(&max.provider, "opus", &[], at).unwrap();
-    assert_eq!((cap.percent, cap.resets_at), (80, Some(reset)));
+    assert_eq!((cap.percent, cap.resets_at, cap.from.as_deref()), (80, Some(reset), Some("account")));
     assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_lead".into()], at).unwrap().percent, 70);
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 70);
+    let lead = service.plan_cap_at(&pro.provider, "opus", &["ses_lead".into()], at).unwrap();
+    assert_eq!((lead.percent, lead.from.as_deref()), (70, Some("own")));
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (70, Some("lead")));
     assert!(service.plan_cap_at(&max.provider, "opus", &[], reset).is_none());
     // A cap without a provider reset is not cleared just because the window's
     // last reading has aged out. It needs a positive new reading or setting change.
@@ -1921,15 +2145,310 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     };
     let (status, shown) = request(Method::GET, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    let rows = shown["data"]["conversationCaps"]["rows"].as_array().unwrap();
-    assert_eq!(rows[1]["value"], "95");
-    assert_eq!(rows[0]["value"], "inherit");
+    let caps = &shown["data"]["conversationCaps"];
+    let rows = caps["rows"].as_array().unwrap();
+    // Typed, with what an empty field follows as its placeholder.
+    assert_eq!((rows[1]["kind"].as_str(), rows[1]["value"].as_str(), rows[1]["unit"]["name"].as_str()), (Some("text"), Some("95"), Some("%")));
+    assert_eq!((rows[0]["value"].as_str(), rows[0]["placeholder"].as_str()), (Some(""), Some("Off")));
+    assert_eq!(rows[1]["placeholder"], "90%");
+    assert_eq!((caps["own"].as_str(), caps["follow"].as_str()), (Some("This session’s own"), Some("Follow Settings")));
     let based = rows[1]["based"].clone();
-    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"65","based":based})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 65);
-    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"inherit","based":based})).await;
+    for typed in ["101", "6.5", "sixty", "-5"] {
+        let (status, answer) = request(Method::PUT, json!({"window":"weekly","value":typed,"based":based})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{typed}");
+        assert_eq!(answer["message"], "Enter a whole percentage from 0 to 100, such as 65.", "{typed}");
+    }
+    // "65%" as typed: a cap of its own lower than its lead's.
+    let (status, shown) = request(Method::PUT, json!({"window":"weekly","value":" 65% ","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (65, Some("own")));
+    assert_eq!(shown["data"]["conversationCaps"]["rows"][1]["value"], "65");
+    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"","based":based})).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    // Off for it: the lead's cap still applies.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = request(Method::PUT, json!({"window":"weekly","value":"off","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["data"]["conversationCaps"]["rows"][1]["value"], "Off");
+    let child = service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap();
+    assert_eq!((child.percent, child.from.as_deref()), (70, Some("lead")));
+    // Follow Settings: both windows follow again.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = request(Method::PUT, json!({"follow":true,"based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert!(shown["data"]["conversationCaps"]["own"].is_null());
+    assert!(!prefs.pause_caps().unwrap().conversations.contains_key("ses_child"));
     let reopened = settings::Service::new(home.path().to_owned(), setup.handle());
     assert_eq!(reopened.pause_caps().unwrap().default.weekly, Some(90));
+}
+
+/// A cap of 65% holds at exactly 65% of the window and not a hair under it, and a bot's own
+/// cap is its session's.
+#[tokio::test]
+async fn a_typed_cap_holds_at_exactly_its_share_and_names_where_it_comes_from() {
+    use crate::usage::readings::Source;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs.clone(), None);
+    let dispatcher = routes.build(kuvo_server::LineTiming::default());
+    let put = json!({"pauseCaps":{"default":{"session":90},"conversations":{"bot_mira":{"weekly":65}}}});
+    let answer = dispatcher.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::PUT, path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: http::HeaderMap::new(),
+        body: put.to_string().into(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let at = now();
+    let window = |used: f64, minutes: u32| Window { id: format!("w{minutes}"), used, name: None, model: None, minutes: Some(minutes),
+        resets_at: Some(at + 3_600_000), amount: None, read: at, source: Source::Usage };
+    let mira = ["ses_mira".to_owned(), "bot_mira".to_owned()];
+    for (used, holds) in [(0.6499, false), (0.65, true), (0.57, false), (0.66, true)] {
+        let id = format!("claude-{}", (used * 10_000.) as u32);
+        let account = Account { provider: id.clone(), service: Provider::Claude, account: Some(id.clone()), label: Some(id.clone()),
+            identity: Some(Account::identity_of(&id)), sign_in: id.clone(), login: None, notice_card: None };
+        service.observe(account, vec![window(used, 10080), window(0.2, 300)], at).unwrap();
+        let cap = service.plan_cap_at(&id, "opus", &mira, at);
+        assert_eq!(cap.is_some(), holds, "{used}");
+        if let Some(cap) = cap {
+            assert_eq!((cap.percent, cap.minutes, cap.from.as_deref()), (65, 10080, Some("bot")));
+        }
+        // (Its own session, with no bot cap, follows Settings' 5-hour 90%, not reached.)
+        assert!(service.plan_cap_at(&id, "opus", &["ses_other".into()], at).is_none());
+    }
+}
+
+/// What the Activity card draws of a conversation's plan, through the settings route: the window
+/// its turns are held on, the cap in force and whose it is, and never an empty meter for a reading
+/// that isn't current.
+#[tokio::test]
+async fn a_conversations_caps_show_the_plans_use_and_the_cap_in_force() {
+    use crate::usage::readings::Source;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let at = now();
+    let clock = Arc::new(AtomicU64::new(at));
+    let mut routes = Registry::new();
+    // (The engine's part: ses_mira is Mira's on Max, ses_child one she started; Opus, both.)
+    let facts = settings::CapFacts {
+        meters: {
+            let (service, clock) = (service.clone(), clock.clone());
+            Arc::new(move |session: String| -> settings::MetersRead {
+                let conversations: Vec<String> = match session.as_str() {
+                    "ses_mira" => vec!["ses_mira".into(), "bot_mira".into()],
+                    "ses_child" => vec!["ses_child".into(), "ses_mira".into(), "bot_mira".into()],
+                    _ => return Box::pin(async { None }),
+                };
+                let meters = service.plan_meters_at("claude-max", "claude-opus-5-5", &conversations, clock.load(Ordering::SeqCst));
+                Box::pin(async move { meters })
+            })
+        },
+        main: Arc::new(|| None),
+    };
+    settings::register(&mut routes, prefs.clone(), Some(facts));
+    let dispatcher = routes.build(kuvo_server::LineTiming::default());
+    let call = |method: http::Method, query: &str, body: Value| {
+        let (dispatcher, path) = (dispatcher.clone(), format!("kuvo/agents/api/kuvo/usage/settings{query}"));
+        async move {
+            let answer = dispatcher.dispatch(kuvo_server::DispatchRequest {
+                method: method.clone(), path: path.clone(), headers: http::HeaderMap::new(), body: body.to_string().into(),
+                caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+            }, tokio_util::sync::CancellationToken::new()).await;
+            let status = answer.status;
+            let bytes = answer.checked_body(method.as_str(), &path).await;
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or_default())
+        }
+    };
+    let rows = |answer: &Value| answer["data"]["conversationCaps"]["rows"].as_array().unwrap().clone();
+    let max = Account { provider: "claude-max".into(), service: Provider::Claude, account: Some("max".into()), label: Some("Max".into()),
+        identity: Some(Account::identity_of("max")), sign_in: "max".into(), login: None, notice_card: None };
+    let window = |id: &str, model: Option<&str>, used: f64, minutes: u32, read: u64, resets: u64| Window { id: id.into(), used, name: None,
+        model: model.map(Into::into), minutes: Some(minutes), resets_at: Some(resets), amount: None, read, source: Source::Usage };
+    let mira = "?conversation=bot_mira&session=ses_mira";
+    let (status, _) = call(http::Method::PUT, "", json!({"pauseCaps":{"default":{"weekly":80},"conversations":{"bot_mira":{"weekly":65}}}})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The account wasn't read yet: said, not drawn as nothing used.
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    for row in rows(&shown) {
+        assert_eq!((row["unread"].as_str(), row.get("meter"), row.get("cap")), (Some("No current reading"), None, None), "{row}");
+    }
+
+    // Read: the plan's 5 hours; and the fuller of the weeks Opus counts in, never Sonnet's.
+    let reset = at + 3_600_000;
+    service.observe(max.clone(), vec![window("five_hour", None, 0.22, 300, at, reset), window("seven_day", None, 0.5, 10080, at, reset),
+        window("seven_day_opus", Some("Opus"), 0.64, 10080, at, reset), window("seven_day_sonnet", Some("Sonnet"), 0.97, 10080, at, reset)], at).unwrap();
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    let read = rows(&shown);
+    assert_eq!((&read[0]["meter"], read[0].get("cap")), (&json!({"used":0.22,"near":false}), None));
+    assert_eq!((&read[1]["meter"], &read[1]["cap"]), (&json!({"used":0.64,"near":true}), &json!({"percent":65,"from":"bot"})));
+    assert!(read[1].get("stricter").is_none(), "its own cap is the one typed");
+
+    // One Mira started follows Settings' 80%, and is held at hers: what's said is what holds it.
+    let (_, shown) = call(http::Method::GET, "?conversation=ses_child", Value::Null).await;
+    let child = rows(&shown);
+    assert_eq!((child[1]["placeholder"].as_str(), &child[1]["cap"]), (Some("80%"), &json!({"percent":65,"from":"lead"})));
+    assert!(child[1]["stricter"].as_str().is_some_and(|words| words.ends_with("65% of the week.")), "{child:?}");
+    let family = ["ses_child".to_owned(), "ses_mira".to_owned(), "bot_mira".to_owned()];
+    assert!(service.plan_cap_at("claude-max", "claude-opus-5-5", &family, at).is_none(), "64% holds nothing at 65%");
+
+    // A change answers with what's in force now, the account's lower cap named.
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, _) = call(http::Method::PUT, "", json!({"based":{"pauseCaps":based},"pauseCaps":{"default":{"weekly":80},
+        "accounts":{(max.row("fixture-local")):{"weekly":60}},"conversations":{"bot_mira":{"weekly":65}}}})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    let based = shown["data"]["conversationCaps"]["based"].clone();
+    let (status, shown) = call(http::Method::PUT, mira, json!({"window":"weekly","value":"90%","based":based})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let week = &rows(&shown)[1];
+    assert_eq!((week["value"].as_str(), &week["cap"]), (Some("90"), &json!({"percent":60,"from":"account"})));
+    assert_eq!(week["stricter"], "Claude · Max pauses every conversation at 60% of the week.");
+    let held = service.plan_cap_at("claude-max", "claude-opus-5-5", &["ses_mira".into(), "bot_mira".into()], at).unwrap();
+    assert_eq!((held.percent, held.from.as_deref()), (60, Some("account")), "the cap shown is the one that holds");
+
+    // Its reset passed with nothing read since, then a new reading: the meter is back.
+    clock.store(reset, Ordering::SeqCst);
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    assert_eq!((rows(&shown)[1]["unread"].as_str(), rows(&shown)[1].get("meter")), (Some("Checking the reset"), None));
+    service.observe(max.clone(), vec![window("seven_day", None, 0.02, 10080, reset, reset + 3_600_000),
+        window("seven_day_opus", Some("Opus"), 0.01, 10080, reset, reset + 3_600_000)], reset).unwrap();
+    let (_, shown) = call(http::Method::GET, mira, Value::Null).await;
+    assert_eq!(rows(&shown)[1]["meter"], json!({"used":0.02,"near":false}));
+
+    // A bot's card with no session named, or not one at all.
+    let (_, shown) = call(http::Method::GET, "?conversation=bot_mira", Value::Null).await;
+    assert_eq!(rows(&shown)[1]["unread"], "No current reading");
+    let (status, _) = call(http::Method::GET, "?conversation=bot_mira&session=mira", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Saves `value`'s parts of the usage settings, as Settings and the Activity card do.
+async fn save_settings(routes: &kuvo_server::Dispatcher, value: Value) {
+    let answer = routes.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::PUT, path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: http::HeaderMap::new(),
+        body: value.to_string().into(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{value}");
+}
+
+/// The feed an open Activity card follows tells of a cap changed in the setup, whichever computer
+/// changed it, as it tells of a reading; another setting isn't news there.
+#[tokio::test]
+async fn the_limits_feed_tells_of_a_changed_cap_and_of_no_other_setting() {
+    use http_body_util::BodyExt;
+    use std::time::Duration;
+    /// Whether the feed says something changed `within` this long.
+    async fn changes(feed: &mut kuvo_server::Body, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            loop {
+                let frame = feed.frame().await.expect("the feed ended").unwrap();
+                let Ok(lines) = frame.into_data() else { continue };
+                if lines.split(|byte| *byte == b'\n').filter(|line| !line.is_empty())
+                    .any(|line| serde_json::from_slice::<Value>(line).unwrap()["changed"] == true)
+                {
+                    return;
+                }
+            }
+        }).await.is_ok()
+    }
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs, None);
+    register_refresh(&mut routes, service, |_, _| async { false }, || async {});
+    let routes = routes.build(kuvo_server::LineTiming::default());
+    let answer = routes.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::GET, path: "kuvo/agents/api/kuvo/limits/events".into(), headers: http::HeaderMap::new(),
+        body: Default::default(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let mut feed = answer.body;
+    let (quiet, soon) = (Duration::from_millis(500), Duration::from_secs(10));
+    assert!(changes(&mut feed, soon).await, "it says so as it opens");
+    // (Opening it also asks for a read, which says when it's done.)
+    while changes(&mut feed, quiet).await {}
+
+    save_settings(&routes, json!({(kuvo_setup::auto_archive::DAYS): 30})).await;
+    assert!(!changes(&mut feed, quiet).await, "not a cap");
+    for weekly in [80, 65] {
+        save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":weekly}}})).await;
+        assert!(changes(&mut feed, soon).await, "the cap is {weekly}% now");
+        while changes(&mut feed, quiet).await {}
+    }
+}
+
+/// Another computer's: the bot there that started a conversation here, whose cap is the strictest,
+/// and its newer reading of the same account. What holds the next turn and what the card shows are
+/// one cap and one reading, also once the reset passed unread, and after a reading with room.
+#[tokio::test]
+async fn another_computers_cap_and_reading_hold_a_turn_and_show_alike() {
+    use crate::usage::readings::Source;
+    use kuvo_engine::PlanReading;
+    let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut made = Vec::new();
+    for (home, key) in homes.iter().zip(["here", "studio"]) {
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), key.into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+        let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), key.into(), key.into());
+        // (The setup stops when dropped.)
+        made.push((service, prefs, setup));
+    }
+    let (here, studio) = (&made[0].0, &made[1].0);
+    let mut routes = Registry::new();
+    settings::register(&mut routes, made[0].1.clone(), None);
+    let routes = routes.build(kuvo_server::LineTiming::default());
+    save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":80},"conversations":{"bot_far":{"weekly":65}}}})).await;
+
+    let max = Account { provider: "claude-max".into(), service: Provider::Claude, account: Some("max".into()), label: Some("Max".into()),
+        identity: Some(Account::identity_of("max")), sign_in: "max".into(), login: None, notice_card: None };
+    let week = |used: f64, read: u64, resets_at: u64| Window { id: "seven_day".into(), used, name: None, model: None,
+        minutes: Some(10080), resets_at: Some(resets_at), amount: None, read, source: Source::Usage };
+    let (at, minute) = (now(), 60_000);
+    let (heard, reset) = (at + minute, at + 60 * minute);
+    let started = ["ses_here".to_owned(), "ses_far".to_owned(), "bot_far".to_owned()];
+    let own = &started[..1];
+    let holds = |conversations: &[String], now: u64| here.plan_cap_at("claude-max", "opus", conversations, now);
+    let shows = |conversations: &[String], now: u64| {
+        let week = here.plan_meters_at("claude-max", "opus", conversations, now).unwrap().remove(1);
+        (week.reading, week.cap.map(|cap| (cap.percent, cap.from, cap.whose)))
+    };
+    let leads = Some((65, "lead", Some("bot_far".to_owned())));
+
+    here.observe(max.clone(), vec![week(0.5, at, reset)], at).unwrap();
+    assert!(holds(&started, at).is_none());
+    assert_eq!(shows(&started, at), (PlanReading::Used(0.5), leads.clone()));
+
+    // Studio used more of it since.
+    studio.observe(max.clone(), vec![week(0.66, heard, reset)], heard).unwrap();
+    here.peer_roster(&BTreeMap::from([("studio".into(), "Studio".into())]), None, heard);
+    here.take_peer("studio", "Studio", Reading::from(&studio.peer_snapshot(None, heard).wire(), heard, None).unwrap(), heard);
+    let held = holds(&started, heard).expect("held at the bot's 65%");
+    assert_eq!((held.percent, held.from.as_deref(), held.whose.as_deref()), (65, Some("lead"), Some("bot_far")));
+    assert_eq!(shows(&started, heard), (PlanReading::Used(0.66), leads.clone()));
+    // (One it didn't start follows the 80%, which isn't reached.)
+    assert!(holds(own, heard).is_none());
+    assert_eq!(shows(own, heard).1.map(|cap| cap.0), Some(80));
+
+    // Nothing read since the reset: no reading is shown, and what waits isn't let go on that.
+    assert!(!here.plan_cap_cleared_at("claude-max", &started, &held, reset));
+    assert_eq!(shows(&started, reset), (PlanReading::Resetting, leads.clone()));
+    let after = reset + minute;
+    here.observe(max, vec![week(0.02, after, reset + 10080 * minute)], after).unwrap();
+    assert!(here.plan_cap_cleared_at("claude-max", &started, &held, after) && holds(&started, after).is_none());
+    assert_eq!(shows(&started, after), (PlanReading::Used(0.02), leads));
 }

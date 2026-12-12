@@ -334,12 +334,13 @@ fn queue_states(answer: &mut Shape) -> Vec<&'static [&'static str]> {
 /// waited past the reset for the person instead (`waitsForYou`: its folder gone, or a week old).
 /// A held queue's words, as a client puts them in place: over what waits, its `title`, the
 /// `account`, its `status`, `countdown` and a `note` where it waits for you; and the words its
-/// newest limit end says in the conversation meanwhile (`row`).
+/// newest limit end says in the conversation meanwhile (`row`). A cap held at says whose it is
+/// (`from`: the conversation's own, its bot's, Settings', its account's, or its lead's).
 const SAID: &str = r#"{"object":{"title":"string","account?":"string","row":"string","status":"string","countdown?":"string","note?":"string"}}"#;
 
 fn queue_limit(answer: &mut Shape, place: &[&str]) -> Result<(), Box<dyn Error>> {
     add(answer, place, "limit", r#"{"object":{"since?":"number","resetsAt?":"number","checkAt?":"number",
         "goesOn":{"oneOf":[{"literal":"reset"},{"literal":"check"},{"literal":"you"}]},
-        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","cap?":{"object":{"account":"string","window":"string","percent":"number","resetsAt":{"oneOf":["number","null"]}}},"said?":SAID}}"#.replace("SAID", SAID).as_str())?;
+        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","cap?":{"object":{"account":"string","window":"string","percent":"number","resetsAt":{"oneOf":["number","null"]},"from?":{"oneOf":[{"literal":"own"},{"literal":"bot"},{"literal":"default"},{"literal":"account"},{"literal":"lead"}]}}},"said?":SAID}}"#.replace("SAID", SAID).as_str())?;
     add(answer, place, "waitsForYou", r#"{"object":{"reason":{"oneOf":[{"literal":"folder"},{"literal":"old"}]},"since":"number","said?":SAID}}"#.replace("SAID", SAID).as_str())
 }

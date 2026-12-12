@@ -202,8 +202,8 @@ pub struct Facts {
     pub consecutive_failures: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<u64>,
-    /// Last full Claude maker window inventory. A failed read or partial
-    /// turn cannot make an older peer-only model window current again.
+    /// Last full maker window inventory. A failed or partial read, or a
+    /// turn, cannot make an older peer-only window current again.
     #[serde(default, rename = "windowSetRead", skip_serializing_if = "Option::is_none")]
     pub window_set_read: Option<u64>,
     /// Last accepted values when a later maker check failed.

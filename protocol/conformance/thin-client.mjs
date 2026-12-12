@@ -161,6 +161,15 @@ export const draw = {
     processes: feed.commands.map(command => command.command),
     finished: feed.finished.map(row => ({ session: row.session, state: row.state })),
   }),
+  /**
+   * A line of counts (Activity's Sessions heading, `activity.words`; its Subagents heading and row,
+   * `words` and `rowWords`): the box's pieces one right after the other, its shorter words in a
+   * `narrow` place, and which of them wait on you. Nothing where the box sends none.
+   */
+  counts: (pieces, narrow = false) => {
+    const said = (pieces ?? []).map(piece => ({ words: narrow ? piece.short ?? piece.text : piece.text, attention: piece.attention === true }));
+    return { line: said.map(piece => piece.words).join(""), attention: said.filter(piece => piece.attention).map(piece => piece.words) };
+  },
   /** The Subagents tab: those at work and those done, in the box's order. */
   subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
   /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */

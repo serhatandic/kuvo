@@ -10,6 +10,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When a session asks a bot that started it for permission or an answer, only the bot gets notified. You can still answer in the session.
 
+- Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card, which shows how much is used and where it pauses, and says when a stricter cap applies. Waiting messages say whose cap paused them, and Send Now still sends one past it.
+- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
 - The model picker groups OpenCode providers under its mark and shows which provider you’re using. General models come first, with speed variants directly below their base model and specialized models last.
 
@@ -49,6 +53,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Unfinished answers in conversations and group chats survive a temporary failure to read the conversation.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 - You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
+- The usage ring no longer shows an account as having room when one of its limits has reset and hasn't been read since. It stays grey until that limit is read again.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 

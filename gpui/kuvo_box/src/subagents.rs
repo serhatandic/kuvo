@@ -4,6 +4,7 @@
 
 use serde::Deserialize;
 
+use crate::display_words::{self, CountPiece};
 use crate::error::Result;
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -65,9 +66,40 @@ pub struct Subagents {
     pub active: Vec<Active>,
     #[serde(default)]
     pub done: Vec<Done>,
+    /// The heading over them, as its box words it (none from an older box:
+    /// [`Subagents::heading`]).
+    #[serde(default)]
+    pub words: Option<Vec<CountPiece>>,
+    /// The one row that stands for them all, worded the same way ([`Subagents::row`]).
+    #[serde(default, rename = "rowWords")]
+    pub row_words: Option<Vec<CountPiece>>,
 }
 
 impl Subagents {
+    /// The words of the heading over them: its box's, as sent.
+    pub fn heading(&self) -> Vec<CountPiece> {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        self.words.clone().unwrap_or_else(|| {
+            let (working, asking) = self.at_work();
+            display_words::at_work(working, asking)
+        })
+    }
+
+    /// The words of the one row that stands for them all: its box's, as sent.
+    pub fn row(&self) -> Vec<CountPiece> {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        self.row_words.clone().unwrap_or_else(|| {
+            let (working, asking) = self.at_work();
+            display_words::subagents_row(working, asking, self.done.len())
+        })
+    }
+
+    /// How many work and how many wait on you, for an older box's words.
+    fn at_work(&self) -> (usize, usize) {
+        let asking = self.active.iter().filter(|row| row.asking).count();
+        (self.active.len() - asking, asking)
+    }
+
     /// The one with `session`'s id, at work or done: its title and model.
     pub fn find(&self, session: &str) -> Option<(&str, Option<&str>)> {
         self.active
@@ -105,5 +137,27 @@ mod tests {
         assert!(read.active[0].asking);
         assert_eq!(read.done[1].state, Ended::Unknown, "a word a newer box says");
         assert_eq!(read.find("ses_b"), Some(("Read the error codes", Some("Claude Sonnet 4.6"))));
+    }
+
+    /// Its heading and its row are its box's words as sent; only a box that sends none has them
+    /// made here, of its lists.
+    #[test]
+    fn its_words_are_the_boxs_or_an_older_boxs_counts() {
+        let read = |words: &str, active: &[bool], done: usize| -> (String, String) {
+            let active: Vec<_> = active.iter().map(|asking| format!(r#"{{"session":"ses_a","since":1,"asking":{asking}}}"#)).collect();
+            let done = vec![r#"{"session":"ses_b","ended":2,"state":"finished"}"#; done];
+            let list: Subagents = serde_json::from_str(&format!(r#"{{"active":[{}],"done":[{}]{words}}}"#, active.join(","), done.join(","))).unwrap();
+            let line = |pieces: Vec<CountPiece>| pieces.iter().map(|piece| piece.fitting(true)).collect();
+            (line(list.heading()), line(list.row()))
+        };
+        let said = |heading: &str, row: &str| (heading.to_owned(), row.to_owned());
+        let sent = r#","words":[{"text":"Two busy"}],"rowWords":[{"text":"Nine over"}]"#;
+        assert_eq!(read(sent, &[true], 1), said("Two busy", "Nine over"), "as sent");
+        assert_eq!(read(r#","words":[],"rowWords":[]"#, &[true], 1), said("", ""), "a box that says nothing is drawn saying nothing");
+
+        assert_eq!(read("", &[false, true, false], 6), said("1 waiting for you · 2 working", "6 done"), "an older box");
+        assert_eq!(read("", &[false, true], 0), said("1 waiting for you · 1 working", "1 waiting for you · 1 working"), "an older box, none done");
+        assert_eq!(read("", &[], 6), said("", "6 done"), "an older box, none at work");
+        assert_eq!(read("", &[], 0), said("", ""), "an older box, none");
     }
 }

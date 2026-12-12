@@ -4,6 +4,7 @@
 //! stand-in, answering as the box does; the pointer and clicks go through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::rail::PinStands;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -704,6 +705,136 @@ fn a_pin_over_pins_changed_elsewhere_reads_them_again(cx: &mut TestAppContext) {
     press_pin(cx, "ledger-claude-$20");
     assert_eq!(pins_asked(&stand_in)[1]["based"], "pins-1");
     assert!(shown(cx, "ring-claude-$20-arc-0-level"));
+}
+
+fn pin_stands(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PinStands> {
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    rings.read_with(cx, |rings, _| rings.pin_stands().cloned())
+}
+
+/// The pointer leaves the ring and its card, which closes.
+fn leave_card(cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.run_until_parked();
+    assert!(!shown(cx, "ring-card"), "closed");
+}
+
+fn read_limits(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+}
+
+/// A pin the main computer hasn't answered is never known to have failed: past its turning (30 s)
+/// and with its card closed it's still waiting, until its receipt says it was taken.
+#[gpui::test]
+fn a_waiting_pin_is_followed_past_its_turning_and_its_card_until_its_taken(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    assert_eq!(pin_stands(&workspace, cx), None, "none asked for");
+    stand_in.hold_ring_pins();
+    rest_on(cx, "ring-0");
+    press_pin(cx, "ledger-claude-$20");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting));
+
+    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.run_until_parked();
+    assert!(!shown(cx, "ledger-claude-$20-pin-pending") && !shown(cx, "ring-card-pin-said"), "drawn as before: it stops turning");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "still not known");
+    leave_card(cx);
+    rest_on(cx, "ring-0");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting));
+
+    stand_in.take_ring_pin();
+    read_limits(&workspace, cx);
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Accepted));
+    assert!(shown(cx, "ring-claude-$20-arc-0-level") && shown(cx, "ledger-claude-$20-pin-pinned"));
+    let receipts = stand_in.seen_at("GET", "kuvo/data/edits/op_ring_pin_1").len();
+    read_limits(&workspace, cx);
+    assert_eq!(stand_in.seen_at("GET", "kuvo/data/edits/op_ring_pin_1").len(), receipts, "known: not read again");
+}
+
+/// The limits' events don't say a pin was refused, since no pin changed: its receipt does, read as
+/// its card opens again.
+#[gpui::test]
+fn a_waiting_pin_refused_later_is_known_as_its_card_opens_again(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    stand_in.hold_ring_pins();
+    rest_on(cx, "ring-0");
+    press_pin(cx, "ledger-claude-$20");
+    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.run_until_parked();
+    leave_card(cx);
+
+    stand_in.refuse_ring_pin("The main computer changed.");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "not read yet");
+    rest_on(cx, "ring-0");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Refused(Some("The main computer changed.".into()))));
+    assert!(stand_in.ring_pins().is_empty());
+    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && !shown(cx, "ring-card-pin-said"), "drawn as before");
+}
+
+/// A pin asked for while another waits is followed by its own receipt alone: the older one being
+/// taken says nothing of it.
+#[gpui::test]
+fn an_older_pins_answer_never_stands_for_a_newer_one(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    stand_in.hold_ring_pins();
+    rest_on(cx, "ring-0");
+    press_pin(cx, "ledger-claude-$20");
+    cx.executor().advance_clock(kuvo::rail::PIN_WAIT / 2);
+    press_pin(cx, "ledger-claude-Max");
+    assert_eq!(pins_asked(&stand_in).len(), 2);
+
+    stand_in.take_ring_pin();
+    cx.executor().advance_clock(kuvo::rail::PIN_WAIT / 2);
+    cx.run_until_parked();
+    read_limits(&workspace, cx);
+    assert!(shown(cx, "ring-claude-$20-arc-0-level"), "the older one is taken");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "the newer one isn't");
+    assert!(shown(cx, "ledger-claude-Max-pin-pending"), "and turns on, past the older one's wait");
+
+    stand_in.refuse_ring_pin("Changed since.");
+    read_limits(&workspace, cx);
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Refused(Some("Changed since.".into()))));
+}
+
+/// A pin whose answer, or whose receipt, was lost is neither taken nor refused, until the limits
+/// show it.
+#[gpui::test]
+fn a_pin_whose_answer_was_lost_isnt_known_until_the_limits_show_it(cx: &mut TestAppContext) {
+    for lost in ["answer", "receipt"] {
+        let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+        stand_in.hold_ring_pins();
+        rest_on(cx, "ring-0");
+        if lost == "answer" {
+            stand_in.lose_ring_pin_answer();
+            press_pin(cx, "ledger-claude-$20");
+        } else {
+            press_pin(cx, "ledger-claude-$20");
+            stand_in.forget_ring_pin_receipts();
+            read_limits(&workspace, cx);
+        }
+        assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}");
+        cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+        cx.run_until_parked();
+        assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}: time doesn't tell");
+
+        stand_in.take_ring_pin();
+        read_limits(&workspace, cx);
+        assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Accepted), "{lost}: the limits show it");
+    }
+}
+
+/// A pin answered at once is known at once, taken or refused.
+#[gpui::test]
+fn a_pin_answered_at_once_is_known_at_once(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    stand_in.change_ring_pins_elsewhere();
+    press_pin(cx, "ledger-claude-$20");
+    assert!(matches!(pin_stands(&workspace, cx), Some(PinStands::Refused(Some(_)))), "the pins changed first");
+    press_pin(cx, "ledger-claude-$20");
+    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Accepted));
 }
 
 /// The ring draws the box's arc (`meter`), one for the window that limits the plan, in its tone

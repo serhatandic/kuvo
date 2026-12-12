@@ -1,11 +1,11 @@
-//! The words a box puts beside a known size or time on what it answers (`sizeWords`, `atWords`,
-//! `atShort`…), put on the stand-in's answers by the box's own rule
+//! The words a box puts beside a known size, time or count on what it answers (`sizeWords`,
+//! `atWords`, `atShort`, Activity's `words`…), put on the stand-in's answers by the box's own rule
 //! (`kuvo_protocol::display_words`), at the stand-in's clock.
 
 use std::io::{BufRead, Read};
 
-use kuvo_protocol::display_words::{Direction, TimestampUnit, size_fields, time_fields};
-use serde_json::Value;
+use kuvo_protocol::display_words::{Direction, TimestampUnit, at_work, size_fields, subagents_row, time_fields};
+use serde_json::{Value, json};
 
 use Direction::{Future, Past};
 use TimestampUnit::{Milliseconds as Ms, Seconds};
@@ -66,9 +66,26 @@ pub(super) fn word(route: &str, value: &mut Value, now: f64) {
                 time_fields(done, "started", Ms, now, Past);
                 time_fields(done, "ended", Ms, now, Past);
             });
+            let (working, asking) = count(&value["active"], |row| row["asking"] == true);
+            let done = value["done"].as_array().map_or(0, Vec::len);
+            value["words"] = json!(at_work(working, asking));
+            value["rowWords"] = json!(subagents_row(working, asking, done));
+        }
+        // (Words a test gave are said as it gave them.)
+        ["kuvo", "work", "background", _] if value["activity"].is_object() && value["activity"]["words"].is_null() => {
+            let sessions: Value = value["activity"]["sessions"].as_array().into_iter().flatten().filter(|row| row["subagent"] != true).cloned().collect();
+            let (working, asking) = count(&sessions, |row| row["state"] == "asking");
+            value["activity"]["words"] = json!(at_work(working, asking));
         }
         _ => {}
     }
+}
+
+/// How many of `rows` work, and how many wait on you.
+fn count(rows: &Value, asking: impl Fn(&Value) -> bool) -> (usize, usize) {
+    let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    let waiting = rows.iter().filter(|row| asking(row)).count();
+    (rows.len() - waiting, waiting)
 }
 
 fn each(value: &mut Value, key: &str, mut word: impl FnMut(&mut Value)) {

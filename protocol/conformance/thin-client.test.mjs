@@ -585,7 +585,10 @@ describe("a client with no rules of its own", () => {
       const [tab, feed] = await Promise.all([client.subagents(session), client.activity(session)]);
       assert.equal(tab.status, 200, tab.text);
       assert.equal(feed.status, 200, feed.text);
-      return { line: draw.subagentLine(seen("sessions").sessions[child]), tab: draw.subagentsTab(tab.json), dot: draw.activity(feed.json).dot };
+      return {
+        line: draw.subagentLine(seen("sessions").sessions[child]), tab: draw.subagentsTab(tab.json), dot: draw.activity(feed.json).dot,
+        words: { sessions: draw.counts(feed.json.activity.words).line, subagents: draw.counts(tab.json.words).line, row: draw.counts(tab.json.rowWords).line },
+      };
     };
     const agree = async (wanted, what) => {
       let last;
@@ -596,7 +599,9 @@ describe("a client with no rules of its own", () => {
       return last;
     };
     // At work under its lead's turn: its line spins, the tab has it at work, and the dot shows.
-    await agree({ line: true, tab: [child], dot: true }, "the subagent at work");
+    const atWork = await agree({ line: true, tab: [child], dot: true }, "the subagent at work");
+    // Its Activity's headings and row in the box's words: a subagent is counted in its own section.
+    assert.deepEqual(atWork.words, { sessions: "", subagents: "1 working", row: "1 working" });
     // Only holding a command it left running: still `running`, and at work nowhere. (Codex lists
     // only its lead's terminals, so the command is filed as an agent files one it left running.)
     write(path.join(codex.home, "run", "work", "background.json"), JSON.stringify({ engine: { sessions: {
@@ -617,9 +622,17 @@ describe("a client with no rules of its own", () => {
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["shows a usage card's reset times in the box's words", "#5624"],
-    ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
     ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
   ]) test.todo(`${what} (${item})`);
+});
+
+test("draws a line of counts as the box words it, shorter where it's narrow, and makes up none", () => {
+  const pieces = [{ text: "1 waiting for you", short: "1 waiting", attention: true }, { text: " · 3 working" }];
+  assert.deepEqual(draw.counts(pieces), { line: "1 waiting for you · 3 working", attention: ["1 waiting for you"] });
+  assert.deepEqual(draw.counts(pieces, true), { line: "1 waiting · 3 working", attention: ["1 waiting"] });
+  assert.deepEqual(draw.counts([{ text: "24 done" }], true), { line: "24 done", attention: [] });
+  // None at work, and a box from before that says nothing of it.
+  for (const none of [[], undefined]) assert.deepEqual(draw.counts(none), { line: "", attention: [] });
 });
 
 // (Its own box: what it changes stays out of the other features' way.)

@@ -616,6 +616,29 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// The caps it holds turns at, as its usage settings keep them (it advertises them then).
+    pub fn set_caps(&self, caps: Option<settings::Caps>) {
+        self.state().settings.caps = caps;
+    }
+
+    /// The caps, or how much of the plan is used, change elsewhere (another computer, a new
+    /// reading): the limits' followers hear it.
+    pub fn change_caps_elsewhere(&self, caps: settings::Caps) {
+        let mut state = self.state();
+        state.settings.caps = Some(caps);
+        state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// The caps as kept now.
+    pub fn caps(&self) -> Option<settings::Caps> {
+        self.state().settings.caps.clone()
+    }
+
+    /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
+    pub fn set_usage_groups(&self, groups: Vec<Value>) {
+        self.state().settings.usage_groups = groups;
+    }
+
     /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
     pub fn show_mcp(&self) {
         self.state().settings.mcp.on = true;
@@ -1536,11 +1559,15 @@ impl StandIn {
         self.state().areas.ring_pin_held = true;
     }
 
-    /// The main computer takes the pin that waited: the limits say it, and followers hear it.
+    /// The main computer takes the pin that waited longest: the limits and its receipt say it, and
+    /// followers hear it.
     pub fn take_ring_pin(&self) {
         let mut state = self.state();
         state.areas.ring_pin_held = false;
-        if let Some((agent, row)) = state.areas.ring_pin_waiting.take() {
+        if !state.areas.ring_pins_waiting.is_empty() {
+            let (operation, agent, row) = state.areas.ring_pins_waiting.remove(0);
+            let receipt = json!({ "operation": operation, "status": "committed", "revision": "revision", "choices": [] });
+            state.areas.ring_pin_receipts.insert(operation, receipt);
             match row {
                 Some(row) => state.areas.ring_pins.insert(agent, row),
                 None => state.areas.ring_pins.remove(&agent),
@@ -1548,6 +1575,25 @@ impl StandIn {
             state.areas.ring_pins_version += 1;
         }
         state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// The main computer refuses the pin that waited longest. Only its receipt says so: the pins
+    /// didn't change, so followers hear nothing.
+    pub fn refuse_ring_pin(&self, message: &str) {
+        let mut state = self.state();
+        let (operation, _, _) = state.areas.ring_pins_waiting.remove(0);
+        let receipt = json!({ "operation": operation, "status": "interrupted", "message": message });
+        state.areas.ring_pin_receipts.insert(operation, receipt);
+    }
+
+    /// The next pin is kept as asked, but the connection closes before its answer.
+    pub fn lose_ring_pin_answer(&self) {
+        self.state().areas.ring_pin_answer_lost = true;
+    }
+
+    /// The receipts of the pins that waited are gone.
+    pub fn forget_ring_pin_receipts(&self) {
+        self.state().areas.ring_pin_receipts.clear();
     }
 
     /// Another client changes the pins (`ringPinsVersion` moves on): a pin based on the old ones is
@@ -3881,17 +3927,32 @@ impl StandIn {
             if body["based"] != json!(format!("pins-{}", state.areas.ring_pins_version)) {
                 return answer(409, json!({ "message": "The ring changed. Read the usage card and choose again." }));
             }
+            let lost = std::mem::take(&mut state.areas.ring_pin_answer_lost);
+            let no_answer = || Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
             if state.areas.ring_pin_held {
-                state.areas.ring_pin_waiting = Some((agent, row));
-                return answer(202, json!({ "data": { "operation": "op_ring_pin", "status": "pending" } }));
+                let operation = format!("op_ring_pin_{}", state.areas.ring_pin_receipts.len() + 1);
+                let receipt = json!({ "operation": operation, "status": "pending", "message": "Saved here. Waiting for the current owner to accept it." });
+                state.areas.ring_pins_waiting.push((operation.clone(), agent, row));
+                state.areas.ring_pin_receipts.insert(operation, receipt.clone());
+                return if lost { no_answer() } else { answer(202, json!({ "data": receipt })) };
             }
             match row {
                 Some(row) => state.areas.ring_pins.insert(agent, row),
                 None => state.areas.ring_pins.remove(&agent),
             };
             state.areas.ring_pins_version += 1;
+            if lost {
+                return no_answer();
+            }
             let (_, limits) = state.area("GET", "kuvo/agents/api/kuvo/limits").unwrap_or((200, json!({})));
             return answer(200, limits);
+        }
+        // How a pin that waited went, by its operation.
+        if let Some(operation) = route.strip_prefix("kuvo/data/edits/").filter(|_| method == "GET") {
+            return match state.areas.ring_pin_receipts.get(operation) {
+                Some(receipt) => answer(200, json!({ "receipt": receipt, "recovery": {} })),
+                None => answer(404, json!({ "message": "There is no such edit on this computer." })),
+            };
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") && !state.areas.usage_refresh_failed {
             state.areas.usage_refresh_pending = state.areas.usage_refresh_delayed;
@@ -4215,6 +4276,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
+                if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

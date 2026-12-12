@@ -58,6 +58,7 @@ pub mod paths;
 pub mod permissions;
 pub mod pictures;
 pub mod plans;
+pub mod plan_caps;
 pub mod place;
 pub mod printed;
 pub mod pty;
