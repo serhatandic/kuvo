@@ -1694,6 +1694,18 @@ fn query_messages(
     Ok(messages)
 }
 
+/// Whether a change was refused only because another connection holds the transcript database:
+/// nothing of it was saved, and the same change can be made again.
+pub(crate) fn database_held(error: &io::Error) -> bool {
+    let Some(inner) = error.get_ref() else { return false };
+    let sql = match inner.downcast_ref::<sqlite::Error>() {
+        Some(sqlite::Error::Open { source, .. } | sqlite::Error::Sql(source)) => Some(source),
+        Some(_) => None,
+        None => inner.downcast_ref::<rusqlite::Error>(),
+    };
+    sql.and_then(rusqlite::Error::sqlite_error_code) == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 /// The transcript database, for writing.
 fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
     let mut db = sqlite::open_wal(
