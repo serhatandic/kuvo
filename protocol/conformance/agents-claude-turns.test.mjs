@@ -614,16 +614,26 @@ test("a bot and a chat take their own summary limits, and following Settings aga
   await global("compaction-bots","200");
   await turn(bot,"Bot first",1,200000);
   await turn(chat,"Chat first",1,600000);
-  assertMatch(await own(bot,"250.125k"),{value:"250.125",source:"This conversation",canFollow:true,effective:250125});
+  const limits = async () => (await ask("GET","kuvo/settings/conversations")).json.groups
+    .flatMap(group=>group.rows).filter(row=>row.id.startsWith("compaction-")).map(row=>[row.id,row.value]);
+  const before = await limits();
+  assert.deepEqual(before,[["compaction-bots","200"],["compaction-sessions","600"]]);
+  const other = (await claude.session(chat)).summarize;
+  assertMatch(await own(bot,"250.125k"),{value:"250.125",source:"This conversation",canFollow:true,effective:250125,line:"Summarizes at 250.125k"});
+  assert.deepEqual(await limits(),before);
+  assert.deepEqual((await claude.session(chat)).summarize,other);
+  const small = await ask("PATCH",claude.route(bot)+"/summarize",{value:"40"});
+  assert.equal(small.status,400,small.text);
+  assert.equal(small.json.message,"Enter 50k or more.");
   const invalid = await ask("PATCH",claude.route(bot)+"/summarize",{value:"not a number"});
   assert.equal(invalid.status,400,invalid.text);
   assert.equal((await claude.session(bot)).summarize.value,"250.125");
   await global("compaction-bots","350");
   await turn(bot,"Bot override",2,250125);
   assertMatch((await claude.session(chat)).summarize,{source:"Sessions and chats",value:""});
-  assertMatch(await own(bot,""),{value:"",source:"Bots' conversations",canFollow:false,effective:350000});
+  assertMatch(await own(bot,""),{value:"",source:"Bots' conversations",canFollow:false,effective:350000,line:"Summarizes at 350k",placeholder:"350k"});
   await turn(bot,"Bot follows again",3,350000);
-  assertMatch(await own(chat,"2000"),{effective:null,line:"The coding agent summarizes at its own limit."});
+  assertMatch(await own(chat,"2000"),{effective:null,line:"2000k exceeds model limit"});
   await turn(chat,"Chat capped by window",2,967000);
 });
 

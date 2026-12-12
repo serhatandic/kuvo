@@ -10,8 +10,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
+- Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
+
 - Open Updates beside Restart to Update to see what changed and which version each computer runs. The green check waits for the open app and the computer doing your work.
 
+- In Activity, change when one conversation summarizes or reset it to follow Settings. If the number exceeds the model’s limit, the card says so.
+- The built-in browser reports your computer’s screen size and Chrome’s default notification setting to help sites recognize it during sign-in.
 - Change permissions in the model card. The model shows a pencil for Accept Edits, an amber bolt for Full Access and a dot when it asks first for now.
 - The lines under Favourites, Search and Reasoning in the model picker line up at every text size.
 

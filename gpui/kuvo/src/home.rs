@@ -521,9 +521,12 @@ impl Home {
 
     /// A notification clicked: the window comes forward on its computer, at its session.
     fn open_notice(&mut self, open: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        // Another computer this app doesn't reach yet (it opened for this link, or that computer is
-        // being reached): waited for, a little, rather than lost.
-        if self.slot(&open.computer) != NEAREST && self.boxes.client(&open.computer).is_none() {
+        use crate::notifications::Destination;
+        let destination = open.destination();
+        // The nearest computer already lists the setup's usage and queue. A
+        // notification's sender need not be reachable (or even own the account).
+        let shared = matches!(destination, Some(Destination::Usage { .. } | Destination::Item(_))) && self.boxes.nearest().is_some();
+        if !shared && self.slot(&open.computer) != NEAREST && self.boxes.client(&open.computer).is_none() {
             cx.activate(true);
             window.activate_window();
             self.opening = Some(open.clone());
@@ -552,31 +555,26 @@ impl Home {
         };
         if shown {
             self.keep_shown(cx);
-        }
-        // (A group chat's ask opens the group, where it's answered: not its bot's conversation.)
-        let group = open.open.as_deref().and_then(|open| open.strip_prefix("group:"));
-        if let (true, Some(group)) = (shown, group) {
-            let key = format!("group:{group}");
-            let workspace = self.workspace().clone();
-            workspace.update(cx, |workspace, cx| {
-                workspace.show_area(crate::area::Area::Bots, window, cx);
-                if let Some(view) = workspace.area_view(crate::area::Area::Bots).cloned() {
-                    view.update(cx, |view, cx| view.select(Some(key), cx));
+            self.workspace().clone().update(cx, |workspace, cx| match destination {
+                Some(Destination::Group(group)) => {
+                    workspace.show_area(crate::area::Area::Bots, window, cx);
+                    if let Some(view) = workspace.area_view(crate::area::Area::Bots).cloned() {
+                        view.update(cx, |view, cx| view.select(Some(format!("group:{group}")), cx));
+                    }
                 }
+                Some(Destination::Session(session)) => workspace.open_session_now(session, window, cx),
+                Some(Destination::Item(item)) => workspace.open_queue_reference(item, window, cx),
+                Some(Destination::Usage { row, computer, account }) => {
+                    workspace.close_notifications(cx);
+                    let fallback = crate::rail::Accounts { computer: self.slot(computer), account: account.to_owned() };
+                    workspace.rings().clone().update(cx, |rings, cx| rings.open_usage(row, fallback, cx));
+                }
+                Some(Destination::Import) => {
+                    let computer = (!open.computer.is_empty() && self.boxes.nearest_key().as_deref() != Some(open.computer.as_str())).then(|| open.computer.clone());
+                    workspace.import_bots(computer, None, cx);
+                }
+                None => {}
             });
-        }
-        if let (true, Some(session), None) = (shown, &open.session, group) {
-            let workspace = self.workspace().clone();
-            workspace.update(cx, |workspace, cx| workspace.open_session_now(session, window, cx));
-        }
-        if let (true, Some(item)) = (shown, &open.item) {
-            let workspace = self.workspace().clone();
-            workspace.update(cx, |workspace, cx| workspace.open_queue_reference(item, window, cx));
-        }
-        if let (true, Some("bot-import")) = (shown, open.open.as_deref()) {
-            let computer = (!open.computer.is_empty() && self.boxes.nearest_key().as_deref() != Some(open.computer.as_str())).then(|| open.computer.clone());
-            let workspace = self.workspace().clone();
-            workspace.update(cx, |workspace, cx| workspace.import_bots(computer, None, cx));
         }
         cx.notify();
     }

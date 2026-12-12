@@ -70,7 +70,43 @@ pub struct Open {
     pub open: Option<String>,
 }
 
+/// Destinations this window can show, from either the bell or a system tag.
+pub(crate) enum Destination<'a> {
+    Session(&'a str),
+    Group(&'a str),
+    Item(&'a str),
+    Usage { row: &'a str, computer: &'a str, account: &'a str },
+    Import,
+}
+
 impl Open {
+    pub(crate) fn destination(&self) -> Option<Destination<'_>> {
+        use Destination::*;
+        if let Some(item) = self.item.as_deref() {
+            return Some(Item(item));
+        }
+        let target = self.open.as_deref().unwrap_or_default();
+        if target == "bot-import" {
+            return Some(Import);
+        }
+        match target.split_once(':') {
+            Some(("group", id)) if !id.is_empty() => Some(Group(id)),
+            Some(("item", id)) if !id.is_empty() => Some(Item(id)),
+            Some(("usage", plan)) => {
+                let (row, fallback) = plan.split_once('|')?;
+                let (computer, account) = fallback.split_once('|')?;
+                (!row.is_empty() && !account.is_empty()).then_some(Usage { row, computer, account })
+            }
+            _ => self.session.as_deref().filter(|id| !id.is_empty()).map(Session),
+        }
+    }
+
+    /// A computer alone is no destination in the shared window. Older boxes
+    /// sometimes still offer Open on such a row.
+    fn bell_action(&self) -> Act {
+        if self.destination().is_some() { Act::Open } else { Act::Nothing }
+    }
+
     /// A notification's tag: the notice's id, then where it opens, so a click finds it after a
     /// restart too (the box's ids have no `|`).
     pub fn tag(&self, id: &str) -> String {
@@ -1015,7 +1051,6 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
         _ => Updating::Offered,
     });
     // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    // (An older box's update says neither: it opens its computer, as before.)
     let act = match (&told_state, notice.offers_update()) {
         (Some(state @ (Updating::Started | Updating::Done(_))), _) => Act::Update(state.clone()),
         (Some(failed @ Updating::Failed(_)), Some(_)) => Act::Update(failed.clone()),
@@ -1023,7 +1058,7 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
         (Some(Updating::Offered), Some(_)) if notice.away_reason().is_some() => Act::Update(Updating::Failed(notice.away_reason().unwrap_or_default().to_owned())),
         (_, Some(_)) => Act::Update(Updating::Offered),
         (_, None) if notice.is_update() && notice.update_kind().is_some() => Act::Nothing,
-        (_, None) => Act::Open,
+        (_, None) => open.bell_action(),
     };
     let (provider, service) = (notice.provider().map(str::to_owned), notice.service().map(str::to_owned));
     let computer = computer_named.map(str::to_owned);
@@ -1032,14 +1067,15 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
 
 /// A bell row as the box words it, for the bell to draw as given.
 fn said_in_kuvo(row: &BellRow) -> InKuvo {
+    let open = Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None, open: row.open.clone() };
     let action = row.action.as_ref();
     // (What its button does; its words are the box's.)
     let act = match (row.progress.as_ref().map(|progress| progress.state.as_str()), action.map(|action| action.id.as_str())) {
         (Some("updating"), _) => Act::Update(Updating::Started),
         (Some(_), _) => Act::Update(Updating::Done(String::new())),
         (None, Some("update")) => Act::Update(Updating::Offered),
-        (None, Some(_)) => Act::Open,
-        (None, None) => Act::Nothing,
+        (None, Some("open")) => open.bell_action(),
+        (None, _) => Act::Nothing,
     };
     let words = Words {
         detail: row.detail.clone(),
@@ -1055,7 +1091,7 @@ fn said_in_kuvo(row: &BellRow) -> InKuvo {
     };
     InKuvo {
         id: row.id.clone(),
-        open: Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None, open: row.open.clone() },
+        open,
         title: row.title.clone(),
         body: row.detail.clone(),
         provider: row.provider.clone(),

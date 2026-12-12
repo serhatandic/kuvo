@@ -803,7 +803,7 @@ describe("Summarizing an Antigravity conversation", () => {
       await acp.idles(id);
       const header = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
       // Inherited settings leave the editable thousands field blank (a031c393e2).
-      assert.deepEqual(header.json?.data?.summarize, { kind: "text", value: "", label: "Summarize at", suffix: "k", placeholder: "400k · Sessions and chats", line: "Sessions and chats", source: "Sessions and chats", can: true, canFollow: false, followTitle: "Follow Settings", effective: 400000 }, header.text);
+      assert.deepEqual(header.json?.data?.summarize, { kind: "text", value: "", label: "Summarize at", suffix: "k", placeholder: "400k", line: "Summarizes at 400k", source: "Sessions and chats", can: true, canFollow: false, followTitle: "Follow Settings", effective: 400000 }, header.text);
       assert.equal(header.json?.data?.context?.summarizeAt, 400000, header.text);
       assert.equal(header.json?.data?.context?.window, 1000000, header.text);
 

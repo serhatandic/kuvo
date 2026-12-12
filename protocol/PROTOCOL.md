@@ -1076,6 +1076,10 @@ handshake; older receivers ignore it.
   (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
   other computers. Clients must never list or count these in the bell, but still post system
   notifications as before. Other notices, including updates and usage warnings, remain bell news.
+- Offer Open only for a session or a supported `data.open` destination. Both the bell and a
+  system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
+  on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
+  different computer. `item:<id>` opens a Work Queue item.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with

@@ -23,7 +23,7 @@ use kuvo_box::{BoxClient, Follow, Where};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRow, TypeSize,
     icon::{Mark, provider_mark, provider_mark_color},
-    menu::{PopoverMenu, PopoverMenuHandle, Tooltip},
+    menu::Tooltip,
     small::status_dot,
     text_field::{TextField, TextFieldEvent},
     theme::{radius, space},
@@ -87,9 +87,10 @@ pub struct WorkBars {
     place: Option<Where>,
     /// How full its context is, as its box last said (none: it doesn't say, or not yet measured).
     context: Option<ContextSize>,
-    /// Where it's summarized by itself, to pick in the popover, as its box offers it.
-    summarize: Option<Summarize>,
-    /// Why the summarize point picked last didn't take, in its box's words.
+    /// The owner that supplied the control receives this conversation's edits.
+    summarize: Option<(BoxClient, Summarize)>,
+    summary_edit: Option<(Entity<TextField>, Subscription)>,
+    saving_summary: bool,
     summarize_failure: Option<String>,
     /// Its context was read (or couldn't be): the popover draws once it has.
     context_heard: bool,
@@ -159,6 +160,8 @@ impl WorkBars {
             place: None,
             context: None,
             summarize: None,
+            summary_edit: None,
+            saving_summary: false,
             summarize_failure: None,
             context_heard: false,
             context_reads: 0,
@@ -507,22 +510,25 @@ impl WorkBars {
         self.context_reads += 1;
         let read = self.context_reads;
         let (client, session, place) = (self.client.clone(), self.session.clone(), self.place);
-        let work = move || -> kuvo_box::Result<(Where, SessionContext)> {
-            if let Some(place) = place {
-                return Ok((place, client.session_context_and_point(&session, place)?));
-            }
-            let location = client.where_is(&session)?;
-            let place = client.conversation_runtime(&session, &location)?.place;
-            let owner = client.conversation_owner(&location).ok_or_else(|| kuvo_box::Error::Unreachable(client.describe()))?;
-            Ok((place, owner.session_context_and_point(&session, place)?))
+        let work = move || -> kuvo_box::Result<(BoxClient, SessionContext)> {
+            let (owner, place) = if let Some(place) = place {
+                (client, place)
+            } else {
+                let location = client.where_is(&session)?;
+                let place = client.conversation_runtime(&session, &location)?.place;
+                let owner = client.conversation_owner(&location).ok_or_else(|| kuvo_box::Error::Unreachable(client.describe()))?;
+                (owner, place)
+            };
+            let context = owner.session_context_and_point(&session, place)?;
+            Ok((owner, context))
         };
-        let then = move |this: &mut WorkBars, result: kuvo_box::Result<(Where, SessionContext)>, cx: &mut Context<Self>| {
+        let then = move |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
             if this.context_reads != read { return; }
             this.context_heard = true;
-            if let Ok((place, context)) = result {
-                this.place = Some(place);
-                this.context = context.size;
-                this.summarize = context.summarize;
+            if let Ok((owner, context)) = result {
+                this.take_context(owner, context);
+            } else {
+                this.summarize = None;
             }
             cx.notify();
         };
@@ -534,27 +540,78 @@ impl WorkBars {
         }
     }
 
-    /// Picks where conversations are summarized (a choice's id), through its box's setting, then
-    /// reads its context again for where the box puts the mark now.
-    fn pick_summarize(&mut self, choice: String, cx: &mut Context<Self>) {
-        if self.summarize.as_ref().is_some_and(|summarize| summarize.value == choice) {
-            return;
-        }
-        self.summarize_failure = None;
-        let client = self.client.clone();
-        let work = move || client.pick_summarize_point(&choice);
-        let then = |this: &mut WorkBars, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
-            if let Err(error) = result {
-                this.summarize_failure = Some(kuvo_box::accounts::said(&error));
+    fn take_context(&mut self, owner: BoxClient, context: SessionContext) {
+        self.context = context.size;
+        self.summarize = context.summarize.map(|control| (owner, control));
+    }
+
+    fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, control)) = &self.summarize else { return };
+        if self.saving_summary || !control.can { return; }
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx).in_frame().placeholder(control.placeholder.clone()).submits_on_enter(true);
+            field.set_text(control.value.clone(), cx);
+            field.select_range(0..control.value.len(), cx);
+            field
+        });
+        let events = cx.subscribe(&field, |this, field, event: &TextFieldEvent, cx| {
+            if this.saving_summary { return; }
+            match event {
+                TextFieldEvent::Submit(value) => this.save_summary(value.clone(), cx),
+                TextFieldEvent::Cancel => {
+                    this.summary_edit = None;
+                    this.summarize_failure = None;
+                }
+                TextFieldEvent::Changed => {
+                    this.summarize_failure = None;
+                    field.update(cx, |field, cx| field.set_error(None, cx));
+                }
             }
-            this.read_context(cx);
+            cx.notify();
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.summary_edit = Some((field, events));
+        self.summarize_failure = None;
+        cx.notify();
+    }
+
+    fn save_summary(&mut self, value: String, cx: &mut Context<Self>) {
+        let Some((owner, control)) = &self.summarize else { return };
+        if self.saving_summary || !control.can { return; }
+        let (owner, session) = (owner.clone(), self.session.clone());
+        self.saving_summary = true;
+        self.summarize_failure = None;
+        if let Some((field, _)) = &self.summary_edit {
+            field.update(cx, |field, cx| field.set_read_only(true, cx));
+        }
+        cx.notify();
+        let work = move || owner.set_summarize_point(&session, &value).map(|context| (owner, context));
+        let then = |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
+            this.saving_summary = false;
+            match result {
+                Ok((owner, context)) => {
+                    // A GET started before this reply mustn't put the old number back.
+                    this.context_reads += 1;
+                    this.take_context(owner, context);
+                    this.summary_edit = None;
+                }
+                Err(error) => {
+                    let why = kuvo_box::accounts::said(&error);
+                    if let Some((field, _)) = &this.summary_edit {
+                        field.update(cx, |field, cx| {
+                            field.set_read_only(false, cx);
+                            field.set_error(Some(why.clone().into()), cx);
+                        });
+                    }
+                    this.summarize_failure = Some(why);
+                }
+            }
             cx.notify();
         };
         if self.live {
             self.spawn(cx, work, then);
         } else {
-            let result = work();
-            then(self, result, cx);
+            then(self, work(), cx);
         }
     }
 
@@ -824,13 +881,9 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// The summarize point's menu open over it.
-    pub fn pick_summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bars) = self.activity.upgrade() else { return };
-        let Some(summarize) = bars.read(cx).summarize.clone() else { return };
-        let menu = summarize_menu(summarize, self.activity.clone(), cx);
-        self.summarize_menu.open(menu, window, cx);
-        cx.notify();
+    /// Edit the number in place for the Activity screenshot.
+    pub fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity.update(cx, |bars, cx| bars.edit_summary(window, cx)).ok();
     }
 
     /// All of its sessions at work, or its commands, in a list of their own.
@@ -934,8 +987,6 @@ pub struct ActivityCard {
     /// Its tab isn't on screen: it follows nothing meanwhile.
     paused: bool,
     _conversation: Option<Subscription>,
-    /// The summarize point's menu, while it's open (the card stays open under it).
-    summarize_menu: PopoverMenuHandle,
     /// Held loading, to show how it looks (shots).
     #[cfg(feature = "stand-in")]
     held_loading: bool,
@@ -1103,7 +1154,6 @@ impl ActivityCard {
             loaded_pages: 1,
             picture_pages: 1,
             picture_more: None,
-            summarize_menu: PopoverMenuHandle::default(),
             _wake_read: None,
             wake_schedule: None,
             wake_source,
@@ -1642,13 +1692,10 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// How full its context is, as its box says: used of its model's window (from 0 before a
-    /// measurement), with a mark where it's summarized by itself and, under it, that point to pick
-    /// (the box's setting, for every conversation); near it, in the warning colour. None where its
-    /// box says neither.
+    /// The measured context and, where offered, this conversation's summary point.
     fn context_strip(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
         let context = bars.context;
-        let summarize = bars.summarize.clone();
+        let summarize = bars.summarize.as_ref().map(|(_, control)| control);
         if context.is_none() && summarize.is_none() {
             return None;
         }
@@ -1672,7 +1719,7 @@ impl ActivityCard {
             div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning_text)
                 .child(format!("Summarizes at {}", short_tokens(at)))
         });
-        let picker = summarize.map(|summarize| self.summarize_row(summarize, near, cx));
+        let row = summarize.map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
         Some(div()
             .debug_selector(|| "activity-context".into())
             .px(space::S2)
@@ -1683,37 +1730,47 @@ impl ActivityCard {
             .child(top)
             .children(context.as_ref().and_then(|context| context_bar(context, cx)))
             .children(note)
-            .children(picker)
-            .children(bars.summarize_failure.clone().map(|why| kuvo_ui::Notice::said("activity-summarize-failure", kuvo_ui::Tone::Warning, why)))
+            .children(row)
+            .children(bars.summarize_failure.clone().map(|why| kuvo_ui::Notice::said("activity-summarize-failure", kuvo_ui::Tone::Error, why)))
             .into_any_element())
     }
 
-    /// "Summarize at", and the point in use, which opens the choices: the box's setting for
-    /// every conversation, as Settings › Conversations has it.
-    fn summarize_row(&self, summarize: Summarize, near: bool, cx: &Context<Self>) -> AnyElement {
+    fn summarize_row(&self, bars: &WorkBars, control: &Summarize, near: bool, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let open = self.summarize_menu.is_open();
-        let current = summarize.current().map(|choice| choice.title.clone()).unwrap_or_else(|| summarize.value.clone());
-        let selector = format!("activity-summarize-at-{current}");
-        let trigger = kuvo_ui::Dropdown::new("activity-summarize", current)
-            .selector(selector)
-            .quiet()
-            .open(open)
-            .when(near, |d| d.tint(c.warning_text, c.warning));
-        let label = summarize.label.clone();
-        let activity = self.activity.clone();
-        let menu = PopoverMenu::new("activity-summarize-menu", trigger, move |_, cx| summarize_menu(summarize.clone(), activity.clone(), cx))
-        .with_handle(self.summarize_menu.clone())
-        .align_right();
-        div()
+        let row = div().h(px(28.)).flex().items_center()
             .when(near, |d| d.debug_selector(|| "activity-context-near".into()))
-            .flex()
-            .items_center()
-            .justify_between()
             .text_ui(TypeSize::Caption)
-            .text_color(if near { c.warning_text } else { c.text_muted })
-            .child(label)
-            .child(menu)
+            .text_color(if near { c.warning_text } else { c.text_muted });
+        let busy = bars.saving_summary;
+        if let Some((field, _)) = &bars.summary_edit {
+            let typed = field.read(cx).text().trim();
+            let input = kuvo_ui::TextInput::new(field).width(px(76.)).min_height(px(26.))
+                .when(!typed.is_empty() && !typed.to_ascii_lowercase().ends_with(&control.suffix), |input| input.unit(control.suffix.clone())).error_shown_elsewhere();
+            return row.gap(space::S2)
+                .child(control.label.clone())
+                .child(div().flex_1())
+                .child(input)
+                .child(Button::new("summary-save", "Save").size(ButtonSize::Small).disabled(busy || !control.can)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity.update(cx, |bars, cx| {
+                            if let Some((field, _)) = &bars.summary_edit {
+                                bars.save_summary(field.read(cx).text().to_owned(), cx);
+                            }
+                        }).ok();
+                    })))
+                .into_any_element();
+        }
+        let action = |id: &'static str, label: &'static str| Button::new(id, label).ghost().quiet().size(ButtonSize::Small).disabled(busy);
+        let selector = format!("summary-{}", control.line);
+        row.child(div().debug_selector(move || selector).flex_1().min_w_0().truncate().child(control.line.clone()))
+            .when(control.can, |row| row.child(div().mr(-space::S2).flex_none().flex()
+                .when(control.can_follow, |d| d.child(action("summary-reset", "Reset").tooltip(control.follow_title.clone())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity.update(cx, |bars, cx| bars.save_summary(String::new(), cx)).ok();
+                    }))))
+                .child(action("summary-change", "Change").on_click(cx.listener(|this, _, window, cx| {
+                    this.activity.update(cx, |bars, cx| bars.edit_summary(window, cx)).ok();
+                })))))
             .into_any_element()
     }
 
@@ -2833,27 +2890,6 @@ impl Render for ActivityCard {
             .child(content)
             .into_any_element()
     }
-}
-
-/// The summarize point's choices, the one in use checked, in its box's words; picking one sends
-/// it to the box.
-fn summarize_menu(summarize: Summarize, activity: WeakEntity<WorkBars>, cx: &mut App) -> Entity<kuvo_ui::menu::Menu> {
-    cx.new(|cx| {
-        let mut menu = kuvo_ui::menu::Menu::new(cx).width(px(150.));
-        for choice in &summarize.choices {
-            let (id, activity) = (choice.id.clone(), activity.clone());
-            let mut entry = kuvo_ui::menu::MenuEntry::new(choice.title.clone()).checked(choice.id == summarize.value)
-                .on_select(move |_, cx| { activity.update(cx, |bars, cx| bars.pick_summarize(id.clone(), cx)).ok(); });
-            if let Some(line) = &choice.line {
-                entry = entry.detail(line.clone());
-            }
-            menu = menu.entry(entry);
-        }
-        if let Some(line) = &summarize.line {
-            menu = menu.separator().header(line.clone());
-        }
-        menu
-    })
 }
 
 /// "412k of 1M", or "412k used" where its box doesn't know the model's window.

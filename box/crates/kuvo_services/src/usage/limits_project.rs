@@ -204,7 +204,11 @@ impl Service {
                 .filter(|n| !entry.no_allowance() && n.current(now))
             {
                 if !notices.iter().any(|n| n.id == fact.id) {
-                    notices.push(fact.clone());
+                    // The computer forwarding the warning may not hold this sign-in.
+                    let mut fact = fact.clone();
+                    let side = if account.account.is_some() { "agents" } else { "engine" };
+                    fact.open = format!("usage:{}|{key}|account-{side}-{}", fact.row, account.provider);
+                    notices.push(fact);
                 }
             }
         };

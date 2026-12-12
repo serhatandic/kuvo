@@ -238,12 +238,21 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Opti
 
 // MARK: The rings
 
+/// Where a usage notice opens if its plan is no longer on the rail.
+pub(crate) struct Accounts {
+    pub computer: String,
+    pub account: String,
+}
+
+impl gpui::EventEmitter<Accounts> for Rings {}
+
 /// The accounts' rings, in the box's order (its limits' `rows`), as their own view.
 pub struct Rings {
     client: BoxClient,
     /// Follow the box's limits (the app); else only read as asked (shots and tests).
     live: bool,
     accounts: Option<Vec<Account>>,
+    waiting_for_row: Option<(String, Accounts)>,
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rings as the box lays them out (`rail`); none from a box before it, which rings each account.
     rail: Option<Vec<RailItem>>,
@@ -318,7 +327,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { client, live, accounts: None, waiting_for_row: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -478,6 +487,11 @@ impl Rings {
             }
         }
         self.read_pin_receipt(cx);
+        if let Some((row, fallback)) = self.waiting_for_row.take()
+            && !self.show_row(&row, cx)
+        {
+            cx.emit(fallback);
+        }
         cx.notify();
     }
 
@@ -840,6 +854,32 @@ impl Rings {
         self.reveal = true;
         self.tallest.set(px(0.));
         self.pin_said = None;
+    }
+
+    /// A notification may arrive before the first reading, or ahead of a
+    /// peer's new row. Ask once before using the supplied Accounts destination.
+    pub(crate) fn open_usage(&mut self, row: &str, fallback: Accounts, cx: &mut Context<Self>) {
+        self.waiting_for_row = None;
+        self.close_card(cx);
+        if !self.show_row(row, cx) {
+            self.waiting_for_row = Some((row.to_owned(), fallback));
+            self.read_again(cx);
+        }
+    }
+
+    fn show_row(&mut self, row: &str, cx: &mut Context<Self>) -> bool {
+        if self.agents.as_ref().is_some_and(|state| !state.agents_restarting()) {
+            return false;
+        }
+        let Some(ix) = self.shown().iter().position(|ring| ring.members.iter().any(|member| member.id.as_deref() == Some(row))) else {
+            return false;
+        };
+        self.forget_selection();
+        self.on_ring = None;
+        self.card = Some(ix);
+        self.more = ix >= self.drawn;
+        self.select_account(row.to_owned(), cx);
+        true
     }
 
     /// Opens a ring's card as if the pointer rested on it (shots).
@@ -1240,6 +1280,12 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
     let content = div()
         .id(SharedString::from(format!("ring-card-{key}")))
         .debug_selector(|| "ring-card".into())
+        // A card opened from a notice has no ring hover to end it.
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            if this.on_ring.is_none() {
+                this.close_card(cx);
+            }
+        }))
         .occlude()
         .pl(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))

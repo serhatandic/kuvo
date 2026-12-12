@@ -1661,8 +1661,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-many-all", width: 1240., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_sessions) },
     Screen { slug: "activity-many-processes-narrow", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_processes) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    // The summarize point picked in Activity (2026-11-23, option B): early, its menu open, near
-    // it, and before anything's measured.
+    // Activity with an inherited number above the model limit, editing, near its own number,
+    // and before the model's size is known.
     Screen { slug: "activity-summarize-early", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity-summarize-picking", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_picking) },
     Screen { slug: "activity-summarize-near", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -1995,7 +1995,7 @@ fn activity_customizing(workspace: &mut Workspace, _: &mut Window, cx: &mut Cont
 }
 
 fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    activity_with(workspace, cx, |card, cx| card.pick_summarize(window, cx));
+    activity_with(workspace, cx, |card, cx| card.edit_summary(window, cx));
 }
 
 fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6515,17 +6515,18 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("activity-summarize") {
                 use serde_json::json;
-                stand_in.add_settings_section(
-                    json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "When supported agents summarize long conversations on this computer." }),
-                    json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "context", "title": "Context", "rows": [{
-                        "id": "compaction", "title": "Summarize long conversations at", "kind": "choice", "value": "400000", "can": true,
-                        "choices": [{ "id": "200000", "title": "200k tokens" }, { "id": "400000", "title": "400k tokens" }, { "id": "600000", "title": "600k tokens" }, { "id": "never", "title": "Never (large windows)" }] }] }] }),
-                );
-                let choices = json!([{ "id": "200000", "title": "200k" }, { "id": "400000", "title": "400k", "line": "Default" }, { "id": "600000", "title": "600k" }, { "id": "never", "title": "Never" }]);
                 let session = if screen.slug == "activity-summarize-unmeasured" { "ses_recipes" } else { "ses_signup" };
-                stand_in.set_summarize(session, json!({ "value": "400000", "label": "Summarize at", "choices": choices, "line": "All conversations" }));
-                let used = match screen.slug { "activity-summarize-near" => 372_000, "activity-summarize-unmeasured" => 0, _ => 89_000 };
-                stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
+                let own = screen.slug == "activity-summarize-near";
+                let unmeasured = screen.slug == "activity-summarize-unmeasured";
+                stand_in.set_summarize(session, json!({
+                    "kind":"text", "label":"Summarize at", "suffix":"k", "placeholder":"400k",
+                    "value":if own { "200" } else { "" }, "can":true, "canFollow":own, "followTitle":"Follow Settings",
+                    "line":if own { "Summarizes at 200k" } else if unmeasured { "Summarizes at 400k or sooner" } else { "400k exceeds model limit" },
+                    "effective":own.then_some(200000)
+                }));
+                if !unmeasured {
+                    stand_in.set_context(session, json!({ "used": 196000, "window": 258400, "summarizeAt":own.then_some(200000) }));
+                }
             }
             if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-") {
                 use serde_json::json;

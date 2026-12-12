@@ -176,6 +176,10 @@ impl Account {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fact {
+    /// Usage and Accounts destinations for this delivery. Derived from the current sign-in, never
+    /// persisted or taken from a peer's notice.
+    #[serde(skip)]
+    pub open: String,
     pub id: String,
     pub row: String,
     pub service: Provider,
@@ -213,6 +217,7 @@ impl Fact {
             .expect("serializable notice"),
         );
         Self {
+            open: String::new(),
             id: format!("usage_{}", hex::encode(hash)),
             row,
             service: account.service.clone(),
