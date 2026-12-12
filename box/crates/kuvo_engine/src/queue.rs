@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,7 +25,7 @@ use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::{
     Engine, MoveEngineError, api, disk,
@@ -49,6 +49,8 @@ pub(crate) struct QueueStore {
     /// The coding agents, whose lines are told what a conversation's queue holds.
     pub(crate) agents: Arc<std::sync::OnceLock<Arc<dyn crate::AgentSessionSource>>>,
     edits: Arc<Semaphore>,
+    /// Those being deleted (`Leaving`): nothing more goes into their queues.
+    leaving: Arc<std::sync::Mutex<BTreeSet<String>>>,
     changes: watch::Sender<u64>,
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
@@ -57,6 +59,23 @@ pub(crate) struct QueueStore {
 }
 
 type Index = BTreeMap<String, Queue>;
+
+/// Conversations being deleted together (`QueueStore::leave`). Once it's decided that they go,
+/// what's sent to one is refused until this is dropped, never kept only to be thrown away.
+pub(crate) struct Leaving {
+    sessions: Arc<BTreeSet<String>>,
+    all: Arc<std::sync::Mutex<BTreeSet<String>>>,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        locked(&self.all).retain(|id| !self.sessions.contains(id));
+    }
+}
+
+fn locked(all: &std::sync::Mutex<BTreeSet<String>>) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+    all.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -289,6 +308,7 @@ impl QueueStore {
             run: home.join("run"),
             agents: Arc::default(),
             edits: Arc::new(Semaphore::new(1)),
+            leaving: Arc::default(),
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits: limit::Classifier::new(),
@@ -331,9 +351,33 @@ impl QueueStore {
 
     /// Hold the queue's writer permit through an automatic archive, including the
     /// early arrival reservations made by Stop before it takes the session turn.
-    pub(crate) async fn archive_guard(&self, session: &str) -> io::Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+    pub(crate) async fn archive_guard(&self, session: &str) -> io::Result<Option<OwnedSemaphorePermit>> {
         let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
         Ok((!self.get(session).await?.pending_archive()).then_some(permit))
+    }
+
+    /// For deleting `sessions` together: none while anything waits in one's queue. No queue is
+    /// written from here until the answer is told whether they go (or is dropped): a message that
+    /// comes meanwhile waits, and is then kept, or refused if its conversation goes. The writer
+    /// permit is let go of there, before what each kept is cleared, which takes it again.
+    pub(crate) async fn leave(&self, sessions: BTreeSet<String>) -> io::Result<Option<(Leaving, crate::AgentDecided)>> {
+        let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
+        let index = self.index().await?;
+        if sessions.iter().any(|id| index.get(id).is_some_and(Queue::pending_archive)) {
+            return Ok(None);
+        }
+        let sessions = Arc::new(sessions);
+        let all = Arc::clone(&self.leaving);
+        let leaving = Leaving { sessions: Arc::clone(&sessions), all: Arc::clone(&all) };
+        let sessions = Arc::downgrade(&sessions);
+        let decided: crate::AgentDecided = Box::new(move |go| {
+            // (Not once the delete was given up on: they'd be refused for good.)
+            if go && let Some(sessions) = sessions.upgrade() {
+                locked(&all).extend(sessions.iter().cloned());
+            }
+            drop(permit);
+        });
+        Ok(Some((leaving, decided)))
     }
 
     pub(crate) async fn display_deadline(&self, home: &Path, session: &str) -> Option<u64> {
@@ -341,9 +385,10 @@ impl QueueStore {
     }
 
     pub(crate) async fn discard(&self, session: &str) -> io::Result<()> {
+        let edit_guard = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
         let prior = self.get(session).await?;
         self.verify_waiting(&prior).await?;
-        self.put(session, |state| *state = Queue::default()).await?;
+        self.write(session, |state| *state = Queue::default(), edit_guard).await?;
         for row in prior.waiting {
             self.remove_payloads(&row.id).await?;
         }
@@ -360,6 +405,16 @@ impl QueueStore {
             .acquire_owned()
             .await
             .expect("queue edits stay open");
+        if locked(&self.leaving).contains(session) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "That conversation is being deleted."));
+        }
+        self.write(session, edit, edit_guard).await
+    }
+
+    async fn write<F>(&self, session: &str, edit: F, edit_guard: OwnedSemaphorePermit) -> io::Result<Queue>
+    where
+        F: FnOnce(&mut Queue),
+    {
         let mut index = self.index().await?;
         let before = index.get(session).cloned();
         let state = index.entry(session.to_owned()).or_default();

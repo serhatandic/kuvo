@@ -163,21 +163,38 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
     };
     let measured = storage::Measured {
         minutes_ago: None,
-        total: 9_400_000_000,
-        parts: vec![part("sessions", "Sessions", 1_210_000_000), part("worktrees", "Worktrees", 5_630_000_000), part("made", "What agents made", 420_000_000), part("browser", "Browser", 300_000_000), part("library", "Library", 640_000_000), part("logs", "Logs", 47_000_000), other],
+        total: 10_240_000_000,
+        parts: vec![part("sessions", "Sessions", 1_210_000_000), part("worktrees", "Worktrees", 5_630_000_000), part("made", "Outputs", 1_210_000_000), part("browser", "Browser", 300_000_000), part("library", "Library", 640_000_000), part("logs", "Logs", 47_000_000), other],
     };
-    let old: Vec<Value> = (1..=12).map(|n| json!({ "id": format!("ses_old{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": false } })).collect();
+    // Sessions Clean Up deletes, each as read with its own warning; the archived ones' worktrees
+    // were removed with changes kept to restore them, so what's asked first says those go too.
+    let sessions = |name: &str, count: usize, archived: bool, message: &str| storage::Sessions {
+        each: (1..=count).map(|n| json!({ "id": format!("{name}{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": archived, "running": false, "confirm": { "title": "Delete “Fix settings”?", "message": "This can’t be undone.", "label": "Delete" } } })).collect(),
+        asks: json!({ "title": format!("Delete {count} sessions?"), "message": message, "label": "Delete" }),
+    };
+    let old = sessions("ses_old", 12, false, "Their messages and undo snapshots go too. This can’t be undone.");
+    // Sessions' worktrees: nine safe to remove, five in use or not merged yet; sizes once measured.
+    let trees = (0..14)
+        .map(|n| storage::Tree {
+            removal: json!({ "path": format!("{TREES}/kuvo/tree-{n}"), "was": { "uncommitted": false, "ahead": 0 } }),
+            bytes: (!measuring).then_some(if n < 9 { 3_810_000_000 / 9 } else { 1_820_000_000 / 5 }),
+            safe: n < 9,
+        })
+        .collect();
+    let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
     let storage = storage::page(&storage::Read {
         computer: "This Mac".into(),
         measured: (!measuring).then_some(measured),
         measuring,
         problem: None,
         unmeasured: false,
-        home: storage::Folder { shown: "~/.kuvo-code".into(), bytes: (!measuring).then_some(9_400_000_000), opens: Some("file:///Users/sam/.kuvo-code".into()) },
+        home: storage::Folder { shown: "~/.kuvo-code".into(), bytes: (!measuring).then_some(10_240_000_000), opens: Some("file:///Users/sam/.kuvo-code".into()) },
         outside: Vec::new(),
-        made: Ok(storage::Made { copies: 420_000_000, budget: 1_000_000_000, older: 805_306_368, low: None }),
+        made: Ok(storage::Made { copies: 1_210_000_000, budget: 1_000_000_000, older: 805_306_368, low: None }),
         days: storage::AGE,
         old: Some(Ok(old)),
+        trees: Some(Ok(storage::Trees { trees, ready: true })),
+        archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
         logs: 47_000_000,
         library_limit: 5 * 1024 * 1024 * 1024,
     });

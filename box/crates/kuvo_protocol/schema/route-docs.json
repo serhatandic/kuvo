@@ -2,7 +2,7 @@
   "areas": {
     "account": "Kuvo Account, held by the setup, never by the desktop client.",
     "approval": "How much a conversation's agent does on its own, kept on the box (PROTOCOL.md, \"Per area\").",
-    "artifacts": "What a box's agents made (PROTOCOL.md, \"Per area\"): a place's list and Timeline, one thing with its versions, a version's bytes and what it changed, pinning, putting a version back, and what the copies take. The coding agents' bridge keeps the record and answers (src/agents/artifacts/routes.ts), and the box passes its answers on as they are: these are the shapes it answers in. Times are seconds since 1970.",
+    "artifacts": "Outputs, what a box's agents write or change (PROTOCOL.md, \"Per area\"): a place's list and Timeline, one thing with its versions, a version's bytes and what it changed, pinning, putting a version back, and what the copies take. The coding agents' bridge keeps the record and answers (src/agents/artifacts/routes.ts), and the box passes its answers on as they are: these are the shapes it answers in. Times are seconds since 1970.",
     "asks": "What agents ask you for while they browse (PROTOCOL.md, \"Per area\"): a sign-in, a code or a step only you can do, as the cards over the composer show them, and a client's answer.",
     "bots": "Bots (PROTOCOL.md, \"Per area\"): the bots that live on the box asked, New Bot's templates, a bot made, changed, deleted, brought here from another computer and told what it is now.",
     "box": "The box itself (PROTOCOL.md, \"This computer's box\" and \"Updates\"): what it is and runs, its updates, the phones paired with it, whether you're at a computer, and who `&` can name.",
@@ -1253,7 +1253,7 @@
     },
     "POST kuvo/sessions/deletes": {
       "area": "sessions",
-      "description": "Delete All's question for several sessions, in the box's words; then DELETE each."
+      "description": "Delete All's question for several sessions, in the box's words; then DELETE each. `each: true` adds each one as it was read (`each`, by id), and counts only those still here: the `was` to send back as it is in its DELETE, when it or a side chat of its was last `used` (left out where that isn't known), and whether it's `pinned`."
     },
     "GET kuvo/sessions/:id/actions": {
       "area": "sessions",
@@ -1276,7 +1276,7 @@
     },
     "DELETE kuvo/sessions/:id": {
       "area": "sessions",
-      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done."
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting."
     },
     "POST kuvo/sessions": {
       "area": "sessions",
@@ -1916,7 +1916,8 @@
       "description": "Make a project from a client in the projects folder (403 `needs` until one is picked)."
     },
     "GET kuvo/worktrees": {
-      "area": "worktrees"
+      "area": "worktrees",
+      "description": "The worktrees, each with its sessions, what's in it and its size. `?sizes=0` leaves out sizes (each is measured), `?records=1` gives them only as recorded."
     },
     "GET kuvo/worktrees/events": {
       "area": "worktrees"

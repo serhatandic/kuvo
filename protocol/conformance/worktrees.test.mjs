@@ -526,6 +526,300 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   assert.equal(after.actions[0].can.why,"None now.");
 });
 
+test("Storage's Clean Up removes only the worktrees safe to remove, with their size, and says how many others stay", {timeout:90000}, async t=>{
+  const {computer}=await bench(t);
+  const here=await computer("worktree-storage");
+  fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
+  const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project=path.join(here.home,"project");
+  write(path.join(project,"file"),"Initial\n");
+  git(env,project,"init","-q","-b","main");
+  git(env,project,"add","-A");
+  git(env,project,"commit","-qm","First");
+  write(path.join(here.home,"box/kuvo-settings-v1.json"),"{}\n");
+  write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
+  const ask=here.connect(await here.start().ready());
+  const make=async()=>{
+    const made=await ask("POST","kuvo/worktrees",{project},undefined,45000);
+    assert.equal(made.status,200,made.text);
+    return made.json.root;
+  };
+  const dirty=await make();
+  const ahead=await make();
+  const safe=await make();
+  write(path.join(safe,"big"),Buffer.alloc(300000,7));
+  git(env,safe,"add","-A");
+  git(env,safe,"commit","-qm","Merged");
+  git(env,project,"merge","-q","--ff-only",git(env,safe,"rev-parse","HEAD").trim());
+  fs.writeFileSync(path.join(dirty,"draft"),"Not committed\n");
+  git(env,ahead,"commit","-qm","Not merged yet","--allow-empty");
+  const row=(shown,id)=>shown.groups.flatMap(g=>g.rows).find(r=>r.id===id);
+  const page=async()=>{
+    const result=await ask("GET","kuvo/settings/storage");
+    assert.equal(result.status,200,result.text);
+    return result.json;
+  };
+  // Measured, the row says what removing them frees.
+  await ask("POST","kuvo/settings/storage/used/refresh",{was:row(await page(),"used").revision});
+  const shown=await until(async()=>{
+    const trees=row(await page(),"worktrees-safe");
+    return /^[\d.]+ (KB|MB)$/.test(trees?.aside??"")&&trees;
+  },"Storage to measure the safe worktree",30000);
+  assert.deepEqual(shown.value.map(tree=>tree.path),[safe]);
+  assert.equal(shown.title,"1 worktree safe to remove");
+  assert.match(shown.line,/The other 2 \([\d.]+ (bytes|KB|MB)\) are in use or have work not merged yet\.$/);
+  assert.equal(shown.actions[0].confirm.title,"Remove 1 worktree?");
+  const removed=await ask("POST","kuvo/settings/storage/worktrees-safe/remove-safe",{was:shown.revision},undefined,45000);
+  assert.equal(removed.status,200,removed.text);
+  assert.deepEqual([fs.existsSync(safe),fs.existsSync(dirty),fs.existsSync(ahead)],[false,true,true]);
+  const after=row(await page(),"worktrees-safe");
+  assert.equal(after.title,"No worktrees safe to remove");
+  assert.equal(after.actions[0].can.why,"None now.");
+});
+
+test("Storage's safe removal leaves a worktree changed, committed to or at work since it was read", {timeout:120000}, async t=>{
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("worktree-storage-stale");
+  const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project=path.join(here.home,"project");
+  write(path.join(project,"file"),"Initial\n");
+  git(env,project,"init","-q","-b","main");
+  git(env,project,"add","-A");
+  git(env,project,"commit","-qm","First");
+  write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
+  const ask=here.connect(await here.start().ready());
+  const make=async()=>{
+    const made=await ask("POST","kuvo/worktrees",{project},undefined,45000);
+    assert.equal(made.status,200,made.text);
+    return made.json;
+  };
+  const safe=async trees=>{
+    const roots=trees.map(tree=>tree.root).sort();
+    return until(async()=>{
+      const result=await ask("GET","kuvo/settings/storage");
+      assert.equal(result.status,200,result.text);
+      const row=result.json.groups.flatMap(g=>g.rows).find(r=>r.id==="worktrees-safe");
+      return JSON.stringify((row?.value??[]).map(tree=>tree.path).sort())===JSON.stringify(roots)&&row;
+    },"Storage to list "+roots.length+" worktrees safe to remove",30000);
+  };
+  const remove=row=>ask("POST","kuvo/settings/storage/worktrees-safe/remove-safe",{was:row.revision},undefined,45000);
+  // Each time two are read, one changes, and what was read is refused whole.
+  const steady=await make();
+  const dirty=await make();
+  let read=await safe([steady,dirty]);
+  fs.writeFileSync(path.join(dirty.root,"draft"),"Not committed\n");
+  assert.equal((await remove(read)).status,409);
+  const direct=read.value.find(tree=>tree.path===dirty.root);
+  assert.equal((await ask("POST","kuvo/worktrees/remove",{path:direct.path,was:direct.was,discard:false})).status,409);
+  // (Even with nothing said of how it was read, a removal that throws nothing away leaves it.)
+  assert.equal((await ask("POST","kuvo/worktrees/remove",{path:dirty.root,discard:false})).status,409);
+
+  // Merged when it was read, with another commit since.
+  const ahead=await make();
+  write(path.join(ahead.root,"done"),"Merged\n");
+  git(env,ahead.root,"add","-A");
+  git(env,ahead.root,"commit","-qm","Merged");
+  git(env,project,"merge","-q","--ff-only",git(env,ahead.root,"rev-parse","HEAD").trim());
+  read=await safe([steady,ahead]);
+  git(env,ahead.root,"commit","-qm","Not merged yet","--allow-empty");
+  assert.equal((await remove(read)).status,409);
+
+  // A session started work in it since.
+  const busy=await make();
+  read=await safe([steady,busy]);
+  here.agents.seed("ses_storageBusy",{title:"At work now",directory:busy.folder});
+  await here.agents.holdTurn("ses_storageBusy");
+  assert.equal((await remove(read)).status,409);
+  const working=read.value.find(tree=>tree.path===busy.root);
+  assert.equal((await ask("POST","kuvo/worktrees/remove",{path:working.path,was:working.was,discard:false})).status,409);
+  for(const tree of [steady,dirty,ahead,busy]) assert.ok(fs.existsSync(tree.root),tree.root);
+
+  // Read again, only the one still safe goes.
+  const removed=await remove(await safe([steady]));
+  assert.equal(removed.status,200,removed.text);
+  assert.deepEqual([steady,dirty,ahead,busy].map(tree=>fs.existsSync(tree.root)),[false,true,true,true]);
+  assert.equal(fs.readFileSync(path.join(dirty.root,"draft"),"utf8"),"Not committed\n");
+  assert.equal(git(env,ahead.root,"log","-1","--format=%s").trim(),"Not merged yet");
+  await here.agents.finishTurn("ses_storageBusy");
+});
+
+test("Storage deletes only the archived sessions it showed, with the saved changes it said go with them", {timeout:120000}, async t=>{
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("storage-archived-stale");
+  const project=path.join(here.home,"project");
+  const gone=path.join(here.home,"removed-tree");
+  fs.mkdirSync(project,{recursive:true});
+  write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
+  const record=saved=>write(path.join(here.home,"box","worktrees.json"),JSON.stringify({
+    worktrees:[],
+    restorable:[{root:gone,folder:gone,project,branch:"old",head:"fixture",...(saved?{snapshot:"saved-changes"}:{})}],
+  }));
+  record(false);
+  const seed=(id,directory,archived=true)=>here.agents.seed(id,{title:id,directory,metadata:{"kuvo.archived":archived}});
+  seed("ses_archivedOne",project);
+  seed("ses_archivedTwo",project);
+  seed("ses_archivedSaved",gone);
+  seed("ses_later",project,false);
+  const ask=here.connect(await here.start().ready());
+  const shown=async(ids,holds=()=>true)=>until(async()=>{
+    const result=await ask("GET","kuvo/settings/storage");
+    assert.equal(result.status,200,result.text);
+    const row=result.json.groups.flatMap(g=>g.rows).find(r=>r.id==="archived-sessions");
+    return Array.isArray(row?.value)&&JSON.stringify(row.value.map(each=>each.id).sort())===JSON.stringify([...ids].sort())&&holds(row)&&row;
+  },"Storage to list "+ids.join(", "),30000);
+  const remove=row=>ask("POST","kuvo/settings/storage/archived-sessions/delete-archived",{was:row.revision},undefined,45000);
+  const archive=async(id,archived)=>{
+    const result=await ask("POST","kuvo/sessions/"+id+"/archive",{archived});
+    assert.equal(result.status,200,result.text);
+  };
+  // (The session list follows a change a moment after it's made.)
+  const listed=async(id,holds)=>until(async()=>{
+    const each=(await ask("GET","kuvo/sessions/list")).json.sessions?.[id];
+    return each&&holds(each)&&each;
+  },id+" to be listed as it is now",15000);
+  const here_=id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json"));
+  const all=["ses_archivedOne","ses_archivedTwo","ses_archivedSaved"];
+  const SAVED="The changes kept to restore";
+
+  // Changes saved since it was read: what was read never said they go, so nothing does.
+  let read=await shown(all);
+  assert.ok(!read.actions[0].confirm.body.includes(SAVED),read.actions[0].confirm.body);
+  const unsaid=read.value.find(each=>each.id==="ses_archivedSaved");
+  record(true);
+  assert.equal((await remove(read)).status,409);
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_archivedSaved",{was:unsaid.was})).status,409);
+  read=await shown(all,row=>row.actions[0].confirm.body.includes(SAVED));
+  assert.equal(read.actions[0].confirm.title,"Delete 3 sessions?");
+  assert.equal(read.value.find(each=>each.id==="ses_archivedSaved").was.confirm.message,SAVED+" its worktree are deleted too.");
+
+  // One more archived since, then one restored since: each refused whole.
+  await archive("ses_later",true);
+  await listed("ses_later",each=>each.archived===true);
+  assert.equal((await remove(read)).status,409);
+  read=await shown([...all,"ses_later"]);
+  const restored=read.value.find(each=>each.id==="ses_archivedOne");
+  await archive("ses_archivedOne",false);
+  // (By itself it's refused at once, even before the list says it's restored.)
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_archivedOne",{was:restored.was})).status,409);
+  await listed("ses_archivedOne",each=>each.archived!==true);
+  assert.equal((await remove(read)).status,409);
+  for(const id of [...all,"ses_later"]) assert.ok(here_(id),id);
+
+  // One that started work since it was read, still archived: refused whole, and by itself too.
+  read=await shown(["ses_archivedTwo","ses_archivedSaved","ses_later"]);
+  const idle=read.value.find(each=>each.id==="ses_later");
+  await here.agents.holdTurn("ses_later");
+  await archive("ses_later",true);
+  await listed("ses_later",each=>each.archived===true&&each.running===true);
+  const {updated}=JSON.parse(fs.readFileSync(path.join(here.home,"agents/sessions/ses_later/session.json"),"utf8")).time;
+  assert.equal((await remove(read)).status,409);
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:idle.was})).status,409);
+  // (As it is now in every other way: at work alone keeps it.)
+  assert.equal((await ask("DELETE","kuvo/sessions/ses_later",{was:{...idle.was,updated}})).status,409);
+
+  // Read again: only those still archived and not at work go.
+  const deleted=await remove(await shown(["ses_archivedTwo","ses_archivedSaved"]));
+  assert.equal(deleted.status,200,deleted.text);
+  assert.deepEqual(["ses_archivedOne","ses_archivedTwo","ses_archivedSaved","ses_later"].map(here_),[true,false,false,true]);
+
+  // Finished, and archived by hand later than it was last used: it goes as it's read then.
+  await here.agents.finishTurn("ses_later");
+  await archive("ses_later",false);
+  await archive("ses_later",true);
+  await until(async()=>{
+    const last=await remove(await shown(["ses_later"]));
+    assert.ok([200,409].includes(last.status),last.text);
+    return !here_("ses_later");
+  },"Storage to delete the one archived by hand",30000);
+});
+
+// An archived session not used in a long time, with a side chat, on a computer of its own.
+async function besideStorage(t,name,seeds=()=>{}){
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer(name);
+  const old=Date.now()-100*86400000;
+  const seed=(id,metadata,messages)=>here.agents.seed(id,{title:id,created:old,updated:old,metadata,messages});
+  const main="ses_storageMain", side="ses_storageSide";
+  seed(main,{"kuvo.archived":true});
+  seed(side,{kuvo:{sideOf:main}});
+  seeds(seed);
+  const ask=here.connect(await here.start().ready());
+  const read=async id=>{
+    const result=await ask("GET","kuvo/settings/storage");
+    assert.equal(result.status,200,result.text);
+    return result.json.groups.flatMap(g=>g.rows).find(r=>r.id===id);
+  };
+  const ids=row=>Array.isArray(row?.value)?row.value.map(each=>each.id).sort():[];
+  const shown=()=>until(async()=>{
+    const row=await read("archived-sessions");
+    return ids(row).join()===main&&row;
+  },"Storage to list "+main,30000);
+  const remove=row=>ask("POST","kuvo/settings/storage/archived-sessions/delete-archived",{was:row.revision},undefined,45000);
+  return {
+    here, ask, read, ids, main, side, shown, remove,
+    direct:row=>ask("DELETE","kuvo/sessions/"+main,{was:row.value[0].was}),
+    kept:()=>[main,side].map(id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json"))),
+    // (With nothing going on, they go together.)
+    goes:()=>until(async()=>{
+      const last=await remove(await shown());
+      assert.ok([200,409].includes(last.status),last.text);
+      return [main,side].every(id=>!fs.existsSync(path.join(here.home,"agents/sessions",id)));
+    },"Storage to delete the session and its side chat",30000),
+  };
+}
+
+test("Storage's Clean Up keeps an old session whose side chat was used since, and never takes a side chat by itself", {timeout:60000}, async t=>{
+  const {read,ids,main}=await besideStorage(t,"storage-side-age",seed=>{
+    const now=Date.now();
+    seed("ses_oldAlone");
+    seed("ses_oldMain");
+    seed("ses_oldMainSide",{kuvo:{sideOf:"ses_oldMain"}},[
+      {type:"user",text:"Look into this",time:{created:now}},
+      {type:"assistant",content:[{type:"text",text:"Done."}],time:{created:now,completed:now}},
+      {type:"idle",time:{created:now}},
+    ]);
+  });
+  const row=await until(async()=>{
+    const row=await read("old-sessions");
+    return ids(row).includes("ses_oldAlone")&&row;
+  },"Storage to list the old sessions",30000);
+  assert.deepEqual(ids(row),["ses_oldAlone",main]);
+});
+
+test("Storage keeps an archived session whose side chat took a turn since it was read", {timeout:120000}, async t=>{
+  const {here,side,shown,remove,direct,kept,goes}=await besideStorage(t,"storage-side-used");
+  const row=await shown();
+  await here.agents.holdTurn(side);
+  await here.agents.finishTurn(side);
+  const [whole,alone]=[await remove(row),await direct(row)];
+  assert.deepEqual([whole.status,alone.status,...kept()],[409,409,true,true]);
+  await goes();
+});
+
+test("Storage keeps an archived session while a message waits for its side chat", {timeout:120000}, async t=>{
+  const {here,ask,side,shown,remove,direct,kept,goes}=await besideStorage(t,"storage-side-waits");
+  const at="kuvo/sessions/"+side;
+  assert.equal((await ask("POST",at+"/stop",{})).status,200);
+  const words="Still needed for later";
+  const sent=await ask("POST",at+"/send",{id:"msg_storageSideWaits",words,delivery:"queue"});
+  assert.equal(sent.status,200,sent.text);
+  assert.deepEqual(sent.json,{waits:true});
+  const waiting=()=>fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json"));
+  // (Read with the message there already: Storage leaves the session out, and says no more.)
+  const whole=await remove(await shown());
+  assert.deepEqual([whole.status,...kept(),waiting()],[200,true,true,true]);
+  assert.equal((await direct(await shown())).status,409);
+  assert.deepEqual([...kept(),waiting()],[true,true,true]);
+  assert.ok(!here.agents.prompts().some(prompt=>prompt.includes(words)));
+
+  // Let on, the message reaches the agent: nothing of it was lost.
+  assert.equal((await ask("POST",at+"/queue/resume",{})).status,200);
+  await until(()=>here.agents.prompts().some(prompt=>prompt.includes(words)),"The message that waited was never sent.",20000);
+  await goes();
+});
+
 test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("native-checkout");

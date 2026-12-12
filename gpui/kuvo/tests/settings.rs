@@ -6,6 +6,8 @@
 //! key, credentials with a form, an agent installed first), failing, giving up, and signing out.
 //! Clicks and keys go through the window; a sign-in is followed on the test's own clock.
 
+use std::sync::Arc;
+
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::{SettingsView, Side};
@@ -14,19 +16,23 @@ use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    open_client(cx, BoxClient::new(stand_in))
+}
+
+fn open_client(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Workspace>, &mut VisualTestContext) {
     // (A computer's tab is read whole on a thread of its own: `park` waits for it.)
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    let client = BoxClient::new(stand_in);
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -431,6 +437,163 @@ fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut T
     // there, and no page that never comes.
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Advanced"));
     assert!(shown(cx, "row-logs-folder") && !shown(cx, "row-proxy"));
+}
+
+/// A row that names a section opens it only where its own computer shows it: one no computer has
+/// any more, or the app draws elsewhere, is no link, here or on another computer. One only devbox
+/// lists, for a tab this app hasn't, opens there (on Advanced, where it's drawn), and not here.
+#[gpui::test]
+fn a_row_naming_a_section_its_computer_doesnt_show_is_no_link(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let link = |section: &str| json!({ "id": format!("to-{section}"), "title": section, "kind": "open", "section": section });
+    // (An action of its own, with no form to open here, makes it no more of a link.)
+    let mut acting = link("retired");
+    acting["id"] = json!("to-acting");
+    acting["actions"] = json!([{ "id": "refresh", "title": "Refresh" }]);
+    for each in [&stand_in, &devbox] {
+        each.add_settings_section(
+            json!({ "id": "links", "title": "Links", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "storage" }),
+            json!({ "id": "links", "title": "Links", "groups": [{ "id": "g", "title": "Links", "rows": [link("retired"), acting.clone(), link("archived"), link("tomorrow"), link("permissions")] }] }),
+        );
+    }
+    devbox.add_settings_section(
+        json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }),
+        json!({ "id": "tomorrow", "title": "Tomorrow", "groups": [{ "id": "g", "rows": [{ "id": "from-tomorrow", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
+    );
+    let (workspace, cx) = open(cx, stand_in);
+    your_settings(&workspace, cx);
+    let view = settings(&workspace, cx);
+    for (name, key) in [("This Mac", ""), ("devbox", "key_devbox")] {
+        let lands = |cx: &mut VisualTestContext, section: &str| {
+            click(cx, "settings-tab-storage");
+            click(cx, &format!("row-to-{section}"));
+            view.read_with(cx, |view, _| view.place())
+        };
+        pick(&workspace, cx, name);
+        for stale in ["retired", "acting", "archived"] {
+            assert_eq!(lands(cx, stale), format!("box/{key}/storage"), "{name}: {stale} is no link");
+        }
+        let tomorrow = if key.is_empty() { "storage" } else { "advanced" };
+        assert_eq!(lands(cx, "tomorrow"), format!("box/{key}/{tomorrow}"), "{name}");
+        assert_eq!(shown(cx, "row-from-tomorrow"), !key.is_empty(), "{name}: opened where it's drawn");
+        assert_eq!(lands(cx, "permissions"), format!("box/{key}/permissions"), "{name}");
+    }
+}
+
+/// A place that names a section (one kept from before, a link) opens the tab its own computer's
+/// box draws it on, whichever computer is shown; one shown nowhere opens that computer's
+/// Overview, never Advanced.
+#[gpui::test]
+fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+        each.add_settings_section(
+            json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }),
+            json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "g", "rows": [{ "id": "kept", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
+        );
+    }
+    let (workspace, cx) = open(cx, stand_in);
+    your_settings(&workspace, cx);
+    let view = settings(&workspace, cx);
+    // (Each computer's sections are read once it's been shown.)
+    pick(&workspace, cx, "devbox");
+    pick(&workspace, cx, "This Mac");
+    for (named, opens) in [
+        ("box/key_devbox/conversations", "box/key_devbox/browser"),
+        ("box//conversations", "box//storage"),
+        ("box/key_devbox/retired", "box/key_devbox/overview"),
+        ("box//retired", "box//overview"),
+        ("box/key_devbox/archived", "box/key_devbox/overview"),
+        ("box//archived", "box//overview"),
+    ] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting(named, window, cx));
+        park(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.place()), opens, "{named}");
+    }
+}
+
+/// The stand-in's computers, devbox's search a step behind: it still finds what's in Tomorrow, a
+/// section devbox's box no longer lists.
+struct StaleSearch {
+    at: StandIn,
+    behind: bool,
+}
+
+impl Transport for StaleSearch {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        let mut answer = self.at.send(request)?;
+        if self.behind && request.route() == "kuvo/settings" {
+            let mut said: serde_json::Value = serde_json::from_slice(&answer.body).expect("its sections");
+            said["sections"].as_array_mut().expect("sections").retain(|section| section["id"] != "tomorrow");
+            answer.body = serde_json::to_vec(&said).expect("its sections");
+        }
+        Ok(answer)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.at.open(request, hold)
+    }
+
+    fn streams(&self) -> bool {
+        self.at.streams()
+    }
+
+    fn here(&self) -> bool {
+        self.at.here()
+    }
+
+    fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
+        Some(Arc::new(StaleSearch { at: self.at.peer_box(key)?, behind: key == "key_devbox" }))
+    }
+
+    fn describe(&self) -> String {
+        self.at.describe()
+    }
+}
+
+/// What a search finds is listed on the tab its own computer's box draws its section on, and opens
+/// there. A result for a section that computer doesn't list is left out, never put on Advanced,
+/// whatever another computer lists.
+#[gpui::test]
+fn a_result_in_a_section_its_computer_doesnt_list_is_left_out_and_the_rest_open_on_their_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": "Zephyr", "kind": "status", "value": "Yes" }] }] });
+    for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+        each.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
+        each.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }), page("conversations", "kept"));
+    }
+    let (workspace, cx) = open_client(cx, BoxClient::new(StaleSearch { at: stand_in, behind: false }));
+    your_settings(&workspace, cx);
+    let view = settings(&workspace, cx);
+    for (result, place, row) in [
+        ("found-key_devbox-conversations-kept", "box/key_devbox/browser", "row-kept"),
+        ("found-here-conversations-kept", "box//storage", "row-kept"),
+        ("found-here-tomorrow-from-tomorrow", "box//advanced", "row-from-tomorrow"),
+    ] {
+        click(cx, "settings-search");
+        cx.simulate_input("zephyr");
+        park(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.found_groups()), ["This Mac › Storage", "This Mac › Advanced", "devbox › Browser"]);
+        assert!(!shown(cx, "found-key_devbox-tomorrow-from-tomorrow"), "devbox doesn't list it");
+        click(cx, result);
+        assert_eq!(view.read_with(cx, |view, _| view.place()), place, "{result}");
+        assert!(shown(cx, row), "{result} opened where it's drawn");
+    }
+}
+
+/// Every section a box has is placed by this app: on the tab its box names, a topic, or
+/// elsewhere in the app. A new one nobody placed fails here, before it's found on Advanced.
+#[test]
+fn every_section_a_box_has_is_placed_on_purpose() {
+    use kuvo::settings::layout::{ELSEWHERE, SHARED, tab_for};
+    for section in kuvo_protocol::settings_pages::sections::SECTIONS {
+        let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
+        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), section.tab, "{}", section.id);
+        assert_eq!(off_tabs, section.tab.is_none(), "{} is on a tab, or placed off them", section.id);
+    }
 }
 
 /// Permissions' first row is where new sessions' mode is changed, of the modes it can start in here
@@ -1355,6 +1518,43 @@ mod live {
         }));
         park(cx);
         (host, cx)
+    }
+
+    /// Storage read again by itself under an open question, with more to delete than it asks about:
+    /// Delete and Remove send the revision they asked from, so the box refuses and nothing that
+    /// wasn't said goes; asked again, it's about what's there now.
+    #[gpui::test]
+    fn storage_confirms_only_what_it_asked_about_when_the_page_changes_under_the_question(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        describe_storage(&stand_in, 2, 2);
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        view.update(cx, |view, cx| view.set_place("Storage", cx));
+        park(cx);
+        for (row, button, route, one, now, asks) in [
+            ("row-archived-sessions", "row-archived-sessions-delete", DELETE_ARCHIVED, "Delete 2 sessions?", "3 archived sessions", "Delete 3 sessions?"),
+            ("row-worktrees-safe", "row-worktrees-safe-remove", "kuvo/settings/storage/worktrees-safe/remove-safe", "Remove 2 worktrees?", "3 worktrees safe to remove", "Remove 3 worktrees?"),
+        ] {
+            describe_storage(&stand_in, 2, 2);
+            advance(cx, 11);
+            let asked = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.confirm_words()).map(|(title, ..)| title);
+            click(cx, button);
+            assert_eq!(asked(cx).as_deref(), Some(one));
+            describe_storage(&stand_in, 3, 3);
+            advance(cx, 11);
+            assert_eq!(view.read_with(cx, |view, _| view.row_title(row)).as_deref(), Some(now), "read again under the question");
+            assert_eq!(asked(cx).as_deref(), Some(one), "the question stays as it was asked");
+            click(cx, "confirm-go");
+            assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("It changed since you read it."));
+            click(cx, button);
+            assert_eq!(asked(cx).as_deref(), Some(asks));
+            click(cx, "confirm-go");
+            let sent = bodies(&stand_in, "POST", route);
+            assert_eq!(sent.len(), 2);
+            assert_ne!(sent[0]["was"], sent[1]["was"], "first from the page it asked on, then from the one there now");
+            assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)), None);
+        }
     }
 
     fn outdated_agent(stand_in: &StandIn) {
@@ -2872,17 +3072,18 @@ fn fields_save_as_theyre_left_and_instructions_are_full_width(cx: &mut TestAppCo
 }
 
 /// Storage as the box describes it: the whole as one bar with each part's name and size, a
-/// breakdown that opens, Refresh, and rows that open Worktrees and Archived Sessions.
+/// breakdown that opens, Refresh; an Outputs card; and Clean Up removing worktrees safe to remove
+/// and deleting archived sessions right there, each asking first in the box's words.
 #[gpui::test]
-fn storage_shows_its_parts_a_breakdown_and_opens_the_pages_that_clear_the_rest(cx: &mut TestAppContext) {
+fn storage_shows_its_parts_and_cleans_up_worktrees_and_archived_sessions_in_place(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     for (section, page) in kuvo::stand_in::settings::described_pages(false) {
         stand_in.add_settings_section(section, page);
     }
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "storage");
+    let view = section(&workspace, cx, "storage");
     assert!(shown(cx, "row-used-bar"));
-    // Sessions, Worktrees, What agents made, Browser, the Library's copies (with their limit), Logs, Other.
+    // Sessions, Worktrees, Outputs, Browser, the Library's copies (with their limit), Logs, Other.
     for ix in 0..7 {
         assert!(shown(cx, &format!("row-used-part-{ix}")), "part {ix}");
     }
@@ -2896,9 +3097,173 @@ fn storage_shows_its_parts_a_breakdown_and_opens_the_pages_that_clear_the_rest(c
     // The size beside Kuvo's folder; the budget's common values in its field's menu.
     assert!(shown(cx, "row-home-folder-aside"));
     assert!(shown(cx, "row-older-budget-picks-menu"));
-    // A row that opens a page is pressed whole.
-    click(cx, "row-manage-worktrees");
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.section().to_owned()), "projects", "Worktrees, on the Projects tab");
+    // Outputs: Older versions with their size and Clear…, and how much of them to keep.
+    let (older, budget) = view.read_with(cx, |view, _| (view.row_title("row-older-copies"), view.row_title("row-older-budget")));
+    assert_eq!((older.as_deref(), budget.as_deref()), (Some("Older versions"), Some("Keep older versions up to")));
+    assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-older-copies")).as_deref(), Some("805.3 MB"));
+    assert!(!shown(cx, "row-copies"), "no row that only says a size");
+    // No row that only sends you to another page.
+    assert!(!shown(cx, "row-manage-worktrees") && !shown(cx, "row-manage-archived"));
+    // Worktrees safe to remove, with what they take, and how many others stay.
+    let trees = view.read_with(cx, |view, _| (view.row_title("row-worktrees-safe"), view.row_aside("row-worktrees-safe"), view.row_detail("row-worktrees-safe")));
+    assert_eq!((trees.0.as_deref(), trees.1.as_deref()), (Some("9 worktrees safe to remove"), Some("3.8 GB")));
+    assert!(trees.2.unwrap_or_default().ends_with("The other 5 (1.8 GB) are in use or have work not merged yet."));
+    // (A tall window, so Clean Up is on screen.)
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    click(cx, "row-worktrees-safe-remove");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove… asks first");
+    assert_eq!((title.as_str(), button.as_str()), ("Remove 9 worktrees?", "Remove"));
+    assert!(body.starts_with("Their folders go from this Mac (3.8 GB)."), "{body}");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/storage/worktrees-safe/remove-safe").is_empty(), "nothing until it's confirmed");
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/storage/worktrees-safe/remove-safe").len(), 1);
+    // Archived sessions, with what they take, deleted from here.
+    let archived = view.read_with(cx, |view, _| (view.row_title("row-archived-sessions"), view.row_aside("row-archived-sessions")));
+    assert_eq!((archived.0.as_deref(), archived.1.as_deref()), (Some("23 archived sessions"), Some("310 MB")));
+    click(cx, "row-archived-sessions-delete");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Delete… asks first");
+    assert_eq!((title.as_str(), button.as_str()), ("Delete 23 sessions?", "Delete"));
+    // The saved changes that go with them, said before anything's deleted.
+    assert!(body.contains("The changes kept to restore their worktrees go too."), "{body}");
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/storage/archived-sessions/delete-archived").len(), 1);
+}
+
+/// Storage described on `stand_in`'s computer with this many archived sessions and worktrees safe
+/// to remove, each row asking about that many.
+fn describe_storage(stand_in: &StandIn, archived: usize, trees: usize) {
+    let (section, mut page) = kuvo::stand_in::settings::described_pages(false).into_iter().find(|(section, _)| section["id"] == "storage").expect("Storage");
+    for group in page["groups"].as_array_mut().expect("groups") {
+        for row in group["rows"].as_array_mut().expect("rows") {
+            let (count, one, title, asks) = match row["id"].as_str() {
+                Some("archived-sessions") => (archived, "ses_archived", format!("{archived} archived sessions"), format!("Delete {archived} sessions?")),
+                Some("worktrees-safe") => (trees, "/trees/", format!("{trees} worktrees safe to remove"), format!("Remove {trees} worktrees?")),
+                _ => continue,
+            };
+            row["value"] = json!((1..=count).map(|n| json!({ "id": format!("{one}{n}") })).collect::<Vec<_>>());
+            row["title"] = json!(title);
+            row["actions"][0]["confirm"]["title"] = json!(asks);
+        }
+    }
+    stand_in.add_settings_section(section, page);
+}
+
+const DELETE_ARCHIVED: &str = "kuvo/settings/storage/archived-sessions/delete-archived";
+
+/// devbox's Storage, its Delete… for two archived sessions asking first; this Mac has Storage too.
+fn asking_on_devbox(cx: &mut TestAppContext) -> (StandIn, StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    describe_storage(&stand_in, 5, 2);
+    describe_storage(&devbox, 2, 2);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "storage");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-storage");
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    click(cx, "row-archived-sessions-delete");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()).expect("asks first").0, "Delete 2 sessions?");
+    (stand_in, devbox, workspace, cx)
+}
+
+/// Another computer picked with the question open: it goes with the page it was about, and
+/// neither computer is asked for anything.
+#[gpui::test]
+fn storage_question_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    let view = settings(&workspace, cx);
+    let here = workspace.read_with(cx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.iter().find(|computer| computer.here).map(|computer| computer.key.clone()),
+        _ => None,
+    });
+    view.update(cx, |view, cx| view.set_place(&format!("box/{}/storage", here.expect("this Mac")), cx));
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
+    assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none() && !shown(cx, "confirm-go"));
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty() && devbox.seen_at("POST", DELETE_ARCHIVED).is_empty());
+}
+
+/// The computer removed with the question open: the window's own settings show, never with the
+/// other's question over them.
+#[gpui::test]
+fn storage_question_goes_when_its_computer_is_removed(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    stand_in.computers_alone();
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
+    assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none() && !shown(cx, "confirm-go"));
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty() && devbox.seen_at("POST", DELETE_ARCHIVED).is_empty());
+}
+
+/// Confirmed after a third was archived there: sent to that computer alone, refused, and the line
+/// names it.
+#[gpui::test]
+fn storage_confirmed_on_another_computers_old_page_is_refused_by_that_computer(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    describe_storage(&devbox, 3, 2);
+    click(cx, "confirm-go");
+    assert_eq!(devbox.seen_at("POST", DELETE_ARCHIVED).len(), 1);
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty(), "never this Mac's");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("Updated from devbox — check and try again"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-archived-sessions")).as_deref(), Some("3 archived sessions"));
+}
+
+/// Storage as it's first measured: the sizes Clean Up would free say they're being measured,
+/// never 0.
+#[gpui::test]
+fn storage_being_measured_says_so_beside_what_it_would_free(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for (section, page) in kuvo::stand_in::settings::described_pages(true) {
+        stand_in.add_settings_section(section, page);
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "storage");
+    for row in ["row-worktrees-safe", "row-archived-sessions"] {
+        assert_eq!(view.read_with(cx, |view, _| view.row_aside(row)).as_deref(), Some("Measuring…"), "{row}");
+    }
+    let line = view.read_with(cx, |view, _| view.row_detail("row-worktrees-safe")).unwrap_or_default();
+    assert!(line.ends_with("The other 5 are in use or have work not merged yet."), "{line}");
+    // The meter has no title meanwhile, nor a space for one: Measuring… and Refresh over its bar.
+    assert!(!shown(cx, "row-used-title"), "no title while it's measured");
+    assert!(shown(cx, "row-used-busy") && shown(cx, "row-used-refresh") && shown(cx, "row-used-bar"));
+    let (busy, bar) = (bounds(cx, "row-used-busy").expect("Measuring…"), bounds(cx, "row-used-bar").expect("its bar"));
+    assert!(busy.bottom() <= bar.top(), "Measuring… over the bar");
+}
+
+/// No Settings row opens a section Settings doesn't show (one drawn elsewhere in the app, or none
+/// at all): it would land on a page with nothing about it.
+#[test]
+fn no_settings_row_names_a_section_settings_does_not_show() {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for (section, page) in kuvo::stand_in::settings::described_pages(false) {
+        stand_in.add_settings_section(section, page);
+    }
+    let client = BoxClient::new(stand_in);
+    let sections = client.settings_sections().expect("sections");
+    let listed: Vec<&str> = sections.iter().map(|section| section.id.as_str()).collect();
+    fn named(rows: &[kuvo_box::settings_pages::Row], into: &mut Vec<(String, String)>) {
+        for row in rows {
+            if let Some(section) = &row.section {
+                into.push((row.id.clone(), section.clone()));
+            }
+            named(&row.items, into);
+        }
+    }
+    assert!(listed.contains(&"storage"), "Storage's page is read");
+    for id in &listed {
+        let page = client.settings_page(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let mut opens = Vec::new();
+        for group in &page.groups {
+            named(&group.rows, &mut opens);
+        }
+        for (row, section) in opens {
+            assert!(listed.contains(&section.as_str()) && kuvo::settings::layout::drawn_in_settings(&section), "{id}'s row {row} opens {section}, which Settings doesn't show");
+        }
+    }
 }
 
 #[gpui::test]

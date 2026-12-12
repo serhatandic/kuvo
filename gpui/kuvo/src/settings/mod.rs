@@ -903,7 +903,6 @@ impl SettingsView {
                 self.yours = (*topic).to_owned();
                 return self.placed(before, cx);
             }
-            let id = layout::tab_of(&id, self.tab_named(&id)).id.to_owned();
             self.side = Side::Computer;
             if computer != self.computer {
                 self.keep_left();
@@ -913,7 +912,8 @@ impl SettingsView {
                 self.forget_missing_computer();
                 self.connect(cx);
             }
-            self.section = id;
+            // (By what that computer's own box lists. One it shows nowhere: its first tab.)
+            self.section = layout::tab_for(&id, self.listed().unwrap_or_default()).map_or(layout::FIRST_TAB, |tab| tab.id).to_owned();
         }
         self.placed(before, cx);
     }
@@ -990,10 +990,17 @@ impl SettingsView {
 
     // MARK: What it lists
 
+    /// The sections the computer shown's box lists, once read.
+    fn listed(&self) -> Option<&[kuvo_box::settings_pages::Section]> {
+        match &self.sections {
+            Reading::Ready(sections) => Some(sections),
+            _ => None,
+        }
+    }
+
     /// The tab the computer shown's box names for `section`, where it names one.
     fn tab_named(&self, section: &str) -> Option<&str> {
-        let Reading::Ready(sections) = &self.sections else { return None };
-        sections.iter().find(|each| each.id == section)?.tab.as_deref()
+        self.listed()?.iter().find(|each| each.id == section)?.tab.as_deref()
     }
 
     /// A side's pages, in order: this app's topics (each with the shared sections drawn on it),
@@ -1008,10 +1015,7 @@ impl SettingsView {
             drawn: Drawn::Described,
             sections: Vec::new(),
         };
-        let sections: &[kuvo_box::settings_pages::Section] = match &self.sections {
-            Reading::Ready(sections) => sections,
-            _ => &[],
-        };
+        let sections = self.listed().unwrap_or_default();
         if let Some(only) = self.only.as_ref().filter(|_| side == Side::Computer) {
             let section = Entry { id: only.clone(), title: String::new(), icon: IconName::Sliders, group: String::new(), words: String::new(), drawn: Drawn::Described, sections: Vec::new() };
             return vec![Entry { drawn: Drawn::Tab, sections: vec![section.clone()], ..section }];
@@ -1049,7 +1053,7 @@ impl SettingsView {
 
     /// How the described section `section` is drawn now.
     fn drawing<'a>(&'a self, section: &'a str) -> described::Drawing<'a> {
-        described::Drawing { section, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }
+        described::Drawing { section, listed: self.listed(), busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }
     }
 
     /// What the box's action `id` on the account `account` does here, as its row on Accounts
@@ -1159,7 +1163,7 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
-    /// What a row on the page open says beside it (a program's version), as drawn.
+    /// The quiet words at a row's end on the page open (a program's version, a size), as drawn.
     pub fn row_aside(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
     }
@@ -2345,12 +2349,12 @@ impl SettingsView {
                     // What lets something use what's yours from now on: Touch ID, or the
                     // computer's password, first; not it, nothing's sent.
                     let verify = self.verified_action(&at.section, &at.row, &action).map(|title| (title, crate::confirm_you::ConfirmYou::of(cx)));
-                    // (In the box's words, and from the revision it gives the action, where it does.)
-                    let said = self.action_said(&at.section, &at.row, &action);
-                    let words = said.and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
-                    let was = said.and_then(|said| said.was.clone()).unwrap_or_else(|| at.revision.clone());
+                    // (In the box's words. Sent from the revision it was pressed at, what it asked
+                    // first too: the page may have changed under the question since, and the box
+                    // then refuses, never doing more than was said.)
+                    let words = self.action_said(&at.section, &at.row, &action).and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
                     self.set_busy(&key, &words);
-                    let to = At { revision: was, ..at.clone() };
+                    let to = at.clone();
                     let flow_before = self.flow_of(&at.section, &at.row);
                     let log_source = (at.section == "advanced" && at.row == "logs-folder" && action == "show")
                         .then(|| (self.place(), self.computer_name()));

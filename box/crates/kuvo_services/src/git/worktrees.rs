@@ -501,7 +501,8 @@ struct Owner {
 }
 
 impl Owner {
-    async fn list(&self, raw: bool) -> Result<Value, Refusal> {
+    /// The worktrees (`raw`: only as recorded), each with what's in it, and its size where `sized`.
+    async fn list(&self, raw: bool, sized: bool) -> Result<Value, Refusal> {
         let records = read(&self.home)?;
         let rows = if raw || records.worktrees.is_empty() {
             Vec::new()
@@ -531,7 +532,7 @@ impl Owner {
                 if let Some(value) = ahead(&tree).await {
                     view["ahead"] = json!(value);
                 }
-                if let Ok(Ok(sizes)) = tokio::time::timeout(
+                if sized && let Ok(Ok(sizes)) = tokio::time::timeout(
                     Duration::from_secs(60),
                     kuvo_os::disk_usage::measure(vec![tree.root.clone()], 0),
                 )
@@ -1223,10 +1224,10 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {
     registry.register::<get_kuvo_worktrees::Spec, _, _>(Access::Any, move |call| {
         let owner = listed.clone();
         async move {
-            let records = call.request.path.split_once('?').is_some_and(|(_, query)| {
-                form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "records" && v == "1")
+            let asked = |key: &str, value: &str| call.request.path.split_once('?').is_some_and(|(_, query)| {
+                form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == key && v == value)
             });
-            Ok(RouteReply::json_as_kept::<200>(owner.list(records).await?))
+            Ok(RouteReply::json_as_kept::<200>(owner.list(asked("records", "1"), !asked("sizes", "0")).await?))
         }
     });
     let followed = owner.clone();
@@ -1237,7 +1238,7 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {
             let stream = async_stream::try_stream! {
                 let mut last = None;
                 loop {
-                    let row = match owner.list(true).await { Ok(row) => row, Err(_) => break };
+                    let row = match owner.list(true, false).await { Ok(row) => row, Err(_) => break };
                     if last.as_ref() != Some(&row) {
                         last = Some(row.clone());
                         let body = serde_json::from_value(row).map_err(std::io::Error::other)?;

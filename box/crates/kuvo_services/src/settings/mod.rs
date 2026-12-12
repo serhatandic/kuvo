@@ -342,7 +342,8 @@ impl Context {
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
-        if self.tab_read && method == Method::GET {
+        // (What deleting sessions takes is only read too.)
+        if self.tab_read && (method == Method::GET || path == "kuvo/sessions/deletes") {
             let mut ctx = self.clone();
             ctx.cancel = self.cancel.child_token();
             let _cancel = ctx.cancel.clone().drop_guard();

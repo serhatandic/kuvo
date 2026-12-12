@@ -184,7 +184,7 @@ impl ArtifactHandle {
             Self::UnsupportedFormat(msg) => Err(unsupported_refusal(msg.clone())),
             Self::Unavailable => Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This computer's record of what its agents made isn't running. Try again in a moment.",
+                "This computer's record of outputs isn't running. Try again in a moment.",
             )),
         }
     }
@@ -194,7 +194,7 @@ fn open_refusal(error: StoreError) -> Refusal {
     match error {
         StoreError::UnsupportedFormat(message) => unsupported_refusal(message),
         _ => Refusal::new(StatusCode::SERVICE_UNAVAILABLE,
-            "This computer's record of what its agents made isn't running. Try again in a moment."),
+            "This computer's record of outputs isn't running. Try again in a moment."),
     }
 }
 

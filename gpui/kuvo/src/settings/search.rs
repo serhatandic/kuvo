@@ -219,9 +219,8 @@ impl SettingsView {
             let Some(searched) = asked.searched() else { continue };
             let found: Vec<Found> = searched.found.iter().filter(|each| !layout::off_tabs(&each.section)).cloned().collect();
             for tab in layout::TABS {
-                let tab_of = |each: &Found| layout::tab_of(&each.section, searched.sections.iter().find(|section| section.id == each.section).and_then(|section| section.tab.as_deref())).id;
                 let place = box_key(&asked.key, tab.id);
-                let rows: Vec<Row> = found.iter().filter(|each| tab_of(each) == tab.id).map(|each| found_row(&asked.key, &place, each)).collect();
+                let rows: Vec<Row> = found.iter().filter(|each| layout::tab_for(&each.section, &searched.sections).is_some_and(|on| on.id == tab.id)).map(|each| found_row(&asked.key, &place, each)).collect();
                 if !rows.is_empty() {
                     groups.push((format!("{} › {}", asked.name, tab.title), rows));
                 }

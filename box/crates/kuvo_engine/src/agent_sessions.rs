@@ -50,6 +50,9 @@ pub type AgentListingRead<'a> =
     Pin<Box<dyn Future<Output = io::Result<Vec<AgentListedRow>>> + Send + 'a>>;
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
+/// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
+/// Dropped untold, they stay.
+pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
 
 /// A client's change to a conversation's header.
 #[derive(Debug, Default)]
@@ -458,6 +461,15 @@ pub trait AgentSessionSource: Send + Sync {
 
     /// Stop its turn and remove it. False when it wasn't here.
     fn delete<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    /// Remove it and its side chats only if nothing of theirs goes on or waits, `sides` are all of
+    /// them, and each was last changed when it says (`updated` its own): decided for all of them
+    /// in one step where messages are let in, and told to `decided`. Those that went; none when
+    /// they stay, or it isn't here.
+    fn delete_idle<'a>(&'a self, _id: &'a str, _updated: Option<u64>, _sides: BTreeMap<String, Option<u64>>,
+        _decided: AgentDecided) -> AgentCall<'a, Option<BTreeSet<String>>> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 

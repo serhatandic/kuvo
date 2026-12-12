@@ -966,7 +966,9 @@ test("Storage measures files by category and only the recorded outside worktree"
   const folder=row(page,"worktree-folder-0");
   assert.equal(folder.title,"1 worktree in");
   assert.ok(folder.value>=120000 && folder.value<1000000);
-  assert.equal(row(page,"manage-worktrees").section,"worktrees");
+  // Clean Up weighs the worktree there; no row only sends you to another page.
+  assert.ok(row(page,"worktrees-safe"));
+  assert.ok(page.groups.flatMap(g=>g.rows).every(r=>r.section===undefined));
 });
 
 test("Storage: the app on this Mac shows Kuvo's folder and an outside worktree's in Finder", { skip: process.platform !== "darwin" && "Finder is the Mac's." }, async t => {
@@ -2103,15 +2105,15 @@ const storageBox=async(t,name,older=false)=>{
   return {box,record,ask,page,change,kept};
 };
 
-test("Storage describes what agents made in decimal units, floors a budget, and refuses stale, wrong or unavailable changes", async t => {
+test("Storage describes Outputs in decimal units, floors a budget, and refuses stale, wrong or unavailable changes", async t => {
   const {ask,page,change,kept}=await storageBox(t,"Storage Words");
   const shown=await page();
-  const made=shown.groups.find(g=>g.id==="agents-made");
-  assert.equal(made.title,"What Agents Made");
+  const made=shown.groups.find(g=>g.id==="outputs");
+  assert.equal(made.title,"Outputs");
+  assert.equal(made.note,"0 bytes. Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret; for code, only the changes git keeps.");
   assert.deepEqual(made.rows.map(r=>[r.id,r.title,r.line]),[
-    ["copies","Copies of what agents made","Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret, and only the changes for code git keeps."],
-    ["older-budget","Older versions keep up to","Past it, the oldest go first. The newest version of each file, memory, skills and what’s kept always stay."],
-    ["older-copies","Older versions","None kept."]]);
+    ["older-copies","Older versions","None kept."],
+    ["older-budget","Keep older versions up to","Past it, the oldest go first."]]);
   const budget=row(shown,"older-budget");
   assert.deepEqual([budget.kind,budget.unit,budget.min],["number",{name:"GB",factor:1000000000,decimals:2,rounding:"nearest"},0]);
   assert.deepEqual(budget.suggestions.map(s=>s.value),[0.25,0.5,1,2,5,10].map(n=>n*1000000000));
@@ -2181,7 +2183,7 @@ test("Storage Refresh measures again, saying so at once", async t => {
   const used=await until(async()=>{const r=row(await page(),"used");return r?.parts&&r;},"Storage did not measure its files.");
   assert.match(used.title,/^[\d.]+ (bytes|KB|MB|GB) used by Kuvo$/);
   assert.deepEqual(used.actions.map(a=>[a.id,a.title]),[["refresh","Refresh"]]);
-  assert.equal(row(await page(),"manage-archived").section,"archived");
+  assert.equal(row(await page(),"archived-sessions").title,"No archived sessions");
   write(path.join(box.home,"browser","more"),Buffer.alloc(400000,1));
   const refreshed=await ask("POST","kuvo/settings/storage/used/refresh",{was:used.revision});
   assert.equal(refreshed.status,200,refreshed.text);
