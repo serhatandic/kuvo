@@ -452,6 +452,13 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Remove it and its side chats `sides` only if nothing of theirs goes on or waits and it was
+    /// last changed at `updated`, decided where messages are let in. Those that went; none when it
+    /// stays, or isn't here.
+    fn delete_idle<'a>(&'a self, _id: &'a str, _updated: Option<u64>, _sides: BTreeSet<String>) -> AgentCall<'a, Option<BTreeSet<String>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Confirm the conversation is absent, including any pending storage barrier.
     fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async move { Ok(self.session(id).await?.is_none()) })

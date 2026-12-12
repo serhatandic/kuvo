@@ -279,6 +279,23 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
                     check_was(&given, &session, Some((confirm, running)))?;
                 }
+                // (Read as idle, as Storage does: what started, or came in line, since that check
+                // keeps it, as the agents' own side says in the step that takes it out.)
+                if given.get("was").is_some_and(|was| was.get("running") == Some(&json!(false))) {
+                    let failed = |error: std::io::Error| Refusal::new(StatusCode::BAD_GATEWAY, format!("It couldn't be deleted: {error}"));
+                    if engine.queues.archive_guard(&id).await.map_err(failed)?.is_none() {
+                        return Err(stale());
+                    }
+                    let sides = sides_of(&engine, Some(&list), &id).await;
+                    let gone = source.delete_idle(&id, session.time.updated, sides).await.map_err(failed)?.ok_or_else(stale)?;
+                    for one in &gone {
+                        forget(&engine, one).await;
+                    }
+                    if !gone.contains(&id) {
+                        return Err(stale());
+                    }
+                    return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
+                }
                 // (Its side chats first: stopped partway, it's still there to delete again, and
                 // none is left without it.)
                 delete_sides(&engine, Some(&list), &id).await;
@@ -309,9 +326,9 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     });
 }
 
-/// A deleted conversation's side chats go with it: those listed, and (read from the agents' own
-/// records) one started a moment ago that the list doesn't have yet.
-pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) {
+/// A conversation's side chats: those listed, and (read from the agents' own records) one started
+/// a moment ago that the list doesn't have yet.
+async fn sides_of(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) -> BTreeSet<String> {
     let mut sides = list.map(|list| list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<BTreeSet<_>>()).unwrap_or_default();
     if let Some(source) = engine.agent_sessions.get() {
         match source.inventory().await {
@@ -322,7 +339,12 @@ pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSess
             Err(error) => eprintln!("Kuvo could not read the side chats of deleted conversation {main}: {error}"),
         }
     }
-    for side in sides {
+    sides
+}
+
+/// A deleted conversation's side chats go with it.
+pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) {
+    for side in sides_of(engine, list, main).await {
         let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
         match source.delete(&side).await {
             Ok(_) => forget(engine, &side).await,

@@ -2283,6 +2283,75 @@ async fn a_prompt_admitted_after_the_archive_decision_keeps_the_conversation() {
     case.release(Outcome::Succeeded);
 }
 
+// Storage deletes the sessions it showed as idle. One that started before the delete reached the
+// agents, or has a message waiting, is kept whole: its turn isn't stopped and nothing is lost.
+#[tokio::test]
+async fn deleting_an_idle_conversation_keeps_one_that_started_since() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_startedSince");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "I still need this conversation.", Delivery::Queue).await;
+    assert!(delete_idle(&case, &id, &[]).await.is_none());
+    until("the turn reached the agent", || case.runs().len() == 1).await;
+    case.send(&id, "And this next.", Delivery::Queue).await;
+    assert!(delete_idle(&case, &id, &[]).await.is_none());
+    assert_eq!(case.with(|script| script.stops), 0);
+    assert_eq!(case.inbox(&id).await.len(), 1);
+    case.release(Outcome::Succeeded);
+    until("the next turn reached the agent", || case.runs().len() == 2).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert!(case.store.read(&id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn deleting_an_idle_conversation_keeps_one_that_worked_and_finished_since() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_finishedSince");
+    case.send(&id, "A short one.", Delivery::Queue).await;
+    case.settled(&id, 1).await;
+    // (`delete_idle` asks with the time it had before that turn.)
+    assert!(delete_idle(&case, &id, &[]).await.is_none());
+    assert!(case.store.read(&id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn deleting_an_idle_conversation_keeps_it_and_its_side_chats_while_one_of_them_works() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_main");
+    let (quiet, busy) = (case.create("ses_quietSide"), case.create("ses_busySide"));
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&busy, "Look into this.", Delivery::Queue).await;
+    until("the side chat's turn reached the agent", || case.runs().len() == 1).await;
+    assert!(delete_idle(&case, &id, &[&quiet, &busy]).await.is_none());
+    assert_eq!(case.with(|script| script.stops), 0);
+    for kept in [&id, &quiet, &busy] {
+        assert!(case.store.read(kept).await.unwrap().is_some(), "{kept} was deleted");
+    }
+    // Nothing is left closed to messages by the refusal.
+    case.send(&id, "Still here.", Delivery::Queue).await;
+    until("the conversation's turn reached the agent", || case.runs().len() == 2).await;
+    case.release(Outcome::Succeeded);
+}
+
+#[tokio::test]
+async fn deleting_an_idle_conversation_as_it_was_takes_its_side_chats_too() {
+    let case = Case::new().await;
+    let (id, side) = (case.create("ses_asItWas"), case.create("ses_itsSide"));
+    assert_eq!(delete_idle(&case, &id, &[&side]).await, Some([id.clone(), side.clone()].into()));
+    for gone in [&id, &side] {
+        assert!(case.store.read(gone).await.unwrap().is_none());
+    }
+    // (And one that isn't here is never said to have gone.)
+    assert!(delete_idle(&case, &id, &[]).await.is_none());
+}
+
+/// As the box deletes one it read as `Case::create` made it.
+async fn delete_idle(case: &Case, id: &str, sides: &[&String]) -> Option<std::collections::BTreeSet<String>> {
+    let sides = sides.iter().map(|side| side.to_string()).collect();
+    case.runs.delete_idle(id.into(), Some(1), sides, Default::default()).await.unwrap()
+}
+
 #[tokio::test]
 async fn an_open_question_prevents_archive_even_without_a_running_turn() {
     use kuvo_agents::session::QuestionAsk;

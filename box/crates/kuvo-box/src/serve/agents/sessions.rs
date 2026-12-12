@@ -223,6 +223,39 @@ impl Inventory {
             .ok_or_else(|| io::Error::other("The coding agents aren't running here."))
     }
 
+    /// The conversations something goes on in besides this resident's turns: an agent a holder
+    /// keeps, and what one left running that still counts as work.
+    async fn held(&self) -> io::Result<BTreeSet<String>> {
+        let home = kuvo_store::home::Home::new(self.home.clone())?;
+        let mut held = kuvo_agents::runtime::Runtime::for_home(&home).retention_held_sessions().await?;
+        held.extend(kuvo_store::background::active_sessions(&self.home.join("run"), kuvo_store::now_ms_u64()));
+        Ok(held)
+    }
+
+    async fn remove_idle(&self, id: &str, updated: Option<u64>, sides: BTreeSet<String>) -> io::Result<Option<BTreeSet<String>>> {
+        let runs = self.runs()?;
+        // (One of OpenCode's older ones nothing went on in here: it's kept to as it's taken in.)
+        let older = self.store.read(id).await?.is_none();
+        let mut updated = updated;
+        let mut directories = std::collections::BTreeMap::new();
+        for one in std::iter::once(id).chain(sides.iter().map(String::as_str)) {
+            self.taken(one).await?;
+            if let Some(header) = self.store.read(one).await? {
+                if older && one == id {
+                    updated = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
+                }
+                directories.insert(one.to_owned(), header.directory().map(str::to_owned));
+            }
+        }
+        let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?).await?;
+        if let (Some(gone), Some(feed)) = (&gone, self.feed()) {
+            for one in gone {
+                feed.emit_from("session.deleted", serde_json::json!({ "sessionID": one }), directories.remove(one).flatten());
+            }
+        }
+        Ok(gone)
+    }
+
     async fn remove(&self, id: &str, moved: bool) -> io::Result<bool> {
         self.taken(id).await?;
         let directory = self.store.read(id).await.ok().flatten()
@@ -419,11 +452,7 @@ impl AgentSessionSource for Inventory {
     fn archive_idle<'a>(&'a self, id: &'a str, activity: u64, descendants: BTreeSet<String>,
         patch: AgentSessionPatch, external_waiting: Arc<dyn Fn() -> bool + Send + Sync>) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move {
-            let home = kuvo_store::home::Home::new(self.home.clone())?;
-            let mut held = kuvo_agents::runtime::Runtime::for_home(&home).retention_held_sessions().await?;
-            let background = kuvo_store::background::active_sessions(&self.home.join("run"),
-                kuvo_store::now_ms_u64());
-            held.extend(background);
+            let held = self.held().await?;
             let saved = self.runs()?.archive_idle(id.to_owned(), activity, descendants, held,
                 SessionPatch { title: patch.title, permissions: patch.permissions, metadata: patch.metadata }, external_waiting).await?;
             if let (Some(saved), Some(feed)) = (&saved, self.feed()) {
@@ -708,6 +737,10 @@ impl AgentSessionSource for Inventory {
 
     fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.remove(id, false))
+    }
+
+    fn delete_idle<'a>(&'a self, id: &'a str, updated: Option<u64>, sides: BTreeSet<String>) -> AgentCall<'a, Option<BTreeSet<String>>> {
+        Box::pin(self.remove_idle(id, updated, sides))
     }
 
     fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
