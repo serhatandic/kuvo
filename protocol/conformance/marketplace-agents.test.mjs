@@ -205,7 +205,10 @@ test("Bots are loading while the catalog is checked, then empty, unread or liste
 
   serve = res => res.end(JSON.stringify(fixtureCatalog(fixtureRevision + 1)));
   assert.equal(await refresh(), true);
-  assert.deepEqual(area(await ask("GET", "kuvo/marketplace"), "agents").items.map(row => row.id), [fixtureAgent.id]);
+  const looks = listed => listed.items.map(row => [row.id, row.look]);
+  const known = [[fixtureAgent.id, fixtureAgent.look]];
+  assert.deepEqual(looks(area(await ask("GET", "kuvo/marketplace"), "agents")), known);
+  assert.deepEqual(looks(area(await ask("GET", "kuvo/marketplace?q=garden"), "agents")), known);
   const unmatched = area(await ask("GET", "kuvo/marketplace?q=not-a-matching-bot"), "agents");
   assert.equal(unmatched.count, 1);
   assert.equal(unmatched.empty, "No bots match your search.");
@@ -213,7 +216,7 @@ test("Bots are loading while the catalog is checked, then empty, unread or liste
   serve = res => res.writeHead(503).end();
   assert.equal(await refresh(), false);
   const kept = area(await ask("GET", "kuvo/marketplace"), "agents");
-  assert.deepEqual(kept.items.map(row => row.id), [fixtureAgent.id]);
+  assert.deepEqual(looks(kept), known);
   assert.equal(kept.here, undefined);
 });
 

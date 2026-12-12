@@ -1748,3 +1748,66 @@ fn a_late_answer_to_an_earlier_search_never_shows_for_the_one_typed_after(cx: &m
     later(cx, 300);
     assert!(shown(cx, "market-empty") && !shown(cx, "market-item-garden-log"));
 }
+
+/// A bot with a look of its own, and one without, as Marketplace draws their rows.
+fn faces(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Option<Look>; 2] {
+    workspace.read_with(cx, |workspace, cx| {
+        let market = workspace.marketplace().read(cx);
+        ["garden-log", "trail-log"].map(|bot| market.bot_look(bot))
+    })
+}
+
+/// `row` is the first bot's face in the list: its own, or on an older box, whose list doesn't say
+/// it, the one made from its id.
+fn faces_last_through_reads(cx: &mut TestAppContext, older: bool, row: Look) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![], CatalogCheck::Current, older);
+    let mut plain = StandIn::catalog_bot();
+    plain["id"] = json!("trail-log");
+    plain["title"] = json!("Trail Log");
+    plain.as_object_mut().unwrap().remove("look");
+    stand_in.catalog_bots(vec![StandIn::catalog_bot(), plain]);
+    let known = [Some(row), Some(Look { color: "pink".into(), shape: "pebble".into(), face: "calm".into() })];
+
+    // Loading, then known: no face before the bots, and the right ones with them.
+    click(cx, "market-section-skills");
+    let release = hold_read(&workspace, cx);
+    click(cx, "market-section-agents");
+    assert!(loading(cx));
+    assert_eq!(faces(&workspace, cx), [None, None]);
+    release(cx);
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Searched for (both say "garden").
+    click(cx, "market-search");
+    cx.simulate_input("garden");
+    assert!(loading(cx));
+    later(cx, 300);
+    assert!(last_read(&stand_in).contains("q=garden"));
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Read again by itself, for the integrations: the same while it's read, and after.
+    stand_in.marketplace_list_state(Some("checking"));
+    click(cx, "market-section-skills");
+    click(cx, "market-section-agents");
+    let release = hold_read(&workspace, cx);
+    later(cx, 1100);
+    assert_eq!(faces(&workspace, cx), known);
+    release(cx);
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Its sheet has its own look, from its details, which an older box says too.
+    let own = Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() };
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (known[0].clone().unwrap(), own.clone()));
+    later(cx, 1100);
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_bot_look()), Some(own));
+}
+
+#[gpui::test]
+fn a_bots_own_face_lasts_through_loading_search_and_reading_again(cx: &mut TestAppContext) {
+    faces_last_through_reads(cx, false, Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() });
+}
+
+#[gpui::test]
+fn the_face_made_from_a_bots_id_lasts_through_the_same_on_an_older_box(cx: &mut TestAppContext) {
+    faces_last_through_reads(cx, true, face_for_garden_log());
+}
