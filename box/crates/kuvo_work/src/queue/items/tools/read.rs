@@ -1,15 +1,17 @@
 //! Text projections for the queue tools, with the keeper's read path for remote items.
 use super::*;
 use crate::queue::{labels, sessions::Sessions};
+use crate::work::agent_tools::{PAGE_CHARS, page_of};
 use std::collections::HashMap;
 
-/// How many items a page of queue_list lists.
-const LIST_PAGE: usize = 200;
+/// Allow for punctuation and item references on short rows, and for denser text
+/// such as emoji or CJK titles. Keep each item and its labels together.
+fn list_size(line: &str) -> usize {
+    48 + line.len() + line.bytes().filter(|byte| !byte.is_ascii()).count()
+}
 
 impl Writer {
-    /// The Work Queue across your computers, as the list shows it (each other computer that
-    /// answers asked for its own part, filtered there): open items unless `done`, a page of
-    /// [`LIST_PAGE`] at a time, and where the next page is when there's more.
+    /// Open items unless asked for closed ones too, in the queue view's order.
     pub(super) async fn list_words(&self, args: Value, owner: String, visible: bool) -> Result<Value, Refusal> {
         let qs = given(&args, "query").trim().to_owned();
         let owner_filter = given(&args, "owner").trim().to_owned();
@@ -82,10 +84,10 @@ impl Writer {
             }
             asked.finish()
         };
-        // (Each status it lists as far down as this page reaches, the rest not at all.)
-        let reach = page.saturating_mul(LIST_PAGE);
+        // Page by the size of the ordered matches. Ask for all of the selected
+        // statuses only, keeping the view's open count across statuses.
         let query = view::Query::read(&asked)
-            .paged(0, statuses.iter().map(|status| ((*status).to_owned(), reach)));
+            .paged(0, statuses.iter().map(|status| ((*status).to_owned(), usize::MAX)));
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let key = writer
@@ -126,14 +128,6 @@ impl Writer {
                     "The Work Queue is empty."
                 }));
             }
-            let first = (page - 1).saturating_mul(LIST_PAGE);
-            if first >= total {
-                let pages = total.div_ceil(LIST_PAGE);
-                return Err(bad(format!(
-                    "There's no page {page}: what it lists is {total} items, {pages} {}.",
-                    if pages == 1 { "page" } else { "pages" }
-                )));
-            }
             // (A computer with very many of a status sends fewer than asked at once: said, not hidden.)
             let short: Vec<&str> = STATUSES
                 .iter()
@@ -141,26 +135,40 @@ impl Writer {
                 .filter(|state| {
                     let all = counts["statuses"][state.id].as_u64().unwrap_or_default() as usize;
                     let listed = rows.iter().filter(|row| row["status"] == state.id).count();
-                    listed < all.min(reach)
+                    listed < all
                 })
                 .map(|state| state.name)
                 .collect();
-            // Every status's items in its place, those on your other computers after this one's.
-            let mut at = 0;
-            let mut sections = Vec::new();
-            for state in STATUSES.iter().filter(|state| statuses.contains(&state.id)) {
-                let lines: Vec<_> = rows
-                    .iter()
-                    .filter(|row| row["status"] == state.id)
-                    .filter(|_| {
-                        at += 1;
-                        (first..first + LIST_PAGE).contains(&(at - 1))
-                    })
-                    .map(|row| line(row, &owner, &titles, &names, now))
-                    .collect();
-                if !lines.is_empty() {
-                    sections.push(format!("{}:\n{}", state.name, lines.join("\n")));
+            // Only stable summaries decide where a page ends. In particular,
+            // an update going from "just now" to "1m ago" must never move a row.
+            let lines = |time| {
+                rows.iter()
+                    .enumerate()
+                    .map(|(index, row)| (index, line(row, &owner, &titles, &names, time)))
+                    .collect::<Vec<_>>()
+            };
+            let (mut chosen, pages) = page_of(lines(None), |(_, text)| list_size(text), page)
+                .map_err(|pages| bad(format!(
+                    "There's no page {page}. The list has {total} items on {pages} {}.",
+                    if pages == 1 { "page" } else { "pages" }
+                )))?;
+            // Keep progress, workers and times on short lists when they fit.
+            let mut compact = true;
+            if pages == 1 {
+                let details = lines(Some(now));
+                if details.iter().map(|(_, text)| list_size(text) + 1).sum::<usize>() <= PAGE_CHARS {
+                    chosen = details;
+                    compact = false;
                 }
+            }
+            let first = chosen.first().map_or(0, |(index, _)| index + 1);
+            let last = chosen.last().map_or(0, |(index, _)| index + 1);
+            let mut sections = Vec::new();
+            let state = |index: usize| given(&rows[index], "status");
+            for group in chosen.chunk_by(|(a, _), (b, _)| state(*a) == state(*b)) {
+                let status = status_name(state(group[0].0));
+                let lines = group.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                sections.push(format!("{status}:\n{}", lines.join("\n")));
             }
             let open = counts["open"].as_u64().unwrap_or_default();
             let waiting = rows
@@ -172,18 +180,17 @@ impl Writer {
             } else {
                 format!(", {waiting} waiting for a number")
             };
-            let last = (first + LIST_PAGE).min(total);
-            let more = if last < total {
+            let more = if page < pages {
                 format!(
-                    "\n\nItems {}–{last} of {total}. For the next ones, call queue_list again with page: {}.",
-                    first + 1,
+                    "\n\nItems {first}–{last} of {total}. For more, call queue_list with the same filters and page: {}.",
                     page + 1
                 )
             } else if page > 1 {
-                format!("\n\nItems {}–{last} of {total}: the last page.", first + 1)
+                format!("\n\nItems {first}–{last} of {total}. This is the last page.")
             } else {
                 String::new()
             };
+            let details = if compact { "\nUse queue_show with the item reference for details." } else { "" };
             let short = if short.is_empty() {
                 String::new()
             } else {
@@ -193,7 +200,7 @@ impl Writer {
                 )
             };
             Ok(said(format!(
-                "Work Queue ({open} open{waiting}):\n\n{}{more}{short}",
+                "Work Queue ({open} open{waiting}):\n\n{}{more}{details}{short}",
                 sections.join("\n\n")
             )))
         })
@@ -479,7 +486,7 @@ fn line(
     owner: &str,
     titles: &HashMap<&str, &str>,
     names: &HashMap<&str, &str>,
-    now: f64,
+    now: Option<f64>,
 ) -> String {
     let name = item_name(row);
     let tags = tags(row, names);
@@ -494,6 +501,14 @@ fn line(
             " · in \"{}\" ({row_owner})",
             titles.get(row_owner).copied().unwrap_or("another session")
         )
+    };
+    let Some(now) = now else {
+        let where_ = if remote {
+            format!(" · on {}", given(&row["computer"], "name"))
+        } else {
+            String::new()
+        };
+        return format!("- {name}{tags}{whose}{where_}");
     };
     let updated = ago(number(&row["updated"], "at"), now);
     let note = given(&row["progress"], "note");
