@@ -266,8 +266,11 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     // Antigravity names an MCP tool with its server (`mcp_kuvo_queue_show`): another server's is
     // that server's, whatever its title or its arguments say.
     let named = call.get("name").and_then(Value::as_str);
-    if named.is_some_and(|name| name.starts_with("mcp_") && server_prefixed(name, known).is_none()) {
-        return (others_name(title), own_words());
+    if let Some(name) = named
+        && name.starts_with("mcp_")
+        && server_prefixed(name, known).is_none()
+    {
+        return (name.to_owned(), own_words());
     }
     // One of Kuvo Code's, named with its server, or with server and tool in its input; its own
     // arguments where the agent wraps them in its call (Grok's `UseTool`).
@@ -805,6 +808,8 @@ mod tests {
         }
         // Nor does its title, and a title in words isn't a tool's name.
         assert!(!kuvos(json!({"name":"mcp_other_run","kind":"other","title":"mcp_kuvo_queue_show","rawInput":item})));
+        // A bare title would match a legacy call without its server.
+        assert!(!kuvos(json!({"name":"mcp_other_queue_show","kind":"other","title":"queue_show","rawInput":item})));
         assert!(!kuvos(json!({"kind":"other","title":"Kuvo queue show","rawInput":item})));
         // (One that only names it in its title, with its server, is Kuvo's.)
         for title in ["kuvo__queue_show", "kuvo/queue_show", "Tool: kuvo.queue_show", "Tool: kuvo/queue_show", "Running kuvo_queue_show"] {
