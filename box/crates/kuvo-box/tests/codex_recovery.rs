@@ -19,13 +19,18 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{BufRead, Write},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::Arc,
     time::Duration,
 };
 
+#[path = "support/asks_twice.rs"]
+mod asks_twice;
+
+use asks_twice::{Asking, answers, hears, run};
+
+const AUTH: (&str, &str) = (".codex/auth.json", r#"{"OPENAI_API_KEY":"test-only"}"#);
 const SESSION: &str = "ses_interrupted";
 
 #[test]
@@ -39,82 +44,12 @@ fn a_killed_codex_holder_and_app_server_resume_the_interrupted_turn() {
 }
 
 fn recovery_case(kill_holder: bool) {
-    let root = tempfile::Builder::new()
-        .prefix("kr-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let bin = root.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    let launcher = bin.join("codex");
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nexec '{}' --exact app_server_fixture --ignored --nocapture --quiet\n",
-            env::current_exe()
-                .unwrap()
-                .display()
-                .to_string()
-                .replace('\'', "'\\''")
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::create_dir(root.path().join(".codex")).unwrap();
-    fs::write(
-        root.path().join(".codex/auth.json"),
-        r#"{"OPENAI_API_KEY":"test-only"}"#,
-    )
-    .unwrap();
-
-    let mut command = Command::new(env::current_exe().unwrap());
-    command.env_clear();
-    for name in ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"] {
-        command.env(name, root.path());
-    }
-    let output = command
-        .env("PATH", bin)
-        .env("CODEX_HOME", root.path().join(".codex"))
-        .env("KUVO_TEST_PATH_ONLY", "1")
-        .env("FIXTURE_ROOT", root.path())
-        .env("FIXTURE_KILL_HOLDER", if kill_holder { "1" } else { "0" })
-        .env("FIXTURE_BOX", env!("CARGO_BIN_EXE_kuvo-box"))
-        .args(["--exact", "recovery_scenario", "--ignored", "--nocapture"])
-        .output()
-        .unwrap();
-    if !output.status.success() {
-        stop_holders(root.path());
-    }
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    run(
+        "recovery_scenario",
+        ("codex", "app_server_fixture"),
+        &[AUTH],
+        &[("FIXTURE_KILL_HOLDER", if kill_holder { "1" } else { "0" })],
     );
-}
-
-fn stop_holders(root: &Path) {
-    let runtime = Runtime::for_home(&Home::new(root.to_owned()).unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(5), async {
-                for record in runtime.holders().records().await.unwrap_or_default() {
-                    if let Ok(mut controller) = runtime
-                        .holders()
-                        .adopt(&record, kuvo_agents::hold::Replay::Idle)
-                        .await
-                    {
-                        let _ = controller.input.unpin().await;
-                        let _ = controller.input.end().await;
-                        let _ = controller.input.signal("SIGKILL").await;
-                        let _ = controller.input.bye().await;
-                    }
-                }
-            })
-            .await;
-        });
 }
 
 #[test]
@@ -341,5 +276,178 @@ fn app_server_fixture() {
         };
         println!("{}", json!({"id":id,"result":result}));
         std::io::stdout().flush().unwrap();
+    }
+}
+
+// Codex may give a request the number (and its turn the ID) an earlier one had. An answer belongs
+// to the one it was given to.
+
+#[test]
+fn a_one_time_approval_is_not_given_to_another_command_after_codex_restarts() {
+    ask_case("command", "once", "retry");
+}
+
+#[test]
+fn an_approval_for_the_turn_is_not_given_to_another_command_after_codex_restarts() {
+    ask_case("command", "always", "retry");
+}
+
+// (Its requests don't name their native turn.)
+#[test]
+fn an_answer_is_not_given_to_another_question_after_codex_restarts() {
+    ask_case("question", "yes", "retry");
+}
+
+#[test]
+fn a_one_time_approval_is_not_given_to_a_subagents_other_command_after_codex_restarts() {
+    ask_case("child", "once", "retry");
+}
+
+#[test]
+fn a_one_time_approval_is_not_given_to_another_command_by_the_next_resident() {
+    ask_case("command", "once", "handover");
+}
+
+#[test]
+fn an_approval_for_the_turn_is_not_given_to_another_command_by_the_next_resident() {
+    ask_case("command", "always", "handover");
+}
+
+#[test]
+fn an_answer_is_not_given_to_another_question_by_the_next_resident() {
+    ask_case("question", "yes", "handover");
+}
+
+#[test]
+fn the_same_ask_from_the_same_holder_keeps_its_answer_and_its_number_used_again_does_not() {
+    ask_case("command", "once", "replay");
+}
+
+fn ask_case(kind: &str, reply: &str, path: &str) {
+    asks_twice::ask_case(
+        "ask_scenario",
+        ("codex", "asking_app_server"),
+        &[AUTH],
+        [kind, reply, path],
+    );
+}
+
+const COMMANDS: [&str; 2] = ["git status", "rm notes.txt"];
+const QUESTIONS: [&str; 2] = ["Which colour?", "Delete everything?"];
+
+#[test]
+#[ignore = "launched in the scenario's private environment"]
+fn ask_scenario() {
+    let question = env::var("ASK_KIND").unwrap() == "question";
+    let words = if question { QUESTIONS } else { COMMANDS };
+    let asking = Asking {
+        kind: AgentKind::Codex,
+        provider: "codex-cli",
+        action: "shell",
+        factory: |home, binary| Arc::new(CodexFactory::new(home, binary, None)) as Arc<dyn Factory>,
+    };
+    let [first, second] = asks_twice::asks_twice(asking, words.map(String::from)).map(|it| it.1);
+    if question {
+        assert_eq!(first["answers"]["q"]["answers"], json!(["yes"]));
+        assert_eq!(second["answers"]["q"]["answers"], json!(["no"]));
+    } else {
+        assert_eq!(first["decision"], "accept");
+        assert_eq!(second["decision"], "decline");
+    }
+}
+
+/// Every process numbers its requests from 0, and names its turn as the one before did.
+#[test]
+#[ignore = "stand-in app-server inside the holder"]
+fn asking_app_server() {
+    let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
+    let kind = env::var("ASK_KIND").unwrap();
+    let replay = env::var("ASK_PATH").unwrap() == "replay";
+    let say = |message: Value| {
+        println!("{message}");
+        std::io::stdout().flush().unwrap();
+    };
+    let ask = |which: usize| {
+        let (method, params) = match kind.as_str() {
+            "question" => (
+                "item/tool/requestUserInput",
+                json!({"threadId":"native-thread","itemId":"item","questions":[
+                    {"id":"q","header":"Question","question":QUESTIONS[which]}
+                ]}),
+            ),
+            "child" => (
+                "item/commandExecution/requestApproval",
+                json!({"threadId":"child-thread","turnId":"child-turn","itemId":"item",
+                    "command":COMMANDS[which]}),
+            ),
+            _ => (
+                "item/commandExecution/requestApproval",
+                json!({"threadId":"native-thread","turnId":"native-turn","itemId":"item",
+                    "command":COMMANDS[which]}),
+            ),
+        };
+        say(json!({"id":0,"method":method,"params":params}));
+    };
+    let mut which = 0;
+    for line in std::io::stdin().lock().lines() {
+        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let Some(id) = message.get("id") else {
+            continue;
+        };
+        let Some(method) = message["method"].as_str() else {
+            assert_eq!(*id, 0);
+            let words = if kind == "question" {
+                QUESTIONS[which]
+            } else {
+                COMMANDS[which]
+            };
+            hears(&root, words, &message);
+            if which == 0 && replay {
+                which = 1;
+                ask(which);
+                continue;
+            }
+            if which == 0 {
+                std::process::exit(1);
+            }
+            say(json!({"method":"item/completed","params":{
+                "threadId":"native-thread","turnId":"native-turn",
+                "item":{"type":"agentMessage","id":"answer","text":"Finished"}
+            }}));
+            say(json!({"method":"turn/completed","params":{"threadId":"native-thread",
+                "turn":{"id":"native-turn","status":"completed"}}}));
+            continue;
+        };
+        let result = match method {
+            "model/list" => json!({"data":[{"model":"one","isDefault":true}]}),
+            "thread/start" | "thread/resume" => json!({"thread":{"id":"native-thread"}}),
+            "turn/start" => {
+                say(json!({"id":id,"result":{"turn":{"id":"native-turn"}}}));
+                say(json!({"method":"turn/started","params":{"threadId":"native-thread",
+                    "turn":{"id":"native-turn","status":"inProgress"}}}));
+                if kind == "child" && !root.join("spawned").exists() {
+                    // It starts a subagent, and goes: the same one asks in the next two processes.
+                    fs::write(root.join("spawned"), "").unwrap();
+                    say(json!({"method":"item/started","params":{
+                        "threadId":"native-thread","turnId":"native-turn",
+                        "item":{"type":"collabAgentToolCall","id":"spawn","tool":"spawnAgent",
+                            "status":"inProgress","prompt":"Look around"}
+                    }}));
+                    say(json!({"method":"thread/started","params":{"thread":{"id":"child-thread",
+                        "source":{"subAgent":{"thread_spawn":{"parent_thread_id":"native-thread"}}}
+                    }}}));
+                    std::process::exit(1);
+                }
+                if kind == "child" {
+                    say(json!({"method":"turn/started","params":{"threadId":"child-thread",
+                        "turn":{"id":"child-turn","status":"inProgress"}}}));
+                }
+                which = usize::from(!answers(&root).is_empty());
+                ask(which);
+                continue;
+            }
+            _ => json!({}),
+        };
+        say(json!({"id":id,"result":result}));
     }
 }

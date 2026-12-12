@@ -1,0 +1,388 @@
+//! An agent asks twice in one turn, always under the same number: its answer to the first is
+//! never the second's. The test binary is the agent.
+#![allow(dead_code)]
+
+use kuvo_agents::{
+    accounts::AgentKind,
+    inbox::{Delivery, InboxEvent, Input},
+    live_asks::{Ask, AskKey, LiveAsks, PendingAsk, Reply},
+    permissions::ConfigLocation,
+    resident::ResidentAgents,
+    roster::Factory,
+    runtime::Runtime,
+    session::{Answer, Decision, Outcome},
+    session_runs::{Handover, SessionRuns, Update},
+    session_store::{MessageOrder, SessionStore},
+};
+use kuvo_store::home::Home;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    env, fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+const SESSION: &str = "ses_interrupted";
+
+/// `scenario` in a private environment, where the agent's `program` is this binary's `stand_in`
+/// and its home holds `files`.
+pub fn run(
+    scenario: &str,
+    (program, stand_in): (&str, &str),
+    files: &[(&str, &str)],
+    variables: &[(&str, &str)],
+) {
+    let root = tempfile::Builder::new()
+        .prefix("kr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let launcher = bin.join(program);
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nexec '{}' --exact {stand_in} --ignored --nocapture --quiet\n",
+            env::current_exe()
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\'', "'\\''")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, text) in files {
+        let file = root.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.env_clear();
+    for name in ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"] {
+        command.env(name, root.path());
+    }
+    let output = command
+        .env("PATH", bin)
+        .env("CODEX_HOME", root.path().join(".codex"))
+        .env("GROK_HOME", root.path().join(".grok"))
+        .env("KUVO_TEST_PATH_ONLY", "1")
+        .env("FIXTURE_ROOT", root.path())
+        .envs(variables.iter().copied())
+        .env("FIXTURE_BOX", env!("CARGO_BIN_EXE_kuvo-box"))
+        .args(["--exact", scenario, "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        stop_holders(root.path());
+    }
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+pub fn stop_holders(root: &Path) {
+    let runtime = Runtime::for_home(&Home::new(root.to_owned()).unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                for record in runtime.holders().records().await.unwrap_or_default() {
+                    if let Ok(mut controller) = runtime
+                        .holders()
+                        .adopt(&record, kuvo_agents::hold::Replay::Idle)
+                        .await
+                    {
+                        let _ = controller.input.unpin().await;
+                        let _ = controller.input.end().await;
+                        let _ = controller.input.signal("SIGKILL").await;
+                        let _ = controller.input.bye().await;
+                    }
+                }
+            })
+            .await;
+        });
+}
+
+/// The agent under test, and what its asks are weighed by.
+#[derive(Clone, Copy)]
+pub struct Asking {
+    pub kind: AgentKind,
+    pub provider: &'static str,
+    /// What your rules ask about.
+    pub action: &'static str,
+    pub factory: fn(Home, PathBuf) -> Arc<dyn Factory>,
+}
+
+struct Resident {
+    agents: ResidentAgents,
+    runtime: Runtime,
+    store: SessionStore,
+    runs: SessionRuns,
+}
+
+impl Resident {
+    async fn start(asking: Asking, root: &Path, binary: &Path, handover: Option<Handover>) -> Self {
+        let home = Home::new(root.to_owned()).unwrap();
+        let runtime = Runtime::for_home(&home);
+        let store = runtime.sessions().clone();
+        let factories = HashMap::from([(asking.kind, (asking.factory)(home, binary.to_owned()))]);
+        let (agents, failures) = ResidentAgents::start(runtime.clone(), factories)
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let runs = SessionRuns::start_after(
+            agents.clone(),
+            store.clone(),
+            root.to_owned(),
+            ConfigLocation::Machine,
+            Update {
+                adopted: agents.adopted_turns().to_vec(),
+                handover,
+            },
+        );
+        Self {
+            agents,
+            runtime,
+            store,
+            runs,
+        }
+    }
+
+    /// The one ask waiting, and its words.
+    async fn asked(&self) -> (AskKey, PendingAsk, String) {
+        let mut pending = self.runs.asks().pending();
+        let asks = BTreeMap::<AskKey, PendingAsk>::clone(
+            &pending.wait_for(|asks| !asks.is_empty()).await.unwrap(),
+        );
+        assert_eq!(asks.len(), 1);
+        let (key, asked) = asks.into_iter().next().unwrap();
+        let words = match &asked.ask {
+            Ask::Permission(ask) => ask.resources.join(" "),
+            Ask::Question(ask) => ask.fields[0].description.clone().unwrap(),
+        };
+        (key, asked, words)
+    }
+
+    async fn reply(&self, key: AskKey, reply: Reply) {
+        self.runs.asks().reply(key, reply).await.unwrap();
+    }
+
+    /// Makes way for the next, as the box does.
+    async fn makes_way(&self) -> Handover {
+        let held = self.runtime.held_sessions().await.unwrap();
+        let handover = self.runs.hand_over(held).await.unwrap();
+        let failures = self.agents.prepare_replacement().await;
+        assert!(failures.is_empty(), "{failures:?}");
+        handover
+    }
+}
+
+/// Runs `scenario` with the agent's stand-in asking for `kind`. `reply`: once, always, or an
+/// answer ("yes"). `path`: the agent restarts after the first answer (retry), and the resident
+/// makes way meanwhile (handover); or only the resident does, and the same agent goes on (replay).
+pub fn ask_case(
+    scenario: &str,
+    agent: (&str, &str),
+    files: &[(&str, &str)],
+    [kind, reply, path]: [&str; 3],
+) {
+    // (The resident making way is still waiting to start it again, however slow the computer.)
+    let wait = if path == "handover" { "600000" } else { "1" };
+    run(
+        scenario,
+        agent,
+        files,
+        &[
+            ("ASK_KIND", kind),
+            ("ASK_REPLY", reply),
+            ("ASK_PATH", path),
+            ("KUVO_TEST_RETRY_MS", wait),
+        ],
+    );
+}
+
+/// In the scenario's process: what was asked about `words`, and what the agent heard to each. The
+/// first is answered as `ask_case` says; the second declined, or answered "no".
+pub fn asks_twice(asking: Asking, words: [String; 2]) -> [(Ask, Value); 2] {
+    let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
+    let binary = PathBuf::from(env::var_os("FIXTURE_BOX").unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), asks(asking, root, binary, words))
+                .await
+                .expect("the second ask wasn't put to you, or the turn didn't end")
+        })
+}
+
+async fn asks(
+    asking: Asking,
+    root: PathBuf,
+    binary: PathBuf,
+    words: [String; 2],
+) -> [(Ask, Value); 2] {
+    let path = env::var("ASK_PATH").unwrap();
+    let sessions = root.join("agents/sessions");
+    fs::create_dir_all(sessions.join(SESSION)).unwrap();
+    fs::write(
+        sessions.join(SESSION).join("session.json"),
+        json!({
+            "id":SESSION,"projectID":"fixture","agent":"build",
+            "location":{"directory":root},
+            "model":{"providerID":asking.provider,"id":"one"},
+            "permissions":[{"action":asking.action,"resource":"*","effect":"ask"}],
+            "time":{"created":1,"updated":1}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut resident = Resident::start(asking, &root, &binary, None).await;
+    let message = Input::new(
+        "msg_test00000001".into(),
+        "Finish my work".into(),
+        vec![],
+        Delivery::Steer,
+    );
+    resident
+        .runs
+        .prompt(SESSION.into(), message, None)
+        .await
+        .unwrap();
+    let (first, asked, said) = resident.asked().await;
+    assert_eq!(said, words[0]);
+    let yes = match env::var("ASK_REPLY").unwrap().as_str() {
+        "always" => Reply::Permission(Decision::Always),
+        "once" => Reply::Permission(Decision::Once),
+        words => submitted(&asked.ask, words),
+    };
+    let _before = match path.as_str() {
+        "replay" => {
+            let handover = resident.makes_way().await;
+            assert!(handover.retries.is_empty());
+            answered_unheard(&sessions, &first, &asked.ask, yes).await;
+            assert!(answers(&root).is_empty());
+            let next = Resident::start(asking, &root, &binary, Some(handover)).await;
+            Some(std::mem::replace(&mut resident, next))
+        }
+        "handover" => {
+            resident.reply(first.clone(), yes).await;
+            // (Its exit is saved: the turn waits to start it again.)
+            loop {
+                let page = resident
+                    .store
+                    .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if page
+                    .messages
+                    .iter()
+                    .any(|row| row["metadata"]["kuvo"]["nativeAttempt"] == true)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let handover = resident.makes_way().await;
+            assert!(handover.retries.contains_key(SESSION));
+            let next = Resident::start(asking, &root, &binary, Some(handover)).await;
+            Some(std::mem::replace(&mut resident, next))
+        }
+        _ => {
+            resident.reply(first.clone(), yes).await;
+            None
+        }
+    };
+    let mut events = resident.runs.events();
+    let (second, again, said) = resident.asked().await;
+    assert_eq!(said, words[1]);
+    assert_ne!(second, first);
+    // It has heard the one answer, to what it was given for.
+    let heard = answers(&root);
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0]["asked"], words[0]);
+    let no = match &again.ask {
+        Ask::Permission(_) => Reply::Permission(Decision::Reject),
+        Ask::Question(_) => submitted(&again.ask, "no"),
+    };
+    resident.reply(second, no).await;
+    loop {
+        if let InboxEvent::Ended {
+            session, outcome, ..
+        } = events.recv().await.unwrap()
+            && session == SESSION
+        {
+            assert!(matches!(outcome, Some(Outcome::Succeeded)), "{outcome:?}");
+            break;
+        }
+    }
+    let _ = resident.agents.roster().all()[0].agent.shutdown().await;
+    let heard = answers(&root);
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert_eq!(heard[1]["asked"], words[1]);
+    [
+        (asked.ask, heard[0]["heard"].clone()),
+        (again.ask, heard[1]["heard"].clone()),
+    ]
+}
+
+/// You answered, and the resident went before the agent heard: what's saved is all there is.
+async fn answered_unheard(sessions: &Path, key: &AskKey, ask: &Ask, reply: Reply) {
+    let book = LiveAsks::start_with(Some(sessions.to_owned()));
+    let turn = book.for_turn(key.session.clone(), key.turn.clone());
+    let ask = ask.clone();
+    let waiting = tokio::spawn(async move {
+        match ask {
+            Ask::Permission(ask) => turn.permission(ask).await.map(drop),
+            Ask::Question(ask) => turn.question(ask).await.map(drop),
+        }
+    });
+    book.pending()
+        .wait_for(|asks| asks.contains_key(key))
+        .await
+        .unwrap();
+    book.reply(key.clone(), reply).await.unwrap();
+    waiting.await.unwrap().unwrap();
+}
+
+fn submitted(ask: &Ask, words: &str) -> Reply {
+    let Ask::Question(ask) = ask else {
+        panic!("expected a question");
+    };
+    let values = [(ask.fields[0].key.clone(), Value::from(words))];
+    Reply::Question(Answer::Submitted(values.into_iter().collect()))
+}
+
+/// What the agent heard to its requests, in order.
+pub fn answers(root: &Path) -> Vec<Value> {
+    fs::read_to_string(root.join("answers"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// In the agent's process: `message` is what it heard to its ask about `words`.
+pub fn hears(root: &Path, words: &str, message: &Value) {
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("answers"))
+        .unwrap();
+    let heard = message.get("result").unwrap_or(&message["error"]);
+    writeln!(file, "{}", json!({"asked":words,"heard":heard})).unwrap();
+}
