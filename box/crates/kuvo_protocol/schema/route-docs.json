@@ -175,11 +175,11 @@
     },
     "POST kuvo/bots": {
       "area": "bots",
-      "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. With `startJob: true`, a nonempty explicit job starts the first turn once. firstMessage is null on delivery and holds the unsent draft otherwise. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits. A `model.variant` is the effort it's made at, and its first turn runs at: one of that model's own efforts, as PATCH's `effort` (else 400); none or \"\" is the model's own."
+      "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. With `startJob: true`, a nonempty explicit job starts the first turn once. firstMessage is null on delivery and holds the unsent draft otherwise. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits. A `model.variant` is the effort it's made at, and its first turn runs at: one of that model's own efforts, as PATCH's `effort` (else 400); none or \"\" is the model's own. A non-null `template` is a Marketplace bot id and uses the same installation path and access as Add Bot; a bot from the catalog starts in its own folder."
     },
     "GET kuvo/bots/templates": {
       "area": "bots",
-      "description": "What New Bot offers here: templates, personalities, looks, the starting model and the projects."
+      "description": "What New Bot offers here: the same ready-made bots as Marketplace (id, name, job, instructions, and look, personality and wantsProject only when the catalog supplies them), plus personalities, looks, the starting model and projects. The templates list may be empty."
     },
     "POST kuvo/bots/retell": {
       "area": "bots",
@@ -802,7 +802,7 @@
     },
     "GET kuvo/marketplace": {
       "area": "marketplace",
-      "description": "Browse: three ordered areas (apps, agents, skills) and computer choices (`q`, `category`, `added=true` and `missing=true` for apps; legacy `origin`). `missing=true` keeps the integrations still to sign in on some computer; the apps area offers it as the `not-signed-in` filter with its count, left out while none is missing. Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields."
+      "description": "Browse: three ordered areas (apps, agents, skills; agents is titled Bots) and computer choices (`q`, `category`, `added=true` and `missing=true` for apps; legacy `origin`). `missing=true` keeps the integrations still to sign in on some computer; the apps area offers it as the `not-signed-in` filter with its count, left out while none is missing. Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields."
     },
     "POST kuvo/marketplace/refresh": {
       "area": "marketplace",
@@ -856,11 +856,11 @@
     },
     "GET kuvo/marketplace/agents/:id/options": {
       "area": "marketplace",
-      "description": "What adding an agent on a computer (`computer=<key>`) offers: models, accounts, missing apps, routines."
+      "description": "What adding a bot on a computer (`computer=<key>`) offers: models, accounts, missing apps, routines."
     },
     "POST kuvo/marketplace/agents/:id/add": {
       "area": "marketplace",
-      "description": "Adds the agent as a bot on the chosen computer, with its skills; the same `request` on a retry."
+      "description": "Adds the ready-made bot on the chosen computer, with its skills, scope and routines; the same `request` on a retry. It uses the catalog's name, job, look and personality unless overridden in the request."
     },
     "POST kuvo/marketplace/skills/create": {
       "area": "marketplace",

@@ -39,6 +39,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
+- New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
+
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.
 

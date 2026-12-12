@@ -155,10 +155,10 @@ impl Bots {
         let _ = self.inner.group_cleanup.set(cleanup);
     }
 
-    pub fn register(&self, routes: &mut Registry) {
+    pub fn register(&self, routes: &mut Registry, marketplace: Option<Arc<kuvo_services::marketplace::routes::MarketplaceService>>) {
         import::recover(self);
         import::register(self, routes);
-        routes::register(self.clone(), routes);
+        routes::register(self.clone(), routes, marketplace);
     }
 
     /// A change to the bots made here, as it's made.

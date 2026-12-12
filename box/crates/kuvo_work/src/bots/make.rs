@@ -14,6 +14,7 @@ use std::{
 };
 
 use kuvo_engine::{BotEngine, NoteEdits};
+use kuvo_services::marketplace::{catalog::CatalogStore, routes::MarketplaceService};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
@@ -109,7 +110,7 @@ pub(crate) fn box_projects(home: &Path) -> Vec<(String, String)> {
 impl Bots {
     /// `kuvo/bots/templates`: what New Bot offers here, the model a bot starts on here (by the
     /// box's rule) and the projects it can work in.
-    pub(super) async fn templates(&self) -> Result<Value, kuvo_server::Refusal> {
+    pub(super) async fn templates(&self, catalog: &CatalogStore) -> Result<Value, kuvo_server::Refusal> {
         let Some(kit) = self.kit() else {
             return Err(kuvo_server::Refusal::new(
                 http::StatusCode::CONFLICT,
@@ -119,7 +120,7 @@ impl Bots {
         // (OpenCode's kept models stand in while it isn't running: opening New Bot starts nothing.)
         let starting = reach::starting_model(&self.inner.engine.work_engine()).await;
         let machine = self.inner.machine.as_deref();
-        let projects = box_projects(&self.inner.home)
+        let projects: Vec<Value> = box_projects(&self.inner.home)
             .into_iter()
             .map(|(directory, name)| {
                 let mut project = json!({"directory": directory, "name": name});
@@ -133,18 +134,92 @@ impl Bots {
             http::StatusCode::SERVICE_UNAVAILABLE,
             super::setup::PERSONALITIES_UNAVAILABLE,
         ))?;
-        Ok(kit.templates_answer(
-            &library,
-            machine,
-            self.inner.is_mac,
-            starting,
-            projects,
-        ))
+        let templates: Vec<Value> = catalog
+            .offered_agents()
+            .iter()
+            .map(|agent| agent.template())
+            .collect();
+        let personalities: Vec<Value> = kit
+            .personalities(&library)
+            .into_iter()
+            .map(|each| {
+                json!({"id": each.id, "name": each.name, "description": each.description, "custom": each.custom})
+            })
+            .collect();
+        let place = if self.inner.is_mac {
+            "mac"
+        } else {
+            machine.filter(|name| !name.is_empty()).unwrap_or("machine")
+        };
+        Ok(json!({
+            "templates": templates, "personalities": personalities, "looks": kit.looks.value(),
+            "startingModel": { place: starting }, "projects": projects,
+        }))
     }
 
-    /// `POST kuvo/bots`.
-    pub(super) async fn make(&self, given: Value) -> Made {
-        self.make_with(given, None).await
+    /// `POST kuvo/bots` from New Bot: a catalog pick uses the same installation path as
+    /// Add Agent, including its skills, scope and routines. Only scratch bots bypass it.
+    pub(super) async fn make(&self, given: Value, marketplace: Option<&MarketplaceService>) -> Made {
+        let Some(template) = given.get("template").filter(|v| !v.is_null()) else {
+            return self.make_with(given, None).await;
+        };
+        let fields = given.as_object().ok_or((400, "That isn’t a bot to make.".to_owned()))?;
+        self.validate_place(fields)?;
+        let marketplace = marketplace.ok_or((503, "Marketplace isn’t ready on this computer yet.".to_owned()))?;
+        let agent = marketplace.catalog.offered_agents().into_iter()
+            .find(|a| template.as_str() == Some(a.id.as_str()))
+            .ok_or_else(|| (400, format!("There’s no template “{}”.", js_string(template))))?;
+        let mut given = given;
+        // Released New Bot can omit a model and request ID, and its request IDs have a
+        // wider length range than Add Agent's. Preserve their idempotency.
+        if given.get("model").is_none_or(Value::is_null) {
+            let starting = reach::starting_model(&self.inner.engine.work_engine()).await
+                .ok_or_else(|| (422, format!("There’s no model to start it on here: sign in to an account on {} first.", self.here())))?;
+            given["model"] = starting;
+        }
+        if let Some(request) = request_id(&given) {
+            if !(22..=43).contains(&request.len()) {
+                use sha2::{Digest, Sha256};
+                given["request"] = json!(hex::encode(&Sha256::digest(request.as_bytes())[..16]));
+            }
+        } else {
+            given.as_object_mut().expect("validated object").remove("request");
+        }
+        // Only an explicitly entered job can start. A null firstMessage then means
+        // it was delivered, so don't turn it back into a draft.
+        let start_job = given["startJob"] == true
+            && given.get("job").is_some_and(|job| matches!(typed_job(job), Ok(Some(_))));
+        let request = request_id(&given);
+        let (status, mut value) = marketplace.add_template(&agent, given, start_job).await;
+        if status != 201 {
+            return Err((
+                status,
+                value["message"].as_str().unwrap_or("The bot couldn’t be made.").to_owned(),
+            ));
+        }
+        // Marketplace also recognizes retries by the installed scope on disk.
+        // Keep New Bot's original answer, including any undelivered first turn.
+        if let Some(request) = request {
+            let requests = self.inner.requests.lock().await;
+            if let Some((answer, at)) = requests.answers.get(&format!("marketplace:{request}"))
+                && at.elapsed() <= MADE_FOR
+                && let Some(Ok(original)) = answer.borrow().as_ref()
+                && original["bot"]["id"] == value["bot"]["id"]
+            {
+                value = original.clone();
+            }
+        }
+        // The compatibility route fills the composer, unlike the Marketplace Add sheet.
+        if !start_job && value["firstMessage"].is_null() {
+            let message = first_message_of(
+                value["bot"]["job"].as_str().unwrap_or_default(),
+                value["bot"]["jobDetails"].as_str().unwrap_or_default(),
+            );
+            if !message.is_empty() {
+                value["firstMessage"] = json!(message);
+            }
+        }
+        Ok(value)
     }
 
     /// A bot made, with what another part of this box gives it (`setup`); the same `request`
@@ -202,6 +277,27 @@ impl Bots {
         made
     }
 
+    fn validate_place(&self, given: &Map<String, Value>) -> Result<String, (u16, String)> {
+        let name = plain_name_of(given.get("name"));
+        if name.is_empty() {
+            return Err((400, "A bot needs a name.".into()));
+        }
+        if self.inner.is_mac
+            && given
+                .get("machine")
+                .is_some_and(|machine| !machine.is_null() && machine != "mac")
+        {
+            return Err((
+                400,
+                format!(
+                    "This computer makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
+                    plain_name_of(given.get("machine"))
+                ),
+            ));
+        }
+        Ok(name)
+    }
+
     pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, primary: Option<(&str, &str)>) -> Made {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         let Some(kit) = self.kit() else {
@@ -210,44 +306,14 @@ impl Bots {
         let Some(given) = given.as_object().filter(|_| !given.is_null()) else {
             return no(400, "That isn’t a bot to make.");
         };
-        let name = plain_name_of(given.get("name"));
-        if name.is_empty() {
-            return no(400, "A bot needs a name.");
-        }
-        if self.inner.is_mac
-            && given
-                .get("machine")
-                .is_some_and(|machine| !machine.is_null() && machine != "mac")
-        {
-            return no(
-                400,
-                &format!(
-                    "This computer makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
-                    plain_name_of(given.get("machine"))
-                ),
-            );
-        }
-        let template = match given.get("template").filter(|template| !template.is_null()) {
-            Some(wanted) => match kit.template(wanted) {
-                Some(template) => Some(template.clone()),
-                None => {
-                    return no(
-                        400,
-                        &format!("There’s no template “{}”.", js_string(wanted)),
-                    );
-                }
-            },
-            None => None,
-        };
-        // An explicitly supplied job is the edited field, even if it was emptied. Keep it
-        // independently of the template, which supplies the other defaults.
+        let name = self.validate_place(given)?;
+        // An explicitly supplied job is the edited field, even if it was emptied.
         let typed = match given.get("job").map(typed_job).transpose() {
             Ok(typed) => typed.flatten(),
             Err(message) => return no(400, message),
         };
         let personality_id = given
             .get("personality")
-            .or_else(|| template.as_ref()?.get("personality"))
             .cloned()
             .unwrap_or(Value::Null);
         let library = self.inner.setup.personalities();
@@ -281,8 +347,6 @@ impl Bots {
         };
         let look = if kit.looks.fits(given.get("look")) {
             bot_look(&given["look"])
-        } else if let Some(look) = template.as_ref().and_then(|template| template.get("look")) {
-            look.clone()
         } else {
             json!({
                 "color": pick(&kit.looks.colors),
@@ -372,23 +436,12 @@ impl Bots {
         let session = session.expect("made");
         // COMPAT(2027-03-11): Without an explicit start, older clients still get the
         // template or entered job as a draft. Goes when all supported clients opt in.
-        let start_job = !made_for && primary.is_none() && typed.is_some()
+        let start_job = primary.is_none() && typed.is_some()
             && given.get("startJob") == Some(&Value::Bool(true));
         let mut first = match typed {
             Some((job, _)) if start_job => Some(if job.details.is_empty() { job.line } else { job.details }),
             Some((_, first)) => Some(first),
-            None => template.as_ref().map(|template| {
-                first_message_of(
-                    template
-                        .get("job")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    template
-                        .get("instructions")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                )
-            }),
+            None => None,
         }
         .filter(|message| !message.is_empty());
         // Start after saving the job and applying this computer's rules. If delivery fails,
@@ -441,10 +494,10 @@ impl Bots {
         kuvo_store::files::write_atomic(&folder.join("memory-brought"), b"2\n").map_err(fail)?;
         kuvo_store::files::write_atomic(&folder.join("MEMORY.md"), kit.memory_for(name).as_bytes()).map_err(fail)?;
         let job = match setup {
-            Some(Setup { job, prepare }) => {
+            Some(Setup { job: default_job, prepare }) => {
                 self.zone_files().write(folder).map_err(fail)?;
                 prepare(folder, Path::new(directory)).map_err(fail)?;
-                Some(job)
+                Some(job.cloned().unwrap_or(default_job))
             }
             None => job.cloned(),
         };

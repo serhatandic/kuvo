@@ -32,13 +32,58 @@ pub struct Routine { pub id: String, pub title: String, pub every: String, pub n
 pub struct SuggestedModel { pub id: String, #[serde(rename = "providerID")] pub provider_id: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogAgent {
-    pub id: String, pub title: String, pub category: String, pub summary: String, pub version: String, pub instructions: String,
-    pub apps: Vec<String>, pub skills: Vec<String>, #[serde(rename = "suggestedModel")] pub suggested_model: SuggestedModel, pub routines: Vec<Routine>,
+pub struct CatalogLook { pub color: String, pub shape: String, pub face: String }
+
+impl CatalogLook {
+    fn valid(&self) -> bool {
+        matches!(self.color.as_str(), "mint" | "sky" | "indigo" | "violet" | "pink" | "coral" | "orange" | "amber" | "lime" | "graphite")
+            && matches!(self.shape.as_str(), "round" | "squircle" | "pebble" | "gem" | "bloom" | "loaf" | "capsule" | "dome")
+            && matches!(self.face.as_str(), "calm" | "happy" | "sleepy" | "wink" | "curious" | "bright")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Catalog { pub format: u32, pub apps: Vec<CatalogApp>, pub agents: Vec<CatalogAgent>, pub skills: Vec<CatalogSkill> }
+pub struct CatalogAgent {
+    pub id: String, pub title: String, pub category: String, pub summary: String, pub version: String, pub instructions: String,
+    pub apps: Vec<String>, pub skills: Vec<String>, #[serde(rename = "suggestedModel")] pub suggested_model: SuggestedModel, pub routines: Vec<Routine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<CatalogLook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personality: Option<String>,
+    #[serde(default, rename = "wantsProject", skip_serializing_if = "Option::is_none")]
+    pub wants_project: Option<bool>,
+}
+
+impl CatalogAgent {
+    /// The compatibility New Bot route's template, with no invented defaults.
+    pub fn template(&self) -> Value {
+        let mut row = serde_json::json!({
+            "id": self.id, "name": self.title, "job": self.summary, "instructions": self.instructions,
+        });
+        if let Some(look) = &self.look { row["look"] = serde_json::json!(look); }
+        if let Some(personality) = &self.personality { row["personality"] = serde_json::json!(personality); }
+        if let Some(wants_project) = self.wants_project { row["wantsProject"] = serde_json::json!(wants_project); }
+        row
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    pub format: u32,
+    /// A snapshot number, independent of its file format. Unnumbered released catalogs are older.
+    #[serde(default)]
+    pub revision: u64,
+    pub apps: Vec<CatalogApp>,
+    pub agents: Vec<CatalogAgent>,
+    pub skills: Vec<CatalogSkill>,
+}
+
+impl Catalog {
+    pub(crate) fn offered_agents(&self) -> impl Iterator<Item = &CatalogAgent> {
+        let offered: HashSet<&str> = self.apps.iter().filter(|a| a.auth != "broker").map(|a| a.id.as_str()).collect();
+        self.agents.iter().filter(move |a| a.apps.iter().all(|id| offered.contains(id.as_str())))
+    }
+}
 
 pub use kuvo_setup::marketplace_data::is_endpoint;
 
@@ -75,6 +120,8 @@ pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
             && non_empty(&a.instructions, 8000) && non_empty(&a.suggested_model.id, 200) && non_empty(&a.suggested_model.provider_id, 80)
             && distinct(a.apps.iter().map(String::as_str)) && a.apps.iter().all(|id| is_item_id(id) && app_ids.contains(id.as_str()))
             && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skill_ids.contains(id.as_str()))
+            && a.look.as_ref().is_none_or(CatalogLook::valid)
+            && a.personality.as_ref().is_none_or(|id| non_empty(id, 100))
             && a.routines.len() <= 10 && distinct(a.routines.iter().map(|r| r.id.as_str()))
             && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && matches!(r.every.as_str(), "1d" | "1w"))
     });
@@ -102,16 +149,19 @@ impl CatalogStore {
         if let Ok(mut g) = self.cached.lock() {
             if !g.0 {
                 g.0 = true;
-                if let Ok(t) = fs::read_to_string(&self.cache_file) && let Ok(v) = serde_json::from_str(&t) && let Ok(p) = parse_catalog(&v) { g.1 = Some(p); }
+                if let Ok(t) = fs::read_to_string(&self.cache_file)
+                    && let Ok(v) = serde_json::from_str(&t)
+                    && let Ok(p) = parse_catalog(&v)
+                    && p.revision > bundled_catalog().revision
+                { g.1 = Some(p); }
             }
             if let Some(cat) = &g.1 { return cat.clone(); }
         }
         bundled_catalog().clone()
     }
     pub fn offered_apps(&self) -> Vec<CatalogApp> { self.catalog().apps.into_iter().filter(|a| a.auth != "broker").collect() }
-    pub(crate) fn offered_agents(&self) -> Vec<CatalogAgent> {
-        let offered: HashSet<String> = self.offered_apps().into_iter().map(|a| a.id).collect();
-        self.catalog().agents.into_iter().filter(|a| a.apps.iter().all(|id| offered.contains(id))).collect()
+    pub fn offered_agents(&self) -> Vec<CatalogAgent> {
+        self.catalog().offered_agents().cloned().collect()
     }
 
     pub async fn refresh(&self) -> Result<bool, SkillFailure> {
@@ -120,8 +170,14 @@ impl CatalogStore {
         if !resp.status().is_success() { return Err(SkillFailure::new(502, "The catalog download failed.")); }
         let bytes = limited_bytes(resp, MAX_CATALOG).await?;
         let next = parse_catalog(&serde_json::from_slice(&bytes).map_err(|e| SkillFailure::new(422, e.to_string()))?).map_err(|e| SkillFailure::new(422, e))?;
+        // Initialize the kept snapshot, then compare and publish under one lock: a late reply
+        // to an earlier refresh must not put an older catalog back on disk.
+        let _ = self.catalog();
+        let mut g = self.cached.lock().map_err(|_| SkillFailure::new(502, "The catalog couldn’t be read."))?;
+        let current = g.1.as_ref().map_or(bundled_catalog().revision, |cat| cat.revision);
+        if next.revision <= current { return Ok(false); }
         kuvo_store::files::write_atomic(&self.cache_file, &bytes).map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if let Ok(mut g) = self.cached.lock() { *g = (true, Some(next)); }
+        *g = (true, Some(next));
         Ok(true)
     }
 }

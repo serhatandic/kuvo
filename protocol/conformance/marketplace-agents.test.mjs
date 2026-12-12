@@ -3,27 +3,113 @@
 // for a request: its name and job from the catalog, its model, its scope and its routines.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
+import { fixtureAgent, fixtureCatalog, fixtureRevision, seedCatalog } from "./marketplace-fixture.mjs";
 
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+
+// The released built-in snapshot takes precedence over an older cached download, but a
+// newer download supplies both screens. No network or live catalog is needed.
+test("New Bot and Marketplace both use the newest catalog, with no bundled agents", { timeout: 90000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  for (const revision of [undefined, 0, fixtureRevision]) {
+    if (revision !== undefined) seedCatalog(lab.home, revision);
+    write(path.join(lab.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    const box = lab.start();
+    const ready = await box.ready();
+    const ask = (route) => request(ready, "GET", route, undefined, { "x-kuvo-from": "app" });
+    const templates = await ask("kuvo/bots/templates");
+    assert.equal(templates.status, 200, templates.text);
+    const browse = await ask("kuvo/marketplace");
+    assert.equal(browse.status, 200, browse.text);
+    const area = browse.json.areas.find(each => each.id === "agents");
+    const expected = revision === fixtureRevision ? [fixtureAgent.id] : [];
+    assert.deepEqual(templates.json.templates.map(each => each.id), expected);
+    assert.deepEqual(area.items.map(each => each.id), expected);
+    assert.equal(area.title, "Bots");
+    assert.equal(area.count, expected.length);
+    if (!expected.length) assert.equal(area.empty, "No ready-made bots yet.");
+    if (revision === fixtureRevision) {
+      assert.deepEqual(templates.json.templates, [{
+        id: fixtureAgent.id, name: fixtureAgent.title, job: fixtureAgent.summary,
+        instructions: fixtureAgent.instructions, look: fixtureAgent.look,
+        personality: fixtureAgent.personality, wantsProject: fixtureAgent.wantsProject,
+      }]);
+      assert.equal(offShape("GET", "kuvo/bots/templates", templates), null);
+      const filtered = await ask(`kuvo/marketplace?category=${encodeURIComponent(fixtureAgent.category)}`);
+      assert.equal(filtered.status, 200, filtered.text);
+      assert.equal(filtered.json.areas.find(each => each.id === "agents").filteredLine, `1 bot in ${fixtureAgent.category}`);
+      const searched = await ask("kuvo/marketplace?q=not-a-matching-bot");
+      assert.equal(searched.status, 200, searched.text);
+      assert.equal(searched.json.areas.find(each => each.id === "agents").empty, "No bots match your search.");
+    }
+    await box.stop();
+  }
+});
+
+// The refresh route and New Bot must consult the same live snapshot, not just two copies
+// which happen to agree at startup. A download without optional template fields doesn't invent any.
+test("A refreshed catalog reaches both screens and an older download cannot replace it", { timeout: 90000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const { look, personality, wantsProject, ...bare } = fixtureAgent;
+  let published = fixtureCatalog(fixtureRevision, [bare]);
+  const server = http.createServer((_req, res) => res.end(JSON.stringify(published)));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const lab = await computer("Lab", undefined, () => ({
+    KUVO_TEST_MARKETPLACE_CATALOG: `http://127.0.0.1:${server.address().port}/index.json`,
+  }));
+  write(path.join(lab.home, "bin", "bot-words.json"), fs.readFileSync(words));
+  const ready = await lab.start().ready();
+  const ask = (method, route) => request(ready, method, route, undefined, { "x-kuvo-from": "app" });
+  const refresh = async expected => {
+    const answer = await ask("POST", "kuvo/marketplace/refresh");
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.refreshed, expected, answer.text);
+  };
+  const see = async expected => {
+    const templates = await ask("GET", "kuvo/bots/templates");
+    assert.equal(templates.status, 200, templates.text);
+    assert.deepEqual(templates.json.templates, expected);
+    assert.equal(offShape("GET", "kuvo/bots/templates", templates), null);
+    const browse = await ask("GET", "kuvo/marketplace");
+    assert.equal(browse.status, 200, browse.text);
+    assert.deepEqual(browse.json.areas.find(each => each.id === "agents").items.map(each => each.id), expected.map(each => each.id));
+  };
+  await see([]);
+  const template = { id: bare.id, name: bare.title, job: bare.summary, instructions: bare.instructions };
+  await refresh(true);
+  await see([template]);
+  published = fixtureCatalog(0, []);
+  await refresh(false);
+  await see([template]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(lab.home, "box", "marketplace", "catalog-v1.json"), "utf8")).revision, fixtureRevision);
+  published = fixtureCatalog(fixtureRevision + 1, []);
+  await refresh(true);
+  await see([]);
+});
 
 test("Add Agent offers the models that run here and makes its bot once, with its job, scope and a paused routine", { timeout: 90000 }, async t => {
   // (Its bot's conversation is a coding agent's: the scripted Grok's.)
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const { home } = lab;
+  seedCatalog(home);
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
   write(path.join(home, "box", "opencode.json"), "{}\n");
   const ready = await lab.start().ready();
   const ask = (method, route, body) => request(ready, method, route, body, { "x-kuvo-from": "app" });
-  const agent = "kuvo/marketplace/agents/coding-reviewer";
+  const agent = `kuvo/marketplace/agents/${fixtureAgent.id}`;
 
   const details = await ask("GET", agent);
   assert.equal(details.status, 200, details.text);
+  assert.deepEqual(details.json.actions, [{ id: "add", title: "Add Bot" }]);
   const here = details.json.computers[0].key;
   const options = await ask("GET", `${agent}/options?computer=${encodeURIComponent(here)}`);
   assert.equal(options.status, 200, options.text);
@@ -36,7 +122,16 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.deepEqual(options.json.routines.map(each => [each.id, each.enabled]), [["weekly", false]]);
   assert.equal(options.json.blocked, undefined);
 
-  const body = { computer: here, version: "1.0.0", request: "stable-marketplace-request", model };
+  const body = { computer: here, version: fixtureAgent.version, request: "stable-marketplace-request", model };
+  // The compatibility route cannot be used to install shared skills by a caller
+  // that lacks the Add Agent route's authority.
+  const denied = await request(ready, "POST", "kuvo/bots", {
+    template: fixtureAgent.id, name: fixtureAgent.title, request: "not-a-desktop-request-id", model,
+  });
+  assert.equal(denied.status, 403, denied.text);
+  const needed = await ask("GET", `kuvo/marketplace/skills/${fixtureAgent.skills[0]}`);
+  assert.equal(needed.status, 200, needed.text);
+  assert.equal(needed.json.installed, false, needed.text);
   const refusals = [
     [{ ...body, request: "another-marketplace-request", routines: ["nightly"] }, 400],
     [{ ...body, request: "another-marketplace-request", version: "0.9.0" }, 409],
@@ -45,6 +140,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   for (const [given, status] of refusals) {
     const refused = await ask("POST", `${agent}/add`, given);
     assert.equal(refused.status, status, `${JSON.stringify(given)}: ${refused.text}`);
+    if (status === 409) assert.equal(refused.json.message, "Review the current version before adding this bot.");
   }
   assert.ok(!fs.existsSync(path.join(home, "bots")) || fs.readdirSync(path.join(home, "bots")).every(name => !name.startsWith("bot_")), "nothing was made for those");
 
@@ -52,28 +148,56 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(made.status, 201, made.text);
   const { bot } = made.json;
   assert.equal(made.json.firstMessage, null);
-  assert.equal(bot.name, "Coding Reviewer");
+  assert.equal(bot.name, fixtureAgent.title);
+  assert.deepEqual(bot.look, fixtureAgent.look);
+  assert.equal(bot.personality, fixtureAgent.personality);
   assert.deepEqual(bot.model, model);
-  assert.equal(bot.job, "Review changes for regressions and summarize findings for the author.");
+  assert.equal(bot.job, fixtureAgent.summary);
   assert.equal(bot.paused, true, "its routine waits until you turn it on");
   const folder = path.join(home, "bots", bot.id);
   const wakes = fs.readdirSync(path.join(folder, "wakes"));
   assert.equal(wakes.length, 1);
   assert.match(wakes[0], /^\d+-[0-9a-f]{16}-1w$/);
-  assert.equal(fs.readFileSync(path.join(folder, "summaries", wakes[0].split("-")[1]), "utf8"), "Check for changes awaiting review");
+  assert.equal(fs.readFileSync(path.join(folder, "summaries", wakes[0].split("-")[1]), "utf8"), fixtureAgent.routines[0].title);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
-    { agent: "coding-reviewer", version: "1.0.0", request: body.request, apps: [], skills: ["review-changes"] });
+    { agent: fixtureAgent.id, version: fixtureAgent.version, request: body.request, apps: [], skills: fixtureAgent.skills });
   // Told who it is and what it does, in Kuvo Code's instructions for its conversation.
   const session = fs.readFileSync(path.join(folder, "session"), "utf8").trim();
   const kept = path.join(home, "agents", "sessions", session, "agent.json");
   const told = fs.existsSync(kept) ? JSON.parse(fs.readFileSync(kept, "utf8")).kuvoInstructions?.["kuvo.bot"] ?? "" : "";
-  assert.match(told, /Review a selected diff/);
+  assert.ok(told.includes(fixtureAgent.instructions), told);
 
   // The same request again: the same bot, made once.
   const again = await ask("POST", `${agent}/add`, body);
   assert.equal(again.status, 201, again.text);
   assert.equal(again.json.bot.id, bot.id);
   assert.equal(fs.readdirSync(path.join(home, "bots")).filter(name => name.startsWith("bot_")).length, 1);
+
+  // The released New Bot route uses the very same catalog install, including the scope,
+  // routines and kept instructions. The same Add ID works from either screen.
+  const fromNew = {
+    template: fixtureAgent.id, name: "My garden", request: "stable-new-bot-request-id", model,
+    job: { line: "Keep daily garden notes", details: "Record the flowers." },
+    personality: null,
+  };
+  const created = await ask("POST", "kuvo/bots", fromNew);
+  assert.equal(created.status, 201, created.text);
+  const newBot = created.json.bot;
+  assert.equal(newBot.name, fromNew.name);
+  assert.equal(newBot.job, fromNew.job.line);
+  assert.equal(newBot.jobDetails, fromNew.job.details);
+  assert.equal(newBot.personality, undefined);
+  assert.deepEqual(newBot.look, fixtureAgent.look);
+  assert.equal(newBot.paused, true);
+  assert.match(created.json.firstMessage, /Record the flowers/);
+  const newFolder = path.join(home, "bots", newBot.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(newFolder, "workspace", ".kuvo-marketplace.json"), "utf8")),
+    { agent: fixtureAgent.id, version: fixtureAgent.version, request: fromNew.request, apps: [], skills: fixtureAgent.skills });
+  const fromMarketplace = await ask("POST", `${agent}/add`, { ...body, request: fromNew.request });
+  assert.equal(fromMarketplace.status, 201, fromMarketplace.text);
+  assert.equal(fromMarketplace.json.bot.id, newBot.id);
+  assert.equal(fs.readdirSync(path.join(home, "bots")).filter(name => name.startsWith("bot_")).length, 2);
+
 });
 
 // Two real residents: the member asks the main to keep the agent's skills and make the bot
@@ -82,6 +206,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   const { computer, leases } = await bench(t, { agents: true, presenceEvents: true });
   const studio = await computer("Studio"), lab = await computer("Lab");
   for (const { home } of [studio, lab]) {
+    seedCatalog(home);
     write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
     write(path.join(home, "box", "opencode.json"), "{}\n");
   }
@@ -94,7 +219,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   assert.equal(joined.code, 0, joined.log);
   const member = lab.connect(await lab.start().ready());
   const app = { "x-kuvo-from": "app" };
-  const agent = "kuvo/marketplace/agents/coding-reviewer";
+  const agent = `kuvo/marketplace/agents/${fixtureAgent.id}`;
   const key = setup.you.key;
   await until(async () => {
     const details = await member("GET", agent, undefined, app);
@@ -109,7 +234,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   const offered = far.json.models.find(each => each.providerID === "grok-cli");
   assert.ok(offered, JSON.stringify(far.json.models));
   const model = { providerID: offered.providerID, id: offered.id };
-  const body = { computer: key, version: "1.0.0", request: "remote-marketplace-request", model };
+  const body = { computer: key, version: fixtureAgent.version, request: "remote-marketplace-request", model };
   const refused = await member("POST", `${agent}/add`, {
     ...body, request: "remote-marketplace-refusal", model: { providerID: model.providerID, id: "not-here" },
   }, app);
@@ -117,12 +242,12 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   assert.equal(refused.json.message, "Choose a model and account available on this computer.");
   const made = await member("POST", `${agent}/add`, body, app);
   assert.equal(made.status, 201, made.text);
-  assert.equal(made.json.bot.name, "Coding Reviewer");
+  assert.equal(made.json.bot.name, fixtureAgent.title);
   assert.deepEqual(made.json.bot.model, model);
   const id = made.json.bot.id;
   const folder = path.join(studio.home, "bots", id);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
-    { agent: "coding-reviewer", version: "1.0.0", request: body.request, apps: [], skills: ["review-changes"] });
+    { agent: fixtureAgent.id, version: fixtureAgent.version, request: body.request, apps: [], skills: fixtureAgent.skills });
   const again = await member("POST", `${agent}/add`, body, app);
   assert.equal(again.status, 201, again.text);
   assert.equal(again.json.bot.id, id);
@@ -133,7 +258,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
     assert.equal(details.status, 200, details.text);
     return details.json.bots.find(bot => bot.id === id);
   }, "Lab never listed the installed agent on Studio.", 30000);
-  assert.deepEqual(listed, { id, name: "Coding Reviewer", computer: key });
+  assert.deepEqual(listed, { id, name: fixtureAgent.title, computer: key });
   // The skill kept by Studio travels back in the signed shared state before Lab can use it.
   await until(async () => {
     const skill = await member("GET", "kuvo/marketplace/skills/review-changes", undefined, app);
