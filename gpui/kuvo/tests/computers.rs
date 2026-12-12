@@ -342,6 +342,26 @@ fn the_computers_are_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
     assert_eq!(sent(&stand_in, "POST", "kuvo/setup/handover"), Some(serde_json::json!({ "primary": "key_old", "epoch": 3 })));
 }
 
+/// A window showing another computer's box, a Windows one: neither that computer nor one it lists
+/// is called the PC you're on.
+#[gpui::test]
+fn a_windows_computer_elsewhere_isnt_called_the_pc_youre_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let (_workspace, page, cx) = open(cx, Worded(stand_in, |list| {
+        for row in list["computers"].as_array_mut().into_iter().flatten().filter(|row| row["here"] == true || row["key"] == "key_devbox") {
+            row["kind"] = "machine".into();
+            row["systemType"] = "windows".into();
+            let line = if row["here"] == true { "Connected · the PC you’re on" } else { "Connected" };
+            row["line"] = line.into();
+        }
+    }));
+    click(cx, "computers-row-this");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the computer you’re on"));
+    click(cx, "computer-key_devbox");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected"));
+}
+
 /// An older computer's card has the box's words for it.
 #[gpui::test]
 fn an_older_computer_is_said_to_be_in_the_boxs_words(cx: &mut TestAppContext) {

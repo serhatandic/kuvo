@@ -1158,7 +1158,9 @@ impl ComputersView {
 
     /// A computer's one line under its name.
     fn head_line(&self, computer: &Computer) -> String {
-        if let Some(line) = &computer.line {
+        // (The answering computer's line is for a window open on it: from another, only its kind
+        // is said, as its tag does, never "the PC you're on".)
+        if let Some(line) = computer.line.as_ref().filter(|_| !computer.here || self.this_mac) {
             return line.clone();
         }
         // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.

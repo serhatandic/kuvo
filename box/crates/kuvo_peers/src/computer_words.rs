@@ -209,13 +209,15 @@ fn older_notice(row: &Row) -> Option<Notice> {
     Some(Notice { title: format!("{name}’s Kuvo is older than this app"), detail })
 }
 
-/// Whether Make Main is offered on it: another member of the setup than its main computer, reached
-/// now, whose Kuvo said it takes a handover.
+/// Whether Make Main is offered on it: another settled member of the setup than its main computer,
+/// reached now, whose Kuvo said it takes a handover. What a member only says to the main as it
+/// confirms one (that it has the setup's current Marketplace list) isn't known here, and could
+/// change before it's asked: the handover checks it, and says so where it's refused.
 fn can_lead(row: &Row, setup: &SetupFacts) -> bool {
     !row.key.is_empty()
         && row.key != setup.primary
         && setup.boxes.len() > 1
-        && setup.boxes.iter().any(|member| member.key == row.key)
+        && setup.boxes.iter().any(|member| member.key == row.key && member.signed && !member.provisional)
         && (row.here.is_some() || row.reach == Reach::Connected)
         && answers(row, HANDOVER)
 }
@@ -291,6 +293,13 @@ mod tests {
         ];
         let here = || json!({ "here": true });
         assert_eq!(led(rows(here()), Some(&setup(&everyone))), ["lab"], "never the main, an older, unheard, away or joining one, or one that isn't a member");
+        // A member still being brought in, or with no key to sign the setup with: the handover
+        // would refuse it whatever it answers.
+        for unsettled in [|member: &mut Candidate| member.provisional = true, |member: &mut Candidate| member.signed = false] {
+            let mut setup = setup(&everyone);
+            unsettled(&mut setup.boxes[1]);
+            assert!(led(rows(here()), Some(&setup)).is_empty());
+        }
         // Asked of a member, it can take the role itself.
         let from_lab = vec![row("lab", here()), row("studio", json!({}))];
         assert_eq!(led(from_lab, Some(&setup(&["studio", "lab"]))), ["lab"]);
@@ -322,7 +331,8 @@ mod tests {
         let stuck = json!({ "current": "0.8.0", "target": "0.9.0", "canRetry": true, "state": "cannot", "reason": "No room.", "fixable": true, "line": { "words": "No room.", "tone": "warning" } });
         let rows = vec![
             row("studio", json!({ "here": true, "systemType": "mac", "working": 2 })),
-            row("lab", json!({ "working": 0 })),
+            // (Another computer is never the one you're on, whatever it runs.)
+            row("lab", json!({ "systemType": "windows", "working": 0 })),
             row("off", json!({ "reach": "away", "title": "Offline", "lastSeenWords": "3h ago", "working": 4, "fleetUpdate": stuck })),
             row("joining", json!({ "reach": "connecting", "title": "Connecting" })),
             row("late", json!({ "working": 1 })),
