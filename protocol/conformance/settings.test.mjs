@@ -2255,6 +2255,44 @@ test("Vault before there's one says where its first item is added, then lists it
   assert.ok(row(await v.page(),"activity").items.some(i=>i.title==="Looked at “GitHub”"));
 });
 
+test("Vault Add sheets leave empty fields unexplained, keep their warnings, and say what's missing when a save is refused", async t => {
+  const v=await vaultBox(t,"Vault Quiet Fields");
+  const github=await v.github();
+  const shown=await v.page();
+  const items=row(shown,"items");
+  for (const [id,filled,words] of [
+    ["add-login",{site:"linear.app"},"Its password."],
+    ["add-login",{},"The site it’s for, like github.com."],
+    ["add-key",{},"Its value."],
+    ["add-ssh",{},"Paste a private key."],
+    ["add-file",{},"Choose the file."],
+    ["add-note",{},"What it says."],
+  ]) {
+    const open=opened(items,id);
+    assert.deepEqual((await v.check(items,id,open)).json,{fields:[],ready:false},`${id} as it opens`);
+    const unnamed=await v.act(items,id,open);
+    assert.equal(unnamed.status,400,unnamed.text);
+    assert.ok(unnamed.json.fields.some(f=>f.id==="name"&&f.words==="Give it a name."),unnamed.text);
+    const named={...open,...filled,name:"Linear"};
+    assert.deepEqual((await v.check(items,id,named)).json,{fields:[],ready:false},`${id} with only a name`);
+    const refused=await v.act(items,id,named);
+    assert.deepEqual([refused.status,refused.json.message],[400,words]);
+  }
+  const key=opened(items,"add-key");
+  assert.deepEqual((await v.check(items,"add-key",{...key,value:masked("abc")})).json,
+    {fields:[{id:"value",words:"A value needs at least 4 characters, so Kuvo can hide it in what commands print.",tone:"warning"}],ready:false});
+  assert.deepEqual((await v.check(items,"add-key",{...key,name:"Linear",value:masked("linear-key"),who:"some",bots:[]})).json,
+    {fields:[{id:"who",words:"Pick the bots that can use it, or choose Nobody for Now.",tone:"quiet"}],ready:false});
+  // The help that says what saving does stays: who can read it, and where it's kept.
+  const lines=Object.fromEntries(action(items,"add-key").form.fields.map(f=>[f.id,f.line]));
+  assert.deepEqual([lines.who,lines.onlyHere],["Bots that can use it can also read it.","Keep the saved value on this computer instead of sharing it with your other computers."]);
+  // In Edit an empty value stays as it was, so a name taken out says why it can't be saved.
+  const edit=item(shown,`item-${github.id}`);
+  assert.deepEqual((await v.check(edit,"edit",{...opened(edit,"edit"),name:""})).json,
+    {fields:[{id:"name",words:"Give it a name.",tone:"quiet"}],ready:false});
+  assert.deepEqual((await v.items()).map(i=>i.name),["GitHub"],"nothing refused was added");
+});
+
 test("Vault Add Item checks without the values themselves, refuses in the same words, and adds sign-ins, keys and files", async t => {
   const v=await vaultBox(t,"Vault Add");
   await v.github();
@@ -2267,7 +2305,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.ok(has(checked,"password","A value needs at least 4 characters, so Kuvo can hide it in what commands print.","warning"));
   checked=(await v.check(items,"add",{...open,name:"Linear",site:"not a site!",password:""})).json;
   assert.ok(has(checked,"site","“site!” isn’t a site.","warning"),JSON.stringify(checked));
-  assert.ok(has(checked,"password","Its password.","quiet"));
+  assert.ok(!checked.fields.some(f=>f.id==="password"),"an empty field isn't explained again");
   assert.deepEqual((await v.check(items,"add",{...open,name:"Linear",site:"linear.app",password:masked("linear-pass")})).json,{fields:[],ready:true});
   const refused=await v.act(items,"add",{...open,name:"Linear",site:"linear.app",password:"abc"});
   assert.equal(refused.status,400);
