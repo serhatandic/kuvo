@@ -266,18 +266,13 @@ pub(crate) fn register(
 /// them): a client draws it in its group before the page is read again.
 async fn mark_step_groups(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
     let Some(session) = data["sessionID"].as_str() else { return };
-    match kind {
-        // (A row marked since it was written; a message edited, its turn done again under the same
-        // ids.)
-        "session.message.updated" | "session.execution.started" => engine.forget_step_groups(session),
-        "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
-            let Some(row) = data["assistantMessageID"].as_str() else { return };
-            let groups = engine.live_step_groups(session, row).await;
-            if let Some(groups) = groups {
-                data["stepGroups"] = groups;
-            }
-        }
-        _ => {}
+    if !matches!(kind, "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed") {
+        return;
+    }
+    let Some(row) = data["assistantMessageID"].as_str() else { return };
+    let groups = engine.live_step_groups(session, row).await;
+    if let Some(groups) = groups {
+        data["stepGroups"] = groups;
     }
 }
 

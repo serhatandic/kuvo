@@ -4,7 +4,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use serde_json::{Value, json};
@@ -16,6 +16,9 @@ use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
 struct Rows {
     sessions: Mutex<std::collections::HashMap<String, Vec<Value>>>,
     read: AtomicUsize,
+    rewrites: AtomicU64,
+    /// A change saved just after the next look back was read.
+    meanwhile: Mutex<Option<Vec<Value>>>,
 }
 
 impl Rows {
@@ -28,8 +31,15 @@ impl Rows {
         self.sessions.lock().unwrap().get(session).cloned().unwrap_or_default()
     }
 
+    /// Its turn going on: a row added, or a step under way ended.
     fn set(&self, session: &str, rows: Vec<Value>) {
         self.sessions.lock().unwrap().insert(session.to_owned(), rows);
+    }
+
+    /// Rows saved earlier changed, as the store counts it (`rewrites`). No one is told.
+    fn rewrite(&self, session: &str, rows: Vec<Value>) {
+        self.set(session, rows);
+        self.rewrites.fetch_add(1, Ordering::SeqCst);
     }
 
     fn read(&self) -> usize {
@@ -52,7 +62,11 @@ impl AgentSessionSource for Rows {
         Box::pin(async move {
             let rows = self.of(id);
             let at = at(&rows, message);
-            Ok(Some(self.give(rows[..at].iter().rev().take(limit as usize).cloned().collect())))
+            let read = self.give(rows[..at].iter().rev().take(limit as usize).cloned().collect());
+            if let Some(changed) = self.meanwhile.lock().unwrap().take() {
+                self.rewrite(id, changed);
+            }
+            Ok(Some(read))
         })
     }
     fn after<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
@@ -61,6 +75,9 @@ impl AgentSessionSource for Rows {
             let at = at(&rows, message);
             Ok(self.give(rows[at + 1..].iter().take(limit as usize).cloned().collect()))
         })
+    }
+    fn rewrites(&self, _id: &str) -> Option<u64> {
+        Some(self.rewrites.load(Ordering::SeqCst))
     }
 }
 
@@ -192,12 +209,25 @@ async fn what_changes_before_the_page_is_counted_as_it_is_now() {
     source.set(SESSION, rows.clone());
     let second = page(&engine, &source, SESSION, 6..9).await;
     assert_eq!(groups(&second[0])[0]["done"], "Ran 8 commands");
-    // A message edited, its turn done again under the same ids: counted from what's there now.
+    // A step written anew, with no one following the conversation: counted from what's there now.
     rows[5] = row(5, vec![text("This time I looked first.")]);
-    source.set(SESSION, rows);
-    engine.forget_step_groups(SESSION);
+    source.rewrite(SESSION, rows);
     let third = page(&engine, &source, SESSION, 6..9).await;
     assert_eq!(said(&third), [("a0006".to_owned(), json!("Ran 3 commands"), false)]);
+}
+
+// A change saved while the steps before a page are being read: what was read of them before it is
+// never what the next page is told by.
+#[tokio::test]
+async fn what_was_read_before_a_change_is_not_kept_after_it() {
+    let (_home, engine, source) = conversation(run(20));
+    let mut changed = source.of(SESSION);
+    changed[10] = row(10, vec![text("Here.")]);
+    *source.meanwhile.lock().unwrap() = Some(changed);
+    page(&engine, &source, SESSION, 17..21).await;
+    assert_eq!(source.rewrites.load(Ordering::SeqCst), 1);
+    let next = page(&engine, &source, SESSION, 17..21).await;
+    assert_eq!(said(&next), [("a0011".to_owned(), json!("Ran 10 commands"), false)]);
 }
 
 // A run longer than is ever followed past a page says so, rather than a count that isn't the whole.

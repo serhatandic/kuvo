@@ -31,6 +31,7 @@ pub use metadata::can_move_project;
 mod pictures;
 mod projection;
 mod repair;
+mod rewrites;
 mod snapshot_notes;
 pub(crate) use snapshot_notes::TurnSnapshots;
 
@@ -853,6 +854,13 @@ impl SessionStore {
         self.messages.subscribe()
     }
 
+    /// Another number after each change to the conversation's earlier steps (`rewrites`), for what's
+    /// counted from its transcript: good while this is what it was before the rows were read. `None` while a
+    /// change is being saved.
+    pub fn rewrites(&self, id: &str) -> Option<u64> {
+        rewrites::now(&self.folder(id)?)
+    }
+
     pub async fn write_messages(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
         self.prepare(id).await;
         self.write_rows(id, rows).await
@@ -966,6 +974,7 @@ impl SessionStore {
             if let Err(error) = native_delete::retire(&root, folder, &id_owned) {
                 eprintln!("Could not identify native conversation files for {id_owned}: {error}");
             }
+            let _rewriting = rewrites::begin(folder);
             sqlite::retire_agent_session(folder)
         }).await
     }
@@ -1064,7 +1073,10 @@ impl SessionStore {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         self.release_opencode_ownership(id, true).await?;
-        self.mutate_existing(id, sqlite::retire_agent_session).await
+        self.mutate_existing(id, |folder| {
+            let _rewriting = rewrites::begin(folder);
+            sqlite::retire_agent_session(folder)
+        }).await
     }
 
     async fn mutate_existing(
@@ -1846,7 +1858,15 @@ fn write_messages_retaining(
             target.write_all(b"]")
         })?;
     }
+    // (Said from before a changed row is saved until this write is done.)
+    let mut rewriting = None;
     {
+        let newest: Option<i64> = transaction
+            .query_row("SELECT MAX(position) FROM message", [], |row| row.get(0))
+            .map_err(io::Error::other)?;
+        let mut earlier = transaction.prepare_cached(
+            "SELECT CASE WHEN position < ?2 THEN body END FROM message WHERE id = ?1 ORDER BY position DESC LIMIT 1"
+        ).map_err(io::Error::other)?;
         let mut write = transaction
             .prepare_cached(
                 "INSERT INTO message(position, id, body, insight, artifacts)
@@ -1888,6 +1908,16 @@ fn write_messages_retaining(
                     }
                 }
             }
+            if rewriting.is_none() {
+                use rusqlite::OptionalExtension;
+                let before: Option<String> = earlier.query_row((&id, newest), |row| row.get(0))
+                    .optional().map_err(io::Error::other)?.flatten();
+                if let Some(before) = before
+                    && rewrites::steps_changed(&serde_json::from_str(&before)?, &body)
+                {
+                    rewriting = Some(rewrites::begin(folder));
+                }
+            }
             write
                 .execute((
                     id,
@@ -1911,6 +1941,7 @@ fn write_messages_retaining(
             io::copy(&mut fs::File::open(file)?, target).map(|_| ())
         })?;
     }
+    drop(rewriting);
     Ok(())
 }
 

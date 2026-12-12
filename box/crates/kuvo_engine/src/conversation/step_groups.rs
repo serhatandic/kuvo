@@ -4,6 +4,7 @@
 //!
 //! What a page needs of the steps before it is only their counts, kept here for the last few
 //! places asked about: as a run goes on, each read goes back only over what's new since the last.
+//! They're good until a row saved earlier changes (`AgentSessionSource::rewrites`).
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -38,29 +39,32 @@ struct Kept {
     /// The row it goes on into.
     row: String,
     group: Group,
+    /// The conversation's `rewrites` before its rows were read.
+    rewrites: u64,
     /// When its group was read from its start.
     since: Instant,
 }
 
 impl StepGroups {
-    fn get(&self, session: &str, row: &str) -> Option<(Group, Instant)> {
+    /// The group kept at `row`, unless an earlier row changed since (`rewrites` is the
+    /// conversation's now).
+    fn get(&self, session: &str, row: &str, rewrites: Option<u64>) -> Option<(Group, Instant)> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.iter()
-            .find(|kept| kept.row == row && kept.session == session && kept.since.elapsed() < FRESH)
+            .find(|kept| kept.row == row && kept.session == session && Some(kept.rewrites) == rewrites && kept.since.elapsed() < FRESH)
             .map(|kept| (kept.group.clone(), kept.since))
     }
 
-    fn keep(&self, session: &str, row: &str, group: &Group, since: Instant) {
+    /// Keeps the group at `row`, read once the conversation's `rewrites` was this: one that changed
+    /// while it was read is never given back.
+    fn keep(&self, session: &str, row: &str, group: &Group, rewrites: Option<u64>, since: Instant) {
+        let Some(rewrites) = rewrites else { return };
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.retain(|kept| (kept.row != row || kept.session != session) && kept.since.elapsed() < FRESH);
         if kept.len() >= KEPT {
             kept.remove(0);
         }
-        kept.push(Kept { session: session.to_owned(), row: row.to_owned(), group: group.so_far(), since });
-    }
-
-    fn forget(&self, session: &str) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|kept| kept.session != session);
+        kept.push(Kept { session: session.to_owned(), row: row.to_owned(), group: group.so_far(), rewrites, since });
     }
 }
 
@@ -92,12 +96,6 @@ impl Engine {
         tokio::time::timeout(WAIT, marks).await.ok().flatten()
     }
 
-    /// Rows of the conversation changed since they were written (one marked, a message edited and
-    /// its turn done again): its groups are read again from their start.
-    pub fn forget_step_groups(&self, session: &str) {
-        self.step_groups.forget(session);
-    }
-
     /// What's around the page `rows` in its conversation, as far as its groups go. `newest`: it
     /// ends with the conversation's last row.
     async fn around(&self, session: &str, rows: &Value, newest: bool) -> Around {
@@ -124,7 +122,9 @@ impl Engine {
     /// The group of steps that goes on into row `row`: read back to where it starts, or to a place
     /// it was kept at.
     async fn before(&self, source: &dyn AgentSessionSource, session: &str, row: &str) -> Before {
-        if let Some((group, _)) = self.step_groups.get(session, row) {
+        // (Before anything is read: what changes meanwhile isn't in it.)
+        let rewrites = source.rewrites(session);
+        if let Some((group, _)) = self.step_groups.get(session, row, rewrites) {
             return Before::Group(group);
         }
         // The group's rows, the newest first, each with its steps.
@@ -148,7 +148,7 @@ impl Engine {
                 if ended.is_some() {
                     break 'back (None, false);
                 }
-                if let Some(kept) = self.step_groups.get(session, &from) {
+                if let Some(kept) = self.step_groups.get(session, &from, rewrites) {
                     break 'back (Some(kept), false);
                 }
             }
@@ -170,7 +170,7 @@ impl Engine {
             if settled && steps.iter().any(Step::under_way) {
                 settled = false;
                 if let Some(group) = &group {
-                    self.step_groups.keep(session, &id, group, since);
+                    self.step_groups.keep(session, &id, group, rewrites, since);
                 }
             }
             for step in &steps {
@@ -180,7 +180,7 @@ impl Engine {
         match group {
             Some(group) => {
                 if settled {
-                    self.step_groups.keep(session, row, &group, since);
+                    self.step_groups.keep(session, row, &group, rewrites, since);
                 }
                 Before::Group(group)
             }

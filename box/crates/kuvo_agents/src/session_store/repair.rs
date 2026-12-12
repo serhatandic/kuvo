@@ -112,6 +112,7 @@ impl SessionStore {
             if !file.try_exists()? {
                 return Ok(());
             }
+            let _rewriting = super::rewrites::begin(folder);
             let mut db = super::open_transcript(&file)?;
             let transaction = db.transaction().map_err(io::Error::other)?;
             for id in &ids {
