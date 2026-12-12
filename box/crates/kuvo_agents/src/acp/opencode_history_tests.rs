@@ -258,3 +258,150 @@ async fn deleting_a_conversation_lets_go_of_the_opencode_ones_it_had_before() {
         assert_eq!(rows, 2, "the terminal keeps its rows");
     }
 }
+
+/// A home whose OpenCode history moved to its own store: the journal lists `ses_old`, and the
+/// database's `ses_child` is the terminal's until a conversation here holds it.
+fn moved_home() -> (tempfile::TempDir, SessionStore, OpenCodeHistory) {
+    let home = home_with_two();
+    let database = home.path().join("data/opencode/opencode.db");
+    Connection::open(&database).unwrap()
+        .execute("UPDATE session_message SET type = 'user', data = '{\"text\":\"A question.\"}'", []).unwrap();
+    std::fs::write(home.path().join("data/opencode-native-migration.json"), json!({
+        "version":1, "complete":true, "database":database, "sessions":["ses_old"]
+    }).to_string()).unwrap();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    (home, store, history)
+}
+
+async fn save(store: &SessionStore, id: &str, provider: &str, state: Value) {
+    if store.read(id).await.unwrap().is_none() {
+        let header = json!({"id":id, "location":{"directory":"/work"}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+    }
+    assert!(store.save_state(id, provider, state.as_object().unwrap().clone()).await.unwrap());
+}
+
+#[tokio::test]
+async fn one_conversation_is_answered_without_reading_every_other_ones_slot() {
+    let (home, store, history) = moved_home();
+    Connection::open(home.path().join("data/opencode/opencode.db")).unwrap()
+        .execute("INSERT INTO session_v2 (id, project_id, directory, time_created, time_updated) VALUES ('ses_native', 'prj', '/work', 6, 7)", []).unwrap();
+    // (Listed after the unreadable one, so going through them all would meet that first.)
+    save(&store, "ses_zholder", AgentKind::OpenCode.provider(), json!({"opencodeSession":"ses_native"})).await;
+    save(&store, "ses_claude", AgentKind::Claude.provider(), json!({"claudeSession":"native"})).await;
+    save(&store, "ses_unreadable", AgentKind::Claude.provider(), json!({})).await;
+    // A sweep lists every conversation, then asks for each.
+    assert_eq!(history.retention_headers().await.unwrap().len(), 2);
+    // (Any look at this one's slot fails, so an answer shows it wasn't looked at.)
+    std::fs::write(home.path().join("agents/sessions/ses_unreadable/agent.json"), "not json").unwrap();
+    assert!(history.header("ses_old").await.unwrap().is_some());
+    assert!(history.transcript("ses_old").await.unwrap().is_some());
+    assert!(history.retention_transcript("ses_old").await.unwrap().is_some());
+    assert!(history.owns_native("ses_old").await.unwrap());
+    // One held under another ID is looked for where it was.
+    assert!(history.retention_transcript("ses_native").await.unwrap().is_some());
+    assert!(history.owns_native("ses_native").await.unwrap());
+    // Another agent's, which the database hasn't, needs no look either.
+    assert!(history.retention_transcript("ses_claude").await.unwrap().is_none());
+    assert!(history.header("ses_claude").await.unwrap().is_none());
+    // Whose the terminal's row is can't be told while a slot can't be read: never guessed.
+    assert!(history.header("ses_child").await.is_err());
+    assert!(history.owns_native("ses_child").await.is_err());
+    assert!(history.native_ids().await.is_err());
+    assert!(history.retention_headers().await.is_err());
+}
+
+#[tokio::test]
+async fn every_slot_is_read_in_one_task_however_many_conversations_there_are() {
+    let (_home, store, history) = moved_home();
+    for at in 0..64 {
+        save(&store, &format!("ses_kuvo{at:02}"), AgentKind::OpenCode.provider(), json!({"opencodeSession":format!("ses_native{at:02}")})).await;
+    }
+    // (The folder's watch is set up by the first.)
+    assert_eq!(history.native_ids().await.unwrap().len(), 65);
+    // A task waited for is at most a poll more: one for each conversation would be 64.
+    let mut polls = 0;
+    let mut reading = std::pin::pin!(history.native_ids());
+    let ids = std::future::poll_fn(|context| {
+        polls += 1;
+        reading.as_mut().poll(context)
+    }).await.unwrap();
+    assert_eq!(ids.len(), 65);
+    assert!(polls <= 8, "{polls} waits for 64 conversations");
+}
+
+#[tokio::test]
+async fn a_slot_changed_or_removed_counts_at_once() {
+    let (home, store, history) = moved_home();
+    let history = &history;
+    let held = |id: &'static str| async move {
+        // (The whole list is read last, so each of these starts from what was last seen.)
+        let held = history.owns_native(id).await.unwrap();
+        assert_eq!(history.header(id).await.unwrap().is_some(), held, "{id}");
+        assert_eq!(history.transcript(id).await.unwrap().is_some(), held, "{id}");
+        assert_eq!(history.retention_transcript(id).await.unwrap().is_some(), held, "{id}");
+        assert_eq!(history.native_ids().await.unwrap().contains(id), held, "{id}");
+        held
+    };
+    let opencode = AgentKind::OpenCode.provider();
+    save(&store, "ses_kuvo", AgentKind::Claude.provider(), json!({"claudeSession":"ses_child"})).await;
+    assert!(!held("ses_child").await, "another agent's slot isn't OpenCode's");
+    save(&store, "ses_kuvo", opencode, json!({"opencodeSession":"ses_child"})).await;
+    assert!(held("ses_child").await);
+    // A conversation under another ID doesn't become OpenCode's own by holding one.
+    assert!(!history.owns_native("ses_kuvo").await.unwrap());
+    // Its slot moves to another native conversation.
+    save(&store, "ses_kuvo", opencode, json!({"opencodeSession":"ses_next"})).await;
+    assert!(!held("ses_child").await);
+    assert!(history.owns_native("ses_next").await.unwrap());
+    // Another conversation takes it up, then lets go of it.
+    save(&store, "ses_other", opencode, json!({"opencodeSession":"ses_child"})).await;
+    assert!(held("ses_child").await);
+    save(&store, "ses_other", opencode, json!({"opencodeSession":"ses_third"})).await;
+    assert!(!held("ses_child").await);
+    // Written or removed by another program, with nothing told to this store.
+    let record = home.path().join("agents/sessions/ses_kuvo/agent.json");
+    std::fs::write(&record, json!({"threads":{opencode:{"state":{"acpSession":"ses_child"}}}}).to_string()).unwrap();
+    assert!(held("ses_child").await);
+    std::fs::remove_file(&record).unwrap();
+    assert!(!held("ses_child").await);
+    // Its conversation goes.
+    save(&store, "ses_kuvo", opencode, json!({"opencodeSession":"ses_child"})).await;
+    assert!(held("ses_child").await);
+    assert!(store.retire_moved("ses_kuvo").await.unwrap());
+    assert!(!held("ses_child").await);
+    assert!(held("ses_old").await, "the journal's own stay");
+}
+
+/// One let go of by a fresh start is no longer ours to read, whoever was last seen holding it, but
+/// another conversation that had it before still keeps it from being let go of for good.
+#[tokio::test]
+async fn one_had_before_is_looked_up_fresh_and_kept_while_another_conversation_lists_it() {
+    let (home, store, history) = moved_home();
+    let opencode = AgentKind::OpenCode.provider();
+    save(&store, "ses_kuvo", opencode, json!({"opencodeSession":"ses_child"})).await;
+    assert!(history.native_ids().await.unwrap().contains("ses_child"));
+    save(&store, "ses_kuvo", opencode, json!({"opencodeSession":"ses_old"})).await;
+    assert!(!history.owns_native("ses_child").await.unwrap());
+    assert!(history.header("ses_child").await.unwrap().is_none());
+    // What it had before can't be read: what it has now still can, and nothing more becomes ours.
+    let record = home.path().join("agents/sessions/ses_kuvo/agent.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(agent["earlierThreads"], json!([{"provider":opencode,"id":"ses_child"}]));
+    agent["earlierThreads"] = json!([{"provider":opencode}]);
+    std::fs::write(&record, agent.to_string()).unwrap();
+    assert!(history.owns_native("ses_old").await.unwrap());
+    assert!(!history.owns_native("ses_child").await.unwrap());
+    assert_eq!(history.native_ids().await.unwrap(), BTreeSet::from(["ses_old".to_owned()]));
+    // The other one had `ses_old` before: it stays until that one goes too.
+    for native in ["ses_old", "ses_next"] {
+        save(&store, "ses_other", opencode, json!({"opencodeSession":native})).await;
+    }
+    for (id, stays) in [("ses_kuvo", true), ("ses_other", false)] {
+        assert!(store.delete(id).await.unwrap());
+        assert_eq!(history.owns_native("ses_old").await.unwrap(), stays, "{id}");
+        assert_eq!(history.header("ses_old").await.unwrap().is_some(), stays, "{id}");
+        assert_eq!(history.retention_transcript("ses_old").await.unwrap().is_some(), stays, "{id}");
+    }
+}
