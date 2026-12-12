@@ -14,7 +14,7 @@ use gpui::{
 };
 use kuvo_box::search::SEARCHED_FROM;
 use kuvo_box::session_actions::{Action, Actions};
-use kuvo_box::sessions::{Facts, Listing};
+use kuvo_box::sessions::{Facts, Listing, UNTITLED};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
     menu::ContextMenuArea,
@@ -108,9 +108,9 @@ pub enum Line {
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// "Show N more" (or, from a box before it paged lists, fewer) under a project.
     More(String),
-    /// "Show fewer" under a project's list "Show more" opened.
+    /// "Show fewer" under a list "Show more" opened.
     Fewer(String),
-    /// Why a project's next sessions couldn't be shown, under it.
+    /// Why a list's next sessions couldn't be shown, under it.
     PageFailed { directory: String, why: String },
     /// A conversation whose words have the search, with the words around them.
     Found { id: String, snippet: String },
@@ -150,7 +150,7 @@ impl Line {
 /// its first few with the pinned raised (all, once "Show all" opened them). What [`lines`] shows,
 /// and what a "Show more" mark is told apart from.
 fn listed_roots(workspace: &Workspace, key: &str, all: &[String]) -> Vec<String> {
-    if key != CHATS && let Some(shown) = workspace.project_list(key) {
+    if let Some(shown) = workspace.project_list(key) {
         return shown.to_vec();
     }
     let ordered = raise_pinned(workspace.listing(), all);
@@ -249,31 +249,41 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             lines.extend(subagent_lines(workspace, id));
         }
         if workspace.project_list(&group.directory).is_some() {
-            if workspace.more_of(&group.directory).is_some() {
-                lines.push(Line::More(group.directory.clone()));
-            }
-            if workspace.shows_more(&group.directory) {
-                lines.push(Line::Fewer(group.directory.clone()));
-            }
-            if let (_, Some(why)) = workspace.paging(&group.directory) {
-                lines.push(Line::PageFailed { directory: group.directory.clone(), why: why.to_owned() });
-            }
+            lines.extend(list_end(workspace, &group.directory));
             continue;
         }
         if group.sessions.len() > SHOWN {
             lines.push(Line::More(group.directory.clone()));
         }
     }
-    // Chats fold and show their first few as a project's list does; their header shows with none
-    // too, for its + (a first chat).
+    // Chats fold and show their first few as a project's list does, in their box's order; their
+    // header shows with none too, for its + (a first chat).
     {
         lines.push(Line::Header("Chats"));
         if !workspace.is_collapsed(CHATS) {
             lines.extend(listed_roots(workspace, CHATS, &sidebar.chats).into_iter().map(|id| Line::Session { id, section: "chat", nested: false }));
-            if sidebar.chats.len() > SHOWN {
+            if workspace.project_list(CHATS).is_some() {
+                lines.extend(list_end(workspace, CHATS));
+            } else if sidebar.chats.len() > SHOWN {
                 lines.push(Line::More(CHATS.to_owned()));
             }
         }
+    }
+    lines
+}
+
+/// What's under a list its box cuts: "Show more" while there's more, "Show fewer" once it's
+/// opened, and why its next sessions couldn't be shown.
+fn list_end(workspace: &Workspace, key: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if workspace.more_of(key).is_some() {
+        lines.push(Line::More(key.to_owned()));
+    }
+    if workspace.shows_more(key) {
+        lines.push(Line::Fewer(key.to_owned()));
+    }
+    if let (_, Some(why)) = workspace.paging(key) {
+        lines.push(Line::PageFailed { directory: key.to_owned(), why: why.to_owned() });
     }
     lines
 }
@@ -715,7 +725,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         Line::Needs { id, asks } => needs_row(workspace, id, asks, cursor, cx),
     };
     // A project's own rows hang off a thin line under it, unbroken from one to the next.
-    let chats_more = matches!(line, Line::More(key) if key == CHATS);
+    let chats_more = matches!(line, Line::More(key) | Line::Fewer(key) | Line::PageFailed { directory: key, .. } if key == CHATS);
     let nested = !chats_more && matches!(line, Line::Session { nested: true, .. } | Line::More(_) | Line::Fewer(_) | Line::PageFailed { .. } | Line::Empty(_));
     // (A subagent sits under the session that started it, a step further in.)
     let subagent = matches!(line, Line::Session { section: "subagent", .. });
@@ -857,11 +867,7 @@ fn row_hover_actions(
 fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let facts = workspace.listing().facts(id).cloned();
-    let title = facts
-        .as_ref()
-        .and_then(|facts| facts.title.clone())
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "New Session".into());
+    let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     // (At work as its box says: a subagent by its one rule, never for a command it only left running.)
     let running = facts.as_ref().is_some_and(Facts::is_at_work);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
@@ -1022,11 +1028,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
 /// A conversation the search found words in: its title, and the words around them under it.
 fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let facts = workspace.listing().facts(id).cloned();
-    let title = facts
-        .as_ref()
-        .and_then(|facts| facts.title.clone())
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "New Session".into());
+    let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let selected = workspace.opened() == Some(id);
     let open = id.to_owned();
@@ -1085,11 +1087,7 @@ fn needs_you(workspace: &Workspace, session: &str) -> bool {
 fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let facts = workspace.listing().facts(id).cloned();
-    let title = facts
-        .as_ref()
-        .and_then(|facts| facts.title.clone())
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "New Session".into());
+    let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     let project = facts.as_ref().and_then(|facts| facts.project.clone()).map(|project| workspace.project_name(&project));
     let detail = match project {
         Some(project) if !asks.is_empty() => format!("{project} · {asks}"),

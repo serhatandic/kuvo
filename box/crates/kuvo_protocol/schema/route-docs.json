@@ -1319,7 +1319,7 @@
     },
     "GET kuvo/sessions/page": {
       "area": "sessions",
-      "description": "A project's list as far as \"Show more\"'s cursor goes, in the order it shows."
+      "description": "A list as far as \"Show more\"'s cursor goes, in the order it shows: a project's, or Chats or Pinned (`project` is `chats` or `pinned`)."
     },
     "GET kuvo/sessions/:session/location": {
       "area": "sessions",

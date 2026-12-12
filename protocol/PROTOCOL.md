@@ -749,8 +749,15 @@ words.
 - `since=<at>` resumes a list. A cursor the box can't resume from gets `full: true`. `pending`
   names places not read yet, and their sessions are never reported gone.
 - A client draws project sessions under their project, chats under Chats, and subagents under their
-  parent. It never sorts, slices or counts a project's list itself (`shown`, `total`, `more`).
+  parent. It never sorts, slices or counts a project's list, `chats` or `pinned` itself (`shown`,
+  `total`, `more`): "Show more" asks `kuvo/sessions/page` with the list's `more.cursor` and its
+  project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
+  (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- A client calls a session its `displayTitle` and a project its `displayName`, never words of its
+  own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
+  and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box
+  says none of them, and a newer box says them for an older computer's rows.
 - A session marked `kuvo.branchedFrom`, `kuvo.startedBy` or, on one from before handoffs went,
   `kuvo.handoffFrom` shows under that conversation when both are in the same list, newest first. A subagent is never grouped this way.
 - **Side chats.** A side chat is a session of its own, started with `POST kuvo/sessions {side}` on

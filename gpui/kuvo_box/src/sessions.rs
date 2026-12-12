@@ -50,8 +50,13 @@ pub struct Facts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub directory: String,
+    /// The title it was given, to be edited: none until it has one. What to call it is
+    /// [`Facts::shown_title`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// What its box calls it, with or without a title of its own.
+    #[serde(default, rename = "displayTitle", skip_serializing_if = "Option::is_none")]
+    pub display_title: Option<String>,
     #[serde(default)]
     pub created: f64,
     /// When it last changed (ms): the lists' order.
@@ -250,6 +255,10 @@ impl Messages {
     }
 }
 
+/// COMPAT(2027-03-11): what a session without a title is called where its box doesn't say
+/// (`displayTitle`), or hasn't listed it yet. Goes, but for one not listed yet, once every box says.
+pub const UNTITLED: &str = "New Session";
+
 impl Facts {
     /// Whether it's at work or waiting on you.
     pub fn is_ongoing(&self) -> bool {
@@ -260,6 +269,10 @@ impl Facts {
     /// as the app's stand-in's rows do. Goes once every box and the stand-in say `atWork`.)
     pub fn is_at_work(&self) -> bool {
         self.at_work.unwrap_or_else(|| self.is_running())
+    }
+    /// What to call it, as its box says.
+    pub fn shown_title(&self) -> &str {
+        self.display_title.as_deref().unwrap_or_else(|| self.title.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or(UNTITLED))
     }
     pub fn is_pinned(&self) -> bool {
         self.pinned == Some(true)
@@ -284,6 +297,9 @@ impl Facts {
 pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What its box calls it, with or without a name of its own ([`project_name`]).
+    #[serde(default, rename = "displayName", skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<f64>,
     #[serde(default, deserialize_with = "count")]
@@ -311,7 +327,21 @@ pub struct ShowMore {
     pub count: u64,
 }
 
-/// A project's list as far as a cursor shows it (`kuvo/sessions/page`): its sessions in the box's
+/// A list that isn't a project's, as its box cuts it: its first sessions in the order they show,
+/// how many it has in all, and what "Show more" adds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CutList {
+    pub shown: Vec<String>,
+    #[serde(default)]
+    pub total: u64,
+    /// When its newest session changed: its order may have, past those it shows first.
+    #[serde(default)]
+    pub updated: Option<f64>,
+    #[serde(default)]
+    pub more: Option<ShowMore>,
+}
+
+/// A list as far as a cursor shows it (`kuvo/sessions/page`): its sessions in the box's
 /// order, how many it has in all, and what "Show more" adds next.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Page {
@@ -398,6 +428,9 @@ pub struct Line {
     /// Whole projection from the box, even on delta lines (none from an older box).
     #[serde(default, rename = "unreadSessions")]
     pub unread_sessions: Option<Vec<UnreadTarget>>,
+    /// Chats as the box cuts it: whole in every line; none from a box before it did.
+    #[serde(default)]
+    pub chats: Option<CutList>,
 }
 
 /// An unread conversation reachable in Sessions, and the root/project where it is listed.
@@ -454,6 +487,7 @@ pub struct Listing {
     pending: Vec<String>,
     pending_computers: Vec<crate::areas::SetupComputer>,
     unread_sessions: Option<Vec<UnreadTarget>>,
+    chats: Option<CutList>,
 }
 
 /// The computer and native folder from a remote project key in the merged list
@@ -551,6 +585,12 @@ impl Listing {
         self.unread_sessions.iter().flatten().filter(move |target| target.project.as_deref() == project)
     }
 
+    /// COMPAT(2027-03-11): none from an older box, whose chats [`Listing::sidebar`] puts in order.
+    /// Chats, as the box orders and cuts it.
+    pub fn chats(&self) -> Option<&CutList> {
+        self.chats.as_ref()
+    }
+
     /// Project `key` as the box lists it.
     pub fn project(&self, key: &str) -> Option<&Project> {
         self.projects.get(key)
@@ -583,6 +623,8 @@ impl Listing {
         let order_changed = self.project_order != line.project_order;
         let coverage_changed = self.pending_computers != line.pending_computers;
         let unread_changed = self.unread_sessions != line.unread_sessions;
+        let chats_changed = self.chats != line.chats;
+        self.chats = line.chats;
         self.unread_sessions = line.unread_sessions;
         self.pending_computers = line.pending_computers;
         self.project_order = line.project_order;
@@ -615,7 +657,7 @@ impl Listing {
         self.projects = line.projects;
         self.needs_you = line.needs_you;
         self.pending = line.pending.unwrap_or_default();
-        unread_changed || coverage_changed || archived_changed || start_changed || order_changed || !was_read || sessions_changed || projects_changed || before.0 != self.pending || before.1 != self.needs_you
+        chats_changed || unread_changed || coverage_changed || archived_changed || start_changed || order_changed || !was_read || sessions_changed || projects_changed || before.0 != self.pending || before.1 != self.needs_you
     }
 
     /// The sidebar a client draws from it ([`sidebar`]).
@@ -730,9 +772,10 @@ fn sidebar_with_order(sessions: &HashMap<String, Facts>, projects: &HashMap<Stri
     Sidebar { pinned, chats, projects }
 }
 
-/// A project's name: as its box's list names it, else its folder's.
+/// What to call a project, as its box says.
+/// COMPAT(2027-03-11): where it doesn't (`displayName`), by its own name, else its folder's.
 pub fn project_name(directory: &str, projects: &HashMap<String, Project>) -> String {
-    if let Some(name) = projects.get(directory).and_then(|project| project.name.clone()) {
+    if let Some(name) = projects.get(directory).and_then(|project| project.display_name.clone().or_else(|| project.name.clone())) {
         return name;
     }
     let trimmed = directory.trim_end_matches('/');
@@ -795,6 +838,66 @@ mod project_key_tests {
         for folder in ["/Users/sam/website", "/Users/sam/a:b", r"C:\Users\sam\billing", "C:/Users/sam/billing", r"\\nas\projects\site", "relative:thing", ""] {
             assert_eq!(project_elsewhere(folder), None, "{folder}");
         }
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn line(more: serde_json::Value) -> Line {
+        let mut line = json!({
+            "at": "1", "full": true, "archivedGroups": [],
+            "sessions": { "ses_a": { "kind": "chat", "directory": "/chats", "updated": 1 }, "ses_b": { "kind": "chat", "directory": "/chats", "updated": 2, "title": "Plan" } },
+            "projects": { "/work/garden": { "asking": 0, "working": 0 } },
+        });
+        for (field, value) in more.as_object().unwrap() {
+            line[field] = value.clone();
+        }
+        serde_json::from_value(line).expect("the line reads")
+    }
+
+    /// What to call a row is its box's to say; its own title stays none, so it can still be named.
+    #[test]
+    fn a_row_is_called_what_its_box_says_and_keeps_its_own_title() {
+        let mut listing = Listing::new();
+        listing.take(line(json!({
+            "sessions": { "ses_a": { "kind": "chat", "directory": "/chats", "updated": 1, "displayTitle": "Untitled there" } },
+            "projects": { "/work/garden": { "asking": 0, "working": 0, "displayName": "The garden" } },
+        })));
+        let facts = listing.facts("ses_a").unwrap();
+        assert_eq!((facts.shown_title(), facts.title.as_deref()), ("Untitled there", None));
+        assert_eq!(project_name("/work/garden", listing.projects()), "The garden");
+        assert_eq!(listing.project("/work/garden").unwrap().name, None);
+        assert_eq!(listing.named("untitled there"), ["ses_a"], "the search finds it by those words");
+    }
+
+    /// A box before it said them: named as they always were, with its chats put in order here.
+    #[test]
+    fn an_older_boxs_rows_and_chats_read_as_they_did() {
+        let mut listing = Listing::new();
+        listing.take(line(json!({})));
+        assert_eq!(listing.facts("ses_a").unwrap().shown_title(), "New Session");
+        assert_eq!(listing.facts("ses_b").unwrap().shown_title(), "Plan");
+        assert_eq!(project_name("/work/garden", listing.projects()), "garden");
+        assert_eq!(listing.chats(), None);
+        assert_eq!(listing.sidebar().chats, ["ses_b", "ses_a"]);
+    }
+
+    /// Chats is the box's, in its order; a line that changes it alone is a change.
+    #[test]
+    fn chats_are_the_boxs_and_a_change_of_them_alone_is_told() {
+        let cut = |shown: serde_json::Value, total: u64| line(json!({ "chats": { "shown": shown, "total": total, "more": { "cursor": "m5000.0", "count": 1 } } }));
+        let mut listing = Listing::new();
+        assert!(listing.take(cut(json!(["ses_a"]), 2)));
+        assert_eq!(listing.chats().unwrap().shown, ["ses_a"]);
+        assert_eq!(listing.chats().unwrap().more.as_ref().map(|more| more.count), Some(1));
+        assert!(!listing.take(cut(json!(["ses_a"]), 2)));
+        assert!(listing.take(cut(json!(["ses_b"]), 2)));
+        let none = line(json!({ "sessions": {}, "chats": { "shown": [], "total": 0 } }));
+        listing.take(none);
+        assert!(listing.chats().unwrap().shown.is_empty(), "none is a list too");
     }
 }
 

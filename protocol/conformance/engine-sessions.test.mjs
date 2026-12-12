@@ -1460,6 +1460,15 @@ test("a project query accepts a Windows key while route paths keep their separat
   const page = await request(record, "GET", route + encodeURIComponent(key));
   assert.equal(page.status, 200, page.text);
   assert.deepEqual(page.json, { project: key, sessions: [], total: 0, more: null });
+  // Chats and Pinned are paged by their own names, with none in them too; a cursor of neither's is refused.
+  for (const list of ["chats", "pinned"]) {
+    for (const cursor of ["", "&cursor=s5000.0", "&cursor=m5000.0"]) {
+      const answer = await request(record, "GET", route + list + cursor);
+      assert.equal(answer.status, 200, answer.text);
+      assert.deepEqual(answer.json, { project: list, sessions: [], total: 0, more: null });
+    }
+    assert.equal((await request(record, "GET", route + list + "&cursor=x5000.0")).status, 400);
+  }
   for (const badKey of ["C:\\Kuvo\\..\\Example", "/Kuvo/../Example"]) {
     assert.equal((await request(record, "GET", route + encodeURIComponent(badKey))).status, 400);
   }

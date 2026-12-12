@@ -264,6 +264,96 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
 }
 
+/// Every row says what to call it, and Chats and Pinned come in the order they show, cut at six:
+/// with none, with just six, with one more, and as rows are pinned, archived and filed elsewhere.
+/// The title and the name someone gave stay what they are (none).
+#[tokio::test]
+async fn rows_are_named_and_chats_and_pinned_are_cut_in_the_order_they_show() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("box")).unwrap();
+    std::fs::write(
+        home.path().join("box/projects.json"),
+        serde_json::to_vec(&json!({"projects": [{"directory": "/work/app", "name": "App"}, {"directory": "/work/garden"}]})).unwrap(),
+    )
+    .unwrap();
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_app", "In a project", "/work/app", json!({})));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone());
+    let list = LocalSessions::start(engine.clone());
+    let listed = |id: &'static str| move |list: &SessionCatalog| list.row(id).is_some();
+
+    // None of either yet: said so, not left out.
+    let first = said(&until(&list, "the project's session", listed("ses_app")).await);
+    assert_eq!(first["chats"], json!({"shown": [], "total": 0}));
+    assert_eq!(first["pinned"], json!({"shown": [], "total": 0}));
+    assert_eq!(first["projects"]["/work/app"]["displayName"], "App");
+    assert_eq!(first["projects"]["/work/garden"]["displayName"], "garden");
+    assert_eq!(first["projects"]["/work/garden"].get("name"), None);
+
+    // Six chats (two as new as each other: by id), one without a title: all shown, nothing more.
+    let at = |activity: u64, more: Value| {
+        let mut fields = json!({"time": {"created": 1_700_000_000_000u64, "activity": 1_700_000_000_000u64 + activity}});
+        fields.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        fields
+    };
+    for (n, activity) in [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 50)] {
+        stand.write(header(&format!("ses_chat{n}"), &format!("Chat {n}"), "/scratch/chat", at(activity, json!({}))));
+    }
+    let mut untitled = header("ses_chat3", "", "/scratch/chat", at(30, json!({})));
+    untitled.as_object_mut().unwrap().remove("title");
+    stand.write(untitled);
+    list.refresh();
+    let six = until(&list, "six chats", |list| (1..=6).all(|n| list.row(&format!("ses_chat{n}")).is_some())).await;
+    let answer = said(&six);
+    assert_eq!(answer["chats"], json!({
+        "shown": ["ses_chat5", "ses_chat6", "ses_chat4", "ses_chat3", "ses_chat2", "ses_chat1"],
+        "total": 6, "updated": 1_700_000_000_050u64,
+    }));
+    assert_eq!(answer["sessions"]["ses_chat3"]["displayTitle"], "New Session");
+    assert_eq!(answer["sessions"]["ses_chat3"].get("title"), None, "its own title is still none");
+    assert_eq!(answer["sessions"]["ses_chat4"]["displayTitle"], "Chat 4");
+    assert_eq!(six.title("ses_chat3"), None);
+
+    // A seventh, pinned and the oldest: first in Chats, and one is left for "Show more". Pinned
+    // has it and the project's pinned one, newest first; an archived one is in neither.
+    let pinned = |activity: u64| at(activity, json!({"metadata": {"kuvo.pinned": true}}));
+    stand.write(header("ses_chat0", "Kept at hand", "/scratch/chat", pinned(1)));
+    stand.write(header("ses_app", "In a project", "/work/app", pinned(5)));
+    stand.write(header("ses_gone", "Put away", "/scratch/chat", at(90, json!({"metadata": {"kuvo.pinned": true, "kuvo.archived": true}}))));
+    list.refresh();
+    let mixed = |list: &SessionCatalog| {
+        list.row("ses_chat0").is_some() && list.row("ses_gone").is_some()
+            && list.row("ses_app").is_some_and(|row| row.flag("pinned"))
+    };
+    let seven = until(&list, "the pinned ones", mixed).await;
+    let answer = said(&seven);
+    assert_eq!(answer["chats"], json!({
+        "shown": ["ses_chat0", "ses_chat5", "ses_chat6", "ses_chat4", "ses_chat3", "ses_chat2"],
+        "total": 7, "updated": 1_700_000_000_050u64, "more": {"cursor": "s5000.0", "count": 1},
+    }));
+    assert_eq!(answer["pinned"], json!({
+        "shown": ["ses_app", "ses_chat0"], "total": 2, "updated": 1_700_000_000_005u64,
+    }));
+    assert_eq!(answer, fresh(&engine, "the pinned ones", mixed).await);
+
+    // Its cursor gives them all.
+    let snapshot = list.snapshot.borrow().clone().unwrap();
+    let (shown, _) = super::parse_cursor("s5000.0", 's').unwrap();
+    let all = super::cut_list(snapshot.sessions.cut(super::CutList::Chats), shown);
+    assert_eq!(all["shown"], json!(["ses_chat0", "ses_chat5", "ses_chat6", "ses_chat4", "ses_chat3", "ses_chat2", "ses_chat1"]));
+    assert_eq!(all.get("more"), None);
+
+    // One archived and the pinned one gone: six again, with nothing more.
+    stand.write(header("ses_chat6", "Chat 6", "/scratch/chat", at(50, json!({"metadata": {"kuvo.archived": true}}))));
+    stand.remove("ses_chat0");
+    list.refresh();
+    let fewer = |list: &SessionCatalog| list.row("ses_chat0").is_none() && list.row("ses_chat6").is_some_and(|row| row.flag("archived"));
+    let answer = said(&until(&list, "fewer chats", fewer).await);
+    assert_eq!(answer["chats"]["shown"], json!(["ses_chat5", "ses_chat4", "ses_chat3", "ses_chat2", "ses_chat1"]));
+    assert_eq!(answer["chats"]["total"], 5);
+    assert_eq!(answer["pinned"]["shown"], json!(["ses_app"]));
+}
+
 #[tokio::test]
 async fn read_only_helpers_name_the_conversation_to_write_to() {
     let home = tempfile::tempdir().unwrap();

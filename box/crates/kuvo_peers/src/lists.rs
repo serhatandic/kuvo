@@ -29,6 +29,8 @@ pub type RowComputer = GetKuvoSessionsListStatus200ProjectsItemOn;
 pub type Ask = GetKuvoSessionsListStatus200NeedsYouItemAsks;
 pub type Queue = GetKuvoSessionsQueuesEventsStatus200QueuesItem;
 type NeedsYou = GetKuvoSessionsListStatus200NeedsYouItem;
+/// Chats or Pinned, cut as a project's list is.
+type CutList = GetKuvoSessionsListStatus200Chats;
 
 /// One of your other computers' bots as it last told this box (`View::bots_told`).
 pub struct BotsTold<'a> {
@@ -642,6 +644,8 @@ fn sidebar_changes(before: &SidebarLine, next: &SidebarLine) -> Option<SidebarLi
         pending,
         pull_reasons,
         unread_sessions,
+        chats,
+        pinned,
     } = next;
     let changed: BTreeMap<String, Facts> = sessions
         .iter()
@@ -660,7 +664,9 @@ fn sidebar_changes(before: &SidebarLine, next: &SidebarLine) -> Option<SidebarLi
         && *needs_you == before.needs_you
         && *pending == before.pending
         && *pull_reasons == before.pull_reasons
-        && *unread_sessions == before.unread_sessions;
+        && *unread_sessions == before.unread_sessions
+        && *chats == before.chats
+        && *pinned == before.pinned;
     (!same).then(|| SidebarLine {
         pending_computers: pending_computers.clone(),
         at: at.clone(),
@@ -675,6 +681,8 @@ fn sidebar_changes(before: &SidebarLine, next: &SidebarLine) -> Option<SidebarLi
         pending: pending.clone(),
         pull_reasons: pull_reasons.clone(),
         unread_sessions: unread_sessions.clone(),
+        chats: chats.clone(),
+        pinned: pinned.clone(),
     })
 }
 
@@ -851,7 +859,7 @@ impl View {
                     .filter(|row| self.lists_owner(&row.id, &origin.computer.id, now))
                     .map(|row| GetKuvoSetupSessionsEventsStatus200SessionsItem {
                         id: row.id.clone(),
-                        facts: row.facts.clone(),
+                        facts: named_session(row.facts.clone()),
                         actions: origin.session_actions(&row.actions),
                         computer: origin.computer.clone(),
                         away: origin.away(),
@@ -863,7 +871,7 @@ impl View {
             projects.extend(lists.projects.iter().map(|row| {
                 GetKuvoSetupSessionsEventsStatus200ProjectsItem {
                     directory: row.directory.clone(),
-                    facts: row.facts.clone(),
+                    facts: named_project(&row.directory, row.facts.clone()),
                     computer: origin.computer.clone(),
                     away: origin.away(),
                     last_seen: origin.last_seen(),
@@ -1011,7 +1019,7 @@ impl View {
             .map(|(id, row)| {
                 let mut facts = row.facts.clone();
                 facts.computer = Some(local.clone());
-                (id.clone(), facts)
+                (id.clone(), named_session(facts))
             })
             .collect();
         let mut projects: BTreeMap<_, _> = local_list
@@ -1020,7 +1028,7 @@ impl View {
             .map(|(id, facts)| {
                 let mut facts = facts.clone();
                 facts.computer = Some(local.clone());
-                (id.clone(), facts)
+                (id.clone(), named_project(id, facts))
             })
             .collect();
         let project_order = local_list
@@ -1068,7 +1076,7 @@ impl View {
                 {
                     continue;
                 }
-                let mut facts = row.facts.clone();
+                let mut facts = named_session(row.facts.clone());
                 facts.computer = Some(origin.computer.clone());
                 facts.on = Some(origin.remote(&row.actions));
                 if facts.kind == Kind::Project {
@@ -1135,6 +1143,8 @@ impl View {
             unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
                 session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
             }).collect()),
+            chats: Some(cut_list(sessions.iter().filter(|(_, facts)| in_chats(facts)), FIRST_SHOWN)),
+            pinned: Some(cut_list(sessions.iter().filter(|(_, facts)| in_pinned(facts)), FIRST_SHOWN)),
             at: local_list.map_or_else(
                 || "peers".into(),
                 |list| format!("{}.{}", list.epoch, list.seq),
@@ -1314,12 +1324,79 @@ fn waits(facts: &Facts) -> bool {
         && facts.away != Some(true)
 }
 
+/// A folder's own name, on whichever computer it is: a Windows path's parts end at either slash.
 fn base_name(path: &str) -> &str {
-    path.trim_end_matches('/')
-        .rsplit('/')
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    let ends: &[char] = if drive || path.starts_with("\\\\") { &['/', '\\'] } else { &['/'] };
+    path.trim_end_matches(ends)
+        .rsplit(ends)
         .next()
         .filter(|part| !part.is_empty())
         .unwrap_or(path)
+}
+
+/// A session's row with the words to show for it (`displayTitle`), its title kept as it is. (Made
+/// here for another computer's row too: one from an earlier Kuvo says none.)
+fn named_session(mut facts: Facts) -> Facts {
+    facts.display_title = Some(kuvo_protocol::display_words::session_title(facts.title.as_deref()).to_owned());
+    facts
+}
+
+/// The project in `directory` with the name to show for it (`displayName`): its own, else its
+/// folder's.
+fn named_project(directory: &str, mut facts: ProjectFacts) -> ProjectFacts {
+    facts.display_name = Some(facts.name.as_deref().filter(|name| !name.is_empty()).unwrap_or_else(|| base_name(directory)).to_owned());
+    facts
+}
+
+/// Whether Chats lists a session: a conversation of no project, on any of your computers.
+fn in_chats(facts: &Facts) -> bool {
+    facts.kind == Kind::Chat && facts.archived != Some(true)
+}
+
+/// Whether Pinned lists a session.
+fn in_pinned(facts: &Facts) -> bool {
+    facts.pinned == Some(true) && facts.archived != Some(true) && matches!(facts.kind, Kind::Chat | Kind::Project)
+}
+
+/// How many sessions a list shows before "Show more".
+const FIRST_SHOWN: usize = 6;
+/// The most a list shows however often it's opened.
+const MOST_SHOWN: usize = 5000;
+
+/// Chats' or Pinned's rows as they show, pinned first, then the newest, cut at `shown`. "Show more"
+/// adds all the rest at once; its cursor names this list, of all your computers (`m`), beside the
+/// one `kuvo/sessions/list` gives for this computer's alone.
+fn cut_list<'a>(rows: impl Iterator<Item = (&'a String, &'a Facts)>, shown: usize) -> CutList {
+    let mut rows: Vec<_> = rows.collect();
+    let total = rows.len();
+    let updated = rows
+        .iter()
+        .map(|(_, facts)| &facts.updated)
+        .max_by(|a, b| number(a).total_cmp(&number(b)))
+        .cloned();
+    let order = |(id, a): &(&String, &Facts), (other, b): &(&String, &Facts)| {
+        (b.pinned == Some(true))
+            .cmp(&(a.pinned == Some(true)))
+            .then(newest(&a.updated, &b.updated))
+            .then(id.cmp(other))
+    };
+    if shown < total {
+        rows.select_nth_unstable_by(shown, order);
+        rows.truncate(shown);
+    }
+    rows.sort_by(order);
+    let count = total.min(MOST_SHOWN).saturating_sub(shown);
+    CutList {
+        shown: rows.into_iter().map(|(id, _)| id.clone()).collect(),
+        total: total.into(),
+        updated,
+        more: (count > 0).then(|| GetKuvoSessionsListStatus200ChatsMore {
+            cursor: format!("m{MOST_SHOWN}.0"),
+            count: count.into(),
+        }),
+    }
 }
 
 fn ordered_projects(projects: &BTreeMap<String, ProjectFacts>) -> Vec<String> {
@@ -1405,6 +1482,21 @@ pub fn page(
     shown: usize,
     step: u32,
 ) -> routes::get_kuvo_sessions_page::Status200 {
+    // (A project's key is a whole path: never one of these.)
+    let holds: Option<fn(&Facts) -> bool> = match project {
+        "chats" => Some(in_chats),
+        "pinned" => Some(in_pinned),
+        _ => None,
+    };
+    if let Some(holds) = holds {
+        let list = cut_list(sessions.iter().filter(|(_, facts)| holds(facts)), shown);
+        return routes::get_kuvo_sessions_page::Status200 {
+            project: project.into(),
+            sessions: list.shown,
+            total: list.total,
+            more: list.more.map_or(Nullable::Null(Null), Nullable::Value),
+        };
+    }
     let mut rows: Vec<_> = sessions
         .iter()
         .filter(|(_, facts)| {
@@ -1477,8 +1569,10 @@ fn peer_projects(
                 Nullable::Value(more) => Some(more),
                 Nullable::Null(_) => None,
             };
-            let facts = ProjectFacts {
+            let directory = project.strip_prefix(origin.computer.id.as_str()).and_then(|rest| rest.strip_prefix(':')).unwrap_or(&project);
+            let facts = named_project(directory, ProjectFacts {
                 folders: None,
+                display_name: None,
                 name: names.remove(&project),
                 updated,
                 asking: asking.into(),
@@ -1488,7 +1582,7 @@ fn peer_projects(
                 shown: Some(page.sessions),
                 total: Some(page.total),
                 more,
-            };
+            });
             (project, facts)
         })
         .collect()
