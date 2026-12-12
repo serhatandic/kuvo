@@ -206,12 +206,20 @@ computer with a byte-identical copy answers that it's free, and marks its own fo
 shared one once the library reaches it; nothing is rewritten. A computer with a different copy
 blocks it: neither is changed, each computer keeps its own, the list row says "Only on
 <computer>", and the skill's page says which computer has a different one. A computer that is
-away, or that has the name in its own Recently Deleted, holds it up too: a removal goes by name,
-so a different copy kept beside a shared one would go with it, and a deleted one isn't brought
-back. A computer that still keeps its own copy beside a shared one (made by an older route)
+away, or that has the name in its own Recently Deleted, holds it up too: on an older version a
+removal goes by name, so a different copy kept beside a shared one would go with it, and a deleted
+one isn't brought back. A computer that still keeps its own copy beside a shared one (made by an older route)
 says so on its row ("<computer> uses its own version") and page. An invalid or mismatched folder
 name, hidden entries other than a source record file and `.DS_Store` files, links or an
 over-limit package keep it on its computer. A removed name is never taken in.
+
+Removing a shared skill moves each computer's copy of it to Recently Deleted. The copies are the
+folders with Kuvo's marker (`.kuvo-marketplace.json`), which an edited copy keeps. A folder by that
+name without the marker is the computer's own: it stays, is listed as "Only on <computer>", is left
+out of that computer's `removed-skills.json` so its agents still have it, and isn't shared. Deleting
+it goes to that computer's Recently Deleted with no setup-wide record, so restoring it brings it
+back there alone. A removal whose record has no `managed` (a skill that was never shared, or a
+built-in one) says nothing about whose copy is whose, and still goes by name on every computer.
 
 Older client routes remain available for compatibility while old clients
 use them. The Marketplace's old form PATCH now writes only shared packages

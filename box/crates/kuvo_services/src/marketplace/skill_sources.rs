@@ -16,6 +16,13 @@ pub const AGENT_PLACES: &[&str] = &[".claude", ".codex", ".agents", ".cursor", "
 #[derive(Debug, Clone)]
 pub struct FolderSkill { pub id: String, pub title: String, pub summary: String, pub folder: PathBuf, pub text: String }
 
+impl FolderSkill {
+    /// By its SKILL.md's name or its folder's.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.id == name || self.folder.file_name().is_some_and(|base| base == name)
+    }
+}
+
 pub use kuvo_setup::marketplace_data::BuiltinSkill;
 
 #[derive(Debug, Clone)]

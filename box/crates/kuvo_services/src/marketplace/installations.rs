@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    skill_sources::{archive_skill, archived_skill_checked, stored_skills, owned_skill_path, recover_archives, restore_archive},
+    skill_sources::{FolderSkill, archive_skill, archived_skill_checked, stored_skills, owned_skill_path, recover_archives, restore_archive},
 };
 
 const SAVE_ERR: &str = "The main computer couldn’t save the Marketplace change.";
@@ -140,6 +140,21 @@ impl InstallationsStore {
         }
     }
 
+    /// This computer's own skills that share the name of a removed shared one. Every copy of the
+    /// shared one carries Kuvo's marker, an edited copy too, so a folder without it is this
+    /// computer's own and stays. A removal that wasn't of a shared skill (no `managed`) gives no
+    /// such proof and goes by name.
+    pub(crate) fn kept_own(&self, state: &Installations) -> Vec<FolderSkill> {
+        let (shared, local): (Vec<&RemovedSkill>, Vec<&RemovedSkill>) = state.removed_skills.iter().flatten()
+            .filter(|r| r.restored != Some(true)).partition(|r| r.managed.is_some());
+        if shared.is_empty() { return Vec::new(); }
+        let only: HashSet<String> = shared.iter().map(|r| r.name.clone()).collect();
+        stored_skills(&self.home, &self.skills.skills_dir, Some(&only)).into_iter().filter(|skill| {
+            !local.iter().any(|r| skill.is_named(&r.name))
+                && matches!(fs::symlink_metadata(skill.folder.join(MARKETPLACE_SKILL)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        }).collect()
+    }
+
     pub fn project_skills(&self, state: Option<&Installations>, _discovered: &[PathBuf]) -> Vec<String> {
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
         let Ok(_guard) = OwnedLock::acquire(&self.skills.projection_lock(), Duration::from_secs(15)) else {
@@ -159,7 +174,9 @@ impl InstallationsStore {
         let mut problems = Vec::new();
         let removals: HashMap<&str, &RemovedSkill> = state.removed_skills.as_deref().into_iter().flatten()
             .filter(|r| r.restored != Some(true)).map(|r| (r.name.as_str(), r)).collect();
-        let mut removed_names: Vec<&str> = removals.keys().copied().collect();
+        // (A name this computer keeps its own skill by isn't off for its agents.)
+        let kept = self.kept_own(state);
+        let mut removed_names: Vec<&str> = removals.keys().copied().filter(|name| !kept.iter().any(|skill| skill.is_named(name))).collect();
         removed_names.sort();
         let names_json = serde_json::to_string(&removed_names).unwrap_or_else(|_| "[]".into());
         if (!removals.is_empty() || self.removed_file.exists()) && kuvo_store::files::text_of(&self.removed_file).as_deref() != Some(names_json.as_str()) {
@@ -203,11 +220,13 @@ impl InstallationsStore {
             }
         }
 
-        if !removals.is_empty() {
-            let only: HashSet<String> = removals.keys().map(|s| (*s).to_owned()).collect();
+        // A removed shared skill's own copies go below, by their marker.
+        let by_name: HashMap<&str, &RemovedSkill> = removals.iter().filter(|(_, r)| r.managed.is_none()).map(|(name, r)| (*name, *r)).collect();
+        if !by_name.is_empty() {
+            let only: HashSet<String> = by_name.keys().map(|s| (*s).to_owned()).collect();
             for skill in stored_skills(&self.home, &self.skills.skills_dir, Some(&only)) {
                 let base = skill.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let Some(rem) = removals.get(skill.id.as_str()).or_else(|| removals.get(base.as_str())) else { continue };
+                let Some(rem) = by_name.get(skill.id.as_str()).or_else(|| by_name.get(base.as_str())) else { continue };
                 if archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &skill.folder, &rem.name, &rem.key).is_err() {
                     problems.push(format!("Couldn’t move {} to Recently Deleted on this computer.", skill.title));
                     return problems;
