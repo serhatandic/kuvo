@@ -4,6 +4,11 @@
 use super::{Answers, Shape, reply_fields::add};
 use std::error::Error;
 
+/// What a bot's row says and how it's marked (`src/bot_words.rs`). A mark's kind is open: a
+/// client draws none for one it doesn't know.
+const BOT_LINE: &str = r#"{"object":{"words":"string","waiting?":"string","waking?":{"literal":true},"kept?":"string"}}"#;
+const BOT_MARK: &str = r#"{"object":{"kind":"string","words":"string","short?":"string"}}"#;
+
 fn time(
     answer: &mut Shape,
     path: &[&str],
@@ -133,7 +138,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     time(answer, &[rows, "*"], "wakesWords", "wakesShort")?;
                     add(answer, &[rows, "*"], "wakeScheduled", r#""string""#)?;
                     add(answer, &[rows, "*"], "wakeChip", r#""string""#)?;
+                    add(answer, &[rows, "*"], "line", BOT_LINE)?;
+                    add(answer, &[rows, "*"], "mark", BOT_MARK)?;
                 }
+                add(answer, &["bots", "*"], "modelWords", r#""string""#)?;
                 time(
                     answer,
                     &["elsewhere", "*"],

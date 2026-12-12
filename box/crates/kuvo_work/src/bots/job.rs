@@ -449,7 +449,7 @@ pub fn given_job_fields(
         Some(Value::String(line)) => {
             let line = job_line(&plain_name(line));
             if line.chars().count() > 200 {
-                return Err("Shorten Job to 200 characters or fewer.");
+                return Err(kuvo_protocol::bot_words::SHORTEN_JOB);
             }
             Some(line)
         }
@@ -460,7 +460,7 @@ pub fn given_job_fields(
         Some(Value::String(details)) => {
             let details = trimmed(details).to_owned();
             if details.chars().count() > 8_000 {
-                return Err("Shorten Instructions to 8,000 characters or fewer.");
+                return Err(kuvo_protocol::bot_words::SHORTEN_INSTRUCTIONS);
             }
             Some(details)
         }

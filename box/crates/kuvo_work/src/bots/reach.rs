@@ -5,7 +5,7 @@ use kuvo_engine::BotEngine;
 use serde_json::{Value, json};
 
 /// A model that runs here: its provider and id, its name and efforts, and other ids it's known by.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Usable {
     pub provider: String,
     pub id: String,
@@ -15,28 +15,29 @@ pub struct Usable {
     pub retiring: bool,
 }
 
+impl Usable {
+    /// A row of the models offered.
+    pub fn of(row: &Value) -> Option<Self> {
+        let strings = |value: &Value| -> Vec<String> {
+            let list = value.as_array().into_iter().flatten();
+            list.filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        let id = row.get("id")?.as_str()?;
+        let name = row["name"].as_str().filter(|name| !name.is_empty());
+        Some(Self {
+            provider: row.get("providerID")?.as_str()?.to_owned(),
+            id: id.to_owned(),
+            name: name.unwrap_or(id).to_owned(),
+            efforts: strings(&row["efforts"]),
+            aliases: strings(&row["aliases"]),
+            retiring: row["retiring"] == true,
+        })
+    }
+}
+
 /// The coding agents' models here: those that run, with their efforts.
 pub async fn usable_agent_models(engine: &BotEngine) -> Vec<Usable> {
-    let strings = |value: &Value| -> Vec<String> {
-        let list = value.as_array().into_iter().flatten();
-        list.filter_map(Value::as_str).map(str::to_owned).collect()
-    };
-    let models = engine.agent_models().await;
-    models
-        .iter()
-        .filter_map(|each| {
-            let id = each.get("id")?.as_str()?;
-            let name = each["name"].as_str().filter(|name| !name.is_empty());
-            Some(Usable {
-                provider: each.get("providerID")?.as_str()?.to_owned(),
-                id: id.to_owned(),
-                name: name.unwrap_or(id).to_owned(),
-                efforts: strings(&each["efforts"]),
-                aliases: strings(&each["aliases"]),
-                retiring: each["retiring"] == true,
-            })
-        })
-        .collect()
+    engine.agent_models().await.iter().filter_map(Usable::of).collect()
 }
 
 /// The model named `model` among `models`: by its own id, else one it's an alias of.

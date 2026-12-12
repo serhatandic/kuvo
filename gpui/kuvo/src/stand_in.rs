@@ -202,6 +202,9 @@ struct State {
     agents_unknown: bool,
     /// Your starred models, as `kuvo/models/starred` keeps them.
     starred: Vec<Value>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
+    /// It lists its bots without their words (a box before `line`, `mark` and `modelWords`).
+    bots_unworded: bool,
     /// More models besides, from other providers (a box with hundreds: shots and timings).
     more_models: usize,
     /// Your Claude Code accounts (name, plan), the agent's own sign-in first; none: as before.
@@ -1691,6 +1694,21 @@ impl StandIn {
         let now = state.made.unwrap_or_else(now_ms);
         state.bots.add(id, name, look, now);
         state.sync_bots();
+    }
+
+    /// What the box says `bot`'s model and effort are, in its words (`modelWords`).
+    pub fn set_bot_model_words(&self, bot: &str, words: &str) {
+        let mut state = self.state();
+        if let Some(row) = state.bots.bots.iter_mut().find(|row| row["id"] == json!(bot)) {
+            row["modelWords"] = json!(words);
+        }
+        state.sync_bots();
+    }
+
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
+    /// Lists its bots as a box from before their words does.
+    pub fn bots_unworded(&self) {
+        self.state().bots_unworded = true;
     }
 
     /// What `bot` is doing now, as its box says it (`bots.now`): those following the bots hear it.
@@ -5324,7 +5342,11 @@ impl StandIn {
     fn worded(&self, request: &Request, mut response: Response) -> Response {
         let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
         if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
-            worded::word(request.route(), &mut value, self.state().made.unwrap_or_else(now_ms));
+            let (now, unworded) = { let state = self.state(); (state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+            worded::word(request.route(), &mut value, now);
+            if unworded {
+                worded::unword_bots(request.route(), &mut value);
+            }
             response.body = value.to_string().into_bytes();
         }
         response
@@ -5337,8 +5359,13 @@ impl StandIn {
         if status >= 300 {
             return Stream { status, content_type, reader, closer };
         }
-        let (route, now) = (request.route().to_owned(), self.state().made.unwrap_or_else(now_ms));
-        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| worded::word(&route, value, now)));
+        let (route, now, unworded) = { let state = self.state(); (request.route().to_owned(), state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| {
+            worded::word(&route, value, now);
+            if unworded {
+                worded::unword_bots(&route, value);
+            }
+        }));
         Stream { status, content_type, reader, closer }
     }
 

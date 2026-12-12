@@ -392,6 +392,31 @@ describe("a client with no rules of its own", () => {
     await opened(bot.session, open => says(open, "The build is green."), "its answer");
   });
 
+  test("says what a bot is doing, its mark, its model and why a change was refused, from the box", { timeout: 120000 }, async () => {
+    const offered = await until(async () => (await client.offeredModels()).json?.models?.find(each => each.providerID === "codex-cli"),
+      "Codex's models were never offered.", 45000, 250);
+    const made = await client.makeBot("thin-client-marks", { name: "Marks", model: { providerID: offered.providerID, id: offered.id } });
+    assert.equal(made.status, 201, made.text);
+    const { id, session } = made.json.bot;
+    await opened(session, open => open.running === false && open.data.some(row => row.type === "idle"), "its greeting");
+    let drawn;
+    const shows = (wanted, what) => until(async () => {
+      drawn = draw.bot((await client.bots()).json.bots.find(each => each.id === id));
+      return Object.entries(wanted).every(([key, value]) => drawn[key] === value);
+    }, () => `The bot never showed ${what}: ${JSON.stringify(drawn)}`, 30000, 100);
+    codex.script("Watch the build", [words("k1", "Watching."), { until: "thin-marks-go" }, words("k2", "It passed.")]);
+    await send(session, "msg_thinMarks", "Watch the build");
+    try {
+      await shows({ line: "1 at work", mark: "At work" }, "it was at work");
+    } finally {
+      codex.go("thin-marks-go");
+    }
+    await shows({ line: "Last active just now", mark: "New reply" }, "its new reply");
+    await shows({ model: offered.efforts?.length ? `${offered.name} · Default` : offered.name }, "its model");
+    const refused = await client.makeBot("thin-client-nameless", { name: " " });
+    assert.deepEqual([refused.status, refused.json], [400, { message: "A bot needs a name.", reason: "explained" }]);
+  });
+
   test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
     // (Codex's update is bell news; each turn's news is for system notifications alone.)
     const bell = await until(() => seen("bell")?.notices && seen("bell"), "The bell never came.");
@@ -503,7 +528,6 @@ describe("a client with no rules of its own", () => {
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
-    ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
     ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
   ]) test.todo(`${what} (${item})`);
