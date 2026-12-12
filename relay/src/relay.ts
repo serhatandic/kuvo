@@ -114,6 +114,10 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     void options.custody!.wakePending().catch(() => {});
   }, 5_000) : undefined;
   custodySweep?.unref();
+  const leaseSweep = options.leases ? setInterval(() => {
+    void options.leases!.settle().catch(() => log('Could not save ended setup leases.'));
+  }, 5_000) : undefined;
+  leaseSweep?.unref();
   const noRefusals = (): Refusals => ({ connections: 0, setups: 0, slow: 0 });
   let refused = noRefusals();
   const devices = new Map<string, Device>();
@@ -396,9 +400,11 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     close: async () => {
       clearInterval(pinger);
       clearInterval(custodySweep);
+      clearInterval(leaseSweep);
       for (const socket of sockets.clients) socket.terminate();
       await new Promise<void>(resolve => sockets.close(() => resolve()));
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await options.leases?.close();
       await options.custody?.close();
     },
   };

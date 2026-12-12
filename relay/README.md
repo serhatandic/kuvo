@@ -40,6 +40,27 @@ It logs counts only, never an address or anything sent: once an hour, how many d
 connected, and how many connections and new setups its limits turned away and how many devices it
 cut off as too slow.
 
+## Setup leases on disk
+
+Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor
+is written there and flushed before it's answered, off the event loop; a setup's later changes wait
+for it. At most 128 saves wait at once, three of them being written; past that a change gets 503
+and its computer asks again. When a save fails, the change isn't granted. When it isn't certain
+whether it reached the disk, the setup is answered with what was certain before, and nothing more
+is granted until a save succeeds.
+
+A renewal that changes none of those stays in memory, and the record keeps its earlier end. A relay
+that closes leaves these renewals in `DATA_DIR/setup-lease-renewals.json`, which the next one takes
+up and removes. After a crash there's no such file: every lease is then taken to last until a
+minute after the start, the latest the crashed relay can have granted, and is reported so (a
+computer refuses a lease whose end goes back). Nobody can take over for two minutes after any start,
+as before. Leases that ended are written to their records within a few minutes.
+
+One relay at a time may use a `DATA_DIR`. An earlier relay reads these records as its own and
+ignores the renewals file, so going back to one shows leases in use ending when they were last
+written: each is right again at its main computer's next renewal. A setup whose main computer
+stopped in the last few minutes before going back may only be taken over once that computer is back.
+
 ## Deploy
 
 `docker compose up -d --build` runs it on `127.0.0.1:8790`, for a proxy in front that ends
