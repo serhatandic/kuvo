@@ -26,6 +26,7 @@ use kuvo_box::boxes::{Boxes, Options, Reach};
 use kuvo_box::link::{MemoryKeeper, WebSocketDial};
 use kuvo_box::link::relay::{Dial, Halves};
 use kuvo_box::local::{LocalServer, Speaker};
+use kuvo_box::transport::Request;
 use serde_json::{Value, json};
 
 /// How long the two computers may take to start and join.
@@ -232,6 +233,21 @@ impl TwoComputers {
     /// B's box as an app on B itself has it: to see what reached B.
     pub fn on_b(&self) -> BoxClient {
         BoxClient::new(LocalServer::recorded(self.b.home.clone(), Speaker::App, "B"))
+    }
+
+    /// One integration on both, each with a token of its own, entered in the app on that computer
+    /// (nothing answers at its address, and entering a token there asks it nothing): its id.
+    pub fn integration_tokens(&self, on_a: &str, on_b: &str) -> &'static str {
+        let app = "token-example";
+        let path = format!("kuvo/marketplace/apps/{app}");
+        let added = self.app().send(&Request::post("kuvo/marketplace/apps/custom", json!({ "title": "Token example", "url": "https://localhost:9/mcp", "auth": "token" }))).expect("added on A");
+        assert!(added.is_success(), "{}: {}", added.status, String::from_utf8_lossy(&added.body));
+        for (client, key, token) in [(self.app(), &self.a.key, on_a), (self.on_b(), &self.b.key, on_b)] {
+            until("the integration there", Duration::from_secs(30), || client.value::<Value>(&Request::get(path.as_str())).ok().filter(|app| app["connection"] == "sign-in"));
+            let kept = client.send(&Request::post(format!("{path}/connect"), json!({ "computer": key, "token": token }))).expect("its token kept");
+            assert!(kept.is_success(), "{}", kept.status);
+        }
+        app
     }
 
     /// Asks computer `on`'s scripted agent (`acp.mjs` `agentsOn`): `call` is `agents.<method>`.

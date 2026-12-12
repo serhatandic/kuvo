@@ -2104,8 +2104,8 @@ fn an_integration_tokens_row_shows_its_token_in_the_vault(cx: &mut TestAppContex
     assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
 }
 
-/// Another computer picked while a token shows: its sheet goes with the page it was opened on, so a
-/// late answer has nowhere to show, and the other computer's page shows no token here.
+/// Another computer picked while a token shows: its sheet goes with the page it was opened on, and
+/// the other computer's page shows no token here. (A late answer: `settings_elsewhere`.)
 #[gpui::test]
 fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2120,8 +2120,14 @@ fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
     click(cx, "row-integration-github-here-key");
     click(cx, "settings-form-token-show");
     let sheet = view.read_with(cx, |view, _| view.form().expect("its sheet").downgrade());
+    // (The sheet is over the whole window: the list of computers behind it can't be pressed. Back, or
+    // a link to another computer's settings, still turns the page.)
+    let place = view.read_with(cx, |view, _| view.place());
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-vault");
+    assert!(shown(cx, "settings-form") && view.read_with(cx, |view, _| view.place()) == place);
+    view.update(cx, |view, cx| view.set_place("box/key_devbox/vault", cx));
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
     assert!(!shown(cx, "settings-form") && view.read_with(cx, |view, _| view.form().is_none()));
     assert!(sheet.upgrade().is_none(), "the sheet, and the token in it, are gone");
     click(cx, "row-integration-github-here-key");
