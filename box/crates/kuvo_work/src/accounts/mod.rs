@@ -4,6 +4,7 @@
 
 mod account_facts;
 mod first_run_agents;
+mod provider_reads;
 mod providers;
 mod returns;
 mod sign_in;
