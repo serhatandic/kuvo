@@ -15,7 +15,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 - Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
-- If a bot writes one of your saved Vault values in its reason for asking for something, like a password, the request, the bell and notifications show the item’s name instead. While the Vault can't be read, what it wrote is left out.
+- If a bot writes one of your saved Vault values in its reason for asking for something, like a password, the request, the bell and notifications show dots instead. While the Vault can't be read, what it wrote is left out.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.

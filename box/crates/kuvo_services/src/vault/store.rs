@@ -340,6 +340,12 @@ impl Vault {
         }
     }
 
+    /// A mark of an agent's `words` under this vault's own key (`asks::mark`), the same after a
+    /// restart; none while the key isn't here.
+    pub(super) fn words_mark(&self, words: &str) -> Option<String> {
+        Some(super::asks::mark(&self.file_key()?, words))
+    }
+
     pub(super) fn proves_unlock(&self, tag: &str, nonce: &str, proof: &str) -> bool {
         matches!(&self.backend, Backend::Encrypted(store) if store.proves_unlock(tag, nonce, proof))
     }

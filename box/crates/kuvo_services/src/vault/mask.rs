@@ -73,6 +73,21 @@ const MOST_EXPANDED: usize = 64 * 1024;
 /// Every form of every value is found in one pass over the output; where two overlap, the
 /// longest wins, so one value that contains another is hidden under the item it came from.
 pub fn mask(text: String, hidden: &[Hidden]) -> String {
+    // (Too many forms to search at once: nothing of the output is shown.)
+    replaced(text, hidden, |item| format!("[vault: {item}]")).unwrap_or_else(|| "[vault: output hidden]".into())
+}
+
+/// What stands for a value in words shown to the person. It says no item's name (one can be
+/// another item's value), and is shorter than any value the vault keeps, so it never is one.
+const DOTS: &str = "•••";
+
+/// The same, with every value as the same dots.
+pub(super) fn dots(text: String, hidden: &[Hidden]) -> String {
+    replaced(text, hidden, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
+}
+
+/// `text` with each value as `show` says for its item; none where there are too many forms to search.
+fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> Option<String> {
     let mut forms = Vec::new();
     for entry in hidden {
         if units(entry.value.expose()) < 4 {
@@ -102,22 +117,19 @@ pub fn mask(text: String, hidden: &[Hidden]) -> String {
         );
     }
     if forms.is_empty() {
-        return text;
+        return Some(text);
     }
     let text = Zeroizing::new(text);
-    let Ok(finder) = AhoCorasick::builder()
+    let finder = AhoCorasick::builder()
         .match_kind(MatchKind::LeftmostLongest)
         .build(forms.iter().map(|(form, _)| form.as_bytes()))
-    else {
-        // (Too many forms to search at once: nothing of the output is shown.)
-        return "[vault: output hidden]".into();
-    };
+        .ok()?;
     let mut shown = String::with_capacity(text.len());
     finder.replace_all_with(&text, &mut shown, |found, _, shown| {
-        shown.push_str(&format!("[vault: {}]", forms[found.pattern().as_usize()].1));
+        shown.push_str(&show(forms[found.pattern().as_usize()].1));
         true
     });
-    shown
+    Some(shown)
 }
 
 fn forms_of(secret: &str) -> Vec<Zeroizing<String>> {

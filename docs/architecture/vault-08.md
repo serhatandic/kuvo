@@ -298,12 +298,19 @@ advertise `vault.run`.
   its bytes' base64 and hex. A value over 64 KB is hidden as written and as base64 only. A program that
   prints a value transformed any other way shows it: an agent that may use it could read it anyway.
 - **Hiding in requests.** What an agent writes for the person (`need` and `why` of `vault_ask`, `why` of
-  `vault_run` and of a browser sign-in) is masked the same way as it's taken, before it's cut to length,
-  noted in the activity, kept, or shown on a card, in the bell or in a notice (`hide_known`). Hidden are
-  the values that agent may have from `vault_run` (granted, asking first or not, or allowed once and not
-  used yet). One it may never read (no grant, or only for signing in) isn't looked for, so a request can't
-  confirm a guess of it. If those values can't all be read (the vault locked, its files changed, its
-  setup's list not here yet), the request still goes out with the agent's words left out, and says why.
+  `vault_run` and of a browser sign-in) is searched the same way as it's taken, before it's cut to length,
+  noted in the activity, kept, or shown on a card, in the bell or in a notice (`hear`). Each value shows as
+  the same dots, never its item's name, which can be another item's value. Hidden are the values that agent
+  may have from `vault_run` (granted, asking first or not, or allowed once and not used yet). If those
+  values can't all be read (the vault locked, its files changed, its setup's list not here yet), the
+  request still goes out with the agent's words left out, and says why.
+- **A request never confirms a guess.** An agent is told of its own request by its id and kind alone
+  ("for an API key"), in `vault_items` and in a late answer, with the decision and the item it was given:
+  never its title or why, which show whether something was hidden. A repeated call finds its earlier
+  request by a mark of what it wrote, not by what's shown: an HMAC under the vault's own key, kept with the
+  request, or under a key of this start only while the vault's isn't here. The mark (`words` in
+  `run/vault-asks.json`) is optional: without it, a repeated call is a new request. The plain digest of
+  a command's invocation leaves its `why` out.
 - **A bot on another computer.** Values never leave a computer for a command: it runs where its bot
   runs, with that computer's own sealed copy.
 - **Limits left.** Nothing caps how many commands run at once; a program a command left running keeps

@@ -11,7 +11,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Error, Item, Kind, Result,
+    Error, Item, Kind, Result, crypto,
     helper::millis,
     items::{new_id, one_line},
     session_asks::{VaultNeed, VaultWaiting},
@@ -49,6 +49,10 @@ pub(super) struct Question {
     pub asking_names: Vec<String>,
     #[serde(skip)]
     pub context: Option<String>,
+    /// A `mark` of what the agent wrote, as it came: a repeated call finds its own request by it.
+    /// `need` and `why` are only what's shown of it.
+    #[serde(skip)]
+    pub words: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub detached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +111,8 @@ struct Kept {
     caller_session: Option<String>,
     #[serde(default)]
     asking_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
     #[serde(default)]
     told: Option<String>,
     #[serde(default)]
@@ -241,6 +247,12 @@ impl Question {
         one.group_name = other.group_name.clone();
         // A child and its owning conversation share the same bot request.
         one.caller_session = other.caller_session.clone();
+        // What the agent wrote is compared by its mark, never by what's shown of it: whether a
+        // call finds an earlier request mustn't tell that something in it was hidden.
+        if one.words.is_some() && other.words.is_some() {
+            one.need = other.need.clone();
+            one.why = other.why.clone();
+        }
         &one == other
     }
 }
@@ -260,6 +272,7 @@ impl Book {
                 let mut question = kept.question;
                 question.caller_session = kept.caller_session;
                 question.asking_names = kept.asking_names;
+                question.words = kept.words;
                 question.context = kept.context;
                 question.group_name = kept.group_name;
                 if question.durable()
@@ -305,6 +318,7 @@ impl Book {
                 question: entry.question.clone(),
                 caller_session: entry.question.caller_session.clone(),
                 asking_names: entry.question.asking_names.clone(),
+                words: entry.question.words.clone(),
                 told: entry.told.clone(),
                 context: entry.question.context.clone(),
                 group_name: entry.question.group_name.clone(),
@@ -620,6 +634,12 @@ impl Book {
 pub(super) fn context(value: &serde_json::Value) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(super::signed::stringify(value).as_bytes()))
+}
+
+/// What tells one agent's `words` from another's without keeping them: keyed, so the mark on disk
+/// can't be used to try guesses.
+pub(super) fn mark(key: &crypto::Key, words: &str) -> String {
+    hex::encode(*crypto::hmac(&**key, &[b"kuvo-vault-ask-words\0", words.as_bytes()]))
 }
 
 fn is_false(value: &bool) -> bool {

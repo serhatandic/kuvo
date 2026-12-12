@@ -2,7 +2,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use serde::Serialize;
@@ -21,7 +21,7 @@ use super::{
 };
 
 const ONCE_FOR: u64 = 30 * 60_000;
-/// Said for an agent's own words where `hide_known` couldn't check them.
+/// Said for an agent's own words where `hear` couldn't check them.
 pub(super) const UNCHECKED: &str = "What it wrote isn’t shown: this computer’s vault couldn’t be read to check it for saved values.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,7 +50,16 @@ pub(super) enum UseDenied {
 pub(super) struct Where {
     pub site: Option<String>,
     pub program: Option<String>,
+    /// What's shown of the agent's reason, and the mark of all it wrote (`Resident::hear`).
     pub why: Option<String>,
+    pub words: Option<String>,
+}
+
+/// An agent's words for the person: what may be shown of them (none where they couldn't be
+/// checked), and a mark of them as they came.
+pub(super) struct Heard<const N: usize> {
+    pub shown: Option<[String; N]>,
+    pub mark: String,
 }
 
 pub(super) struct Broker {
@@ -65,6 +74,8 @@ pub(super) struct Broker {
     pub ledger: Arc<super::replay::Ledger>,
     once: Mutex<HashMap<(String, String), u64>>,
     filled: Mutex<VecDeque<String>>,
+    /// Marks an agent's words while the vault's own key isn't here: until this process ends.
+    start_key: OnceLock<super::crypto::Key>,
 }
 
 #[derive(Clone, Copy)]
@@ -121,7 +132,19 @@ impl Broker {
             asks: Arc::new(Book::new(home)),
             once: Mutex::default(),
             filled: Mutex::default(),
+            start_key: OnceLock::new(),
         }
+    }
+
+    fn words_mark(&self, words: &str) -> Result<String> {
+        let key = match self.start_key.get() {
+            Some(key) => key,
+            None => {
+                let key = super::crypto::random()?;
+                self.start_key.get_or_init(|| key)
+            }
+        };
+        Ok(super::asks::mark(key, words))
     }
 
     pub(crate) fn first_fill(&self, call: String) -> bool {
@@ -211,6 +234,7 @@ impl Resident {
                 question.item_name = Some(item.name.clone());
                 question.site = place.site.clone();
                 question.why = place.why.clone();
+                question.words = place.words.clone();
                 question.context = Some(super::asks::context(&serde_json::json!([
                     item.id, item.changed, item.revision, caller.folder, place.program, place.site
                 ])));
@@ -328,40 +352,48 @@ impl Resident {
         Ok(Ok(allowed))
     }
 
-    /// The `words` a request says to the person, with every value `caller` may have from
-    /// `vault_run` hidden as in its output: they're kept on disk, and show in the bell, the chat
-    /// and notices. None where that can't be checked (the vault locked, a value that can't be
-    /// read): the words are then left out. It allows nothing, asks nobody, and says no value or
-    /// reason anywhere.
-    pub(super) async fn hide_known<const N: usize>(&self, caller: &Identity, words: [String; N]) -> Option<[String; N]> {
+    /// Takes the `words` an agent wrote on a request. What's shown of them has every value
+    /// `caller` may have from `vault_run` as dots, since it's kept on disk and read in the bell,
+    /// the chat and notices; nothing is shown where that can't be checked (the vault locked, a
+    /// value that can't be read). It allows nothing, asks nobody, and says no value or reason
+    /// anywhere. Never tell the agent what's shown, or whether it differs from what it wrote: that
+    /// would confirm a guess of a value it has to ask for.
+    pub(super) async fn hear<const N: usize>(&self, caller: &Identity, words: [String; N]) -> Result<Heard<N>> {
         let caller = caller.clone();
-        self.on_lane(move |resident| resident.with(|local| {
-            local.vault.check_whole()?;
-            let grants = local.vault.grants()?;
-            let mut hidden = Vec::new();
-            for item in local.vault.items()?.into_iter().filter(Item::for_commands) {
-                if caller.grant(&item, &grants, false).is_none() && !resident.broker.has_once(&caller, &item.id, false) {
-                    continue;
-                }
-                for (field, value) in local.vault.values(&item.id)? {
-                    if item.kind == Kind::File && field == "file" {
-                        let bytes = Zeroizing::new(super::crypto::decode_base64(value.expose()));
-                        hidden.extend(Hidden::file(&item.name, &bytes));
-                    } else {
-                        hidden.push(Hidden::new(item.name.clone(), value));
+        self.on_lane(move |resident| {
+            let given = Zeroizing::new(serde_json::to_string(&words[..]).expect("words serialize"));
+            let mark = match resident.with(|local| Ok(local.vault.words_mark(&given))).ok().flatten() {
+                Some(mark) => mark,
+                None => resident.broker.words_mark(&given)?,
+            };
+            let shown = resident.with(|local| {
+                local.vault.check_whole()?;
+                let grants = local.vault.grants()?;
+                let mut hidden = Vec::new();
+                for item in local.vault.items()?.into_iter().filter(Item::for_commands) {
+                    if caller.grant(&item, &grants, false).is_none() && !resident.broker.has_once(&caller, &item.id, false) {
+                        continue;
+                    }
+                    for (field, value) in local.vault.values(&item.id)? {
+                        if item.kind == Kind::File && field == "file" {
+                            let bytes = Zeroizing::new(super::crypto::decode_base64(value.expose()));
+                            hidden.extend(Hidden::file(&item.name, &bytes));
+                        } else {
+                            hidden.push(Hidden::new(item.name.clone(), value));
+                        }
                     }
                 }
-            }
-            Ok(words.map(|words| mask(words, &hidden)))
-        })).await.ok()
+                Ok(words.map(|words| mask::dots(words, &hidden)))
+            }).ok();
+            Ok(Heard { shown, mark })
+        }).await
     }
 
-    /// An agent's `why` for using an item, as it's kept and shown (`hide_known`), on one line.
-    pub(super) async fn said_why(&self, caller: &Identity, why: &str) -> String {
-        match self.hide_known(caller, [why.to_owned()]).await {
-            Some([why]) => one_line(&why, 300).trim().to_owned(),
-            None => UNCHECKED.into(),
-        }
+    /// An agent's `why` for using an item (`hear`), on one line, and its mark.
+    pub(super) async fn hear_why(&self, caller: &Identity, why: &str) -> Result<(String, String)> {
+        let heard = self.hear(caller, [why.to_owned()]).await?;
+        let why = heard.shown.map_or_else(|| UNCHECKED.to_owned(), |[why]| one_line(&why, 300).trim().to_owned());
+        Ok((why, heard.mark))
     }
 
     /// Vault work: it inspects files and may wait on the Keychain or Kuvo Helper for minutes. It
