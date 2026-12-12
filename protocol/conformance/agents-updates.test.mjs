@@ -474,7 +474,7 @@ test("a cached reply from an older computer is system-only, but its update remai
   write(path.join(studio.home, "run", "peers", peer.key, "notices-v1.json"), JSON.stringify({
     at, seen: at, telling: true, notices: [
       { id: "ntc_peerReply", at, notice: { category: "report", body: "Yes.", data: { session: "ses_peer" } } },
-      { id: "ntc_peerUpdate", at, notice: { category: "update", title: "Codex 2.0.0 is available" } },
+      { id: "ntc_peerUpdate", at, notice: { category: "update", title: "Codex 2.0.0 is available", body: "You have 1.0.0.", data: { from: "1.0.0", update: "available" } } },
     ],
   }));
   const listener = await studio.start().ready();
@@ -487,6 +487,9 @@ test("a cached reply from an older computer is system-only, but its update remai
       [["ntc_peerReply", "report", "0"], ["ntc_peerUpdate", "update", "1"]]);
     assert.equal(related[0].notice.body, "Yes.");
     assert.equal(related[0].notice.data.session, "ses_peer");
+    const update = frame.bell.find(row => row.id === "ntc_peerUpdate");
+    assert.equal(update.detail, "Lab");
+    assert.ok(update.atWords);
   } finally { line.close(); }
 });
 
@@ -549,6 +552,10 @@ test("update notices are shared, seen without removal, dismissed individually an
       if (!matches.length) continue;
       assert.equal(matches.length, 1, JSON.stringify(matches));
       heard = matches[0];
+      const offers = frame.bell.filter(row => row.action?.id === "update");
+      assert.deepEqual(offers.map(row => row.detail).sort(), ["Lab", "Lab", "Studio"]);
+      assert.ok(offers.every(row => row.action.primary === false && row.atWords));
+      assert.deepEqual(frame.updateAll.ids, offers.map(row => row.id));
       break;
     }
     assert.ok(heard, "Lab's old but unseen update never reached Studio.");
@@ -644,7 +651,7 @@ test("legacy retained update metadata is restored without opening Accounts", { t
     }, "The kept update never recovered its action without opening Accounts.", 30000);
     assert.equal(row.notice.data.provider, provider);
     assert.equal(row.notice.data.notice, "codex-available-2.0.0");
-    assert.match(row.notice.body, /You have 1.0.0/);
+    assert.equal(row.notice.body, "");
   }));
 
 test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { timeout: 120000 }, () =>
@@ -656,7 +663,7 @@ test("update notices, off: a newer version is available with Update, once, also 
     }, "No notice was raised.");
     assert.deepEqual({ ...notice, at: 0 }, {
       id: "codex-available-2.0.0", program: "codex", provider, kind: "available", version: "2.0.0",
-      title: "Codex 2.0.0 is available", body: "You have 1.0.0.", at: 0, action: { id: "update", label: "Update" },
+      title: "Codex 2.0.0 is available", body: "", at: 0, action: { id: "update", label: "Update" },
     });
     const row = await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.find(entry => entry.notice.data?.notice === notice.id),
       "The real update decision was not in the bell feed.");
@@ -707,8 +714,7 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
       return notices.length && notices;
     }, "No notice was raised.");
     assert.deepEqual(notices.map((each) => [each.id, each.title, each.body, each.action]), [
-      // (It says only the version it was.)
-      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "It was 1.0.0.", undefined],
+      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "", undefined],
     ]);
     await box.rows(true);
     assert.equal((await box.notices()).length, 1);

@@ -203,7 +203,18 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
         Some(subtitle) => format!("{title} · {subtitle}"),
         None => title,
     };
-    let body = notice.body.clone().unwrap_or_default();
+    let mut body = notice.body.as_deref().unwrap_or_default();
+    // COMPAT(2027-03-11): Older peers put the installed version before any manual update
+    // instructions. Drop only that sentence when it matches the version they reported.
+    if update && let Some(from) = data(entry, "from") {
+        if let Some(rest) = body.strip_prefix("You have ").or_else(|| body.strip_prefix("It was "))
+            .and_then(|text| text.strip_prefix(from))
+            .and_then(|text| text.strip_prefix('.'))
+            .filter(|rest| rest.is_empty() || rest.starts_with(' '))
+        {
+            body = rest.trim_start();
+        }
+    }
     // (Its words, after its computer's name.)
     let named = |said: &str| match computer_named {
         Some(name) if said.is_empty() => name.to_owned(),
@@ -228,8 +239,8 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
     };
     let progress = |state: &str, title: &str| BellProgress { state: state.into(), title: title.into() };
     let (detail, action, progress) = match (update.then(|| data(entry, "updateState")).flatten(), offers) {
-        (Some("updating"), _) => (named(&body), None, Some(progress("updating", label.unwrap_or("Updating…")))),
-        (Some("updated"), _) => (named(&body), None, Some(progress("updated", "Updated"))),
+        (Some("updating"), _) => (named(body), None, Some(progress("updating", label.unwrap_or("Updating…")))),
+        (Some("updated"), _) => (named(body), None, Some(progress("updated", "Updated"))),
         (Some("failed"), true) => (
             why(data(entry, "updateError").unwrap_or("The update could not be installed.")),
             Some(update_action(label.unwrap_or("Try Again"))),
@@ -241,11 +252,11 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
             Some(update_action("Try Again")),
             None,
         ),
-        (_, true) => (named(&body), Some(update_action(label.unwrap_or("Update"))), None),
+        (_, true) => (named(body), Some(update_action(label.unwrap_or("Update"))), None),
         // (An agent's update there's nothing to do about: it goes once it's over.)
-        (_, false) if update && data(entry, "update").is_some() => (named(&body), None, None),
+        (_, false) if update && data(entry, "update").is_some() => (named(body), None, None),
         (_, false) => (
-            named(&body),
+            named(body),
             Some(BellAction { id: "open".into(), title: "Open".into(), primary: None, busy: None, again: None }),
             None,
         ),
@@ -708,7 +719,12 @@ mod bell_tests {
     /// Each state of an agent's update, worded as the app worded it before the box did (#5619).
     #[test]
     fn an_updates_row_is_worded_in_each_state_as_the_app_worded_it() {
-        let cases: [(&[(&str, &str)], &str, (&str, Option<(&str, bool)>, Option<&str>)); 8] = [
+        let cases: [(&[(&str, &str)], &str, (&str, Option<(&str, bool)>, Option<&str>)); 12] = [
+            // An older sender includes its installed version, sometimes before manual instructions.
+            (&[("from", "1.0"), ("action", "update")], "You have 1.0.", ("Office", Some(("Update", false)), None)),
+            (&[("from", "1.0"), ("updateState", "updating")], "You have 1.0.", ("Office", None, Some("Updating…"))),
+            (&[("from", "1.0"), ("update", "updated"), ("updateState", "updated")], "It was 1.0.", ("Office", None, Some("Updated"))),
+            (&[("from", "1.0")], "You have 1.0. Update it with “brew upgrade codex”.", ("Office · Update it with “brew upgrade codex”.", None, None)),
             (&[("action", "update"), ("updateState", "available"), ("updateLabel", "Update")], "", ("Office", Some(("Update", false)), None)),
             (&[("action", "update"), ("updateState", "updating"), ("updateLabel", "Updating…")], "", ("Office", None, Some("Updating…"))),
             (&[("updateState", "updated"), ("updateLabel", "Updated")], "", ("Office", None, Some("Updated"))),
