@@ -5,8 +5,8 @@
 //! instructions stay as they were while it goes on: the bot's own edits are in its conversation
 //! already, and a prompt that doesn't change keeps the agent's cache. `MEMORY.md` is given again as
 //! it is now when the conversation starts, once it's summarised, on another computer and with
-//! another agent. An edit made between its turns (by the user, by hand or from another computer)
-//! is said once, with its next message.
+//! another agent. An edit made outside it, between its turns or during one (by the user, by hand
+//! or from another computer), is said once, with its next message.
 //!
 //! Once per bot, what Claude Code saved for it on its own is brought into `memory/`
 //! (`bring_over`).
@@ -100,6 +100,40 @@ fn memory_now(folder: &Path) -> String {
     kuvo_store::files::text_of(&file).unwrap_or_default()
 }
 
+/// When a bot's `MEMORY.md` was last written (ms), read after its text: one written in between is
+/// taken as changed again, never missed.
+fn written_at(folder: &Path) -> Option<u64> {
+    let written = fs::metadata(folder.join("MEMORY.md")).ok()?.modified().ok()?;
+    let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
+}
+
+/// What of `MEMORY.md` the conversation knows: its contents' digest, and when they were written.
+fn note_seen(state: &mut Map<String, Value>, seen: &str, at: Option<u64>) {
+    state.insert("seen".into(), seen.into());
+    match at {
+        Some(at) => state.insert("seenAt".into(), at.into()),
+        None => state.remove("seenAt"),
+    };
+}
+
+/// When a tool call of the bot's that names `MEMORY.md` (in what it was asked, or the files it
+/// changed) ended, in ms; one that never said it ended counts as still going. `None` for any other
+/// part of a message.
+pub(crate) fn named_at(part: &Value) -> Option<u64> {
+    fn names(value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.contains("MEMORY.md"),
+            Value::Array(values) => values.iter().any(names),
+            Value::Object(fields) => fields.values().any(names),
+            _ => false,
+        }
+    }
+    let state = &part["state"];
+    (part["type"] == "tool" && (names(&state["input"]) || names(&state["metadata"]["files"])))
+        .then(|| part["time"]["completed"].as_u64().unwrap_or(u64::MAX))
+}
+
 /// `text` cut to `LIMIT` at a line's end, and whether it was cut.
 pub fn cut(text: &str) -> (&str, bool) {
     if text.len() <= LIMIT {
@@ -160,6 +194,7 @@ pub(crate) fn at_start(
     start: &Start<'_>,
 ) -> (bool, Option<String>) {
     let text = memory_now(start.folder);
+    let at = written_at(start.folder);
     let now = digest(&text);
     let before = agent
         .get(STATE)
@@ -176,7 +211,7 @@ pub(crate) fn at_start(
         || before.get("summary") != before.get("summaryTold");
     if renew {
         state.insert("told".into(), shown(words, start.folder, &words.loaded, &text).into());
-        state.insert("seen".into(), now.into());
+        note_seen(&mut state, &now, at);
         state.insert("agent".into(), start.agent.into());
         state.insert("place".into(), start.place.into());
         match before.get("summary") {
@@ -185,11 +220,13 @@ pub(crate) fn at_start(
         };
         state.remove("outside");
         state.remove("telling");
-    } else if field("seen") != Some(now.as_str()) {
+    } else if field("seen") != Some(now.as_str()) || before.get("outside") == Some(&Value::Bool(true)) {
         if start.prompt {
             // (Taken as seen once its turn went: one that failed says it again with the next.)
             said.push(shown(words, start.folder, &words.changed, &text));
-            state.insert("telling".into(), true.into());
+            let mut telling = Map::new();
+            note_seen(&mut telling, &now, at);
+            state.insert("telling".into(), telling.into());
             state.remove("outside");
         } else {
             // (Said with the next message; this turn's end doesn't take it as the bot's own.)
@@ -210,17 +247,49 @@ pub(crate) fn at_start(
 }
 
 /// As a turn of a bot's conversation ends: what's in `MEMORY.md` now is what the bot knows (its
-/// own edits are in its conversation), unless it changed outside it before this turn, or this
-/// turn, which was to say a change, `failed`; and the ask to sort what was brought over, made,
-/// unless it failed. Whether `agent` changed.
-pub(crate) fn at_end(agent: &mut Map<String, Value>, folder: &Path, failed: bool) -> io::Result<bool> {
+/// own edits are in its conversation), unless it changed outside it before this turn or during it,
+/// or this turn, which was to say a change, `failed`: that's said with its next message. And the
+/// ask to sort what was brought over, made, unless it failed. Whether `agent` changed.
+///
+/// An edit is the bot's own if a tool call of its naming the file ended as the file was last
+/// written or after (`named(ms)`: whether one ended at `ms` or later). Where that isn't known, it's
+/// said: hearing its own edit costs a few words, and not hearing somebody else's loses it.
+pub(crate) fn at_end(
+    agent: &mut Map<String, Value>,
+    folder: &Path,
+    failed: bool,
+    named: &dyn Fn(u64) -> io::Result<bool>,
+) -> io::Result<bool> {
     let Some(state) = agent.get_mut(STATE).and_then(Value::as_object_mut) else {
         return Ok(false);
     };
     let before = state.clone();
-    let telling = state.remove("telling").is_some();
-    if state.get("outside") != Some(&Value::Bool(true)) && !(telling && failed) {
-        state.insert("seen".into(), digest(&memory_now(folder)).into());
+    let telling = state.remove("telling");
+    if failed && telling.is_some() {
+        state.insert("outside".into(), true.into());
+    } else if state.get("outside") != Some(&Value::Bool(true)) {
+        // (What this turn told it, it knows.)
+        if let Some(told) = telling.as_ref().and_then(|told| told.get("seen")?.as_str()) {
+            let at = telling.as_ref().and_then(|told| told.get("seenAt")?.as_u64());
+            note_seen(state, told, at);
+        }
+        let now = digest(&memory_now(folder));
+        let at = written_at(folder);
+        let seen_at = state.get("seenAt").and_then(Value::as_u64);
+        let same = state.get("seen").and_then(Value::as_str) == Some(now.as_str());
+        let outside = match (at, seen_at) {
+            // Written again with what it knew: somebody undid what the bot had changed since.
+            (Some(at), Some(seen_at)) if same => at != seen_at && !named(at)? && named(seen_at)?,
+            _ if same => false,
+            (Some(at), _) => !named(at)?,
+            // (Gone: the bot's own doing only if it had something to do with it since.)
+            (None, seen_at) => !named(seen_at.unwrap_or(0))?,
+        };
+        if outside {
+            state.insert("outside".into(), true.into());
+        } else {
+            note_seen(state, &now, at);
+        }
     }
     if state.remove("asking").is_some() && !failed {
         let flag = folder.join(SORT);
@@ -339,10 +408,24 @@ fn place_file(
 }
 
 /// The marker a bot's folder gets once what Claude Code saved for it was brought over: as the box
-/// starts (`FIRST`), and again as its first turn after that starts (`AGAIN`), for what a Claude
-/// Code taken up from before the update saved meanwhile. A bot made since has `AGAIN`.
+/// starts or it leaves for another computer (`FIRST`), and again as its first turn after that
+/// starts (`AGAIN`), for what a Claude Code taken up from before the update saved meanwhile. A bot
+/// made since has `AGAIN`.
 const FIRST: &str = "1";
 pub const AGAIN: &str = "2";
+
+/// When what Claude Code saved for a bot is brought over.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum When {
+    /// As the box starts: once.
+    Start,
+    /// As a move packs the bot, which it holds: whatever this computer's Claude Code has for it
+    /// goes with it. What the other computer's has is brought at its first turn there.
+    Leaving,
+    /// As its first turn starts: the last time. One that was moving as the box started, or came
+    /// from a computer that didn't bring its own, is brought over now.
+    Turn,
+}
 
 fn brought_mark(folder: &Path) -> Option<String> {
     let mark = folder.join(BROUGHT);
@@ -351,8 +434,8 @@ fn brought_mark(folder: &Path) -> Option<String> {
         .then(|| kuvo_store::files::text_of(&mark).unwrap_or_default().trim().to_owned())
 }
 
-/// What Claude Code saved for the bot `id` brought into its `memory/`, once (and `again`, as its
-/// first turn starts): the files it kept there itself (as Kuvo Code's earlier box had it) and in
+/// What Claude Code saved for the bot `id` brought into its `memory/`, once at each `When` that's
+/// still due: the files it kept there itself (as Kuvo Code's earlier box had it) and in
 /// its folder for the bot's workspace in each of `claude` (`claude_homes`). Two files of one name
 /// and different contents are both kept; its lists of them become one (`memory/claude-code.md`),
 /// named in `MEMORY.md`, and the earlier box's list is kept word for word beside it; and the bot is
@@ -364,19 +447,22 @@ pub fn bring_over(
     home: &Path,
     id: &str,
     claude: &[PathBuf],
-    again: bool,
+    when: When,
     step: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<bool> {
     let folder = home.join("bots").join(id);
     let moving = kuvo_store::files::text_of(&folder.join("paused"))
         .is_some_and(|paused| paused.trim().starts_with("moving"));
     let mark = brought_mark(&folder);
-    let due = if again { mark.as_deref() == Some(FIRST) } else { mark.is_none() };
+    let due = match when {
+        When::Start => mark.is_none() && !moving,
+        When::Leaving => mark.as_deref() != Some(AGAIN),
+        When::Turn => mark.as_deref() != Some(AGAIN) && !moving,
+    };
     if !bot_id(id)
         || !plain_folder(&folder)
         || !plain_file(&folder.join("bot.json"))
         || !due
-        || moving
     {
         return Ok(false);
     }
@@ -510,7 +596,7 @@ pub fn bring_over(
             changed = true;
         }
         // (Asked the first time anything is brought, and again only for what's new.)
-        if (changed || !again) && !plain_file(&folder.join(SORT)) {
+        if (changed || mark.is_none()) && !plain_file(&folder.join(SORT)) {
             step()?;
             kuvo_store::files::write_atomic(&folder.join(SORT), b"")?;
         }
@@ -521,8 +607,8 @@ pub fn bring_over(
         kuvo_store::files::remove_file_synced(&former)?;
     }
     step()?;
-    let mark = if again { AGAIN } else { FIRST };
-    kuvo_store::files::write_atomic(&folder.join(BROUGHT), format!("{mark}\n").as_bytes())?;
+    let done = if when == When::Turn { AGAIN } else { FIRST };
+    kuvo_store::files::write_atomic(&folder.join(BROUGHT), format!("{done}\n").as_bytes())?;
     Ok(brought)
 }
 
@@ -534,22 +620,31 @@ pub fn bring_over_all(home: &Path) {
         let Some(id) = name.to_str().filter(|id| bot_id(id)) else {
             continue;
         };
-        if let Err(error) = bring_over(home, id, &claude, false, &mut || Ok(())) {
+        if let Err(error) = bring_over(home, id, &claude, When::Start, &mut || Ok(())) {
             eprintln!("Kuvo could not bring {id}'s earlier memories into its memory: {error}");
         }
     }
 }
 
-/// `bring_over` again for the bot in `folder` as its first turn after the update starts: what a
-/// Claude Code taken up from before it (its own memory still on) saved meanwhile.
+/// `bring_over` for a bot a move holds, before it's packed: the computer it goes to can't read
+/// this one's Claude Code. One that can't be read stays here as it is, and the bot goes without it.
+pub fn bring_over_leaving(home: &Path, id: &str) {
+    if let Err(error) = bring_over(home, id, &claude_homes(home), When::Leaving, &mut || Ok(())) {
+        eprintln!("Kuvo could not bring {id}'s earlier memories along: {error}");
+    }
+}
+
+/// `bring_over` for the last time for the bot in `folder` as its first turn after the update
+/// starts: what a Claude Code taken up from before it (its own memory still on) saved meanwhile,
+/// and all of it for a bot not brought over yet (it was moving as the box started, or arrived).
 pub(crate) fn bring_over_again(home: &Path, folder: &Path) {
     let Some(id) = folder.file_name().and_then(|id| id.to_str()) else {
         return;
     };
-    if brought_mark(folder).as_deref() != Some(FIRST) {
+    if brought_mark(folder).as_deref() == Some(AGAIN) {
         return;
     }
-    if let Err(error) = bring_over(home, id, &claude_homes(home), true, &mut || Ok(())) {
+    if let Err(error) = bring_over(home, id, &claude_homes(home), When::Turn, &mut || Ok(())) {
         eprintln!("Kuvo could not bring {id}'s earlier memories into its memory: {error}");
     }
 }

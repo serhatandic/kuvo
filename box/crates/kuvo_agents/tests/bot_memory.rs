@@ -19,7 +19,7 @@ use kuvo_agents::{
     runtime::{AdapterCall, Adoption, Runtime},
     session::{
         ActiveTurn, EventEnvelope, Outcome, Prompt, SessionContext, Steer, TextKind, Thread,
-        TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
+        ToolState, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
     session_runs::SessionRuns,
     session_store::{MessageOrder, SessionStore},
@@ -40,6 +40,8 @@ struct Script {
     bot: Vec<bool>,
     /// A line it adds to this file in its next turn, as a bot editing its own memory does.
     remember: Option<(PathBuf, String)>,
+    /// What the user leaves in this file during its next turn, after whatever the bot did.
+    outside: Option<(PathBuf, String)>,
     /// Its next turn summarises the conversation.
     summarise: bool,
 }
@@ -107,21 +109,26 @@ impl Thread for StandThread {
                 TurnKind::Prompt(prompt) => prompt.text.clone(),
                 _ => String::new(),
             };
-            let (remember, summarise) = {
+            let (remember, outside, summarise) = {
                 let mut script = script.lock().unwrap();
                 script.prompts.push(text);
                 script.instructions.push(input.instructions.clone());
                 script.bot.push(input.bot);
-                (script.remember.take(), std::mem::take(&mut script.summarise))
+                (script.remember.take(), script.outside.take(), std::mem::take(&mut script.summarise))
             };
-            tokio::spawn(run(sink, remember, summarise));
+            tokio::spawn(run(sink, remember, outside, summarise));
             let turn: Arc<dyn ActiveTurn> = Arc::new(StandTurn);
             Ok(turn)
         })
     }
 }
 
-async fn run(sink: Arc<dyn TurnSink>, remember: Option<(PathBuf, String)>, summarise: bool) {
+async fn run(
+    sink: Arc<dyn TurnSink>,
+    remember: Option<(PathBuf, String)>,
+    outside: Option<(PathBuf, String)>,
+    summarise: bool,
+) {
     let say = |event| EventEnvelope {
         position: None,
         delivery: kuvo_agents::session::Delivery::Live,
@@ -131,6 +138,20 @@ async fn run(sink: Arc<dyn TurnSink>, remember: Option<(PathBuf, String)>, summa
     if let Some((file, line)) = remember {
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, format!("{text}{line}\n")).unwrap();
+        let _ = sink
+            .event(say(TurnEvent::Tool {
+                id: format!("call_{}", line.len()),
+                name: "edit".into(),
+                state: ToolState::Completed { input: json!({"file_path": file}), content: Vec::new() },
+                metadata: Default::default(),
+            }))
+            .await;
+    }
+    if let Some((file, text)) = outside {
+        std::fs::write(&file, text).unwrap();
+        // (Plainly after the bot's own edit, however fast this ran.)
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
     }
     let _ = sink
         .event(say(TurnEvent::TextDelta {
@@ -367,6 +388,46 @@ async fn its_own_edit_isnt_said_back_and_somebody_elses_is_said_once() {
     assert_eq!(instructions, first, "said with its message, not by changing its instructions");
     case.send(&id, "again").await;
     assert_eq!(case.last().0, "again", "said once");
+}
+
+#[tokio::test]
+async fn an_edit_the_user_makes_while_the_bot_works_is_said_once_with_its_next_message() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ada", AgentKind::Claude.provider(), Some("bot_ada"));
+    let file = case.memory("bot_ada");
+    case.send(&id, "hello").await;
+    let (_, first, _) = case.last();
+    let own = format!("{MEMORY}Deploys go out on Fridays.\n");
+    for (doing, remember, left) in [
+        ("the bot leaves it alone", None, format!("{MEMORY}Call me Sam.\n")),
+        ("after the bot's own edit", Some("Deploys go out on Fridays."), format!("{MEMORY}Call me Alex.\n")),
+        ("undoing the bot's own edit", Some("Deploys go out on Mondays."), own),
+    ] {
+        if doing.starts_with("undoing") {
+            // What it knew as this turn started is what's put back.
+            std::fs::write(&file, &left).unwrap();
+            case.send(&id, "look").await;
+        }
+        case.with(|script| {
+            script.remember = remember.map(|line| (file.clone(), line.to_owned()));
+            script.outside = Some((file.clone(), left.clone()));
+        });
+        case.send(&id, "work").await;
+        case.send(&id, "go on").await;
+        let (prompt, instructions, _) = case.last();
+        assert_eq!(
+            prompt,
+            format!(
+                "<system-reminder>\nYour memory, {}, {CHANGED}. It now reads:\n\n<memory>\n{left}</memory>\n</system-reminder>\n\ngo on",
+                file_of(&case.root, "bot_ada"),
+            ),
+            "{doing}"
+        );
+        assert_eq!(instructions, first, "{doing}: its prompt stays cached");
+        case.send(&id, "again").await;
+        assert_eq!(case.last().0, "again", "{doing}: said once");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), left, "{doing}: the edit stays");
+    }
 }
 
 #[tokio::test]

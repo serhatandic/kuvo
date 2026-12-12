@@ -766,6 +766,102 @@ async fn source_deadline(deadline: SourceDeadline) {
     assert!(store.read(session).await.unwrap().is_some());
 }
 
+/// A bot whose move was asked for as this computer updated: what Claude Code saved for it here is
+/// in its own folder by the time it's offered to the other computer, which can't read it here.
+#[tokio::test]
+async fn a_moving_bot_takes_what_claude_code_saved_for_it_here() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let run = home.join("run");
+    let (here, peer) = (public(RUST_KEY), public(PEER_KEY));
+    let (session, bot, id) = ("ses_movingBot", "bot_ada", "mov_movingBot");
+    files::write_atomic(
+        &home.join("bin/bot-words.json"),
+        include_bytes!("../../../../../resources/shared/bot-words.json"),
+    )
+    .unwrap();
+    let folder = home.join("bots").join(bot);
+    for (name, text) in [
+        ("bot.json", r#"{"kuvo":1,"id":"bot_ada","name":"Ada"}"#),
+        ("session", session),
+        ("MEMORY.md", "# Ada's memory\n"),
+    ] {
+        files::write_atomic(&folder.join(name), text.as_bytes()).unwrap();
+    }
+    std::fs::create_dir_all(folder.join("memory")).unwrap();
+    std::fs::create_dir_all(folder.join("workspace")).unwrap();
+    // One of Claude Code's accounts in this scratch home.
+    let slug: String = folder.join("workspace").to_string_lossy().chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let saved_here = home.join("agents/claude/accounts/a1b2c3d4/projects").join(slug).join("memory/deploys.md");
+    files::write_atomic(&saved_here, b"Deploys go out on Fridays.\n").unwrap();
+    seed(&home, session, "Ada", None, false);
+    let (engine, carrying, _) =
+        inventory(&home, ExternalAgent { close: None, account: None, models: None }).await;
+    files::write_atomic(
+        &run.join("moves").join(format!("{id}.json")),
+        &serde_json::to_vec(&json!({
+            "formatVersion":1, "id":id, "kind":"bot", "thing":bot, "name":"Ada",
+            "from":encode(&here), "to":encode(&peer), "peer":encode(&peer), "role":"from",
+            "stage":"holding", "step":"check", "sessions":[session], "started":1_000_000,
+            "twoComputers":true, "lane":true,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (relay, mut wire, _, _listener) = TestRelay::reconnecting(|_| {}).await;
+    let mut resident = ResidentPeers::start(
+        &home,
+        Roster {
+            here: Some(here),
+            main: Some(here),
+            name: "Source".into(),
+            members: vec![Member {
+                id: None,
+                key: peer,
+                address: Some(PEER_ADDRESS),
+                name: "Destination".into(),
+                kind: ComputerKind::Machine,
+            }],
+        },
+        Some(relay),
+        None,
+        Arc::new(|| 1_000_000_i64),
+    )
+    .await
+    .unwrap();
+    let devices = Devices::load(&home, "Source".into(), ComputerKind::Machine).await.unwrap().devices;
+    let owner = Handle::new(resident.reader(), resident.relay_handle(), devices, SetupState::default);
+    attach(&mut resident, &engine, carrying, owner, &home).await;
+    tokio::time::timeout(Duration::from_secs(10), wire.move_step("check")).await.unwrap();
+    let packet = json!({"at":1_000_000, "move":{"id":id,"op":"checked","ok":true}});
+    let bytes = Envelope(packet.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+    wire.send(frames::relay_send(&PEER_ADDRESS, &bytes)).await;
+    tokio::time::timeout(Duration::from_secs(10), wire.move_step("offer")).await.unwrap();
+
+    // What's offered holds it.
+    let bundle = std::fs::File::open(run.join("moves").join(id).join("bundle.tgz")).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bundle));
+    let mut packed = BTreeMap::new();
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().to_string_lossy().into_owned();
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        packed.insert(name, bytes);
+    }
+    let held = |end: &str| packed.iter().find(|(name, _)| name.ends_with(end)).map(|(_, bytes)| bytes.as_slice());
+    assert_eq!(
+        held("bot_ada/memory/deploys.md"),
+        Some(&b"Deploys go out on Fridays.\n"[..]),
+        "{:?}",
+        packed.keys()
+    );
+    assert!(String::from_utf8_lossy(held("bot_ada/MEMORY.md").unwrap()).contains("memory/claude-code.md"));
+    assert_eq!(std::fs::read(saved_here).unwrap(), b"Deploys go out on Fridays.\n", "Claude Code's own stays");
+}
+
 #[tokio::test]
 async fn a_destination_deadline_retires_every_import_and_its_wake_folder() {
     destination_import(DestinationCase::Deadline).await;

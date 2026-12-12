@@ -93,7 +93,7 @@ fn claude_trees(fixture: &Fixture) -> Vec<BTreeMap<String, Vec<u8>>> {
 }
 
 fn bring(fixture: &Fixture) -> io::Result<bool> {
-    bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || Ok(()))
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Start, &mut || Ok(()))
 }
 
 fn text(path: &Path) -> String {
@@ -150,7 +150,7 @@ fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_o
 fn a_power_cut_at_any_step_loses_and_doubles_nothing() {
     let whole = fixture();
     let mut steps = 0;
-    bring_over(&whole.home, "bot_ada", &whole.claude, false, &mut || {
+    bring_over(&whole.home, "bot_ada", &whole.claude, When::Start, &mut || {
         steps += 1;
         Ok(())
     })
@@ -161,7 +161,7 @@ fn a_power_cut_at_any_step_loses_and_doubles_nothing() {
         let fixture = fixture();
         let claude_before = claude_trees(&fixture);
         let mut taken = 0;
-        let stopped = bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || {
+        let stopped = bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Start, &mut || {
             if taken == cut {
                 return Err(io::Error::other("power cut"));
             }
@@ -184,7 +184,7 @@ fn a_bot_with_nothing_saved_by_claude_code_is_left_as_it_is() {
     fs::remove_file(bot.join("memory/MEMORY.md")).unwrap();
     let empty: Vec<PathBuf> = Vec::new();
     let memory_before = text(&bot.join("MEMORY.md"));
-    assert!(!bring_over(&fixture.home, "bot_ada", &empty, false, &mut || Ok(())).unwrap());
+    assert!(!bring_over(&fixture.home, "bot_ada", &empty, When::Start, &mut || Ok(())).unwrap());
     assert_eq!(text(&bot.join("MEMORY.md")), memory_before);
     assert!(!bot.join(SORT).exists());
     assert!(!bot.join("memory").join(LIST).exists());
@@ -232,7 +232,7 @@ fn what_claude_code_saved_after_the_first_pass_is_brought_as_the_bots_first_turn
     let slug = project_slug(&bot.join("workspace"));
     let saved = fixture.claude[0].join("projects").join(&slug).join("memory");
     write(&saved.join("late.md"), "Saved while the update ran.\n");
-    let again = |fixture: &Fixture| bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(()));
+    let again = |fixture: &Fixture| bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Turn, &mut || Ok(()));
     assert!(again(&fixture).unwrap());
     assert_eq!(text(&bot.join("memory/late.md")), "Saved while the update ran.\n");
     assert!(text(&bot.join("memory").join(LIST)).ends_with("- [late.md](late.md)\n"));
@@ -251,7 +251,7 @@ fn a_second_pass_with_nothing_new_doesnt_ask_again_and_a_new_bot_is_left_alone()
     bring(&fixture).unwrap();
     fs::remove_file(bot.join(SORT)).unwrap();
     let before = tree(&fixture.home.join("bots"));
-    bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(())).unwrap();
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Turn, &mut || Ok(())).unwrap();
     let mut expected = before.clone();
     expected.insert("bot_ada/memory-brought".into(), b"2\n".to_vec());
     assert_eq!(tree(&fixture.home.join("bots")), expected);
@@ -261,6 +261,75 @@ fn a_second_pass_with_nothing_new_doesnt_ask_again_and_a_new_bot_is_left_alone()
     write(&made.join(BROUGHT), "2\n");
     let before = tree(&fresh.home.join("bots"));
     assert!(!bring(&fresh).unwrap());
-    assert!(!bring_over(&fresh.home, "bot_ada", &fresh.claude, true, &mut || Ok(())).unwrap());
+    assert!(!bring_over(&fresh.home, "bot_ada", &fresh.claude, When::Turn, &mut || Ok(())).unwrap());
     assert_eq!(tree(&fresh.home.join("bots")), before);
+}
+
+#[test]
+fn a_bot_that_was_moving_as_the_box_started_is_brought_over_as_its_next_turn_starts() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    let claude_before = claude_trees(&fixture);
+    write(&bot.join("paused"), "moving:mov_ada");
+    let before = tree(&fixture.home.join("bots"));
+    assert!(!bring(&fixture).unwrap());
+    assert_eq!(tree(&fixture.home.join("bots")), before, "a move's to change while it holds it");
+    // It stayed here: the move let go of it, and its next turn starts.
+    fs::remove_file(bot.join("paused")).unwrap();
+    let turn = || bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Turn, &mut || Ok(()));
+    assert!(turn().unwrap());
+    assert_eq!(text(&bot.join("memory/lokum.md")), "lokum is 10.0.0.2.\n");
+    assert_eq!(text(&bot.join("memory/setup.md")), OLD_SETUP);
+    assert!(text(&bot.join("MEMORY.md")).starts_with("# Ada's memory\n\nThe user wants short reports.\n"));
+    assert!(bot.join(SORT).is_file(), "asked to sort them");
+    assert_eq!(text(&bot.join(BROUGHT)), "2\n");
+    assert_eq!(claude_trees(&fixture), claude_before);
+    let after = tree(&fixture.home.join("bots"));
+    assert!(!turn().unwrap());
+    assert_eq!(tree(&fixture.home.join("bots")), after, "once");
+}
+
+#[test]
+fn a_leaving_bot_takes_its_old_computers_memories_and_gets_the_new_ones_there() {
+    let old = fixture();
+    let bot = old.home.join("bots/bot_ada");
+    // Another bot of this computer's, with memories of its own in the same Claude Code.
+    let bea = old.home.join("bots/bot_bea");
+    write(&bea.join("bot.json"), r#"{"kuvo":1,"id":"bot_bea","name":"Bea"}"#);
+    let theirs = old.claude[0].join("projects").join(project_slug(&bea.join("workspace")));
+    write(&theirs.join("memory/private.md"), "Bea's alone.\n");
+    let claude_before = claude_trees(&old);
+    // The move holds it as it's packed, brought over before as the box started or not.
+    write(&bot.join("paused"), "moving:mov_ada");
+    let leave = || bring_over(&old.home, "bot_ada", &old.claude, When::Leaving, &mut || Ok(()));
+    assert!(leave().unwrap());
+    assert_eq!(text(&bot.join("memory/deploys.md")), "Deploys go out on Fridays.\n");
+    assert!(!bot.join("memory/private.md").exists());
+    // Packed again after a late save: that goes too, and nothing twice.
+    let saved = old.claude[1].join("projects").join(project_slug(&bot.join("workspace"))).join("memory");
+    write(&saved.join("late.md"), "Saved as it left.\n");
+    let count = tree(&bot.join("memory")).len();
+    assert!(leave().unwrap());
+    assert_eq!(tree(&bot.join("memory")).len(), count + 1);
+    fs::remove_file(saved.join("late.md")).unwrap();
+    assert_eq!(claude_trees(&old), claude_before, "Claude Code's own files stay as they were");
+
+    // On the other computer, where it lived before: what Claude Code saved for it there is brought
+    // as its first turn starts, beside what came.
+    let new = fixture();
+    let there = new.home.join("bots/bot_ada");
+    fs::remove_dir_all(&there).unwrap();
+    for (name, bytes) in tree(&bot) {
+        let file = there.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+    fs::remove_file(there.join("paused")).unwrap();
+    let saved = new.claude[0].join("projects").join(project_slug(&there.join("workspace"))).join("memory");
+    write(&saved.join("there.md"), "Known only there.\n");
+    assert!(bring_over(&new.home, "bot_ada", &new.claude, When::Turn, &mut || Ok(())).unwrap());
+    assert_eq!(text(&there.join("memory/there.md")), "Known only there.\n");
+    assert_eq!(text(&there.join("memory/late.md")), "Saved as it left.\n");
+    assert_eq!(text(&there.join("MEMORY.md")).matches("memory/claude-code.md").count(), 1);
+    assert_eq!(text(&there.join(BROUGHT)), "2\n");
 }

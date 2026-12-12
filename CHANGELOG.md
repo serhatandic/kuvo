@@ -31,6 +31,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
 - After Kuvo restarts, you aren't told again of a failure you were already told of, unless a turn went well since. A conversation you had paused no longer goes on saying it's at a usage limit after its turn fails at one, and messages that waited over a week say a limit reset only where they waited at one.
+- If you change a bot's memory while it's working, or put back an earlier version of it, the bot is told with its next message.
+- A bot that was moving to another computer during an update keeps what Claude Code had saved for it.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.

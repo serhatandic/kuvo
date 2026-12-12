@@ -8,7 +8,8 @@ bots/<id>/
   MEMORY.md        what the bot needs every time, short
   memory/          details, one file per subject, each named in one line in MEMORY.md
   memory-brought   there once what Claude Code saved for it was brought into memory/ (1: as the
-                   box started; 2: again at its first turn, or made since)
+                   box started or it left for another computer; 2: at its first turn after, or made
+                   since)
   memory-sort      there while the bot is still to be asked, once, to sort what was brought
   workspace/       where it works (or its project's folder)
 ```
@@ -40,11 +41,17 @@ ahead of the next message, Cursor and the ACP agents (Grok, Antigravity) get the
 again with it. These moments cost that once; a summary or a new agent rebuilds the cache anyway.
 
 The bot's own edits are in its conversation already: at the end of each turn the box notes the
-file as it is, so they aren't said back. An edit made between its turns (the user by hand, a
-restore, another computer) is said once, with its next message, ahead of it: the instructions don't
-change, so it costs only those words. It counts as said once that turn has gone: a turn that
-failed says it again with the next. One made while the bot is at work counts as its own. A
-`MEMORY.md` that's a link is read through it.
+file as it is, so they aren't said back. An edit made outside it (the user by hand, a restore in
+Library, another computer), between its turns or during one, is said once, with its next message,
+ahead of it: the instructions don't change, so it costs only those words. It counts as said once
+that turn has gone: a turn that failed says it again with the next. A `MEMORY.md` that's a link is
+read through it.
+
+An edit during a turn is the bot's own if a tool call of its that names `MEMORY.md` ended as the
+file was last written, or later; otherwise it's said. So a bot that changes the file without naming
+it (a script, a subagent) hears its own edit once. One case is still missed: somebody's edit the bot
+then writes over or adds to in the same turn, naming the file but not reading it again. Nothing the
+agents report tells those apart.
 
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
@@ -82,10 +89,27 @@ moves, each bot here not brought over yet (`memory-brought`) gets:
 
 As the bot's first turn after that starts, the same is done once more (`memory-brought` 2), for
 what a Claude Code taken up from before the update, its own memory still on, saved meanwhile; it
-asks again only about what's new. A bot made since starts with `memory-brought` 2: its own
-`memory/` is never taken for Claude Code's. A file that can't be read whole stops it for that bot,
-changing nothing more; it's tried again at the next start.
+asks again only about what's new. That turn also does it for a bot not brought over yet: one a move
+held as the box started, or one that came from a computer that hadn't done it. A bot made since
+starts with `memory-brought` 2: its own `memory/` is never taken for Claude Code's. A file that
+can't be read whole stops it for that bot, changing nothing more; it's tried again at its next turn
+and the next start.
+
+A computer reads only its own Claude Code folders. So a move does the same for the bot it holds just
+before packing it (`bring_over_leaving`): what this computer's Claude Code has goes with the bot, and
+its first turn on the other computer brings what that one's has. If it can't be read here, the bot
+goes without it and this computer keeps the files.
 
 Links aren't followed, hidden files are left, and nothing in Claude Code's folders is changed or
 deleted. A bot in a project keeps the project's Claude Code memory where it is. Each step is whole
 or not done, and doing it again after any of them ends the same, without a second copy.
+
+Not brought, and left where they are in Claude Code's folder:
+
+- what's on a computer whose box didn't bring it before the bot left (an older box, or a move
+  already past its switch as the box updated). The bot's new computer can't read it there, and
+  nothing that came with the bot says it exists;
+- a bot whose workspace path is so long that Claude Code shortens its folder's name with a digest:
+  how it makes that isn't documented, and a guess could take another bot's folder;
+- files in folders inside Claude Code's `memory/`: it writes them flat, and what one there would
+  mean isn't documented.
