@@ -586,6 +586,11 @@ async fn follow_queue_turns(
     for session in &running {
         queue_activity(&sessions, &link, session, Activity::Started).await;
     }
+    let mut queue_changes = link.turn_changes();
+    let mut settled = std::collections::HashSet::new();
+    // (A fixed moment: other sessions' events keep this loop going round.)
+    let again = |leaving: bool| leaving.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
+    let mut look_again = again(link.recover_turns(&mut settled).await);
     let mut asking = std::collections::BTreeSet::new();
     let mut recovered = false;
     reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
@@ -598,12 +603,26 @@ async fn follow_queue_turns(
                 reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
                 continue;
             }
+            changed = queue_changes.changed() => {
+                if changed.is_err() { return; }
+                look_again = again(link.recover_turns(&mut settled).await);
+                continue;
+            }
+            () = async { match look_again {
+                Some(at) => timer_fires::sleep_until(Timer::WorkQueueRecovery, at).await,
+                None => std::future::pending().await,
+            } } => {
+                look_again = again(link.recover_turns(&mut settled).await);
+                continue;
+            }
         };
         match event {
             Ok(event) => match event.kind {
                 "session.execution.started" => {
                     running.insert(event.session.clone());
-                    queue_activity(&sessions, &link, &event.session, Activity::Started).await;
+                    let catalog = sessions.catalog();
+                    let title = catalog.title(&event.session).unwrap_or(&event.session);
+                    link.turn_activity(&event.session, title, Activity::Started, event.data["turn"].as_str()).await;
                     if asking.contains(&event.session) {
                         queue_activity(&sessions, &link, &event.session, Activity::Asked).await;
                     }
@@ -619,7 +638,8 @@ async fn follow_queue_turns(
                 for session in running.difference(&current) {
                     link.session_idle(session).await;
                 }
-                for session in current.difference(&running) {
+                // (One running before and now may be in a later turn: its id says.)
+                for session in current.iter() {
                     queue_activity(&sessions, &link, session, Activity::Started).await;
                     if asking.contains(session) {
                         queue_activity(&sessions, &link, session, Activity::Asked).await;

@@ -85,17 +85,35 @@ impl Writer {
                         && !engine.queue_tool_still_active(session, name, args, origin, &caller).await =>
                         refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                     Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
-                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::enabled(&home)).await {
-                        Ok(answer) => answer,
-                        Err(error) => {
-                            let reply = error.reply();
-                            let status = reply.status;
-                            let value = refusal_value(reply).await;
-                            if status == StatusCode::SERVICE_UNAVAILABLE && value["retryToolCall"] == true {
-                                return Err(Refusal::json(status, value));
+                    Some(caller) => {
+                        let mut args = args.clone();
+                        let fields = args.as_object_mut().expect("tool arguments");
+                        // Lifecycle records are made by this computer, not submitted
+                        // by the agent or inferred from a remote computer's version.
+                        fields.remove("_kuvoLifecycle");
+                        fields.remove("_kuvoTurnComputer");
+                        fields.remove("_kuvoTurn");
+                        let enabled = kuvo_store::queue_preferences::enabled(&home);
+                        if matches!(name, "queue_add" | "queue_update") && args["working"] == true && !caller.seat
+                            && enabled && engine.queue_session_enabled(&caller.root).await
+                        {
+                            args["_kuvoTurnComputer"] = writer.here_computer();
+                            if let Some(turn) = engine.queue_turn(&caller.root).await {
+                                args["_kuvoTurn"] = turn.into();
                             }
-                            refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."))
-                        },
+                        }
+                        match writer.run_tool(name, args, caller, operation.as_ref().map(|op| op.id.clone()), &engine, enabled).await {
+                            Ok(answer) => answer,
+                            Err(error) => {
+                                let reply = error.reply();
+                                let status = reply.status;
+                                let value = refusal_value(reply).await;
+                                if status == StatusCode::SERVICE_UNAVAILABLE && value["retryToolCall"] == true {
+                                    return Err(Refusal::json(status, value));
+                                }
+                                refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."))
+                            },
+                        }
                     },
                     None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
@@ -364,6 +382,7 @@ impl Writer {
                 return Err(bad("Your queue has 2000 open items already: mark some done or remove them first."));
             }
             let working = args["working"] == true && !caller.seat;
+            let auto_start = working && args.get("status").is_none() && args.get("_kuvoTurnComputer").is_some();
             let status = args.get("status").map(status_of).transpose()?.unwrap_or(if working { "in-progress" } else { "todo" });
             if status::closed(status) {
                 return Err(bad(format!("{reference} is Done or Canceled once it's closed on GitHub (or, a pull request, merged): close it there, or let the pull request that fixes it close it.")));
@@ -394,6 +413,7 @@ impl Writer {
             if working {
                 writer.link_session(&mut row, &caller.root, now);
                 super::session_links::mark_on_it(&mut row, &caller.root);
+                super::session_links::record_new_work(&mut row, &args, &who, auto_start, now);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             let seen_words = seen_words(&issue.state);

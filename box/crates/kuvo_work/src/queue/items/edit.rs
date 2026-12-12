@@ -296,7 +296,13 @@ impl Writer {
             row["body"] = self.refs.mentions.without_pictures(body, &urls).into();
         }
         if fields.get("status").is_some() {
-            row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
+            let fields_kept = row.as_object_mut().expect("queue item");
+            fields_kept.remove("needsYouAutomatically");
+            // An explicit decision (even reaffirming In progress) takes precedence
+            // over a start's automatic move. Automatic asks do not replace it.
+            if fields.get("_kuvoLifecycle").is_none() || !matches!(new_status, "in-progress" | "needs-you") {
+                fields_kept.remove("automaticProgress");
+            }
         }
         if status_changed {
             row["status"] = new_status.into();

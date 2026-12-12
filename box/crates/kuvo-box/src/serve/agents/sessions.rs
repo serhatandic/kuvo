@@ -438,6 +438,15 @@ impl AgentSessionSource for Inventory {
         self.running.as_ref().map(SessionRuns::changes)
     }
 
+    fn active_turns(&self) -> AgentCall<'_, BTreeSet<String>> {
+        Box::pin(async move {
+            let mut active = self.runs()?.active_turns().await?;
+            let home = kuvo_store::home::Home::new(self.home.clone())?;
+            active.extend(kuvo_agents::runtime::Runtime::for_home(&home).retention_held_sessions().await?);
+            Ok(active)
+        })
+    }
+
     fn message_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.message_changes())
     }

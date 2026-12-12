@@ -355,6 +355,15 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// A complete turn snapshot, after the native runtime has recovered its holders.
+    fn active_turns(&self) -> AgentCall<'_, BTreeSet<String>> {
+        Box::pin(async move {
+            let running = self.running_changes().ok_or_else(|| std::io::Error::other("The coding agents aren't running."))?;
+            let active = (**running.borrow()).clone();
+            Ok(active)
+        })
+    }
+
     /// The asks waiting in its conversations, as they change.
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         None

@@ -1,6 +1,9 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
-use crate::queue::items::session_links::{last_word, mark_on_it, put_down, unlink_session};
+use crate::queue::items::session_links::{
+    Activity, activity_status, automatic_asks, last_word, mark_first_turn, mark_on_it, put_down,
+    record_new_work, record_turn, remember_start, unlink_session,
+};
 
 impl Writer {
     pub(super) async fn remove_words(
@@ -107,10 +110,12 @@ impl Writer {
             // The main may have a newer status or link than the running computer.
             // Never overwrite an agent's or user's intervening change.
             let mut args = args;
-            if let Some(phase) = args["_kuvoLifecycle"].as_str() {
-                use super::super::session_links::{Activity, activity_status};
-                let expected = Activity::from_phase(phase)
-                    .and_then(|activity| activity_status(item, &caller.root, activity));
+            let activity = Activity::from_args(&args);
+            if args["_kuvoLifecycle"].is_string() {
+                let expected = activity.filter(|_| args.get("_kuvoTurnComputer").is_none()
+                    || writer.turn_from_owner(&caller.root, &args["_kuvoTurnComputer"]))
+                    .and_then(|activity| activity_status(item, &caller.root, activity,
+                        &args, writer.other_work(item, &caller.root)));
                 let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
                 if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
                     || expected.is_none()
@@ -118,7 +123,12 @@ impl Writer {
                     compaction.finish(&writer, now)?;
                     return Ok(said("The item's status or link has already changed."));
                 }
-                args["status"] = expected.expect("checked").into();
+                let expected = expected.expect("checked");
+                if expected != item.status || matches!(activity, Some(Activity::Asked | Activity::Answered)) {
+                    args["status"] = expected.into();
+                } else {
+                    args.as_object_mut().expect("tool args").remove("status");
+                }
             }
             writer.admit(&item.owner)?;
             if item.removed.is_some() {
@@ -133,28 +143,50 @@ impl Writer {
             let mut result = None;
             writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row| {
                 fields(row, &args, now, &actor)?;
-                if args["_kuvoLifecycle"] == "started" {
-                    super::super::session_links::mark_first_turn(row, &caller.root);
-                } else if matches!(args["_kuvoLifecycle"].as_str(), Some("asked" | "answered")) {
-                    let mut asking = super::super::session_links::automatic_asks(item);
-                    if args["_kuvoLifecycle"] == "asked" {
-                        asking.push(caller.root.clone());
-                    } else {
-                        asking.retain(|session| session != &caller.root);
+                match activity {
+                    Some(Activity::Started | Activity::LegacyStarted) => {
+                        mark_first_turn(row, &caller.root);
+                        if matches!(activity, Some(Activity::Started)) {
+                            record_turn(row, &caller.root, &args, true, now);
+                            if matches!(item.status.as_str(), "todo" | "backlog" | "waiting") {
+                                remember_start(row, &item.status, &actor["session"], now);
+                            }
+                        }
                     }
-                    if !asking.is_empty() {
-                        row["needsYouAutomatically"] = json!(asking);
+                    Some(Activity::Idle) => record_turn(row, &caller.root, &args, false, now),
+                    Some(Activity::Asked | Activity::Answered) => {
+                        let mut asking = automatic_asks(item);
+                        if matches!(activity, Some(Activity::Asked)) {
+                            asking.push(caller.root.clone());
+                        } else {
+                            asking.retain(|session| session != &caller.root);
+                        }
+                        if !asking.is_empty() {
+                            row["needsYouAutomatically"] = json!(asking);
+                        }
+                        if row["status"] != item.status && row.get("automaticProgress").is_some() {
+                            row["automaticProgress"]["lastMove"] = json!({
+                                "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
+                            });
+                        }
                     }
+                    None => {}
                 }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
                         let joined = writer.link_session(row, &caller.root, now);
                         mark_on_it(row, &caller.root);
+                        if args.get("_kuvoTurnComputer").is_some() {
+                            record_turn(row, &caller.root, &args, true, now);
+                        }
                         if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
                             row["status"] = "in-progress".into();
                             row["order"] = json!(place(&all, Some(&id), "in-progress", false));
                             append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":status,"to":"in-progress"}));
+                            if args.get("_kuvoTurnComputer").is_some() {
+                                remember_start(row, &status, &actor["session"], now);
+                            }
                         }
                         if joined || last_word(row, &caller.root) != Some("started") {
                             append_event(row, json!({"at":now,"by":actor,"kind":"started"}));
@@ -169,7 +201,7 @@ impl Writer {
                     unlink_session(row, &caller.root, &actor, now, &all);
                 }
                 // (Sent for review or to wait, it's put down: linked, no longer at work, #812.)
-                if args["working"] != true && args.get("status").is_some()
+                if activity.is_none() && args["working"] != true && args.get("status").is_some()
                     && matches!(row["status"].as_str(), Some("in-review" | "waiting"))
                 {
                     put_down(row, &caller.root);
@@ -185,7 +217,11 @@ impl Writer {
                 // (Whether a link is on it is said by its start or stop, not as an edit.)
                 let links = |sessions: Option<&Value>| store::array(sessions).iter().map(|link| {
                     let mut link = link.clone();
-                    if let Some(fields) = link.as_object_mut() { fields.remove("onIt"); }
+                    if let Some(fields) = link.as_object_mut() {
+                        fields.remove("onIt");
+                        fields.remove("activeTurn");
+                        fields.remove("firstTurn");
+                    }
                     link
                 }).collect::<Vec<_>>();
                 let changes = ["title", "body", "priority", "labels", "assignee", "due", "progress", "source", "files", "links", "sessions"]
@@ -415,6 +451,7 @@ impl Writer {
         let now = kuvo_store::now_ms();
         let who = actor(&caller);
         let working = args["working"] == true && !caller.seat;
+        let auto_start = working && args.get("status").is_none() && args.get("_kuvoTurnComputer").is_some();
         if working && args.get("status").is_none() {
             args["status"] = "in-progress".into();
         }
@@ -459,6 +496,7 @@ impl Writer {
             if working && !status::closed(row["status"].as_str().expect("item status")) {
                 writer.link_session(&mut row, &caller.root, now);
                 mark_on_it(&mut row, &caller.root);
+                record_new_work(&mut row, &args, &who, auto_start, now);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             fields(&mut row, &args, now, &who)?;
