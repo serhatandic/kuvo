@@ -27,6 +27,7 @@ pub async fn read(ctx: &Context) -> Value {
     let here = from_here(ctx);
     // (Asked from elsewhere, a pane opens on this Mac's own screen: whose it is says if it can.)
     let asks_screen = !here && permissions.as_ref().is_some_and(|permissions| permissions["applies"] == true);
+    let screen = if asks_screen { ctx.settings.screen.at_screen() } else { None };
     stamped(computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
@@ -40,8 +41,8 @@ pub async fn read(ctx: &Context) -> Value {
         agents_update: agents_update_themselves(&ctx.settings.home),
         work: work.as_ref(),
         permissions: permissions.as_ref(),
-        screen: if asks_screen { ctx.settings.screen.at_screen() } else { None },
-        opened: &opened_now(&ctx.settings.opened),
+        screen,
+        opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
     }))
 }
 
@@ -52,9 +53,12 @@ pub(super) type Opened = std::sync::Mutex<std::collections::HashMap<String, std:
 /// How long a row says its pane was opened on this Mac, once it was opened from elsewhere.
 const SAYS_OPENED: Duration = Duration::from_secs(10 * 60);
 
-fn opened_now(opened: &Opened) -> Vec<String> {
+/// Those still to be said, given who is at the screen now (`seen`; none: not looked at): once
+/// you aren't there, what was opened may be gone, and nothing is said of it on your return.
+fn opened_now(opened: &Opened, seen: Option<Option<AtScreen>>) -> Vec<String> {
     let mut opened = opened.lock().expect("opened panes");
-    opened.retain(|_, when| when.elapsed() < SAYS_OPENED);
+    let gone = seen.is_some_and(|at| at != Some(AtScreen::You));
+    opened.retain(|_, when| !gone && when.elapsed() < SAYS_OPENED);
     opened.keys().cloned().collect()
 }
 
@@ -296,31 +300,65 @@ mod tests {
         );
     }
 
-    /// Opened, the row says where and what's left to do there, in macOS's words. With nobody at
-    /// that Mac's screen, or another account at it, the row says so and how to go on.
+    /// Opened, the row says where and what's left to do there, in macOS's words. Where System
+    /// Settings can't open on that Mac (nobody or another account at its screen, or who's there
+    /// isn't known), a row not allowed reads like one allowed: "Not allowed", its usual line, no
+    /// warning and no button (#5772, Dec 12).
     #[test]
-    fn the_row_says_what_is_left_on_that_mac_and_when_nobody_is_at_its_screen() {
-        let permissions = none_allowed(&["screenRecording", "fullDiskAccess"]);
+    fn where_settings_cant_open_there_the_row_only_says_not_allowed() {
+        let permissions = json!({"applies":true,"name":"Kuvo Helper","known":true,"list":[
+            {"id":"screenRecording","name":"Screen Recording","line":"For agents that look at the screen.","allowed":false,"settings":mac_permissions::pane("screenRecording").unwrap()},
+            {"id":"accessibility","name":"Accessibility","line":"For agents that click and type in other apps.","allowed":true,"settings":mac_permissions::pane("accessibility").unwrap()},
+            {"id":"fullDiskAccess","name":"Files","line":"For agents that open protected files.","allowed":false,"settings":mac_permissions::pane("fullDiskAccess").unwrap()},
+        ]});
         let rows = allows(&permissions, false, Some(AtScreen::You), &["fullDiskAccess"]);
         assert_eq!(row(&rows, "fullDiskAccess")["line"], "System Settings opened on mini-local, at Privacy & Security › Full Disk Access. Turn on Kuvo Helper there, on its screen or through Screen Sharing.");
         assert_eq!(row(&rows, "screenRecording")["line"], "Not allowed. Agents can’t look at the screen.");
+        assert_eq!(row(&rows, "screenRecording")["actions"][0]["title"], "Open System Settings");
 
-        let nobody = allows(&permissions, false, Some(AtScreen::Nobody), &[]);
-        assert_eq!(row(&nobody, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files. Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.");
-        assert!(row(&nobody, "fullDiskAccess")["actions"][0].get("can").is_none(), "the button stays, to try once someone signs in");
-        let someone = allows(&permissions, false, Some(AtScreen::Someone), &[]);
-        assert!(row(&someone, "screenRecording")["line"].as_str().unwrap().ends_with("Another account is using mini-local’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first."));
-        // Opened, then whoever was there signed out or another account took the screen: what's
-        // there now is said, not the earlier open. Not known who's there: nothing is claimed.
-        for (now, ends) in [(Some(AtScreen::Nobody), "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first."), (Some(AtScreen::Someone), "Another account is using mini-local’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first.")] {
-            let rows = allows(&permissions, false, now, &["fullDiskAccess"]);
-            assert_eq!(row(&rows, "fullDiskAccess")["line"], format!("Not allowed. Agents may be blocked from opening protected files. {ends}"));
+        // (An earlier open is said by no one who isn't at the screen now.)
+        for now in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
+            for opened in [&[][..], &["fullDiskAccess"][..]] {
+                let rows = allows(&permissions, false, now, opened);
+                for (id, line) in [("screenRecording", "For agents that look at the screen."), ("fullDiskAccess", "For agents that open protected files.")] {
+                    assert_eq!(row(&rows, id), &json!({"id":format!("allows-{id}"),"title":row(&rows, id)["title"],"line":line,"kind":"status","value":"Not allowed"}), "{now:?}");
+                }
+                assert_eq!(row(&rows, "accessibility")["value"], "Allowed");
+                let said = json!(rows).to_string();
+                assert!(!said.contains("System Settings") && !said.contains("signed in") && !said.contains("Another account"), "{said}");
+            }
         }
-        let unknown = allows(&permissions, false, None, &["fullDiskAccess"]);
-        assert_eq!(row(&unknown, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
-        // (This Mac's own app: the screen is its own.)
+        // This Mac's own app opens the pane itself, whoever the box sees at the screen.
         let here = allows(&permissions, true, Some(AtScreen::Nobody), &["fullDiskAccess"]);
         assert_eq!(row(&here, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
+        assert_eq!(row(&here, "fullDiskAccess")["actions"][0]["opens"], mac_permissions::pane("fullDiskAccess").unwrap());
+        // Not known whether it's allowed: said so, nothing offered.
+        let unknown = json!({"applies":true,"name":"Kuvo Helper","known":false,"list":[{"id":"fullDiskAccess","name":"Files","line":"For agents that open protected files.","allowed":null,"unknownLine":"Kuvo Helper hasn’t said yet."}]});
+        for (here, screen) in [(false, Some(AtScreen::You)), (false, Some(AtScreen::Nobody)), (true, None)] {
+            let rows = allows(&unknown, here, screen, &[]);
+            assert_eq!((rows[0]["value"].as_str(), rows[0].get("actions")), (Some("Not known yet"), None));
+        }
+    }
+
+    /// Opened, then the person left that Mac's screen and came back: the pane may have closed with
+    /// their session, so the row offers Open System Settings again rather than say it's open.
+    #[test]
+    fn coming_back_to_that_macs_screen_after_an_open_offers_it_again() {
+        let mac = none_allowed(&["fullDiskAccess"]);
+        for away in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
+            let screen = ChangingScreen { at: Mutex::new(Some(AtScreen::You)), opened: Mutex::default() };
+            let opened = Opened::default();
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_ok());
+            assert_eq!(opened_now(&opened, Some(Some(AtScreen::You))), ["fullDiskAccess"]);
+            // (Asked of this Mac's own app, the screen isn't looked at: nothing is forgotten.)
+            assert_eq!(opened_now(&opened, None), ["fullDiskAccess"]);
+            assert_eq!(row(&allows(&mac, false, away, &opened_now(&opened, Some(away)).iter().map(String::as_str).collect::<Vec<_>>()), "fullDiskAccess")["value"], "Not allowed");
+            let back = opened_now(&opened, Some(Some(AtScreen::You)));
+            assert!(back.is_empty(), "{away:?}");
+            let rows = allows(&mac, false, Some(AtScreen::You), &[]);
+            assert_eq!(row(&rows, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
+            assert_eq!(row(&rows, "fullDiskAccess")["actions"][0]["title"], "Open System Settings");
+        }
     }
 
     /// Only the fixed pane of a permission that applies here opens, and only for the account at
@@ -466,10 +504,10 @@ mod tests {
             let screen = ChangingScreen { at: Mutex::new(Some(AtScreen::You)), opened: Mutex::default() };
             let opened = Opened::default();
             assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_ok());
-            assert_eq!(opened_now(&opened), ["fullDiskAccess"]);
+            assert_eq!(opened_now(&opened, None), ["fullDiskAccess"]);
             *screen.at.lock().unwrap() = then;
             assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_err());
-            assert!(opened_now(&opened).is_empty(), "{then:?}");
+            assert!(opened_now(&opened, None).is_empty(), "{then:?}");
             assert_eq!(screen.opened.lock().unwrap().len(), 1, "nothing more opened");
         }
     }

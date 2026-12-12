@@ -17,7 +17,7 @@ pub fn waits(cx: &App) -> bool {
 /// The title bar's button, while a newer version waits.
 pub fn button(cx: &App) -> Option<AnyElement> {
     waits(cx).then(|| {
-        let button = Button::new("update", "Restart to Update").icon(IconName::Refresh).size(ButtonSize::Small).on_click(|_, _, cx| crate::home::ask_to_restart(cx));
+        let button = Button::new("update", "Restart to Update").outlined().icon(IconName::Refresh).size(ButtonSize::Small).on_click(|_, _, cx| crate::home::ask_to_restart(cx));
         div().debug_selector(|| "restart-to-update".into()).flex_none().mr(space::S1).child(button).into_any_element()
     })
 }

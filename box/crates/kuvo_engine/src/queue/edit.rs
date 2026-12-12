@@ -31,15 +31,38 @@ pub(crate) enum NotEdited {
     NotYours,
 }
 
-impl From<NotEdited> for Refusal {
-    fn from(why: NotEdited) -> Self {
-        let (status, body) = match why {
+/// What's said of a change that found its message changed meanwhile, with what to do.
+pub(crate) const STALE_NOTE: &str = "It was changed elsewhere meanwhile. Save again to put yours in its place.";
+
+impl NotEdited {
+    /// Refusing a save: what a client says beside the change it still holds (`note`), with what to
+    /// do with it. (Opening one holds no change yet: only `message`.)
+    fn unsaved(self) -> Refusal {
+        let note = match self {
+            NotEdited::Delivered => "It already went to the agent · Send your change as a new message",
+            NotEdited::Gone => "It isn’t waiting any more · Send your change as a new message",
+            NotEdited::Stale(_) => STALE_NOTE,
+            NotEdited::Busy | NotEdited::NotYours => return self.into(),
+        };
+        let (status, mut body) = self.said();
+        body["note"] = json!(note);
+        Refusal::json(status, body)
+    }
+
+    fn said(self) -> (StatusCode, Value) {
+        match self {
             NotEdited::Delivered => (StatusCode::NOT_FOUND, json!({ "message": "It already went to the agent.", "delivered": true })),
             NotEdited::Gone => (StatusCode::NOT_FOUND, json!({ "message": "It isn’t waiting any more." })),
             NotEdited::Busy => (StatusCode::CONFLICT, json!({ "message": "It's being handed to the agent. Try again in a moment.", "busy": true })),
             NotEdited::Stale(revision) => (StatusCode::CONFLICT, json!({ "message": "It was changed meanwhile.", "revision": revision })),
             NotEdited::NotYours => (StatusCode::CONFLICT, json!({ "message": "Only your own messages can be edited." })),
-        };
+        }
+    }
+}
+
+impl From<NotEdited> for Refusal {
+    fn from(why: NotEdited) -> Self {
+        let (status, body) = why.said();
         Refusal::json(status, body)
     }
 }
@@ -128,9 +151,9 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
             if waiting.payload_revision.is_some() {
                 engine.queues.seal_waiting(&session, &id).await.map_err(save_failed)?;
             }
-            return Err(NotEdited::Stale(waiting.revision).into());
+            return Err(NotEdited::Stale(waiting.revision).unsaved());
         }
-        let mut prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
+        let mut prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or_else(|| NotEdited::Gone.unsaved())?;
         prompt.text = made.text;
         prompt.files = made.files;
         prompt.metadata = made.metadata;
@@ -164,8 +187,8 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
         match lease.target().edit(&session, &id, edit).await.map_err(queue_failed)? {
             AgentEdit::Changed(revision) => revision,
             AgentEdit::Busy => return Err(NotEdited::Busy.into()),
-            AgentEdit::Stale(revision) => return Err(NotEdited::Stale(revision).into()),
-            AgentEdit::Missing => return Err(missing(engine, lease.target(), &session, &id).await.into()),
+            AgentEdit::Stale(revision) => return Err(NotEdited::Stale(revision).unsaved()),
+            AgentEdit::Missing => return Err(missing(engine, lease.target(), &session, &id).await.unsaved()),
         }
     };
     let mut shown = engine.queues.get(&session).await.map_err(save_failed)?.shown(&engine.home);

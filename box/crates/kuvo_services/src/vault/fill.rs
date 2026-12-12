@@ -95,9 +95,14 @@ impl Resident {
         let site = text(&given, "origin")
             .and_then(page_site)
             .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+        let (why, words) = match text(&given, "why") {
+            Some(why) => self.hear_why(&caller, why).await.map(|(why, words)| (Some(why), Some(words)))?,
+            None => (None, None),
+        };
         let place = Where {
             site: Some(site.clone()),
-            why: text(&given, "why").map(|why| one_line(why, 300)),
+            why,
+            words,
             program: None,
         };
         let item = self.fill_item(named.cloned(), field, &caller, &site).await?;

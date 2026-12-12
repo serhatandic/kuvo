@@ -88,6 +88,14 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
+    /// Why some of what `session` asks here couldn't be read, so `list` isn't all there is; none
+    /// where it is.
+    fn unreadable<'a>(
+        &'a self,
+        _session: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
     /// Why `item`, one a vault ask's card no longer offers, can't be given now (its vault locked,
     /// the item gone); none where the card's own answers say why not.
     fn item_refusal<'a>(

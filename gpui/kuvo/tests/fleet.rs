@@ -131,10 +131,11 @@ fn an_updates_marks_only_move_forward(cx: &mut TestAppContext) {
 /// warning once one can't update, a check once all are done.
 #[gpui::test]
 fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.fleet_phase(0);
     let (home, cx) = open(cx, stand_in.clone());
-    for phase in 0..5 {
+    for phase in 0..3 {
         stand_in.fleet_phase(phase);
         read_again(&home, cx);
         assert!(shown(cx, "fleet-chip-spinner"), "a spinner at phase {phase}");
@@ -145,9 +146,9 @@ fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) 
     stand_in.fleet_phase(5);
     read_again(&home, cx);
     assert!(shown(cx, "fleet-chip-check") && !shown(cx, "fleet-chip-spinner"));
-    stand_in.fleet_sample(true, false, NOW);
+    stand_in.fleet_phase(2);
     read_again(&home, cx);
-    assert!(shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-chip-spinner"));
+    assert!(!shown(cx, "fleet-chip-check"));
     assert_eq!(bounds(cx, "fleet-chip").unwrap().size, bounds(cx, "notifications").unwrap().size);
 }
 
@@ -196,34 +197,38 @@ fn the_checklist_puts_the_reason_and_try_again_under_the_one_that_needs_you(cx: 
     }
 }
 
-/// M1, all done: the box's sentence, what's new in the release they're now on (this computer's
-/// Help says it), and All Changes at the foot in Open Computers' place. A What's New for another
-/// release isn't shown: the rows stay.
+/// Picks belong to one exact release, even while an older Help sheet is open.
 #[gpui::test]
-fn once_all_are_done_the_checklist_says_whats_new(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.fleet_phase(5);
-    stand_in.news_for("0.8.0-beta.44");
-    let (_home, cx) = open(cx, stand_in);
+fn release_changes_keep_the_rows_and_both_actions(cx: &mut TestAppContext) {
+    installed(cx, "0.8.0-beta.65", false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_release(5, "0.8.0-beta.65", "0.8.0-beta.64");
+    server.news_for(PREVIOUS);
+    let (_, cx) = open(cx, server);
     click(cx, "fleet-chip");
     assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
-    assert!(!shown(cx, "fleet-row-key_stand_in") && !shown(cx, "fleet-card-open"));
+    assert!(shown(cx, "fleet-row-key_stand_in") && shown(cx, "fleet-card-open"));
 }
 
-/// The app open through the update: Help was read on the release before, so once all are done
-/// it's read again, and the menu says what's new in the one they're on now.
 #[gpui::test]
-fn whats_new_follows_the_update_while_the_app_stays_open(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.fleet_phase(3);
-    stand_in.news_for("0.8.0-beta.43");
-    let (home, cx) = open(cx, stand_in.clone());
-    click(cx, "fleet-chip");
-    assert!(!shown(cx, "fleet-card-news"));
-    stand_in.news_for("0.8.0-beta.44");
-    stand_in.fleet_phase(5);
-    read_again(&home, cx);
-    assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
+fn release_selection_checks_the_computer_picked_for_new_work(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.share_setup_lists();
+    server.fleet_phase(3);
+    let (home, cx) = open(cx, server.clone());
+    workspace(&home, cx).update_in(cx, |w, window, cx| w.new_session(None, window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "fleet-chip-check"));
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert!(!shown(cx, "fleet-chip-check"));
+    server.fleet_phase(5);
+    read_again(&home,cx);
+    assert!(shown(cx, "fleet-chip-check"));
+    server.peer_box("key_devbox").unwrap().set_lacks(&["sessions.list"]);
+    read_again(&home,cx);
+    assert!(!shown(cx, "fleet-chip-check"));
 }
 
 #[gpui::test]
@@ -232,7 +237,7 @@ fn whats_new_for_another_release_isnt_shown_in_the_checklist(cx: &mut TestAppCon
     stand_in.fleet_phase(5);
     let (_home, cx) = open(cx, stand_in);
     click(cx, "fleet-chip");
-    assert!(!shown(cx, "fleet-card-news") && !shown(cx, "fleet-card-changes"));
+    assert!(!shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
     assert!(shown(cx, "fleet-row-key_stand_in") && shown(cx, "fleet-card-open"));
 }
 
@@ -476,23 +481,102 @@ fn a_box_before_the_few_words_shows_each_rows_line_and_no_quiet_line_under_a_war
     assert!(shown(cx, "fleet-why-key_stand_in") && !shown(cx, "fleet-card-detail"));
 }
 
-/// Waiting on a computer that's off: the header's spinner while the box says it's at work, then,
-/// from the box's moment, a still clock instead, with the box's words as its tooltip.
+/// A timer on another computer never establishes success for this app.
 #[gpui::test]
-fn waiting_on_a_computer_thats_off_turns_the_spinner_still(cx: &mut TestAppContext) {
+fn a_passed_clock_cannot_confirm_an_older_app(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.fleet_phase(4);
     stand_in.fleet_waiting(NOW - 30_000., NOW + 30_000.);
     let (home, cx) = open(cx, stand_in.clone());
-    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-chip-waiting"), "not yet: the box's moment hasn't come");
-
+    assert!(!shown(cx, "fleet-chip-check"));
     stand_in.fleet_waiting(NOW - 90_000., NOW - 30_000.);
     read_again(&home, cx);
-    assert!(shown(cx, "fleet-chip-waiting") && !shown(cx, "fleet-chip-spinner"), "a still mark once it has");
-    let chip = bounds(cx, "fleet-chip").expect("the update button");
-    cx.simulate_mouse_move(chip.center(), None, Modifiers::default());
+    assert!(!shown(cx, "fleet-chip-check"));
+}
+
+const RELEASE: &str = "0.8.0-beta.44";
+const PREVIOUS: &str = "0.8.0-beta.43";
+
+fn installed(cx: &mut TestAppContext, version: &str, rollback: bool) {
+    let app = kuvo::updates::stand_in::StandIn::installed(version, None);
+    if rollback {
+        app.facts.borrow_mut().back = Some((RELEASE.into(), "Kuvo went back to beta.43.".into()));
+    }
+    cx.update(|cx| kuvo::updates::Updates::install(std::rc::Rc::new(app), None, cx));
+}
+
+#[gpui::test]
+fn release_completion_waits_for_the_open_app(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(5);
+    let (_, cx) = open(cx, server);
+    assert!(!shown(cx, "fleet-chip-check"), "only the computers updated");
+}
+
+#[gpui::test]
+fn release_rollback_withdraws_success(cx: &mut TestAppContext) {
+    installed(cx, PREVIOUS, true);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(5);
+    let (_, cx) = open(cx, server);
+    assert!(shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-chip-check"));
+}
+
+#[gpui::test]
+fn release_offline_other_does_not_hold_up_work(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(4);
+    let (_, cx) = open(cx, server);
+    assert!(shown(cx, "fleet-chip-check"));
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-row-app") && shown(cx, "fleet-row-key_old"));
+}
+
+#[gpui::test]
+fn release_wake_and_reconnect_require_features_again(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(5);
+    let (home, cx) = open(cx, server.clone());
+    assert!(shown(cx, "fleet-chip-check"));
+    server.set_lacks(&["sessions.list"]);
+    home.read_with(cx, |home, _| home.boxes().wake());
+    workspace(&home, cx).update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    assert!(shown(cx, "tooltip-beta.44 · 3 of 4 up to date"), "the box's words on resting there");
+    assert!(!shown(cx, "fleet-chip-check"), "same version but missing sessions");
+    server.set_lacks(&[]);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-check"));
+}
+
+#[gpui::test]
+fn release_timeout_drops_the_last_confirmation(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(5);
+    let (home, cx) = open(cx, server.clone());
+    assert!(shown(cx, "fleet-chip-check"));
+    server.set_down(true);
+    read_again(&home, cx);
+    assert!(!shown(cx, "fleet-chip-check"));
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-version-unknown-key_stand_in") && shown(cx, "fleet-row-app"));
+}
+
+#[gpui::test]
+fn release_follows_new_bot_destination(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.share_setup_lists();
+    server.fleet_phase(3);
+    let (_, cx) = open(cx, server);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(shown(cx, "fleet-chip-check"));
+    click(cx, "new-runs-on-menu");
+    click(cx, "menu-item-devbox");
+    assert!(!shown(cx, "fleet-chip-check"));
 }

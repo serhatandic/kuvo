@@ -112,26 +112,29 @@ impl ComputersView {
         self.listed(key).map(|computer| computer.name).or_else(|| self.led().and_then(|setup| setup.member(key)).map(|member| member.name.clone())).unwrap_or_default()
     }
 
-    /// Whom Change Main Computer offers: your setup's computers but its main one, reached and
-    /// answering the hand-over (`setup.handover`). Those that can't be chosen now aren't offered.
+    /// Whom Change Main Computer offers: your setup's computers the box says can be made main now
+    /// (`makeMain`), as `kuvo/setup` has them, whose epoch the hand-over names. Those that can't be
+    /// chosen now aren't offered.
     fn candidates(&self) -> Vec<Candidate> {
         let Some(setup) = self.led() else { return Vec::new() };
+        // (A box that words its rows says it on each that can.)
+        let says = self.this().line.is_some();
         setup
             .computers
             .iter()
             .filter(|member| Some(member.key.as_str()) != setup.primary_key())
             .filter_map(|member| {
                 let computer = self.listed(&member.key)?;
-                let reached = computer.here || computer.reach == "connected";
-                (reached && has(&computer, "setup.handover")).then(|| Candidate { key: member.key.clone(), name: computer.name.clone(), detail: standing(&computer) })
+                let offered = if says {
+                    computer.make_main.is_some()
+                } else {
+                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+                    // (Reached, and both it and the box this window shows answer the hand-over.)
+                    (computer.here || computer.reach == "connected") && has(&computer, "setup.handover") && has(&self.this(), "setup.handover")
+                };
+                offered.then(|| Candidate { key: member.key.clone(), name: computer.name.clone(), detail: standing(&computer) })
             })
             .collect()
-    }
-
-    /// Whether the box this window shows changes the main computer (`setup.handover`), and
-    /// there's someone to change to.
-    fn leads(&self) -> bool {
-        has(&self.this(), "setup.handover") && !self.candidates().is_empty()
     }
 
     /// What the box says where your main computer can't do its part now.
@@ -139,10 +142,12 @@ impl ComputersView {
         self.led()?.leadership_warning.clone()
     }
 
-    /// Whether `key` can be made the main computer from here: the box this window shows hands the
-    /// role over (`setup.handover`), and it's one it can hand it to.
-    pub(super) fn can_be_main(&self, key: &str) -> bool {
-        self.leads() && self.candidates().iter().any(|candidate| candidate.key == key)
+    /// The words of the action that makes `key` the main computer, where it can be made that from
+    /// here: the box's, or from one that doesn't say, this app's own.
+    pub(super) fn make_main(&self, key: &str) -> Option<String> {
+        self.candidates().iter().any(|candidate| candidate.key == key).then(|| {
+            self.listed(key).and_then(|computer| computer.make_main).map_or_else(|| "Make Main".into(), |offered| offered.label)
+        })
     }
 
     // MARK: Renaming

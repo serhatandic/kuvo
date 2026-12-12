@@ -112,6 +112,10 @@ struct State {
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
     edits_in_place: bool,
+    /// What else its `kuvo/info` says, by name (none: as a box before them).
+    info_says: serde_json::Map<String, Value>,
+    /// What a refused save says beside the change still held (none: as a box before).
+    edit_note: Option<String>,
     /// The newest page it carried of each conversation on another computer, by computer and
     /// session: answered, as its last copy, while that computer is away (`line.kept-conversation`).
     carried: HashMap<(String, String), Value>,
@@ -132,6 +136,7 @@ struct State {
     move_scenario: Option<moves::Scenario>,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
+    running_release: Option<Value>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
     /// Its main computer is older than `vault.run`: a Vault Add that says who may use it is
@@ -750,6 +755,16 @@ impl StandIn {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// Its `kuvo/info` says `name` too, as a box that words it does (`sendingOffer`, `answerFailed`).
+    pub fn info_says(&self, name: &str, value: Value) {
+        self.state().info_says.insert(name.to_owned(), value);
+    }
+
+    /// A save it refuses, the message gone to the agent, says `note` beside the change.
+    pub fn note_refused_edits(&self, note: &str) {
+        self.state().edit_note = Some(note.to_owned());
+    }
+
     /// It has a reply you haven't read in `session` (its row's blue dot), since `at`.
     pub fn unread(&self, session: &str, at: f64) {
         let mut state = self.state();
@@ -996,6 +1011,14 @@ impl StandIn {
     /// than that). It answers Update Now and Dismiss (`update.fleet`).
     pub fn fleet_update(&self, summary: Value, rows: Vec<(&str, Value)>) {
         let mut state = self.state();
+        for (key, row) in &rows {
+            let version = Some(row.clone());
+            if *key == "key_stand_in" {
+                state.running_release = version;
+            } else if let Some(peer) = state.peers.get(*key) {
+                peer.state().running_release = version;
+            }
+        }
         state.areas.fleet = Some(summary);
         state.areas.fleet_rows = rows.into_iter().map(|(key, row)| (key.to_owned(), row)).collect();
     }
@@ -1036,7 +1059,10 @@ impl StandIn {
     /// The setup's update at one of its six phases (0 to 5), in the box's wire format: all getting
     /// ready, some ready, all ready, switching, up to date but one off, all up to date.
     pub fn fleet_phase(&self, phase: usize) {
-        let (target, current) = ("0.8.0-beta.44", "0.8.0-beta.43");
+        self.fleet_release(phase, "0.8.0-beta.44", "0.8.0-beta.43");
+    }
+
+    pub fn fleet_release(&self, phase: usize, target: &str, current: &str) {
         let row = |step: &str| -> Value {
             let (state, words, brief, tone, phase, fill): (&str, String, String, &str, &str, Option<f64>) = match step {
                 "ready" => ("ready", "Ready for beta.44".into(), "Ready".into(), "done", "ready", None),
@@ -1061,9 +1087,15 @@ impl StandIn {
             2 => (["ready"; 4], "ready", "beta.44 is ready · 4 of 4", Some("They switch next.")),
             3 => (["done", "switching", "ready", "ready"], "switching", "Switching to beta.44 · 1 of 4 done", Some("3 still on beta.43.")),
             4 => (["done", "done", "done", "off"], "waiting", "beta.44 · 3 of 4 up to date", Some("old-mini updates when it’s back.")),
+            6 => (["ready", "done", "done", "done"], "switching", "Checking the update", None),
             _ => (["done"; 4], "done", "All 4 on beta.44", None),
         };
         let keys = ["key_stand_in", "key_devbox", "key_studio", "key_old"];
+        for (key, name, step) in [("key_studio","studio-mini",steps[2]), ("key_old","old-mini", steps[3])] {
+            let peer = self.peer_box(key).unwrap_or_else(|| Self::machine(self.inner.replies, name));
+            peer.set_down(step == "off");
+            self.state().peers.insert(key.into(), peer);
+        }
         let rows = keys.iter().zip(steps).map(|(key, step)| (*key, row(step))).collect();
         let done = steps.iter().filter(|step| **step == "done").count();
         let mut summary = json!({ "target": target, "stage": "downloading", "done": done, "updating": 0, "behind": 0, "failed": 0,
@@ -1074,6 +1106,12 @@ impl StandIn {
         }
         self.more_computers(0);
         self.fleet_update(summary, rows);
+        if phase == 6 {
+            self.state().running_release = Some(json!({
+                "current":current, "target":target, "rolledBackTo":current,
+                "reason":format!("Kuvo {target} didn’t start. You can keep working.")
+            }));
+        }
     }
 
     /// The setup's update waits on old-mini, off, since `since`, shown as waiting, still, from
@@ -4212,7 +4250,7 @@ impl StandIn {
                 if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }
                 features.push(kuvo_box::attachments::PREVIEW_FEATURE);
-                if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
+                if state.areas.fleet.is_some() || state.running_release.is_some() { features.extend([crate::fleet::FEATURE, "approval", "approval.fullAccess", "approval.default"]); }
                 if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
@@ -4234,9 +4272,21 @@ impl StandIn {
                 let missing: Vec<&str> = kuvo_box::gate::REQUIRED.iter().copied().filter(|name| !features.contains(name)).collect();
                 let compatibility = if state.older { json!({ "state": "held", "missing": missing }) } else if missing.is_empty() { json!({ "state": "open" }) } else { json!({ "state": "behind", "missing": missing }) };
                 let mut said = json!({ "kind": "mac", "name": state.name(), "app": if state.older { "0.9.0" } else { "1.0.0" }, "engine": "2.3.0", "features": features, "compatibility": compatibility, "agents": true, "started": 1.0, "chats": format!("{HOME}/.kuvo-code/chats"), "integrations": {} });
+                if let Some(version) = &state.running_release {
+                    said["runningRelease"] = version["current"].clone();
+                    said["releaseTarget"] = version["target"].clone();
+                    if let Some(phase) = version["line"]["phase"].as_str() { said["releaseStep"] = json!(phase); }
+                    if let Some(fill) = version["line"]["fill"].as_f64() { said["releaseFill"] = json!(fill); }
+                    if let Some(why) = version["reason"].as_str() { said["releaseProblem"] = json!(why); }
+                    if let Some(back) = version["rolledBackTo"].as_str() { said["rolledBackTo"] = json!(back); }
+                    said["serverGeneration"] = json!("test-start");
+                }
                 // (This computer as its own app's first run names it, as a box words it, #5629.)
                 if !state.older {
                     said["thisComputer"] = json!({ "called": "this Mac", "starting": "Setting up this Mac…", "failed": "Couldn’t start" });
+                }
+                for (name, value) in &state.info_says {
+                    said[name.as_str()] = value.clone();
                 }
                 // (Another computer's box is a machine's: its bridge's version, and whether it runs.)
                 if state.elsewhere {
@@ -4818,7 +4868,11 @@ impl StandIn {
                 let session = (*session).to_owned();
                 let delivered = state.messages.get(&session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
                 let Some(row) = state.queues.get_mut(&session).and_then(|queue| queue.iter_mut().find(|row| row["id"] == json!(item))) else {
-                    return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered }));
+                    let mut said = json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered });
+                    if let Some(note) = &state.edit_note {
+                        said["note"] = json!(note);
+                    }
+                    return answer(404, said);
                 };
                 let revision = row["revision"].as_u64().unwrap_or(0);
                 if body["revision"].as_u64() != Some(revision) {

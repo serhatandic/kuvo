@@ -15,21 +15,10 @@ import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 import { provider as claudeProvider, scriptedClaude } from "./claude.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
+import { registry } from "./stand-ins/npm-registry.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const updates = "kuvo/agents/api/kuvo/updates";
-
-/** npm's registry, as far as the boxes ask it: an agent's newest. */
-async function registry(latest, name = "@openai/codex") {
-  const said = { latest };
-  const server = http.createServer((ask, answer) => {
-    const found = ask.url === `/${name.replace("/", "%2F")}/latest` && said.latest;
-    answer.writeHead(found ? 200 : 404, { "content-type": "application/json" });
-    answer.end(found ? JSON.stringify({ name, version: said.latest }) : "{}");
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  return { said, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((done) => server.close(done)) };
-}
 
 /** A box with Codex at `installed`, npm's newest `latest`, and (`work`) an account added to it. */
 async function withPrograms({ installed, latest, work = false, prepare = () => {} }, check) {

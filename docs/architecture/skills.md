@@ -85,10 +85,20 @@ delivery copies separate from the originals:
 | Antigravity | Generated, marked copies in its managed profile's `config/skills`; existing native files are not claimed. The account profile is shared across conversations, so it reflects the computer's switch, not an individual turn's narrower permission list. |
 | OpenCode | The Kuvo skill store and settings in its launch configuration; a quiet restart refreshes a changed skill generation. |
 
-A skill removed in Marketplace is gone for every agent, also an agent's own copy by that
-name: Claude Code is started with `--settings {"skillOverrides": …}` turning off the name and
+In Antigravity's `config/skills` only a folder with Kuvo's mark (`.kuvo-delivered-skill`) is
+Kuvo's: those are replaced and removed as the skills change. Earlier releases copied skills there
+without a mark and listed them in its `.kuvo-code`, but listed a folder that already had the name
+in the same way. So neither an entry there nor the same files as its source shows whose a folder
+is. Unmarked folders and that record are never marked, moved, changed or removed. Where one has
+the name of a skill Kuvo delivers, Kuvo's goes beside it under another (`<name>-kuvo-2`). Copies
+from those releases therefore stay, and `agy` still lists them, until the user removes them.
+
+A skill removed in Marketplace is no longer delivered to any agent. Claude Code also leaves out
+its own copy by that name: it is started with `--settings {"skillOverrides": …}` turning off the name and
 `anthropic-skills:<name>` (its built-in skills and `~/.claude/skills` are found by Claude Code
-itself). Its files stay where they are. A change of the removed names starts the next turn's
+itself). Its files stay where they are. Antigravity can still find a separate copy by that name
+(an unmarked one in its profile, or a project's): Google documents no setting that turns off one
+skill. A change of the removed names starts the next turn's
 Claude Code process again.
 
 Where agents here may use any of Kuvo's skills, every agent is told one sentence with its
@@ -196,12 +206,20 @@ computer with a byte-identical copy answers that it's free, and marks its own fo
 shared one once the library reaches it; nothing is rewritten. A computer with a different copy
 blocks it: neither is changed, each computer keeps its own, the list row says "Only on
 <computer>", and the skill's page says which computer has a different one. A computer that is
-away, or that has the name in its own Recently Deleted, holds it up too: a removal goes by name,
-so a different copy kept beside a shared one would go with it, and a deleted one isn't brought
-back. A computer that still keeps its own copy beside a shared one (made by an older route)
+away, or that has the name in its own Recently Deleted, holds it up too: on an older version a
+removal goes by name, so a different copy kept beside a shared one would go with it, and a deleted
+one isn't brought back. A computer that still keeps its own copy beside a shared one (made by an older route)
 says so on its row ("<computer> uses its own version") and page. An invalid or mismatched folder
 name, hidden entries other than a source record file and `.DS_Store` files, links or an
 over-limit package keep it on its computer. A removed name is never taken in.
+
+Removing a shared skill moves each computer's copy of it to Recently Deleted. The copies are the
+folders with Kuvo's marker (`.kuvo-marketplace.json`), which an edited copy keeps. A folder by that
+name without the marker is the computer's own: it stays, is listed as "Only on <computer>", is left
+out of that computer's `removed-skills.json` so its agents still have it, and isn't shared. Deleting
+it goes to that computer's Recently Deleted with no setup-wide record, so restoring it brings it
+back there alone. A removal whose record has no `managed` (a skill that was never shared, or a
+built-in one) says nothing about whose copy is whose, and still goes by name on every computer.
 
 Older client routes remain available for compatibility while old clients
 use them. The Marketplace's old form PATCH now writes only shared packages

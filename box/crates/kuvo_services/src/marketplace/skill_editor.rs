@@ -878,7 +878,7 @@ impl MarketplaceService {
     /// one from GitHub too), taken into the setup's library once, so it reaches every computer.
     /// A shared one by the same name, or a removed one, is left as it is. True while one waits
     /// for a computer (one away too: a different copy there would later share the name, and a
-    /// removal by name would take it too) or the main computer, to be tried again.
+    /// removal on an older version takes it by name) or the main computer, to be tried again.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub async fn share_legacy_skills(&self) -> bool {
         let _ = self.refresh_installations().await;

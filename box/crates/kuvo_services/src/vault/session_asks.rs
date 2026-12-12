@@ -133,6 +133,20 @@ impl Resident {
         .map_err(Into::into)
     }
 
+    /// Why some of what `session` asks of the vault may be missing from its cards: the requests kept
+    /// before this start couldn't be read. Only a bot's are kept, so only for its conversations
+    /// (and one whose owner isn't known for sure).
+    pub async fn asks_unreadable(&self, session: &str) -> Option<String> {
+        let why = self.broker.asks.unreadable()?;
+        let caller = self.broker.reader.caller(session).await;
+        (caller.bot.is_some() || caller.seat).then(|| why.to_owned())
+    }
+
+    /// The same for this computer as a whole, for its bell.
+    pub fn requests_unreadable(&self) -> Option<String> {
+        self.broker.asks.unreadable().map(str::to_owned)
+    }
+
     pub async fn decide_session_ask(&self, reply: VaultAskReply<'_>) -> Result<(), Refusal> {
         let (session, id, decision, item) = (
             reply.session.to_owned(),
@@ -233,11 +247,10 @@ impl Resident {
                     response
                 }
             };
-            let purpose = question.why.as_deref().map(|why| format!(" It was for: {why}.")).unwrap_or_default();
             let caveat = if transient || once_item.is_some() {
                 " One-use consent may no longer be available if this computer restarts again or the conversation stays stopped; check it before continuing, and request fresh consent if necessary."
             } else { "" };
-            self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered.{purpose} {response}{caveat}", title(&question)), || {
+            self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered. {response}{caveat}", plain(&question)), || {
                 if let Some(answer) = retry { self.broker.asks.approve_retry(question, answer); }
                 if let Some(item) = once_item { self.broker.allow_once(&caller, &item); }
             })
@@ -293,6 +306,20 @@ fn gone() -> Error {
 /// that says "vault" and names it by position only, which moves as routes are added.
 fn vault_kind<T: serde::de::DeserializeOwned>() -> T {
     serde_json::from_value(serde_json::Value::from("vault")).expect("a vault card's kind is \"vault\"")
+}
+
+/// A request as the agent that made it is told of it (`vault_items`, a late answer): its kind,
+/// never its title or why. Those are shown with values hidden, and an agent that could compare them
+/// with what it wrote would learn that it had guessed one.
+pub(super) fn plain(ask: &Question) -> String {
+    match ask.kind {
+        AskKind::Use if ask.command.is_some() => "to run a command with vault items".into(),
+        AskKind::Use => "to use a vault item".into(),
+        AskKind::Item => match ask.wanted_words() {
+            Some(what) => format!("for {} {what}", if what.ends_with("key") { "an" } else { "a" }),
+            None => "for a vault item".into(),
+        },
+    }
 }
 
 /// An ask's one line, as its card and its notice say it: who asks, and for which item.

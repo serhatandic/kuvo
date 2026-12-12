@@ -71,7 +71,7 @@ See [the app on Windows](windows-app.md) and [on Linux](linux-app.md).
 
 `POST kuvo/update {"now":true}` requests a fresh local keeper feed check; it cannot advance the signed release's switch time. The old offer and retry routes no longer coordinate releases, and authenticated installer repair stays for older installations. A computer that can't reach its feed is up to date while it runs the newest version any of its computers has; once one has a newer version, it says why its last check failed (`feedProblem`). A setup whose computers all can't reach the feed isn't told a newer version exists.
 
-`GET kuvo/computers` and its events carry `setupUpdate` (state, version, away and behind computers, `reason`, `behindReasons` by computer key). The old per-computer update fields and fleet summary remain for older clients.
+`GET kuvo/computers` and its events carry `setupUpdate` (state, version, away and behind computers, `reason`, `behindReasons` by computer key, and `title` and `words`, where it stands as a client draws it). Each row says how its computer stands (`status`, `line`, `compatibilityNotice`) and whether it can be made the main computer now (`makeMain`). The old per-computer update fields and fleet summary remain for older clients.
 
 ## Chrome Stable updates
 

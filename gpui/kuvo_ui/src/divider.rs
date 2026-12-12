@@ -21,13 +21,14 @@ pub struct Divider {
     full: bool,
     inset: bool,
     strong: bool,
+    accented: bool,
     selector: Option<String>,
 }
 
 impl Divider {
     /// Across its parent, between two things one over the other.
     pub fn horizontal() -> Self {
-        Self { base: div(), upright: false, full: false, inset: false, strong: false, selector: None }
+        Self { base: div(), upright: false, full: false, inset: false, strong: false, accented: false, selector: None }
     }
 
     /// Upright, 16 px tall, between two things side by side (in a bar).
@@ -55,6 +56,12 @@ impl Divider {
         self
     }
 
+    /// Highlight the column whose search is active.
+    pub fn accented(mut self, accented: bool) -> Self {
+        self.accented = accented;
+        self
+    }
+
     /// Found by this in tests (`debug_bounds`).
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
         self.selector = Some(selector.into());
@@ -71,7 +78,7 @@ impl Styled for Divider {
 impl RenderOnce for Divider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let color = if self.strong { c.border_strong } else { c.border };
+        let color = if self.accented { c.accent } else if self.strong { c.border_strong } else { c.border };
         let line = if self.upright {
             self.base.flex_none().w(px(1.)).when(!self.full, |d| d.h(px(16.))).when(self.inset, |d| d.my(space::S1_5))
         } else {

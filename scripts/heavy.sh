@@ -6,11 +6,11 @@
 # COMPAT(2027-03-11): Keep the old mac lane until no supported checkout calls it.
 #   mac        the legacy single-slot lane for older callers
 #   mac-build  desktop bundles and Swift helper builds or tests. Two slots.
-#   box        the box's conformance scenarios (node --test) and runs on a test machine. Two slots,
+#   box        compiled Rust tests, conformance (node --test) and runs on a test machine. Two slots,
 #              as mac-build has (below). Cargo commands (including in shell wrappers) belong
 #              in their own lane; match whole command words, not quoted test-name patterns.
-#   rust       Desktop Cargo builds, tests and shots. One slot across all checkouts.
-#   rust-box   Box Cargo builds and tests. One separate slot across all checkouts.
+#   rust       Desktop Cargo builds, test compilation and shots. One slot across all checkouts.
+#   rust-box   Box Cargo builds and test compilation. One separate slot across all checkouts.
 #   pc         Runs on the shared Windows PC and its WSL. One slot: sessions queue for the one PC.
 #   lokum      Runs on lokum, the shared Linux test server (one Kuvo test container at a time:
 #              --cpus=1 --memory=1g --rm). One slot.

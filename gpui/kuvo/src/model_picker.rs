@@ -35,7 +35,7 @@ use kuvo_box::{
 };
 use kuvo_ui::{
     Button, ButtonSize, PickerItem, PickerList,
-    picker::PICKER_HEADER,
+    picker::picker_header,
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
@@ -1483,16 +1483,8 @@ impl ModelPicker {
         // (Favourites head the rail, as tall as the search and Reasoning beside them: the line
         // under the three is one.)
         let header = self.starred.is_some().then(|| {
-            div()
-                .debug_selector(|| "model-rail-header".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .w_full()
-                .h(scaled(PICKER_HEADER))
-                .border_b_1()
-                .border_color(c.border)
-                .child(button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx))
+            let star = button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx);
+            picker_header("model-rail", star, false)
         });
         let mut items: Vec<AnyElement> = Vec::new();
         for (ix, rail) in self.catalog.rails.iter().enumerate() {
@@ -1634,19 +1626,19 @@ impl ModelPicker {
                 .border_l_1()
                 .border_color(c.border)
                 .child(
-                    div()
-                        .debug_selector(|| "model-reasoning-header".into())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::S2)
-                        .h(scaled(PICKER_HEADER))
-                        .px(space::S3)
-                        .border_b_1()
-                        .border_color(c.border)
-                        .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning"))
-                        .child(div().flex_1())
-                        .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
+                    picker_header(
+                        "model-reasoning",
+                        div()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap(space::S2)
+                            .px(space::S3)
+                            .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning"))
+                            .child(div().flex_1())
+                            .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
+                        false,
+                    ),
                 )
                 .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows))
                 .into_any_element(),
@@ -1938,7 +1930,7 @@ pub struct ChipWords {
     pub provider: Option<String>,
     pub name: String,
     pub effort: Option<String>,
-    pub holding: Option<SharedString>,
+    pub approval: Option<ApprovalShown>,
     /// Why the model can't run where the conversation is ("not signed in here"), said in the
     /// effort's place, and its box's whole words for the tooltip.
     pub unavailable: Option<(String, SharedString)>,
@@ -1978,12 +1970,26 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
         let (_, path) = kuvo_ui::icon::provider_mark(provider)?;
         Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::provider_mark_color(provider).unwrap_or(c.icon)).into_any_element())
     });
-    let tip: SharedString = match (&words.effort, &words.holding, &words.unavailable) {
-        (_, _, Some((_, why))) => why.clone(),
-        (_, Some(why), None) => format!("{}. {why}", words.name).into(),
-        (Some(effort), None, None) => format!("{} · {effort}", words.name).into(),
-        (None, None, None) => words.name.clone().into(),
+    let mut tip = match (&words.effort, &words.unavailable) {
+        (_, Some((_, why))) => why.to_string(),
+        (Some(effort), None) => format!("{} · {effort}", words.name),
+        (None, None) => words.name.clone(),
     };
+    if let Some(shown) = &words.approval {
+        let title = shown.title_of(&shown.approval);
+        if let Some(why) = shown.holding() {
+            tip.push_str(&format!(". {title} asks first for now. {}", why.why));
+        } else {
+            tip.push_str(&format!(" · {title}"));
+        }
+        if shown.parent.is_some() {
+            tip.push_str(". Change permissions in the conversation that started this subagent.");
+            if said {
+                tip.push_str(" Its agent picks the model.");
+            }
+        }
+    }
+
     // (A model that can't run here says why where its effort was: the effort's no matter then.)
     let effort = words.unavailable.as_ref().map(|(said, _)| said.clone()).or_else(|| words.effort.clone());
     // In a tight row the name gives up its room first, then the effort (#975).
@@ -1999,7 +2005,12 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
         .tooltip(tip)
         .when_some(mark, |chip, mark| chip.leading(mark))
         .when_some(effort, |chip, effort| chip.detail_selector(format!("model-chip-effort-{effort}")).detail(effort))
-        .when(words.holding.is_some(), |chip| chip.dot(c.warning));
+        .when_some(words.approval.as_ref(), |chip, shown| match shown.effective {
+            Approval::AcceptEdits => chip.icon_after(approval_icon(&shown.effective)).icon_size(IconSize::XSmall).icon_color(c.icon),
+            Approval::FullAccess => chip.icon_after(approval_icon(&shown.effective)).icon_size(IconSize::XSmall).icon_color(c.warning),
+            _ if shown.holding().is_some() => chip.dot(c.warning),
+            _ => chip,
+        });
     if said { chip.said() } else { chip.tooltip_keys("⇧⌘M") }
 }
 

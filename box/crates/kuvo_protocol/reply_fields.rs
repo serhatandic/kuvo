@@ -89,6 +89,16 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         {
             held_reason(refused)?;
         }
+        // A save refused says what to say beside the change still held, and what to do with it.
+        if matches!(
+            route.route.as_str(),
+            "POST kuvo/sessions/:id/queue/:item/edit" | "POST kuvo/sessions/:id/delivery/:message/edit"
+        ) {
+            for status in [404, 409] {
+                let refused = route.answers.get_mut(&status).ok_or("Missing edit refusal")?;
+                add(refused, &[], "note", r#""string""#)?;
+            }
+        }
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
@@ -153,6 +163,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 for kind in kinds.to_mut() {
                     let (Child::Owned(info) | Child::Named { shape: info, .. }) = kind else { continue };
                     add(info, &[], "thisComputer", r#"{"object":{"called":"string","starting":"string","failed":"string"}}"#)?;
+                    // What's offered on a message on its way, before a list has it, and what's
+                    // said of an answer to an ask that didn't reach its box.
+                    add_owned(info, &[], "sendingOffer", format!(
+                        r#"{{"object":{{"actions":{},"shownIn":{{"oneOf":[{{"literal":"composer"}},{{"literal":"conversation"}}]}}}}}}"#,
+                        by_state(),
+                    ))?;
+                    add(info, &[], "answerFailed", r#""string""#)?;
                 }
             }
             "GET kuvo/sessions/list"

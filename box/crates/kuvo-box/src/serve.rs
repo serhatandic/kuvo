@@ -224,6 +224,7 @@ pub async fn run(
         &std::env::vars_os().collect(),
     )?;
     let update_home = kuvo_store::home::Home::new(home.to_owned())?;
+    let resident_pack = crate::updates::resident_pack(&update_home, &account);
     let bridge = crate::updates::installed_bridge(&update_home, &account);
     stamp("Opening the peer connection");
     kuvo_keeper::note_startup(home, generation, "Opening the peer connection");
@@ -413,7 +414,8 @@ pub async fn run(
         peers
             .follow_notice_asks(
                 runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault)),
+                    .with_more(super::vault_asks::live_requests(&vault))
+                    .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
         agent_handover = Some((runs.clone(), runtime.clone()));
@@ -469,7 +471,7 @@ pub async fn run(
             }
         });
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), engine.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         if let Some(readers) = &standalone_plans {
@@ -1257,12 +1259,65 @@ pub async fn run(
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
-    let info_home = home.to_path_buf();
+    let info_updates = peers.reader();
+    let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
-        let info = info.clone();
+        let mut info = info.clone();
         let home = info_home.clone();
-        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await, &home))) }
+        let pack = resident_pack.clone();
+        let updates = info_updates.clone();
+        async move {
+            let state = engine.state().await;
+            // Keeper keeps the previous pack until startup is confirmed. Read
+            // that decision anew, together with this generation's capabilities.
+            if let Some(pack) = pack
+                && let Ok((_, Some(working))) = kuvo_keeper::fleet::installed(&home)
+                && kuvo_keeper::fleet::selected(&home).ok().flatten().as_ref() == Some(&pack)
+            {
+                use kuvo_protocol::routes::types::{
+                    PostKuvoUpdateRetryStatus202 as Row, PostKuvoUpdateRetryStatus202ObjectState as Step,
+                };
+                macro_rules! fields {
+                    ($row:ident) => {
+                        (&mut $row.running_release, &mut $row.starting_release, &mut $row.release_target,
+                         &mut $row.release_step, &mut $row.release_fill, &mut $row.release_problem, &mut $row.rolled_back_to)
+                    };
+                }
+                let (running, starting, target, step, fill, problem, restored) = match &mut info {
+                    info::Status200::Mac(mac) => fields!(mac),
+                    info::Status200::Machine(machine) => fields!(machine),
+                };
+                if working != pack {
+                    *starting = Some(pack.version().to_owned());
+                } else {
+                    *running = Some(pack.version().to_owned());
+                    // The same local progress as the here row. Never copy a peer announcement.
+                    match updates.view().local_update_row() {
+                        Some(Row::Object(row)) => {
+                            *target = Some(row.target.clone());
+                            *step = Some(match row.state {
+                                Step::Ready => "ready",
+                                Step::GettingReady => "getting-ready",
+                                Step::Off => "off",
+                            }.into());
+                            fill.clone_from(&row.fill);
+                        }
+                        Some(Row::Cannot(row)) => {
+                            *target = Some(row.target.clone());
+                            *problem = Some(row.reason.clone());
+                            if row.target_sha256.as_ref().is_some_and(|digest|
+                                kuvo_keeper::update_status::trial_failure(&home, &row.target, digest).is_some())
+                            {
+                                restored.clone_from(running);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(RouteReply::json::<200>(engine_info(info, state, home.root())))
+        }
     });
     let mut timing = LineTiming::default();
     if account_plans::is_rental(home) { timing.retention = std::time::Duration::from_secs(60); }
@@ -1825,6 +1880,10 @@ fn info(
         "chats": chats.to_string_lossy(),
         // (Its own app's first run names it, and says how its Kuvo starts, #5629.)
         "thisComputer": this_computer::words(is_mac, kuvo_os::platform::ON_WINDOWS),
+        // (What a client draws before this box can answer: a message on its way, and an answer to
+        // an ask that never reached it, said before why.)
+        "sendingOffer": kuvo_engine::sending_offer(),
+        "answerFailed": "The answer didn’t go",
     });
     if is_mac {
         answer["app"] = json!("");

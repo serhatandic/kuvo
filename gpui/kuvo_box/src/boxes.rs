@@ -192,6 +192,7 @@ struct State {
     /// When each computer first stopped answering, and when each was last asked.
     failing: HashMap<String, Instant>,
     checked: HashMap<String, Instant>,
+    wake_count: u64,
     stopped: bool,
     started: bool,
     made: u64,
@@ -1124,8 +1125,15 @@ impl Boxes {
         for relay in relays {
             relay.let_go();
         }
-        self.state().checked.clear();
+        let mut state = self.state();
+        state.checked.clear();
+        state.wake_count += 1;
+        drop(state);
         self.notify();
+    }
+
+    pub fn wake_count(&self) -> u64 {
+        self.state().wake_count
     }
 
     pub fn stop(&self) {

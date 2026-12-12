@@ -1275,7 +1275,8 @@ impl Actor {
                 id,
                 method,
                 params,
-            } => self.request(process, id, method, params).await,
+                sequence,
+            } => self.request(process, id, method, params, sequence).await,
             Event::Answer {
                 process,
                 id,
@@ -1567,8 +1568,16 @@ impl Actor {
     }
 
     /// The agent's request, answered off this task so what it says meanwhile still comes.
-    async fn request(&mut self, process: Arc<Process>, id: Value, method: String, params: Value) {
+    async fn request(
+        &mut self,
+        process: Arc<Process>,
+        id: Value,
+        method: String,
+        params: Value,
+        sequence: u64,
+    ) {
         let flavour = self.shared.flavour.clone();
+        let stable = process.ask_name(sequence);
         let name = self.shared.name();
         let sink = self.active.as_ref().map(|active| active.sink.clone());
         if let Some(own) = flavour.own_request(&method, &params) {
@@ -1583,9 +1592,7 @@ impl Actor {
                         Some(sink),
                     ) => {
                         let ask = QuestionAsk {
-                            id: tool_call
-                                .clone()
-                                .unwrap_or_else(|| format!("acp-question-{id}")),
+                            id: stable,
                             title: "Question".into(),
                             fields: questions.iter().map(question_field).collect(),
                             tool_call_id: tool_call.clone(),
@@ -1616,16 +1623,16 @@ impl Actor {
             return;
         }
         match method.as_str() {
-            "session/request_permission" => self.permission(process, id, params),
+            "session/request_permission" => self.permission(process, id, stable, params),
             "fs/read_text_file" | "fs/write_text_file" if flavour.file_system() => {
-                self.file(process, id, method, params)
+                self.file(process, id, stable, method, params)
             }
             "elicitation/create" => {
                 self.asks.spawn(async move {
                     let answer = match sink {
                         Some(sink) => crate::codex::elicitation_form(
                             sink.as_ref(),
-                            format!("acp-form-{}", now()),
+                            stable,
                             name,
                             &params,
                         )
@@ -1652,9 +1659,10 @@ impl Actor {
         }
     }
 
-    /// A permission ask: shown on its step, your answer told back as the option it offered
-    /// (never its "always", which Kuvo keeps). Antigravity's questions come this way too.
-    fn permission(&mut self, process: Arc<Process>, id: Value, params: Value) {
+    /// A permission ask (`stable`: what Kuvo calls it): shown on its step, your answer told back
+    /// as the option it offered (never its "always", which Kuvo keeps). Antigravity's questions
+    /// come this way too.
+    fn permission(&mut self, process: Arc<Process>, id: Value, stable: String, params: Value) {
         let options: Vec<(String, String, String)> = params["options"]
             .as_array()
             .into_iter()
@@ -1683,7 +1691,7 @@ impl Actor {
         let call_id = tools::id(&call).to_owned();
         if tools::is_question(&call) {
             let ask = QuestionAsk {
-                id: call_id.clone(),
+                id: stable,
                 title: "Question".into(),
                 fields: vec![Field {
                     key: "answer".into(),
@@ -1759,7 +1767,7 @@ impl Actor {
             metadata.insert("files".into(), files.into());
         }
         let ask = PermissionAsk {
-            id: call_id.clone(),
+            id: stable,
             tool_call_id: Some(call_id.clone()),
             unclassified: !tools::classified(&action),
             action: action.clone(),
@@ -1814,7 +1822,14 @@ impl Actor {
     /// A file the agent reads or writes through Kuvo: as your rules say, asking when they ask.
     /// Between turns it goes by the last turn's rules, with no one to ask (what they'd ask about
     /// is refused); with no turn here yet, there are no rules to go by, and it's refused.
-    fn file(&mut self, process: Arc<Process>, id: Value, method: String, params: Value) {
+    fn file(
+        &mut self,
+        process: Arc<Process>,
+        id: Value,
+        stable: String,
+        method: String,
+        params: Value,
+    ) {
         let path = self.directory.join(params["path"].as_str().unwrap_or(""));
         let rules: Option<Arc<dyn AskSink>> = match &self.active {
             Some(active) => Some(active.sink.clone()),
@@ -1824,7 +1839,7 @@ impl Actor {
             let not_allowed = || RpcError::new(-32000, "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).");
             let resources = vec![path.to_string_lossy().into_owned()];
             let ask = |action: &str| PermissionAsk {
-                id: format!("acp-file-{id}"),
+                id: stable.clone(),
                 tool_call_id: None,
                 action: action.into(),
                 resources: resources.clone(),

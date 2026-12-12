@@ -101,7 +101,7 @@ struct Tabs {
     choosers: HashMap<String, u64>,
     working: HashMap<String, bool>,
     sizes: HashMap<String, view::Size>,
-    viewer_sizes: HashMap<String, (String, view::Size, Instant)>,
+    viewer_sizes: HashMap<String, view::ViewerSize>,
     restores: HashMap<String, CancellationToken>,
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
@@ -127,7 +127,7 @@ struct Living {
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
     download_folder: PathBuf,
-    captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<AsyncMutex<view::Capture>>>>,
+    captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
 }
@@ -786,7 +786,7 @@ impl Living {
                     tabs.uploads.remove(id);
                     tabs.choosers.remove(id);
                     tabs.sizes.remove(id);
-                    tabs.viewer_sizes.retain(|_, (target, _, _)| target != id);
+                    tabs.viewer_sizes.retain(|_, viewer| viewer.target != id);
                     if let Some(restore) = tabs.restores.remove(id) {
                         restore.cancel();
                     }
@@ -813,7 +813,7 @@ impl Living {
                     tabs.frames.insert(frame.to_owned(), target.clone());
                     tabs.choosers.remove(&target);
                     drop(tabs);
-                    self.dirty(&target).await;
+                    self.dirty(&target);
                 }
             }
             "Page.frameAttached" => {

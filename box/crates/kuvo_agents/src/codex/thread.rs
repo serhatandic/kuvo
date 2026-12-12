@@ -458,6 +458,8 @@ fn remember_spawn(state: &mut VendorState, native: &str, known: KnownSpawn) -> i
 }
 
 struct Ask {
+    /// Codex's number for it, which another may have had or get.
+    request: Value,
     child: Option<String>,
     sink: Arc<dyn crate::session::AskSink>,
     stable: String,
@@ -506,8 +508,8 @@ struct Retry {
 }
 
 enum Settled {
-    /// An answer to Codex's request, by its app-server and ID.
-    Request(u64, Value, Result<Value, RpcError>),
+    /// An answer to Codex's request, by its app-server and the line it came on.
+    Request((u64, u64), Result<Value, RpcError>),
     /// A question's card: what you answered, or a dismissal.
     Card(String, io::Result<Answer>),
 }
@@ -529,8 +531,8 @@ struct Actor {
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
     children: HashMap<String, ChildLane>,
-    /// Codex's asks under way, by app-server and ID.
-    asks: HashMap<(u64, String), Ask>,
+    /// Codex's asks under way, by app-server and the line each came on.
+    asks: HashMap<(u64, u64), Ask>,
     replies: JoinSet<Settled>,
     cards: HashMap<String, Card>,
     /// Answers no native turn took as they came: the next starts with them.
@@ -1517,7 +1519,8 @@ impl Actor {
                 id,
                 method,
                 params,
-            } => self.request(server, id, method, params).await,
+                sequence,
+            } => self.request(server, id, method, params, sequence).await,
             Event::Notification {
                 server,
                 method,
@@ -1544,17 +1547,22 @@ impl Actor {
         id: Value,
         method: String,
         params: Value,
+        sequence: u64,
     ) -> io::Result<()> {
-        let key = (server.id, id.to_string());
-        // (Asked again under the same ID, as it's taken up from its holder: the one ask.)
+        let key = (server.id, sequence);
+        // (The same line again, as it's taken up from its holder: the one ask.)
         if self.asks.contains_key(&key) {
             return Ok(());
         }
+        // Its number given to another ask: the earlier one is over, and no answer to it may
+        // reach this one.
+        self.withdraw(|(on, _), ask| *on == server.id && ask.request == id)
+            .await?;
         let item = params["itemId"].as_str().unwrap_or_default();
         let child = params["threadId"]
             .as_str()
             .filter(|native| self.native.as_deref() != Some(*native));
-        let (sink, changes, planning, native) = if let Some(native) = child {
+        let (sink, changes, planning) = if let Some(native) = child {
             let Some(lane) = self.children.get(native) else {
                 server.rpc.respond(id, asks::unasked(&method)).await;
                 return Ok(());
@@ -1567,7 +1575,6 @@ impl Actor {
                 sink,
                 lane.lane.changes.get(item).cloned().unwrap_or_default(),
                 false,
-                native.to_owned(),
             )
         } else {
             let Some(active) = self.active.as_ref().filter(|active| !active.stopping) else {
@@ -1579,24 +1586,23 @@ impl Actor {
                 sink,
                 active.lane.changes.get(item).cloned().unwrap_or_default(),
                 active.input.plan,
-                self.native.clone().unwrap_or_else(|| "thread".into()),
             )
         };
         let owner = child.map(str::to_owned);
         // Stable across residents, including a child that outlives the parent.
-        let stable = format!("codex-{native}-{}", id.to_string().trim_matches('"'));
+        let stable = server.ask_name(sequence);
         let task = self.replies.spawn({
             let stable = stable.clone();
-            let server = server.id;
             let sink = sink.clone();
             async move {
                 let answer = asks::answer(sink, stable, &method, params, changes, planning).await;
-                Settled::Request(server, id, answer)
+                Settled::Request(key, answer)
             }
         });
         self.asks.insert(
             key,
             Ask {
+                request: id,
                 child: owner,
                 sink,
                 stable,
@@ -1606,18 +1612,35 @@ impl Actor {
         Ok(())
     }
 
+    /// Takes back the asks under way that `over` names, unanswered.
+    async fn withdraw(&mut self, over: impl Fn(&(u64, u64), &Ask) -> bool) -> io::Result<()> {
+        let over: Vec<_> = self
+            .asks
+            .iter()
+            .filter(|(key, ask)| over(key, ask))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in over {
+            if let Some(ask) = self.asks.remove(&key) {
+                ask.task.abort();
+                ask.sink.cancel_ask(&ask.stable).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn settled(&mut self, settled: Settled) -> io::Result<()> {
         match settled {
-            Settled::Request(server, id, answer) => {
-                if self.asks.remove(&(server, id.to_string())).is_none() {
+            Settled::Request(key, answer) => {
+                let Some(ask) = self.asks.remove(&key) else {
                     return Ok(());
-                }
+                };
                 // The resident going away: left unanswered for the next one, which asks again.
                 if matches!(&answer, Err(error) if error.code == -32603 && self.closing) {
                     return Ok(());
                 }
-                if let Some(current) = self.server.clone().filter(|current| current.id == server) {
-                    current.rpc.respond(id, answer).await;
+                if let Some(current) = self.server.clone().filter(|current| current.id == key.0) {
+                    current.rpc.respond(ask.request, answer).await;
                 }
                 Ok(())
             }
@@ -2396,20 +2419,9 @@ impl Actor {
         }
         if method == "serverRequest/resolved" {
             // Codex settled an ask itself: its card goes.
-            let id = params["requestId"].to_string();
-            let found: Vec<_> = self
-                .asks
-                .keys()
-                .filter(|(_, ask)| *ask == id)
-                .cloned()
-                .collect();
-            for key in found {
-                if let Some(ask) = self.asks.remove(&key) {
-                    ask.task.abort();
-                    ask.sink.cancel_ask(&ask.stable).await?;
-                }
-            }
-            return Ok(());
+            return self
+                .withdraw(|_, ask| ask.request == params["requestId"])
+                .await;
         }
         if method == "thread/closed" {
             self.loaded = false;

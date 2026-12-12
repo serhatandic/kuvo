@@ -404,9 +404,10 @@ impl RenderOnce for SearchField {
                 let _ = window;
                 let bare = self.style == SearchStyle::Bare;
                 let dense = self.dense;
-                div()
+                let selector = id.clone();
+                let field = div()
                     .id(gpui::ElementId::Name(id.clone()))
-                    .debug_selector(move || id.to_string())
+                    .debug_selector(move || selector.to_string())
                     .flex()
                     .flex_none()
                     .items_center()
@@ -414,22 +415,26 @@ impl RenderOnce for SearchField {
                         Some(width) => d.w(width),
                         None => d.w_full(),
                     })
-                    .when(bare, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2).border_b_1().border_color(if self.accented { c.accent } else { c.border }))
+                    .when(bare, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2))
+                    .when(bare && !self.header, |d| d.border_b_1().border_color(if self.accented { c.accent } else { c.border }))
                     .when(!bare, |d| d.gap(space::S1_5).pl(space::S2).pr(space::S1).rounded(radius::NAV).bg(c.element).border_1().border_color(c.border))
-                    .h(if self.header { scaled(crate::picker::PICKER_HEADER) } else {
-                        scaled(px(match (bare, dense) {
-                            (_, true) => 28.,
-                            (true, false) => 36.,
-                            (false, false) => 32.,
-                        }))
-                    })
+                    .when(self.header, |d| d.h_full())
+                    .when(!self.header, |d| d.h(scaled(px(match (bare, dense) {
+                        (_, true) => 28.,
+                        (true, false) => 36.,
+                        (false, false) => 32.,
+                    }))))
                     .cursor_text()
                     .on_click(move |_, window, cx| window.focus(&focus, cx))
                     .child(Icon::new(IconName::Search).size(if dense { IconSize::XSmall } else { IconSize::Nav }).color(c.text_faint))
                     .child(div().flex_1().min_w_0().child(self.field))
                     .children(end)
-                    .children(self.trailing)
-                    .into_any_element()
+                    .children(self.trailing);
+                if self.header {
+                    crate::picker::picker_header(&id, field, self.accented).into_any_element()
+                } else {
+                    field.into_any_element()
+                }
             }
         }
     }

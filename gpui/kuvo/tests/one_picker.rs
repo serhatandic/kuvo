@@ -70,10 +70,9 @@ fn the_chip_says_the_model_and_its_effort_and_an_effort_picked_in_reasoning_goes
     click(cx, "model-effort-low");
     assert!(!shown(cx, "model-picker"), "picking an effort closes it");
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "low" })]);
-    // One chip: the model and its effort, with no effort chip beside it (the mode has its own on
-    // the row, #5269).
+    // One chip: the model and its effort, with no effort chip beside it.
     assert!(shown(cx, "model-chip-name-Claude Opus 5.5") && shown(cx, "model-chip-effort-Low"));
-    assert!(!shown(cx, "effort-chip"));
+    assert!(!shown(cx, "effort-chip") && !shown(cx, "mode-chip"));
 }
 
 #[gpui::test]
@@ -252,10 +251,10 @@ fn send_stays_inside_the_composer_however_narrow(cx: &mut TestAppContext) {
         narrowest = narrowest.min(f32::from(card.size.width));
     }
     assert!(narrowest <= 320., "the composer got as narrow as {narrowest}");
-    // (The model's name gave up its room, not the mode or the status slot: the row stays in the
+    // (The model's name gave up its room, not the status slot: the row stays in the
     // composer's width.)
     let model = bounds(cx, "model-chip").unwrap();
-    assert!(bounds(cx, "mode-chip").is_none_or(|mode| model.right() <= mode.left()));
+    assert!(model.right() <= bounds(cx, "composer-status").unwrap().left());
     assert!(bounds(cx, "composer-status").unwrap().right() <= bounds(cx, "composer-card").unwrap().right() + px(1.));
     // A new conversation's row has more besides (where it runs, Local or Worktree).
     workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));

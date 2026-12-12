@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::model_picker::{Catalog, ModelPicker, approval_icon};
+use crate::model_picker::{Catalog, ModelPicker};
 use crate::unsent::Written;
 
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
@@ -3100,26 +3100,12 @@ impl Composer {
         self.models.state.as_ref().is_some_and(|state| state.fixed)
     }
 
-    /// A chip that says what's so and offers no choice (a subagent's model, or its conversation's
-    /// approval): as the others look, with why on hover.
-    fn said_chip(&self, id: &'static str, label: String, icon: Option<IconName>, tip: &'static str, _cx: &mut Context<Self>) -> AnyElement {
-        let chip = row_chip(id, label).quiet().said().tooltip(tip);
-        match icon {
-            Some(icon) => chip.icon(icon),
-            None => chip,
-        }
-        .into_any_element()
-    }
-
     /// "✲ Opus 5.5 High": the model's provider, name and effort, opening the picker, where its
     /// permissions and speed are too (#975).
     fn model_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = self.chip_label()?;
-        if self.read_only {
+        if self.read_only || self.model_fixed() {
             return Some(crate::model_picker::model_chip_said(self.chip_words(name), cx));
-        }
-        if self.model_fixed() {
-            return Some(self.said_chip("model-chip", name, None, "This subagent’s agent picks its model.", cx));
         }
         Some(crate::model_picker::model_chip(self.chip_words(name), self.client.gate().is_held(), &self.model_menu, |this: &mut Composer, window, cx| this.model_picker(window, cx), cx))
     }
@@ -3136,9 +3122,8 @@ impl Composer {
                 model.variant.as_deref().filter(|_| !self.efforts().is_empty()).map(effort_title)
             }
         });
-        // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
         let unavailable = self.unavailable().map(Unavailable::on_chip);
-        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None, unavailable }
+        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, approval: self.approval(), unavailable }
     }
 
     /// The conversation's model where its box says it can't run on the computer it's on (its
@@ -3219,7 +3204,7 @@ impl Composer {
     }
 
     /// Full Access, the first time it's picked on this computer: asked over the box, or over what
-    /// takes its place (an ask), where the row's mode chip still picks it.
+    /// takes its place (an ask), where the model card still opens.
     pub fn full_access_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.confirming_full_access {
             return None;
@@ -3266,19 +3251,12 @@ enum Writing {
     Reply(u64),
 }
 
-/// A chip on the composer's row (the mode, a subagent's model): a small ghost button, its words
-/// at the row's size and weight.
-fn row_chip(id: &'static str, label: impl Into<SharedString>) -> Button {
-    Button::new(id, label).ghost().size(ButtonSize::Small).label_size(TypeSize::Small).regular()
-}
-
 /// The +: the system's file picker, for files to attach (on the row under the box).
 pub fn attach_button() -> Button {
     // (The plus is drawn smaller in its square than the row's other marks: a size up evens them.)
     Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small).icon_size(IconSize::Large)
 }
 
-/// A mode's icon, as the Mac's menu shows it (a hand, a pencil, a shield, a bolt).
 /// What a read says of a conversation's model.
 enum Said {
     Is(Box<ModelState>),
@@ -3690,7 +3668,7 @@ impl Composer {
         }
         left.extend(self.runs_on_chip(cx));
         left.extend(self.worktree_chip(cx));
-        let right: Vec<AnyElement> = self.model_chip(cx).into_iter().chain(self.mode_chip(cx)).collect();
+        let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
         let context = (!group).then_some(self.context).flatten();
         row_saying(left, notices, right, status_slot(context, cx)).into_any_element()
     }
@@ -3767,62 +3745,6 @@ impl Composer {
             self.context = context;
             cx.notify();
         }
-    }
-
-    /// The mode, on the row (#5269): its icon and name, a dot where it asks first for now; it
-    /// opens the modes as its box words them. A subagent's is said, not picked.
-    fn mode_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shown = self.approval()?;
-        if shown.parent.is_some() {
-            return Some(self.said_chip("mode-chip", shown.title_of(&shown.approval).to_owned(), Some(approval_icon(&shown.approval)), "A subagent works with the approval of the conversation that started it. Change it there.", cx));
-        }
-        let c = cx.theme().colors.clone();
-        let held = self.client.gate().is_held();
-        let title = shown.title_of(&shown.approval).to_owned();
-        let holding = shown.holding().map(|why| format!("{title} asks first for now. {}", why.why));
-        let tip = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval)));
-        let trigger = row_chip("mode-chip", title.clone())
-            .label_selector(format!("mode-chip-{title}"))
-            .icon(approval_icon(&shown.approval))
-            .shrinks()
-            .disabled(held)
-            .tooltip(tip)
-            .when(holding.is_some(), |chip| chip.dot(c.warning));
-        if held {
-            return Some(trigger.into_any_element());
-        }
-        let this = cx.entity().downgrade();
-        Some(
-            PopoverMenu::new("mode-menu", trigger, move |_, cx| {
-                let this = this.clone();
-                let shown = this.upgrade().and_then(|this| this.read(cx).approval());
-                cx.new(|cx| {
-                    let mut menu = Menu::new(cx).width(px(320.));
-                    let Some(shown) = shown else { return menu };
-                    let modes: Vec<Approval> = shown.options.iter().map(|choice| choice.approval.clone()).collect();
-                    for approval in modes {
-                        let refused = shown.choice(&approval).and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
-                        let detail = refused.clone().unwrap_or_else(|| shown.detail_of(&approval).to_owned());
-                        let pick = this.clone();
-                        let picked = approval.clone();
-                        menu = menu.entry(
-                            MenuEntry::new(shown.title_of(&approval).to_owned())
-                                .icon(approval_icon(&approval))
-                                .detail(detail)
-                                .checked(approval == shown.approval)
-                                .disabled(refused.is_some())
-                                .on_select(move |_, cx| {
-                                    pick.update(cx, |this, cx| this.pick_approval(picked.clone(), cx)).ok();
-                                }),
-                        );
-                    }
-                    menu
-                })
-            })
-            .above()
-            .centered()
-            .into_any_element(),
-        )
     }
 }
 

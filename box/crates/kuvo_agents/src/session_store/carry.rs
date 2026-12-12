@@ -1539,7 +1539,9 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
     let mut placed: Placed = serde_json::from_slice(&bytes)?;
     while let Some(id) = placed.sessions.last() {
         let folder = store.folder(id).ok_or(ErrorKind::InvalidData)?;
+        let rewriting = super::rewrites::begin(&folder);
         sqlite::retire_agent_session(&folder)?;
+        drop(rewriting);
         placed.sessions.pop();
         placed.save(keep)?;
     }

@@ -950,6 +950,40 @@ fn question_drafts_expire_when_the_question_changes_or_disappears(cx: &mut TestA
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
 }
 
+/// The box couldn't read all of what's asked: what's missing from the list may still wait, so an
+/// answer begun is kept, and the conversation says why. Only a whole list without it ends it.
+#[gpui::test]
+fn question_drafts_stay_while_some_asks_couldnt_be_read(cx: &mut TestAppContext) {
+    const WHY: &str = "Couldn't read the vault's requests.";
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    let (view, first) = open_question(cx, folder.path(), &stand_in, None);
+    assert!(bounds(first, "asks-failed").is_none());
+    click(first, "ask-words");
+    first.simulate_input("keep both");
+    // Said with the question still there: its card and its words stay as they are.
+    let some = serde_json::from_value(json!({ "asks": [kuvo::stand_in::cms_question()], "unreadable": WHY })).unwrap();
+    view.update(first, |view, cx| view.take_asks(some, cx));
+    first.run_until_parked();
+    assert!(bounds(first, "asks-failed").is_some() && bounds(first, "ask-words").is_some());
+    // And with it missing.
+    let none = serde_json::from_value(json!({ "asks": [], "unreadable": WHY })).unwrap();
+    view.update(first, |view, cx| view.take_asks(none, cx));
+    first.run_until_parked();
+    assert!(bounds(first, "asks-failed").is_some() && bounds(first, "ask-words").is_none());
+    close_question(first);
+    let saved = std::fs::read_to_string(folder.path().join("unsent.json")).unwrap();
+    assert!(saved.contains("keep both") && !saved.contains("vault"), "only the words typed: {saved}");
+
+    let (view, again) = open_question(cx, folder.path(), &stand_in, None);
+    assert!(bounds(again, "asks-failed").is_none(), "read whole again");
+    assert!(answers().is_empty(), "nothing is sent by itself");
+    view.update(again, |view, cx| view.take_asks(Default::default(), cx));
+    close_question(again);
+    assert_eq!(std::fs::read_to_string(folder.path().join("unsent.json")).unwrap(), "{}");
+}
+
 #[gpui::test]
 fn question_drafts_exclude_permission_words_and_vault_cards(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();

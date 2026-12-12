@@ -612,6 +612,20 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-wake-list-empty", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_wake_list) },
     // The model picker (#775): open on the conversation's provider, searching, another provider;
     // and the composer's row with a message written (the paperclip, the picks and Send on one line).
+    // One mode mark on the model, and the shared picker at both text sizes.
+    Screen { slug: "mode-once-new", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "mode-once-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "mode-once-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mode_menu) },
+    Screen { slug: "mode-once-holding", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "mode-once-side", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_side_chat) },
+    Screen { slug: "mode-once-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_empty) },
+    Screen { slug: "mode-once-subagent", width: 1280., height: 820., session: Some("ses_sub"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "mode-once-narrow", width: 760., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "mode-once-group", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "model-picker-larger", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_open) },
+    Screen { slug: "bot-new-model-picker-larger", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "model-picker-side", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_model_picker) },
+    Screen { slug: "model-picker-side-larger", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_model_picker) },
     Screen { slug: "model-picker", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_open) },
     Screen { slug: "model-picker-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_away) },
     Screen { slug: "model-picker-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search) },
@@ -1552,7 +1566,7 @@ const SCREENS: &[Screen] = &[
     // #5772: a Mac with no Kuvo window, seen from another computer: Open System Settings opens on its screen.
     Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings5772-elsewhere-opened", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
-    Screen { slug: "settings5772-elsewhere-nobody", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_open_files) },
+    Screen { slug: "settings5772-elsewhere-nobody", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings5772-elsewhere-opened-then-nobody", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-a-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(elsewhere) },
     Screen { slug: "settings-a-machine", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
@@ -3913,6 +3927,16 @@ fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
     workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
 }
 
+fn side_model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_side_chat(workspace, window, cx);
+    let view = workspace.panel().read(cx).side_chat().expect("the side chat");
+    let composer = view.read(cx).composer(cx);
+    composer.update(cx, |composer, cx| {
+        composer.read_at_once(cx);
+        composer.open_model_picker(window, cx);
+    });
+}
+
 /// Two side chats' tabs, each named after its session, the long one shortened.
 fn panel_side_chat_named(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::SideChat(Some("ses_side_long".into())), cx);
@@ -5793,7 +5817,7 @@ fn main() -> anyhow::Result<()> {
                     { "type": "text", "text": "The toggle lives in `src/settings/Theme.tsx`; checking it there." }
                 ] }));
             }
-            if screen.slug.starts_with("conversation-subagent") {
+            if screen.slug.starts_with("conversation-subagent") || screen.slug == "mode-once-subagent" {
                 stand_in.subagent_of("ses_sub", "ses_signup");
                 stand_in.set_model_state("ses_sub", serde_json::json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true }));
                 stand_in.add_message("ses_sub", serde_json::json!({ "type": "user", "id": "msg_sub_u", "time": { "created": NOW - 60_000. }, "text": "Check the other forms on the site for the same wiping bug." }));
@@ -6439,7 +6463,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_subagents_done("ses_signup", done);
             }
             // A side chat: a session of its own beside the conversation, mid-answer or answered.
-            if matches!(screen.slug, "panel-side-chat" | "side-chat-working-5639" | "side-chat-picture-5639") || screen.slug.starts_with("floating-composer-side") {
+            if screen.slug.starts_with("model-picker-side") || matches!(screen.slug, "mode-once-side" | "panel-side-chat" | "side-chat-working-5639" | "side-chat-picture-5639") || screen.slug.starts_with("floating-composer-side") {
                 use base64::Engine as _;
                 let picture = (screen.slug == "side-chat-picture-5639").then(|| serde_json::json!({ "mime": "image/png", "name": "signup-error.png", "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(side_chat_png(true))) } }));
                 stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., screen.slug == "side-chat-working-5639", picture);
@@ -7032,6 +7056,16 @@ fn main() -> anyhow::Result<()> {
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
+            if screen.slug.starts_with("mode-once-") {
+                stand_in.set_full_access(screen.slug != "mode-once-holding");
+                stand_in.set_running("ses_signup", false);
+                stand_in.set_context("ses_signup", serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
+                stand_in.set_first_mode(match screen.slug {
+                    "mode-once-new" | "mode-once-group" => "askFirst",
+                    "mode-once-bot" | "mode-once-side" => "acceptEdits",
+                    _ => "fullAccess",
+                });
+            }
             if screen.slug.starts_with("composer5269-") {
                 stand_in.set_full_access(true);
                 for session in ["ses_signup", "ses_mira"] {
@@ -7409,7 +7443,7 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
             // A click on New Bot's model picker, open over the page.
-            if matches!(screen.slug, "bot-new-model-picker" | "bot-new-model-effort") {
+            if matches!(screen.slug, "bot-new-model-picker" | "bot-new-model-picker-larger" | "bot-new-model-effort") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;
@@ -7478,8 +7512,8 @@ fn main() -> anyhow::Result<()> {
             // A composer's menu opened with a press on its chip, through the window.
             if let Some(at) = match screen.slug {
                 "landing-worktree-menu" => Some(gpui::point(px(835.), px(412.))),
-                // Settings › Models: the model for new sessions, in the one picker (#975).
-                "settings-a-models-picker" => Some(gpui::point(px(1056.), px(196.))),
+                // Settings › Agents: the model for new sessions, in the one picker (#975).
+                "settings-a-models-picker" => Some(gpui::point(px(1056.), px(246.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
                 // Accounts › Cursor's ⋯, Remove in it, though it isn't signed in (#993).
@@ -8097,7 +8131,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -8135,11 +8169,17 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
                 // (2026-11-23, option A: each of an update's phases, its card open.)
-                stand_in.fleet_phase(phase.parse::<usize>().unwrap_or(1) - 1);
-                // (All done: What's New for the release they're on now, as Help says it.)
-                if phase == "6" {
-                    stand_in.news_for("0.8.0-beta.44");
+                stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
+                let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
+                stand_in.news_for(current);
+                let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
+                if phase == "3" {
+                    updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
                 }
+                cx.update(|cx| {
+                    kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);
+                    cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(|_, _| Ok(())) });
+                });
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
             }

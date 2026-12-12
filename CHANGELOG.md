@@ -10,8 +10,23 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
+- Open Updates beside Restart to Update to see what changed and which version each computer runs. The green check waits for the open app and the computer doing your work.
+
+- Change permissions in the model card. The model shows a pencil for Accept Edits, an amber bolt for Full Access and a dot when it asks first for now.
+- The lines under Favourites, Search and Reasoning in the model picker line up at every text size.
+
+- If Kuvo loses its connection to Codex, Cursor, Grok or Antigravity for a moment while the agent keeps running, the turn goes on where it was instead of ending with an error.
+- The browser panel shows sharper pictures when the browser runs on this computer. Clicks, typing and scrolling no longer wait for the next picture.
+
+- A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
+
+- If Codex, Grok or Antigravity stops and starts again partway through a turn, your answer to one approval or question is never used for a different one.
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
+- Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
+- A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
@@ -23,7 +38,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
+- Deleting a skill from all your computers no longer takes a different skill of the same name that one of them keeps as its own.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+- If the Vault requests your bots left waiting can't be read after a restart, the bell and those bots' conversations say so instead of showing none, and the saved requests are left untouched.
+- Unfinished answers in conversations and group chats survive a temporary failure to read the conversation.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 - You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
 - The usage ring no longer shows an account as having room when one of its limits has reset and hasn't been read since. It stays grey until that limit is read again.
@@ -32,6 +50,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 - Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
+- If a bot writes one of your saved Vault values in its reason for asking for something, like a password, the request, the bell and notifications show dots instead. While the Vault can't be read, what it wrote is left out.
 
 - Subagents that Antigravity starts can use the Work Queue, as the conversation that started them can.
 - A tool of another MCP server that has the same name as one of Kuvo's is no longer taken for Kuvo's own.
@@ -58,7 +77,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In Settings › Advanced, Show Logs opens recent Kuvo logs from the selected computer. Save a Copy… saves them on the computer you’re using.
 - A Mac’s Overview now shows the last saved device setting or says when it’s unknown. Check Computers to see which computers are connected.
 - When you view another Mac’s Overview, Settings now explains how to stop Kuvo from that Mac’s menu bar, even with no app window open.
-- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. If nobody is signed in on that Mac's screen, it says so instead.
+- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. When it can't open there, for example because nobody is signed in on that Mac's screen, each permission simply shows Allowed or Not allowed.
 - You can sign up or sign in from Settings › Kuvo Account without choosing a plan.
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
