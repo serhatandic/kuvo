@@ -474,18 +474,32 @@ impl BrowserView {
                 for frame in frames {
                     let _ = connection.send(&Command::FrameDropped { frame_id: frame.frame_id, reason: Dropped::Backpressure });
                 }
-                let decoded = match newest {
-                    Some(frame) => Some(cx.background_executor().spawn(async move { decode(frame) }).await),
-                    None => None,
-                };
-                if this.update(cx, |this, cx| {
+                // Release the coalesced move and wheel as soon as their replies
+                // arrive, even when the same batch includes a large JPEG.
+                if !said.is_empty() && this.update(cx, |this, cx| {
                     if this.opening == opening {
-                        this.take(said, decoded, cx);
-                        if this.opening == opening && let Some(why) = ended.clone() {
+                        this.take(said, cx);
+                    }
+                }).is_err() {
+                    return;
+                }
+                if let Some(frame) = newest {
+                    let decoded = cx.background_executor().spawn(async move { decode(frame) }).await;
+                    if this.update(cx, |this, cx| {
+                        if this.opening == opening {
+                            this.took_picture(decoded);
+                            cx.notify();
+                        }
+                    }).is_err() {
+                        return;
+                    }
+                }
+                if let Some(why) = ended {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.opening == opening {
                             this.ended(why, cx);
                         }
-                    }
-                }).is_err() || ended.is_some() {
+                    });
                     return;
                 }
             }
@@ -498,7 +512,7 @@ impl BrowserView {
         }));
     }
 
-    fn take(&mut self, said: Vec<ViewMessage>, decoded: Option<Decoded>, cx: &mut Context<Self>) {
+    fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) {
         let before = (self.title(), self.loading(), self.state.clone());
         for message in said {
             match message {
@@ -535,9 +549,6 @@ impl BrowserView {
                 ViewMessage::Other { method, params } => self.passkeys.receive(&method, &params),
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
             }
-        }
-        if let Some(decoded) = decoded {
-            self.took_picture(decoded);
         }
         self.send_initial_address(cx);
         self.tell_view();
@@ -1141,7 +1152,7 @@ fn page_image(jpeg: &[u8]) -> Option<image::RgbaImage> {
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    // The browser host caps the view at 3840 × 2160 CSS pixels and 2× scale.
+    // The browser host caps the decoded picture at 7680 × 4320 pixels.
     if width > 7680 || height > 4320 {
         return None;
     }

@@ -30,6 +30,9 @@ test | nextest)
 		export TMPDIR
 		;;
 	esac
+	if [ "$(uname)" = Darwin ] && [ -f Cargo.toml ] && command -v node >/dev/null; then
+		exec node "$scripts/cargo-tests.mjs" rust-box "$@"
+	fi
 	;;
 esac
 exec "$scripts/heavy.sh" rust-box "$scripts/cargo-worktree.sh" rust-box "$@"

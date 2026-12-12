@@ -470,7 +470,7 @@ pub async fn run(
             }
         });
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), engine.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         if let Some(readers) = &standalone_plans {
@@ -1813,6 +1813,10 @@ fn info(
         "chats": chats.to_string_lossy(),
         // (Its own app's first run names it, and says how its Kuvo starts, #5629.)
         "thisComputer": this_computer::words(is_mac, kuvo_os::platform::ON_WINDOWS),
+        // (What a client draws before this box can answer: a message on its way, and an answer to
+        // an ask that never reached it, said before why.)
+        "sendingOffer": kuvo_engine::sending_offer(),
+        "answerFailed": "The answer didn’t go",
     });
     if is_mac {
         answer["app"] = json!("");

@@ -426,6 +426,33 @@ pub struct Computer {
     /// `title` (short) and `detail` (the line) say it.
     #[serde(default, deserialize_with = "readable_one")]
     pub joining: Option<Joining>,
+    /// How it stands, at its row's right, in the box's words.
+    /// COMPAT(2027-03-11): none from an older box; its removal is filed with the app's other old-box fallbacks.
+    #[serde(default, deserialize_with = "readable_one")]
+    pub status: Option<RowStatus>,
+    /// The one line under its name on its page; from the same box as `status`.
+    #[serde(default)]
+    pub line: Option<String>,
+    /// What's said of it where its Kuvo is older than the app (`compatibility`).
+    #[serde(default, rename = "compatibilityNotice", deserialize_with = "readable_one")]
+    pub compatibility_notice: Option<ComputerNotice>,
+    /// It can be made the main computer now.
+    #[serde(default, rename = "makeMain", deserialize_with = "readable_one")]
+    pub make_main: Option<MakeMain>,
+}
+
+/// How a computer stands at its row's right. `tone`: `quiet` (no words), `busy` (a spinner), `away`
+/// or `plain`; one a newer box adds is drawn as `plain`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RowStatus {
+    pub tone: String,
+    #[serde(default)]
+    pub words: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct MakeMain {
+    pub label: String,
 }
 
 /// Where a machine still joining stands, as the box says it.
@@ -895,6 +922,12 @@ pub struct SetupUpdate {
     /// The box's words for why each computer, by its key, is behind.
     #[serde(default, rename = "behindReasons")]
     pub behind_reasons: std::collections::HashMap<String, String>,
+    /// Where it stands, said once, and what's said under it; no title where there's nothing to say,
+    /// or from a box that doesn't say.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 /// An installed app as its computer's box updates it (`kuvo/box/app`, `update`).

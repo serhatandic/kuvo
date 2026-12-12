@@ -7,11 +7,20 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The built-in browser reports your computer’s screen size and Chrome’s default notification setting to help sites recognize it during sign-in.
+- Change permissions in the model card. The model shows a pencil for Accept Edits, an amber bolt for Full Access and a dot when it asks first for now.
+- The lines under Favourites, Search and Reasoning in the model picker line up at every text size.
+
+- If Kuvo loses its connection to Codex, Cursor, Grok or Antigravity for a moment while the agent keeps running, the turn goes on where it was instead of ending with an error.
+- The browser panel shows sharper pictures when the browser runs on this computer. Clicks, typing and scrolling no longer wait for the next picture.
 
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
+
+- If Codex, Grok or Antigravity stops and starts again partway through a turn, your answer to one approval or question is never used for a different one.
 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
+- A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
@@ -62,7 +71,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In Settings › Advanced, Show Logs opens recent Kuvo logs from the selected computer. Save a Copy… saves them on the computer you’re using.
 - A Mac’s Overview now shows the last saved device setting or says when it’s unknown. Check Computers to see which computers are connected.
 - When you view another Mac’s Overview, Settings now explains how to stop Kuvo from that Mac’s menu bar, even with no app window open.
-- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. If nobody is signed in on that Mac's screen, it says so instead.
+- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. When it can't open there, for example because nobody is signed in on that Mac's screen, each permission simply shows Allowed or Not allowed.
 - You can sign up or sign in from Settings › Kuvo Account without choosing a plan.
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.

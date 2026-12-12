@@ -170,7 +170,7 @@ fn hundreds_of_models_open_with_only_those_in_sight_drawn_and_any_is_found(cx: &
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "openrouter", "id": "model-596" })]);
 }
 
-/// The box holds only what's written and Send (#5269); +, the model, the mode and the status slot
+/// The box holds only what's written and Send (#5269); +, the model and the status slot
 /// share one centre line on the row under it, the status slot under Send.
 #[gpui::test]
 fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
@@ -186,7 +186,7 @@ fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
     assert!(send.left() >= card.left() && send.right() <= card.right() && send.bottom() <= card.bottom(), "Send is in the box");
     let line = at(cx, "attach").center().y;
     assert!(line > card.bottom(), "the row is under the box");
-    for each in ["model-chip", "mode-chip", "composer-status"] {
+    for each in ["model-chip", "composer-status"] {
         assert!((at(cx, each).center().y - line).abs() < px(0.5), "{each} is off the row's line");
         assert!(at(cx, each).top() >= card.bottom(), "{each} is out of the box");
     }
@@ -450,12 +450,20 @@ fn the_columns_header_lines_are_one(cx: &mut TestAppContext) {
     stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]);
     let (_, cx) = landing(cx, stand_in.clone());
     click(cx, "model-chip");
-    let bottoms = |cx: &mut VisualTestContext| ["model-rail-header", "model-picker-search", "model-reasoning-header"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is drawn")).bottom());
     let one = |cx: &mut VisualTestContext, state: &str| {
-        let [rail, search, reasoning] = bottoms(cx);
-        assert!(rail == search && search == reasoning, "{state}: rail {rail:?}, search {search:?}, Reasoning {reasoning:?}");
+        let [rail, search, reasoning] = ["model-rail-divider", "model-picker-search-divider", "model-reasoning-divider"]
+            .map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is drawn")));
+        assert!(rail.bottom() == search.bottom() && search.bottom() == reasoning.bottom(), "{state}: rail {rail:?}, search {search:?}, Reasoning {reasoning:?}");
+        // Only the upright divider between neighbouring columns.
+        assert_eq!(search.left() - rail.right(), px(1.), "{state}");
+        assert_eq!(reasoning.left() - search.right(), px(1.), "{state}");
     };
     one(cx, "as opened");
+    for size in kuvo_ui::TextSize::ALL {
+        cx.update(|_, cx| kuvo_ui::TextSize::set(size, cx));
+        cx.run_until_parked();
+        one(cx, &format!("{size:?}"));
+    }
     click(cx, "model-rail-claude");
     one(cx, "a provider with an account switch shown");
     click(cx, "model-rail-starred");
@@ -678,7 +686,7 @@ fn assert_controls(view: &Entity<kuvo::conversation::ConversationView>, cx: &mut
         assert_eq!(composer.chip_words(name.into()).effort.as_deref(), Some(effort));
         assert!(composer.approval().is_some());
     });
-    for selector in ["attach", "model-chip", "mode-chip", &format!("model-chip-name-{name}"), &format!("model-chip-effort-{effort}"), &format!("composer-context-{percent}")] {
+    for selector in ["attach", "model-chip", &format!("model-chip-name-{name}"), &format!("model-chip-effort-{effort}"), &format!("composer-context-{percent}")] {
         assert!(bounds(cx, selector).is_some_and(|bounds| bounds.size.width > px(0.)), "{selector} isn't visible");
     }
 }
@@ -782,7 +790,7 @@ fn controls_survive_restart(cx: &mut TestAppContext, bot: bool) {
     composer.update(cx, |composer, cx| composer.read_context(cx));
     cx.run_until_parked();
     assert!(!shown(cx, "composer-status"));
-    assert!(shown(cx, "model-chip") && shown(cx, "model-chip-effort-High") && shown(cx, "mode-chip"));
+    assert!(shown(cx, "model-chip") && shown(cx, "model-chip-effort-High") && !shown(cx, "mode-chip"));
 }
 
 #[gpui::test]

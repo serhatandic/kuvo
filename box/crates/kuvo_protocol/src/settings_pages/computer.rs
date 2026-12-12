@@ -163,14 +163,19 @@ fn devices_row(devices: Devices, here: bool, where_: &str) -> Value {
 
 /// What macOS allows the helper, as `kuvo/box/permissions` says it. One not allowed opens its
 /// System Settings pane: the app on the Mac opens it itself; asked from anywhere else, the Mac
-/// opens it on its own screen, and the row says what's left to do there.
+/// opens it on its own screen, and the row says what's left to do there. Where it can't open
+/// (nobody or another account at that screen, or who's there isn't known), the row only says
+/// "Not allowed", as an allowed one says "Allowed".
 fn allows(permissions: &Value, name: &str, here: bool, screen: Option<AtScreen>, opened: &[String]) -> Value {
     let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
+    let opens = here || screen == Some(AtScreen::You);
     let rows = permissions["list"].as_array().into_iter().flatten().map(|each| {
         let id = each["id"].as_str().unwrap_or_default();
         let line = each["line"].as_str().unwrap_or_default();
         let mut row = json!({ "id": format!("allows-{id}"), "title": each["name"], "line": line, "kind": "status", "value": "Allowed" });
-        if each["allowed"] == false {
+        if each["allowed"] == false && !opens {
+            row["value"] = json!("Not allowed");
+        } else if each["allowed"] == false {
             row["tone"] = json!("warning");
             row["kind"] = json!("actions");
             row["value"] = json!("Not allowed");
@@ -180,13 +185,10 @@ fn allows(permissions: &Value, name: &str, here: bool, screen: Option<AtScreen>,
                 "fullDiskAccess" => "Not allowed. Agents may be blocked from opening protected files.",
                 _ => line,
             };
-            // (Who is at the screen now comes first: an earlier open says nothing once they've gone.)
-            row["line"] = json!(match screen {
-                _ if here => not.to_owned(),
-                Some(AtScreen::Nobody) => format!("{not} {}", nobody_at(name)),
-                Some(AtScreen::Someone) => format!("{not} {}", someone_at(name)),
-                Some(AtScreen::You) if opened.iter().any(|each| each == id) => format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id)),
-                Some(AtScreen::You) | None => not.to_owned(),
+            row["line"] = json!(if !here && opened.iter().any(|each| each == id) {
+                format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id))
+            } else {
+                not.to_owned()
             });
             row["actions"] = json!([if here {
                 json!({ "id": format!("open-{id}"), "title": "Open System Settings", "opens": each["settings"] })

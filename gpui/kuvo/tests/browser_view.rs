@@ -215,6 +215,34 @@ fn a_click_lands_in_the_page_where_it_lands_on_a_letterboxed_picture(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_burst_sends_the_latest_pointer_and_the_whole_scroll(cx: &mut TestAppContext) {
+    use gpui::{InputEvent, MouseMoveEvent};
+    let stand_in = machine();
+    let (_view, cx) = open(cx, &stand_in);
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    let origin = cx.debug_bounds("browser-page").unwrap().origin;
+    // Dispatch the burst in one turn, before the socket reader can process replies.
+    cx.update(|window, cx| {
+        for step in [1., 2., 3.] {
+            let position = origin + point(px(step * 100.), px(200.));
+            let modifiers = Modifiers::default();
+            window.dispatch_event(MouseMoveEvent { position, modifiers, pressed_button: None }.to_platform_input(), cx);
+            window.dispatch_event(ScrollEvent {
+                position, modifiers, delta: ScrollDelta::Pixels(point(px(step), px(-10. * step))),
+                touch_phase: TouchPhase::Moved, source: ScrollSource::Pointer,
+            }.to_platform_input(), cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(mouse(&stand_in), [("mouseMoved".into(), 100., 200.), ("mouseMoved".into(), 300., 200.)]);
+    let wheels: Vec<_> = stand_in.browser_sent_of("Kuvo.input").into_iter()
+        .filter(|input| input["kind"] == "wheel")
+        .map(|input| json!([input["x"], input["deltaX"], input["deltaY"]])).collect();
+    assert_eq!(wheels, [json!([100.0, -1.0, 10.0]), json!([300.0, -5.0, 50.0])]);
+}
+
+#[gpui::test]
 fn typing_an_address_and_pressing_return_sends_the_page_there(cx: &mut TestAppContext) {
     let stand_in = machine();
     let (view, cx) = open(cx, &stand_in);

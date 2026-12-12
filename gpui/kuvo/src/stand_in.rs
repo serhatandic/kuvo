@@ -112,6 +112,10 @@ struct State {
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
     edits_in_place: bool,
+    /// What else its `kuvo/info` says, by name (none: as a box before them).
+    info_says: serde_json::Map<String, Value>,
+    /// What a refused save says beside the change still held (none: as a box before).
+    edit_note: Option<String>,
     /// The newest page it carried of each conversation on another computer, by computer and
     /// session: answered, as its last copy, while that computer is away (`line.kept-conversation`).
     carried: HashMap<(String, String), Value>,
@@ -725,6 +729,16 @@ impl StandIn {
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    /// Its `kuvo/info` says `name` too, as a box that words it does (`sendingOffer`, `answerFailed`).
+    pub fn info_says(&self, name: &str, value: Value) {
+        self.state().info_says.insert(name.to_owned(), value);
+    }
+
+    /// A save it refuses, the message gone to the agent, says `note` beside the change.
+    pub fn note_refused_edits(&self, note: &str) {
+        self.state().edit_note = Some(note.to_owned());
     }
 
     /// It has a reply you haven't read in `session` (its row's blue dot), since `at`.
@@ -4176,6 +4190,9 @@ impl StandIn {
                 if !state.older {
                     said["thisComputer"] = json!({ "called": "this Mac", "starting": "Setting up this Mac…", "failed": "Couldn’t start" });
                 }
+                for (name, value) in &state.info_says {
+                    said[name.as_str()] = value.clone();
+                }
                 // (Another computer's box is a machine's: its bridge's version, and whether it runs.)
                 if state.elsewhere {
                     said["thisComputer"] = json!({ "called": "this computer", "starting": "Setting up this computer…", "failed": "Couldn’t start" });
@@ -4756,7 +4773,11 @@ impl StandIn {
                 let session = (*session).to_owned();
                 let delivered = state.messages.get(&session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
                 let Some(row) = state.queues.get_mut(&session).and_then(|queue| queue.iter_mut().find(|row| row["id"] == json!(item))) else {
-                    return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered }));
+                    let mut said = json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered });
+                    if let Some(note) = &state.edit_note {
+                        said["note"] = json!(note);
+                    }
+                    return answer(404, said);
                 };
                 let revision = row["revision"].as_u64().unwrap_or(0);
                 if body["revision"].as_u64() != Some(revision) {

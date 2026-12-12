@@ -301,6 +301,7 @@ impl SessionStore {
                 let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
                 super::cut_threads(folder, &header, &mut agent, &rows, roster.as_deref())?;
+                let _rewriting = super::rewrites::begin(folder);
                 tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut]).map_err(io::Error::other)?;
                 let mut marks = notes(&agent);
                 marks.retain(|id, _| !removed.contains(id));

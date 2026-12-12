@@ -10,7 +10,10 @@ pub use client::{
     Controller, ControllerInput, ControllerOutput, Directory, Limits, Replay, RequestId, Start,
     TurnNote,
 };
+pub(crate) use client::Attachment;
 pub use protocol::{Exit, HoldKind, Metadata, Output, Record, Welcome};
+#[cfg(all(test, unix))]
+pub(crate) use worker::stand_in;
 
 use kuvo_os::ipc::{Channel, Endpoint};
 use std::{
@@ -72,6 +75,12 @@ impl AgentProcess {
             child: ProcessEvidence::capture(welcome.child),
             exited: welcome.exited.is_some(),
         }
+    }
+
+    /// Whether `holder` is the very process captured at attachment. Never true of one that
+    /// couldn't be identified then.
+    pub(crate) fn is_held_by(&self, holder: &kuvo_os::process::ProcessIdentity) -> bool {
+        matches!(&self.holder, ProcessEvidence::Known(known) if known == holder)
     }
 
     pub(crate) fn gone(&self) -> bool {

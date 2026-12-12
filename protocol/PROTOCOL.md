@@ -603,6 +603,13 @@ every client, and with no client connected.
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
+- **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
+  asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
+  yours on its way, until a list has it and its row's own take their place; and `answerFailed`,
+  said before why, for an answer to an ask that didn't go. Every action goes by the message's id,
+  so the box settles one that arrived or went meanwhile. A save refused because the message went,
+  was taken back or was changed meanwhile says `note`: what to say beside the change still held.
+  A box before these says none: a client offers as above, and says it in its own words.
 
 ### Undo a coding-agent message
 
@@ -684,12 +691,16 @@ that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's 
 thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
 done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
 (`done` counts the finished steps, for while one is under way); a failed step still shows. A row
-read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
-on from before the page, and its key and count are the page's. A client draws it as the page says;
-one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
-turn's row. A client draws these; where a box sends none (before #5615), the steps between two
-blocks of agent words form one group, and a group of two or more tool steps folds to a counted
-line.
+read alone carries no groups. A group a page cuts has the same `key` on every page it reaches and
+is counted whole, so a client joins pages by `key`; its newest row's marks are the latest. A step
+heard live says the same as `data.stepGroups` (its row's groups) on `session.reasoning.started`,
+`session.tool.input.started`, `session.tool.called`, `session.tool.success` and
+`session.tool.failed` in `kuvo/agents/api/event`; an event without it takes its group from the next
+read. A group that may hold steps the box didn't read says `partial`: its key and count are only
+what was read (one too long to follow, and every cut group from an older box).
+`kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. A client draws these;
+where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
+words form one group, and a group of two or more tool steps folds to a counted line.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -995,6 +1006,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
 - **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
   feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
+  Draw `setupUpdate.title` and `words` where given; a box that gives no row a `line` is older and
+  says neither them nor a row's `status`, `compatibilityNotice` and `makeMain`.
   Per-computer update fields remain for older clients.
 - **Never** in another folder than `~/.kuvo-code`. Never while the engine is stopped on purpose, or
   the version is unknown. Never to an older version, or to the same version unless the files
@@ -1006,7 +1019,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   A piece failing three looks rolls the code back (never the data), and that version rests a day.
 - **The coding agents while it works.** Each agent's process runs under a holder that outlives
   the resident. The new resident takes the holders up where they are (`run/agents-handover.json`
-  the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn.
+  the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn. A turn waiting
+  to start its agent again, its process confirmed gone, is left there too: only the new resident starts it, once.
 
 - **The installed app (Windows, Linux).** The computer's updater updates it, after the box ([how](../docs/architecture/updates-unstoppable.md#the-installed-app)).
   `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app
@@ -1429,9 +1443,11 @@ closes the socket.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
-  unacknowledged frames, at 15 fps at most.
-- While an agent works in a page, a viewer can't change the page's size; otherwise the latest view
-  or input sets it. A client asks you before it opens another app's URL. Vectors:
+  unacknowledged frames. Local HTTP viewers get up to 30 fps at display scale (up to 4× and
+  7680 × 4320 pixels). Remote viewers get up to 15 fps.
+- While an agent works in a page, a viewer can't change the page's size. Otherwise the latest local
+  view or input sets it while a local viewer is present, and remote pictures fit that viewport.
+  With only remote viewers the latest view or input sets it. A client asks you before it opens another app's URL. Vectors:
   `vectors/browser-view.json`.
 - Passkeys are unsupported: an explicit passkey request sends `Kuvo.passkeyAsked {targetId, host}`
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;

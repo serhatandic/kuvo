@@ -68,6 +68,7 @@ struct Stopping {
 /// An agent process, as it runs now.
 pub(super) struct Process {
     pub id: u64,
+    holder_id: String,
     pub key: String,
     pub rpc: Rpc,
     capabilities: std::sync::OnceLock<Capabilities>,
@@ -111,6 +112,13 @@ impl Process {
 
     pub fn closed(&self) -> bool {
         self.rpc.is_closed()
+    }
+
+    /// The name of what it asked on line `sequence`: the same when its holder says that line
+    /// again to a next resident, and never another ask's. Its own number for a request, or the
+    /// ID of the call it's about, can't tell: a new process may give either to something else.
+    pub fn ask_name(&self, sequence: u64) -> String {
+        format!("acp-{}-{sequence}", self.holder_id)
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -236,6 +244,8 @@ pub(super) enum Event {
         id: Value,
         method: String,
         params: Value,
+        /// Its holder's number for the line it came on.
+        sequence: u64,
     },
     /// An answer to a request an earlier resident sent: a prompt it took up ends with it.
     Answer {
@@ -703,6 +713,7 @@ impl Shared {
                 }
             })
         };
+        let holder_id = controller.holder_id.clone();
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -722,6 +733,7 @@ impl Shared {
         let (gate, mut open) = watch::channel(waiting.is_empty());
         let process = Arc::new(Process {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
+            holder_id,
             key,
             rpc,
             capabilities: capabilities
@@ -853,7 +865,10 @@ impl Shared {
                 }
             }
             Incoming::Request {
-                id, method, params, ..
+                id,
+                method,
+                params,
+                sequence,
             } => {
                 let native = params["sessionId"]
                     .as_str()
@@ -865,6 +880,7 @@ impl Shared {
                             id,
                             method,
                             params,
+                            sequence,
                         })
                         .err()
                         .and_then(|failed| match failed.0 {

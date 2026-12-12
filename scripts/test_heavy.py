@@ -9,11 +9,13 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 HEAVY = str(Path(__file__).with_name("heavy.sh"))
@@ -1379,7 +1381,8 @@ class StoppingTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "darwin", "shared Cargo cache is for Mac development")
 class SharedCargoTests(unittest.TestCase):
-    def test_worktrees_share_dependencies_but_keep_their_own_binaries(self):
+    @contextmanager
+    def checkouts(self):
         # Real Cargo, with tiny projects and a dependency that has the same source
         # location in each checkout (like a registry or git dependency).
         toolchain = subprocess.run(["rustup", "which", "cargo"],
@@ -1406,7 +1409,7 @@ class SharedCargoTests(unittest.TestCase):
                 checkout = root / name
                 scripts = checkout / "scripts"
                 scripts.mkdir(parents=True)
-                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "rustc-worktree.sh", "sccache-server.sh"):
+                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "cargo-tests.mjs", "rustc-worktree.sh", "sccache-server.sh"):
                     shutil.copy2(Path(HEAVY).with_name(script), scripts / script)
                 for workspace in ("box", "gpui"):
                     project = checkout / workspace
@@ -1434,6 +1437,105 @@ class SharedCargoTests(unittest.TestCase):
                         ' format!("{} 42 %s", manifest));\n' % name +
                         '}\n')
 
+            yield root, env
+
+    def test_test_binaries_outlive_their_compile_slot(self):
+        with self.checkouts() as (root, env), socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(30)
+            for workspace, wrapper in (("box", "cargo-box.sh"), ("gpui", "cargo-locked.sh")):
+                def command(name):
+                    project = root / name / workspace
+                    (project / "tests/slot.rs").write_text(r'''
+use std::{env, io::{Read, Write}, net::TcpStream, path::Path};
+#[test] fn selected() {
+    let mut peer = TcpStream::connect(env::var("KUVO_TEST_LISTENER").unwrap()).unwrap();
+    writeln!(peer, "{}", env::current_exe().unwrap().display()).unwrap();
+    peer.read_exact(&mut [0]).unwrap();
+    assert_eq!(env::current_dir().unwrap(), Path::new(env!("CARGO_MANIFEST_DIR")));
+    assert_eq!(env::var("CARGO_MANIFEST_DIR").unwrap(), env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(env::var("HAS_DEBUG_INFO").unwrap(), env!("HAS_DEBUG_INFO"));
+    assert!(env::var("RUST_TEST_THREADS").is_ok());
+    assert!(!env::temp_dir().to_string_lossy().contains(".kuvo-code/"));
+    if env!("CARGO_MANIFEST_DIR").ends_with("/box") { assert!(env::var_os("KUVO_WAKES").is_none()); }
+    assert!(env::current_exe().unwrap().exists());
+}
+#[test] fn unselected() { panic!("filtered out") }
+''')
+                    return dict(args=[project.parent / "scripts" / wrapper, "test", "--offline",
+                                      "-p", "probe", "--test", "slot", "selected", "--", "--exact"],
+                                cwd=project, env=dict(env, KUVO_HEAVY_TIGHT="101", KUVO_WAKES="private",
+                                TMPDIR=str(root / ".kuvo-code/tmp"), KUVO_TEST_LISTENER=f"127.0.0.1:{listener.getsockname()[1]}"),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+                (root / ".kuvo-code/tmp").mkdir(parents=True, exist_ok=True)
+                with self.subTest(workspace=workspace), ExitStack() as stack:
+                    jobs = []
+                    for name in ("a", "b"):
+                        options = command(name)
+                        job = stack.enter_context(subprocess.Popen(**options))
+                        peer = stack.enter_context(listener.accept()[0])
+                        with peer.makefile("r") as reply:
+                            binary = Path(reply.readline().strip())
+                        lane = "rust-box" if workspace == "box" else "rust"
+                        free = subprocess.run([HEAVY, lane, "true"], env=dict(env, KUVO_HEAVY_WAIT="0"))
+                        self.assertEqual(free.returncode, 0, "a running test still holds the compile slot")
+                        jobs.append((job, peer, binary))
+                    for job, peer, binary in reversed(jobs):
+                        peer.sendall(b"x")
+                        output = job.communicate(timeout=30)[0]
+                        self.assertEqual(job.returncode, 0, output)
+                        self.assertIn("test selected ... ok", output)
+                        self.assertFalse(binary.exists(), binary)
+                    options["args"][-3] = "unselected"
+                    failed = subprocess.run(**options, timeout=30)
+                    self.assertEqual(failed.returncode, 101, failed.stdout)
+                    self.assertIn("test unselected ... FAILED", failed.stdout)
+
+    def test_nextest_archive_is_built_in_the_lane_and_executed_outside(self):
+        with self.checkouts() as (root, env):
+            # nextest is an optional external tool. Use real Cargo subcommand
+            # dispatch and have the stand-in check which slot it is given.
+            tool = root / "cargo-nextest"
+            tool.write_text("""#!/bin/sh
+set -eu
+[ "$1" = nextest ] && [ "$3" = --archive-file ] || exit 11
+archive=$4
+echo "$archive" > "$KUVO_TEST_PATH"
+case "$2" in
+archive)
+    "$KUVO_TEST_HEAVY" --holds rust-box || exit 12
+    shift 4
+    [ "$*" = "-p probe --features fixture --test slot" ] || exit 13
+    echo built > "$archive"
+    ;;
+run)
+    if "$KUVO_TEST_HEAVY" --holds rust-box; then exit 14; fi
+    [ "$(cat "$archive")" = built ] || exit 15
+    shift 4
+    [ "$*" = "-E test(selected) -- --exact" ] || exit 16
+    [ -n "$NEXTEST_TEST_THREADS" ] || exit 17
+    echo selected
+    exit 100
+    ;;
+*) exit 18 ;;
+esac
+""")
+            tool.chmod(0o755)
+            record = root / "archive-path"
+            result = subprocess.run([root / "a/scripts/cargo-box.sh", "nextest", "run", "-p", "probe",
+                                     "--features", "fixture", "--test", "slot", "-E", "test(selected)", "--", "--exact"],
+                                    env=dict(env, PATH=str(root) + os.pathsep + env["PATH"], KUVO_HEAVY_TIGHT="101",
+                                             KUVO_TEST_HEAVY=HEAVY, KUVO_TEST_PATH=str(record)),
+                                    text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 100, result.stderr)
+            self.assertIn("selected", result.stdout)
+            self.assertFalse(Path(record.read_text().strip()).exists())
+
+    def test_worktrees_share_dependencies_but_keep_their_own_binaries(self):
+        with self.checkouts() as (root, env):
+            home = root / "home"
             for workspace, lane, wrapper in (("box", "rust-box", "cargo-box.sh"),
                                               ("gpui", "rust", "cargo-locked.sh")):
                 with self.subTest(lane=lane):

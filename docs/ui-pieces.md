@@ -30,7 +30,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights). `selectable_column_row` for a list where one row is picked to show more of it (an agent's plans in its usage card): the selected one keeps its fill. Shown on the gallery's Tables page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
-- `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns heads each at `PICKER_HEADER`, its search with `SearchField::header`, so their lines are one.
+- `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here.
 - `Card`: a card of parts under its header.

@@ -396,7 +396,7 @@ impl Prompts {
         if evaluate(live, &doc, offer.context, script).await != Some(json!(true)) {
             return Err(refused());
         }
-        live.dirty(&page.target).await;
+        live.dirty(&page.target);
         Ok(())
     }
 }

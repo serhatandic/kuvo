@@ -44,6 +44,18 @@ pub const PICKER_ROW: Pixels = px(30.);
 /// (at the text size picked: [`scaled`]).
 pub const PICKER_HEADER: Pixels = px(44.);
 
+/// One column of a picker, above its choices. The divider is part of the scaled height.
+pub fn picker_header(id: &str, content: impl IntoElement, accented: bool) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w_full()
+        .h(scaled(PICKER_HEADER))
+        .child(div().flex().flex_1().min_h_0().items_center().child(content))
+        .child(crate::Divider::horizontal().accented(accented).selector(format!("{id}-divider")))
+}
+
 /// One choice in a [`PickerList`], or a row of a list drawn as it scrolls.
 #[derive(IntoElement)]
 pub struct PickerItem {
