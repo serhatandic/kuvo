@@ -10,14 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use kuvo_os::process::{Spawn, Stdio};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    Error, Hidden, Item, Kind, Result, Secret,
+    Error, Hidden, Item, Kind, Result,
     activity::{Action, Entry},
     asks::{AskKind, Decision},
     broker::{Allowed, UseDenied, Weighed, Where},
@@ -57,7 +56,7 @@ impl Resident {
         cancel: &CancellationToken,
     ) -> Result<Answer> {
         let command = text(args, "command").unwrap_or_default().trim();
-        let why = one_line(text(args, "why").unwrap_or_default(), 300);
+        let why = text(args, "why").unwrap_or_default();
         if command.is_empty() {
             return Ok(Answer::failure("Give the command to run."));
         }
@@ -76,10 +75,13 @@ impl Resident {
             return Ok(Answer::failure("Name at least one variable and the item it gets."));
         }
 
+        // (Before the activity, the card or a notice has it.)
+        let (why, words) = self.hear_why(caller, why).await?;
         let program = program_of(command);
         let place = Where {
             program: Some(program),
-            why: Some(why.trim().into()),
+            why: Some(why),
+            words: Some(words),
             site: None,
         };
         let wanted = self.on_lane(move |resident| {
@@ -153,11 +155,15 @@ impl Resident {
             question.item_name = named.map(|item| item.name.clone());
             question.item_names = items.iter().map(|item| item.name.clone()).collect();
             question.command = Some(command.to_owned());
-            // The exact invocation, project and item revisions must match a retry.
+            // The exact invocation, project and item revisions must match a retry. (Its why is in
+            // `words`: this digest has no key, and is kept on disk.)
+            let mut invocation = args.clone();
+            invocation.remove("why");
             question.context = Some(super::asks::context(&serde_json::json!([
-                args, caller.folder, wanted.iter().map(|w| (&w.variable, &w.item.id, w.item.changed, &w.item.revision, &w.field, w.as_file)).collect::<Vec<_>>()
+                invocation, caller.folder, wanted.iter().map(|w| (&w.variable, &w.item.id, w.item.changed, &w.item.revision, &w.field, w.as_file)).collect::<Vec<_>>()
             ])));
             question.why = place.why.clone();
+            question.words = place.words.clone();
             let mut answer = self.broker.wait(question, cancel).await?;
             if answer.decision == Decision::No && asking.is_empty() {
                 let (items, user, place, by) = (items.clone(), caller.clone(), place.clone(), answer.by.clone());
@@ -468,15 +474,7 @@ fn prepare_file(
     let file = scratch.join(format!("_{}", wanted.variable)).join(filename);
     kuvo_store::files::write_secret(&file, bytes)
         .map_err(|error| Error::disk("Couldn't prepare the vault's file.", error))?;
-    let item = &wanted.item.name;
-    // (A file that isn't text is hidden only as its bytes read, not made into text's forms.)
-    let text = std::str::from_utf8(bytes).is_ok();
-    hidden.push(Hidden { item: item.clone(), value: Secret::new(String::from_utf8_lossy(bytes).into_owned()), exact: !text });
-    // (A file's own bytes, as base64 or hex: forms of the text above don't cover a binary file.)
-    let encoded = Zeroizing::new(STANDARD.encode(bytes));
-    for value in [encoded.to_string(), mask::wrapped(&encoded, 76), mask::wrapped(&encoded, 64), hex::encode(bytes)] {
-        hidden.push(Hidden { item: item.clone(), value: Secret::new(value), exact: true });
-    }
+    hidden.extend(Hidden::file(&wanted.item.name, bytes));
     Ok(file)
 }
 

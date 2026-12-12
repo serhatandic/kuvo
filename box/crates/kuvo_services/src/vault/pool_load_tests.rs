@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::routes::Resident;
 
-const SESSION: &str = "ses_pool";
+pub(super) const SESSION: &str = "ses_pool";
 /// Long waits of each kind running at once: more than the pool has threads.
 const LONG_WAITS: usize = BLOCKING_THREADS + 16;
 /// How long a stalled install runs before its limit stops it: longer than `PROMPT`, so a send
@@ -54,7 +54,7 @@ const HELD_WORK: Duration = Duration::from_secs(30);
 
 /// A conversation's line that takes every message.
 #[derive(Default)]
-struct Line(Mutex<Vec<Value>>);
+pub(super) struct Line(Mutex<Vec<Value>>);
 
 impl AgentSessionSource for Line {
     fn inventory(&self) -> AgentSessionRead<'_> {

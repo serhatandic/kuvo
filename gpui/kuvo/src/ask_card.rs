@@ -271,7 +271,8 @@ impl AskCard {
             Ask::Question(q) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
             _ => None,
         }).collect();
-        if let Some(scope) = &self.scope && !asks.asks.contains(&Ask::Unknown) {
+        // (Nor against one its box says isn't all there is: what's missing may still wait.)
+        if let Some(scope) = &self.scope && asks.unreadable.is_none() && !asks.asks.contains(&Ask::Unknown) {
             crate::unsent::forget_questions(scope, |key| self.prefixes.values().any(|prefix| key.starts_with(prefix)), cx);
         }
         if let Some(group) = group {
@@ -993,5 +994,62 @@ mod tests {
         assert_eq!(place.shown(), Some("d"), "the next after it");
         place.update(Vec::new());
         assert_eq!((place.shown(), place.words()), (None, None));
+    }
+
+    #[gpui::test]
+    fn question_words_return_after_a_failed_reply_and_an_incomplete_list(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::unsent::init(folder.path().to_owned(), None, cx));
+        for group in [None, Some("grp_blog")] {
+            let client = BoxClient::new(crate::stand_in::StandIn::new(crate::stand_in::Replies::Never));
+            let card = cx.new(|cx| AskCard::new(client, "ses_cms".into(), Some("one"), cx));
+            let mut question = crate::stand_in::cms_question();
+            question["group"] = serde_json::json!(group);
+            let waiting = || serde_json::from_value(serde_json::json!({ "asks": [question] })).unwrap();
+            card.update(cx, |card, cx| {
+                card.take_for(waiting(), group, cx);
+                card.words.update(cx, |field, cx| field.set_text("half an answer".to_owned(), cx));
+            });
+            card.update(cx, |card, cx| {
+                let refused = kuvo_box::Refusal::from_answer(503, br#"{"message":"The engine isn't answering."}"#);
+                card.answered("frm_cms", Err(kuvo_box::Error::Refused(refused)), cx);
+                assert!(card.is_asking());
+                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()) };
+                card.take_for(incomplete, group, cx);
+                assert!(!card.is_asking());
+            });
+            card.update(cx, |card, cx| {
+                card.take_for(waiting(), group, cx);
+                assert_eq!(card.words.read(cx).text(), "half an answer");
+                let gone = kuvo_box::Refusal::from_answer(404, br#"{"message":"It isn't waiting any more."}"#);
+                card.answered("frm_cms", Err(kuvo_box::Error::Refused(gone)), cx);
+                card.take_for(waiting(), group, cx);
+                assert!(card.words.read(cx).text().is_empty());
+            });
+        }
+    }
+
+    /// A group chat's card reads the whole of what its bot asks before it keeps only the chat's:
+    /// neither what's asked outside the chat nor a list that isn't whole loses an unfinished answer.
+    #[gpui::test]
+    fn a_group_chats_card_drops_a_draft_only_on_a_whole_list_without_its_question(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::unsent::init(folder.path().to_owned(), None, cx));
+        let client = BoxClient::new(crate::stand_in::StandIn::new(crate::stand_in::Replies::Never));
+        let card = cx.new(|cx| AskCard::new(client, "ses_cms".into(), Some("one"), cx));
+        let read = |asks: serde_json::Value| serde_json::from_value::<Asks>(asks).unwrap();
+        let question = crate::stand_in::cms_question();
+        card.update(cx, |card, cx| {
+            // (Asked in the bot's own conversation, where its answer was begun.)
+            card.take_for(read(serde_json::json!({ "asks": [question] })), Some("grp_blog"), cx);
+            assert!(!card.is_asking(), "not this chat's");
+            let key = format!("{}0", card.prefixes["frm_cms"]);
+            crate::unsent::keep_question(key.clone(), "half an answer", cx);
+            card.take_for(read(serde_json::json!({ "asks": [question] })), Some("grp_blog"), cx);
+            card.take_for(read(serde_json::json!({ "asks": [], "unreadable": "Couldn't read the vault's requests." })), Some("grp_blog"), cx);
+            assert_eq!(crate::unsent::question_words(&key, cx).as_deref(), Some("half an answer"));
+            card.take_for(read(serde_json::json!({ "asks": [] })), Some("grp_blog"), cx);
+            assert_eq!(crate::unsent::question_words(&key, cx), None, "a whole list without it: it's over");
+        });
     }
 }

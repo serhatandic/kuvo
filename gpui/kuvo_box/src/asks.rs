@@ -16,6 +16,8 @@ use crate::transport::Request;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Asks {
     pub asks: Vec<Ask>,
+    /// Why some of them couldn't be read, in the box's words: `asks` isn't all there is.
+    pub unreadable: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Asks {
@@ -23,9 +25,11 @@ impl<'de> Deserialize<'de> for Asks {
         #[derive(Deserialize)]
         struct Raw {
             asks: Vec<Value>,
+            #[serde(default)]
+            unreadable: Option<String>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect() })
+        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect(), unreadable: raw.unreadable })
     }
 }
 
@@ -329,6 +333,9 @@ mod tests {
         assert!(matches!(&asks.asks[0], Ask::Permission(permission) if permission.choices[1].named.as_deref() == Some("git push")));
         assert!(matches!(&asks.asks[1], Ask::Question(question) if question.questions[0].options[0].label == "Postgres"));
         assert_eq!(asks.asks[2].id(), "frm_2");
+        assert_eq!(asks.unreadable, None);
+        let some: Asks = serde_json::from_value(json!({ "asks": [], "unreadable": "Couldn't read the vault's requests." })).unwrap();
+        assert_eq!(some.unreadable.as_deref(), Some("Couldn't read the vault's requests."), "none read isn't none asked");
     }
 
     #[test]

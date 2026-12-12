@@ -1523,7 +1523,8 @@ impl ConversationView {
     /// What the box says it waits on you for: a card in the composer's place while anything does,
     /// with the keyboard on it as it comes.
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
-        self.asks_failed = None;
+        // (Some couldn't be read: said over the composer, with those that could still there.)
+        self.asks_failed = asks.unreadable.clone();
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows outside its group while it does: the newest group drawn again.

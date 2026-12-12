@@ -21,6 +21,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
+- If the Vault requests your bots left waiting can't be read after a restart, the bell and those bots' conversations say so instead of showing none, and the saved requests are left untouched.
+- Unfinished answers in conversations and group chats survive a temporary failure to read the conversation.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 - You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
 
@@ -28,6 +30,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 - Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
+- If a bot writes one of your saved Vault values in its reason for asking for something, like a password, the request, the bell and notifications show dots instead. While the Vault can't be read, what it wrote is left out.
 
 - Subagents that Antigravity starts can use the Work Queue, as the conversation that started them can.
 - A tool of another MCP server that has the same name as one of Kuvo's is no longer taken for Kuvo's own.

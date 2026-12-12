@@ -737,7 +737,7 @@ impl Resident {
                         continue;
                     }
                     Some(Change::FollowAsks(mut asks, done)) => {
-                        self.view.live_requests = Some(Arc::new(notices::LiveRequests(asks.snapshot())));
+                        self.view.live_requests = Some(Arc::new(notices::LiveRequests::of(&mut asks)));
                         self.view.awaiting_live_requests = false;
                         notice_asks = Some(asks);
                         if let Some(publisher) = &mut publisher {
@@ -1256,7 +1256,7 @@ async fn notice_asks_changed(asks: &mut Option<kuvo_agents::session_runs::Notice
         // The resident that owned those requests has gone.
         return Some(notices::LiveRequests::default());
     }
-    Some(notices::LiveRequests(receiver.snapshot()))
+    Some(notices::LiveRequests::of(receiver))
 }
 
 async fn setup_roster_changed(
@@ -1679,6 +1679,35 @@ mod announced_tests {
         let rows = view.merged_notices(now + 60_001).notices;
         assert!(rows[0].away);
         assert_eq!(rows[0].notice.data.as_ref().unwrap()["awayReason"], "It may be asleep or offline.");
+    }
+
+    /// Vault requests that couldn't be read at the start: the bell never passes for one with
+    /// nothing waiting, here or on the computers it's published to, however long ago that was.
+    #[test]
+    fn the_bell_says_when_the_vaults_requests_couldnt_be_read() {
+        const WHY: &str = "Couldn't read the vault's requests.";
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        let now = 24 * 60 * 60_000;
+        let unreadable = notices::LiveRequests { unreadable: Some((WHY.into(), 1_000)), ..Default::default() };
+        view.live_requests = Some(Arc::new(unreadable));
+        let frame = view.merged_notices(now);
+        let rows = frame.bell.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str()), ("Vault", WHY));
+        assert!(rows[0].action.is_none(), "it opens nothing");
+        assert_eq!(frame.clearable.and_then(|count| count.as_u64()), Some(0), "it stays while it's so");
+        let published = view.notices(now);
+        assert_eq!(published.notices.len(), 1);
+
+        // Read again at the next start: the row goes.
+        view.live_requests = Some(Arc::new(notices::LiveRequests::default()));
+        assert!(view.merged_notices(now).bell.unwrap().is_empty());
+
+        // Another computer's, as it published it.
+        view.notice_copies.insert([7; 32], Arc::new(Copy { at: now, seen: now, value: published }));
+        let rows = view.merged_notices(now).bell.unwrap();
+        assert_eq!((rows.len(), rows[0].detail.as_str()), (1, WHY));
     }
 
     /// Letters wait on the view and on what was told of this computer's agents. That telling

@@ -1,7 +1,7 @@
 //! Redact inside the vault before command output crosses a tool boundary.
 use std::collections::HashSet;
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -51,6 +51,19 @@ impl Hidden {
     pub fn new(item: impl Into<String>, value: Secret) -> Self {
         Self { item: item.into(), value, exact: false }
     }
+
+    /// A file's `bytes`: as its text, and as base64 and hex (the text's own forms don't cover a
+    /// binary file).
+    pub(super) fn file(item: &str, bytes: &[u8]) -> Vec<Self> {
+        // (One that isn't text is hidden only as its bytes read, not made into text's forms.)
+        let text = std::str::from_utf8(bytes).is_ok();
+        let mut hidden = vec![Self { item: item.into(), value: Secret::new(String::from_utf8_lossy(bytes).into_owned()), exact: !text }];
+        let encoded = Zeroizing::new(STANDARD.encode(bytes));
+        for value in [encoded.to_string(), wrapped(&encoded, 76), wrapped(&encoded, 64), hex::encode(bytes)] {
+            hidden.push(Self { item: item.into(), value: Secret::new(value), exact: true });
+        }
+        hidden
+    }
 }
 
 /// The longest value made into all of its forms (a file's text past this is hidden as written
@@ -60,6 +73,21 @@ const MOST_EXPANDED: usize = 64 * 1024;
 /// Every form of every value is found in one pass over the output; where two overlap, the
 /// longest wins, so one value that contains another is hidden under the item it came from.
 pub fn mask(text: String, hidden: &[Hidden]) -> String {
+    // (Too many forms to search at once: nothing of the output is shown.)
+    replaced(text, hidden, |item| format!("[vault: {item}]")).unwrap_or_else(|| "[vault: output hidden]".into())
+}
+
+/// What stands for a value in words shown to the person. It says no item's name (one can be
+/// another item's value), and is shorter than any value the vault keeps, so it never is one.
+const DOTS: &str = "•••";
+
+/// The same, with every value as the same dots.
+pub(super) fn dots(text: String, hidden: &[Hidden]) -> String {
+    replaced(text, hidden, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
+}
+
+/// `text` with each value as `show` says for its item; none where there are too many forms to search.
+fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> Option<String> {
     let mut forms = Vec::new();
     for entry in hidden {
         if units(entry.value.expose()) < 4 {
@@ -89,22 +117,22 @@ pub fn mask(text: String, hidden: &[Hidden]) -> String {
         );
     }
     if forms.is_empty() {
-        return text;
+        return Some(text);
     }
     let text = Zeroizing::new(text);
-    let Ok(finder) = AhoCorasick::builder()
+    // (Never the DFA it would choose for a few forms: building that takes the square of a long value
+    // that repeats itself, so a big file could hold its command for minutes.)
+    let finder = AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
         .match_kind(MatchKind::LeftmostLongest)
         .build(forms.iter().map(|(form, _)| form.as_bytes()))
-    else {
-        // (Too many forms to search at once: nothing of the output is shown.)
-        return "[vault: output hidden]".into();
-    };
+        .ok()?;
     let mut shown = String::with_capacity(text.len());
     finder.replace_all_with(&text, &mut shown, |found, _, shown| {
-        shown.push_str(&format!("[vault: {}]", forms[found.pattern().as_usize()].1));
+        shown.push_str(&show(forms[found.pattern().as_usize()].1));
         true
     });
-    shown
+    Some(shown)
 }
 
 fn forms_of(secret: &str) -> Vec<Zeroizing<String>> {
@@ -185,7 +213,7 @@ fn hide_strings(value: Value, found: &mut impl FnMut(&str)) {
 }
 
 /// Base64 text in lines of `size` columns.
-pub(super) fn wrapped(encoded: &str, size: usize) -> String {
+fn wrapped(encoded: &str, size: usize) -> String {
     encoded
         .as_bytes()
         .chunks(size)

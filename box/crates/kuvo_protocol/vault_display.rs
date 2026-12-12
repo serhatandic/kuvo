@@ -56,6 +56,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Shape::Compound(Compound::Object(fields)) = ask else { return Err(mismatch().into()) };
         fields.0.to_mut().push(Field { name: "itemNames".into(), optional: true, shape: serde_json::from_value(serde_json::json!({"list": "string"}))? });
     }
+    // Why some of the requests couldn't be read, so `asks` isn't all there is (none: it is).
+    for name in [
+        "GET kuvo/vault/asks", "GET kuvo/vault/asks/events",
+        "GET kuvo/sessions/:id/asks", "GET kuvo/sessions/:id/asks/events",
+        "GET kuvo/peer-session/:computer/:session/asks", "GET kuvo/peer-session/:computer/:session/asks/events",
+    ] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        add(route.answers.get_mut(&200).ok_or_else(mismatch)?, "unreadable", "string")?;
+    }
     Ok(())
 }
 
