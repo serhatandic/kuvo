@@ -818,6 +818,11 @@ impl StandIn {
         self.state().queue.down = !readable;
     }
 
+    /// Whether its Work Queue fails outright (500), as a real failure does.
+    pub fn queue_broken(&self, broken: bool) {
+        self.state().queue.broken = broken;
+    }
+
     /// Whether it has just started, its Work Queue and what waits on you not readable yet (503,
     /// as the box says them until its saved items are open).
     pub fn starting(&self, starting: bool) {

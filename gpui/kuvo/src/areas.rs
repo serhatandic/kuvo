@@ -185,10 +185,10 @@ pub struct AreaView {
     /// The bots followed, in Bots (the app): what each is doing, as it changes.
     _bots_follow: Option<(kuvo_box::Follow<kuvo_box::follow::Followed<BotsSaid>>, Task<()>)>,
     reachability: Reachability,
-    /// The Work Queue's computer can't say it now (`503`, as while it starts), in its words: its
-    /// list shows as loading, never what was read before as if it were now, and it's read again
-    /// after `queue_retry_after`.
-    queue_starting: Option<String>,
+    /// The Work Queue's computer can't say it now (`503`, as while it starts): its list shows as
+    /// loading, never what was read before as if it were now, and it's read again after
+    /// `queue_retry_after`. (Its words, "try again", aren't shown: it's tried again by itself.)
+    queue_starting: bool,
     /// The window's waiting counts couldn't be read either (its computer starting again): a list
     /// kept from before isn't kept through a `503` then. Otherwise one failed read after a change
     /// keeps what the box last answered.
@@ -306,6 +306,7 @@ impl AreaView {
                             }
                             this.read_list(cx);
                         }
+                        QueueEvent::ReadAgain => this.read_list(cx),
                     }),
                     cx.observe(page, |_, _, cx| cx.notify()),
                 ]
@@ -358,7 +359,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: None, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -486,7 +487,7 @@ impl AreaView {
 
     /// Whether the Work Queue's computer last said it's still starting.
     pub fn queue_starting(&self) -> bool {
-        self.queue_starting.is_some()
+        self.queue_starting
     }
 
     /// The window's waiting counts could (false) or couldn't (true) be read just now: the Work
@@ -815,11 +816,11 @@ impl AreaView {
                 // Its computer can't say it now (as while it starts): loading, what was read before
                 // not shown as now (nor its counts), and read again in a moment; else what was
                 // read, or kept.
-                let kept = matches!(self.queue, Reading::Ready(_)) && self.queue_starting.is_none() && !self.counts_unconfirmed;
-                let starting = queue.as_ref().as_ref().err().and_then(kuvo_box::Error::refusal).filter(|refusal| refusal.status == 503 && !kept).map(|refusal| refusal.message.clone());
-                self.queue = if starting.is_some() { Reading::NotYet } else { reading(*queue, &self.queue) };
+                let kept = matches!(self.queue, Reading::Ready(_)) && !self.queue_starting && !self.counts_unconfirmed;
+                let starting = queue.as_ref().as_ref().err().and_then(kuvo_box::Error::refusal).is_some_and(|refusal| refusal.status == 503 && !kept);
+                self.queue = if starting { Reading::NotYet } else { reading(*queue, &self.queue) };
                 self.queue_starting = starting;
-                if self.queue_starting.is_none() {
+                if !self.queue_starting {
                     self.queue_retry = None;
                     self.queue_retry_after = QUEUE_RETRY_FIRST;
                 } else if self.live {
@@ -827,16 +828,13 @@ impl AreaView {
                     self.queue_retry_after = (after * 2).min(QUEUE_RETRY_MOST);
                     self.queue_retry = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(after).await;
-                        this.update(cx, |this, cx| if this.queue_starting.is_some() { this.read_list(cx) }).ok();
+                        this.update(cx, |this, cx| if this.queue_starting { this.read_list(cx) }).ok();
                     }));
                 }
                 // The same reading, handed to the page.
                 if let Some(page) = &self.queue_page {
-                    let (said, starting) = (self.queue.clone(), self.queue_starting.clone());
-                    page.update(cx, |page, cx| {
-                        page.set_starting(starting, cx);
-                        page.set_said(said, cx);
-                    });
+                    let said = self.queue.clone();
+                    page.update(cx, |page, cx| page.set_said(said, cx));
                 }
             }
             Read::Nothing => {}
@@ -1446,12 +1444,10 @@ impl AreaView {
 
     fn queue_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        // (Its computer can't say it now: loading. Its words why are the page's, where they fit.)
-        if let (Reading::NotYet, Some(_)) = (&self.queue, &self.queue_starting) {
-            return vec![loading("queue-starting", "Loading the Work Queue…")];
-        }
+        // (Not read yet, or its computer can't say it now: the page beside says it's loading, once.
+        // Nothing here meanwhile: no rows, counts or none.)
         let queue = match &self.queue {
-            Reading::NotYet => return vec![loading("queue-loading", "Loading the Work Queue…")],
+            Reading::NotYet => return Vec::new(),
             Reading::Failed(why) => return vec![CouldntLoad::new("queue-failed", "The Work Queue couldn’t be read.").then(why.clone()).dense().into_any_element()],
             Reading::Ready(queue) => queue,
         };
