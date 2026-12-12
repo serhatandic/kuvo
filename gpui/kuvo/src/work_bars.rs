@@ -97,6 +97,8 @@ pub struct WorkBars {
     /// The conversation as last told (running, how many messages): its context is read again as
     /// a step or a turn ends.
     told: Option<(bool, usize)>,
+    /// Its own caps ("Pause At"), as its box says them, and their fields.
+    pub(crate) caps: crate::plan_caps::CapsState,
     tasks: Vec<Task<()>>,
 }
 
@@ -161,6 +163,7 @@ impl WorkBars {
             context_heard: false,
             context_reads: 0,
             told: None,
+            caps: Default::default(),
             tasks: Vec::new(),
         };
         if live {
@@ -188,6 +191,38 @@ impl WorkBars {
         }));
     }
 
+    /// Runs `work` off the main thread where it follows its box (at once in tests and shots), then
+    /// `then` with what it gave.
+    pub(crate) fn run<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut WorkBars, T, &mut Context<Self>) + 'static) {
+        if self.live {
+            self.spawn(cx, work, then);
+        } else {
+            let result = work();
+            then(self, result, cx);
+        }
+    }
+
+    /// Whether it follows its box (the app), or shows what it's read once (tests and shots).
+    pub(crate) fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Its conversation's box.
+    pub(crate) fn client(&self) -> &BoxClient {
+        &self.client
+    }
+
+    /// Whose caps the card shows: a bot's, by its bot id (they outlast its sessions), else the
+    /// session's.
+    pub(crate) fn cap_owner(&self) -> String {
+        self.bot.clone().unwrap_or_else(|| self.session.clone())
+    }
+
+    /// Its own caps, as the card last read them.
+    pub fn caps(&self) -> &crate::plan_caps::CapsState {
+        &self.caps
+    }
+
     /// How a row opens its conversation.
     pub fn set_panel_opener(&mut self, opener: PanelOpener) {
         self.panel = Some(opener);
@@ -207,9 +242,11 @@ impl WorkBars {
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
-            if shown && crate::activity_sections::shown(Section::Context, cx) {
+            let context = shown && crate::activity_sections::shown(Section::Context, cx);
+            if context {
                 self.read_context(cx);
             }
+            crate::plan_caps::show(self, context, cx);
             cx.notify();
         }
     }
@@ -268,6 +305,11 @@ impl WorkBars {
         }
         self.bot = bot;
         self.rebuild_sessions();
+        // (Its caps are the bot's now, not the session's.)
+        crate::plan_caps::forget(self);
+        if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+            crate::plan_caps::show(self, true, cx);
+        }
         cx.notify();
     }
 
@@ -865,6 +907,8 @@ pub struct ActivityCard {
     picture_pages: usize,
     picture_more: Option<Task<()>>,
     wake_schedule: Option<Entity<WakeSchedule>>,
+    /// Each cap field's leaving heard, by the field: what was typed is saved then.
+    cap_blurs: HashMap<gpui::EntityId, Subscription>,
     /// Draws again as its schedule is read (it waits for it before drawing).
     _wake_read: Option<Subscription>,
     /// Where its wake-ups and watches are read: the conversation's.
@@ -1082,12 +1126,16 @@ impl ActivityCard {
             // (A section shown starts what it follows, its context read; one hidden stops.)
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
-                if this.shows(Section::Context, cx) {
-                    this.activity.update(cx, |bars, cx| if !bars.context_heard { bars.read_context(cx) }).ok();
-                }
+                let context = this.shows(Section::Context, cx);
+                this.activity.update(cx, |bars, cx| {
+                    if context && !bars.context_heard { bars.read_context(cx) }
+                    let shown = bars.shown && context;
+                    if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
+                }).ok();
                 cx.notify();
             }),
             sections,
+            cap_blurs: HashMap::new(),
             customizing: false,
             paused: false,
             _conversation: None,
@@ -2582,6 +2630,10 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
+                shows(Section::Context).then(|| {
+                    let activity = self.activity.clone();
+                    crate::plan_caps::section(bars, move |cx| { activity.update(cx, |bars, cx| crate::plan_caps::follow(bars, cx)).ok(); }, cx)
+                }).flatten(),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
                 self.pictures(bars, cx).filter(|_| shows(Section::Pictures)),
@@ -2728,9 +2780,17 @@ impl ActivityCard {
     }
 }
 
+impl ActivityCard {
+    /// The Activity it draws.
+    pub fn bars(&self) -> Option<Entity<WorkBars>> {
+        self.activity.upgrade()
+    }
+}
+
 impl Render for ActivityCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(activity) = self.activity.upgrade() else { return div().into_any_element() };
+        crate::plan_caps::hear_blurs(&activity, &mut self.cap_blurs, window, cx);
         let bars = activity.read(cx);
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);

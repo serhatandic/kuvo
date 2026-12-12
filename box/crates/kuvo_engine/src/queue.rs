@@ -53,6 +53,7 @@ pub(crate) struct QueueStore {
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
     limits: limit::Classifier,
+    cap_checks: limit::CapChecks,
     views: views::Views,
 }
 
@@ -292,6 +293,7 @@ impl QueueStore {
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits: limit::Classifier::new(),
+            cap_checks: Default::default(),
             views: views::Views::new(),
         }
     }
@@ -2737,10 +2739,12 @@ impl Drop for QueueEvents {
 /// Follow the coding agents' conversations as the engine's: their line and
 /// turn events, in the engine's words, drive the same queue reactions, and each
 /// saved change to a line has what the queues list read again.
+/// `asks`: the conversations whose line asks whether it may go on at its usage cap (`LineGate`).
 pub(crate) fn follow_agents(
     engine: Engine,
     mut events: crate::AgentEvents,
     mut lines: Option<watch::Receiver<u64>>,
+    mut asks: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
     tokio::spawn(async move {
         let stop = tokio_util::sync::CancellationToken::new();
@@ -2770,6 +2774,7 @@ pub(crate) fn follow_agents(
                     Err(crate::NotHeard::Closed) => break,
                 },
                 open = line_changed => if open { engine.queues.notify(); } else { lines = None; },
+                Some(session) = asks.recv() => limit::check_later(&engine, &session),
             }
         }
     });

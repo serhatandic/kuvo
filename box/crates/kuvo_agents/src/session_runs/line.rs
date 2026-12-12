@@ -110,6 +110,12 @@ pub(super) enum Request {
         session: String,
         reply: Reply<bool>,
     },
+    /// The box's answer to a line that asked before it went on: whether it still waited for it.
+    GoOn {
+        session: String,
+        goes: bool,
+        reply: Reply<bool>,
+    },
     /// A turn the agent on `provider` began on its own: whether one here takes it.
     OwnTurn {
         session: String,
@@ -137,6 +143,7 @@ impl Request {
             | Self::Interrupt { session, .. }
             | Self::Compact { session, .. }
             | Self::StopBackground { session, .. }
+            | Self::GoOn { session, .. }
             | Self::OwnTurn { session, .. } => session,
         }
     }
@@ -168,7 +175,7 @@ impl Request {
             Self::Compact { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
-            Self::OwnTurn { reply, .. } => {
+            Self::GoOn { reply, .. } | Self::OwnTurn { reply, .. } => {
                 let _ = reply.send(Ok(false));
             }
         }
@@ -428,6 +435,9 @@ impl Service {
             }
             Request::Compact { session, reply } => {
                 let _ = reply.send(self.compact(state, &session).await);
+            }
+            Request::GoOn { session, goes, reply } => {
+                let _ = reply.send(Ok(self.answered(state, &session, goes).await));
             }
             Request::OwnTurn {
                 session,
@@ -2256,7 +2266,11 @@ impl Service {
             return Stopping::Child;
         }
         if !resume {
-            state.conversation(session).decline_own = true;
+            let conversation = state.conversation(session);
+            conversation.decline_own = true;
+            if conversation.asked.take().is_some() {
+                self.emit_idle(state, session);
+            }
         }
         let mut declined_own = if !resume && let Some(own) = state.conversation(session).own.take() {
             self.discard_own(session, &own.model.provider).await
@@ -2344,6 +2358,25 @@ impl Service {
         self.advance(state, session, None).await;
     }
 
+    /// The box's answer to a line that asked before it went on after a turn (`LineGate`): it goes
+    /// on as it would have then, or stays idle. False if it doesn't wait for one any more.
+    async fn answered(&self, state: &mut State, session: &str, goes: bool) -> bool {
+        let conversation = state.conversation(session);
+        let Some(asked) = conversation.asked.take() else { return false };
+        if !matches!(conversation.doing, Doing::Idle) {
+            return false;
+        }
+        if goes {
+            conversation.go |= asked.go;
+            conversation.continue_after_exit |= asked.after_exit;
+            conversation.cleared = true;
+            self.advance(state, session, asked.ended).await;
+            state.conversation(session).cleared = false;
+        }
+        self.emit_idle(state, session);
+        true
+    }
+
     /// What starts next when nothing runs: after a turn that ended on its
     /// own, the next message in line, steered ones first; otherwise the first
     /// you steered, if you asked (`go`). After a Stop or an error, nothing
@@ -2382,6 +2415,7 @@ impl Service {
             return;
         }
         let conversation = state.conversation(session);
+        let (go, after_exit) = (conversation.go, conversation.continue_after_exit);
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
             |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
@@ -2477,6 +2511,16 @@ impl Service {
             {
                 Box::pin(self.advance(state, session, ended)).await;
             }
+            return;
+        }
+        // It may have joined the line before the person set a usage cap that's reached now: the box
+        // looks, away from this actor, and answers (`answered`) or holds it, with the rest in
+        // order. Send Now, and one already being started, go on.
+        if (ended.is_some() || after_exit) && !conversation.cleared
+            && !input.is_compaction() && !input.send_now && input.start_state.is_none()
+            && self.line_gate.get().is_some_and(|gate| gate(session))
+        {
+            conversation.asked = Some(super::Asked { ended, go, after_exit });
             return;
         }
         let routine_selected = input.is_routine();

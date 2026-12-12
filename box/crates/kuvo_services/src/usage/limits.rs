@@ -333,6 +333,28 @@ impl Entry {
         exhausted.iter().filter_map(|window| window.resets_at).max()
     }
 
+    /// Whether `w` counts what `model` uses: the plan's own windows always, a model's (or a
+    /// pool's) only where it's one of them.
+    fn counts(&self, w: &Window, model: &str) -> bool {
+        let pool = self.facts.pool_models.get(&w.id).filter(|ids| !ids.is_empty());
+        if ["default", "auto"].iter().any(|any| model.eq_ignore_ascii_case(any)) || w.model.is_none() && pool.is_none() {
+            return true;
+        }
+        w.model.as_deref().is_some_and(|name| model.to_ascii_lowercase().contains(&name.to_ascii_lowercase()))
+            || pool.is_some_and(|ids| ids.iter().any(|id| id.eq_ignore_ascii_case(model)))
+    }
+    /// Whether its readings hold turns at caps: not one without an allowance, or that ended.
+    fn holds_at_caps(&self) -> bool {
+        !self.no_allowance() && self.facts.problem.as_ref().is_none_or(|p| p.kind != super::plan_facts::ProblemKind::Ended)
+    }
+    /// The account with its plan, as a cap's words name it.
+    fn cap_title(&self) -> String {
+        let title = self.account.title();
+        match self.facts.plan.as_deref().map(str::trim).filter(|p| !p.is_empty() && !title.contains(*p)) {
+            Some(plan) => format!("{title} · {plan}"),
+            None => title,
+        }
+    }
     fn no_allowance(&self) -> bool {
         self.facts.no_allowance == Some(true)
             || match self.account.service {
@@ -724,34 +746,58 @@ impl Service {
         let caps = self.settings.pause_caps()?;
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(provider)?;
-        if entry.no_allowance() || entry.facts.problem.as_ref().is_some_and(|p| p.kind == super::plan_facts::ProblemKind::Ended) {
+        if !entry.holds_at_caps() {
             return None;
         }
         let account = entry.account.row(&self.key);
         let book = self.peer_book.lock().ok()?;
         let trails = book.groups.get(&account).unwrap_or(&entry.trails);
-        let model = model.to_ascii_lowercase();
-        let pool = |w: &Window| entry.facts.pool_models.get(&w.id).filter(|ids| !ids.is_empty());
-        let counts = |w: &Window| {
-            w.model.as_deref().is_some_and(|name| model.contains(&name.to_ascii_lowercase()))
-                || pool(w).is_some_and(|ids| ids.iter().any(|id| id.eq_ignore_ascii_case(&model)))
-        };
-        let default_model = matches!(model.as_str(), "default" | "auto");
-        let mut title = entry.account.title();
-        if let Some(plan) = entry.facts.plan.as_deref().map(str::trim).filter(|p| !p.is_empty() && !title.contains(*p)) {
-            title = format!("{title} · {plan}");
-        }
+        let title = entry.cap_title();
         trails.values().filter_map(|trail| {
             let w = &trail.current;
-            if !w.usable_at(now) || !default_model && (w.model.is_some() || pool(w).is_some()) && !counts(w) {
+            if !w.usable_at(now) || !entry.counts(w, model) {
                 return None;
             }
-            let percent = caps.percent(&account, conversations, w.minutes?)?;
+            let (percent, from, whose) = caps.cap(&account, conversations, w.minutes?)?;
             (w.used * 100.0 + 1e-9 >= f64::from(percent)).then(|| kuvo_engine::PlanCap {
                 account: title.clone(), window: w.title(), percent, resets_at: w.resets_at,
                 window_key: w.limit_key(), account_key: account.clone(), minutes: w.minutes.unwrap_or_default(), read_at: w.read,
+                from: Some(from.id().to_owned()), whose, name: None,
             })
         }).max_by_key(|cap| cap.resets_at.unwrap_or(u64::MAX))
+    }
+
+    /// The plan's 5-hour and weekly limits as these conversations' caps meet them, by the readings
+    /// `plan_cap` decides on; none where the account isn't read here.
+    pub fn plan_meters(&self, provider: &str, model: &str, conversations: &[String]) -> Option<Vec<kuvo_engine::PlanMeter>> {
+        self.plan_meters_at(provider, model, conversations, now())
+    }
+
+    fn plan_meters_at(&self, provider: &str, model: &str, conversations: &[String], now: u64) -> Option<Vec<kuvo_engine::PlanMeter>> {
+        use kuvo_engine::{CapInForce, PlanMeter, PlanReading};
+        let caps = self.settings.pause_caps()?;
+        let state = self.state.lock().ok()?;
+        let entry = state.entries.get(provider)?;
+        let account = entry.account.row(&self.key);
+        let book = self.peer_book.lock().ok()?;
+        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
+        Some([300, 10080].into_iter().map(|minutes| {
+            let windows: Vec<&Window> = trails.values().map(|trail| &trail.current)
+                .filter(|w| entry.holds_at_caps() && w.minutes == Some(minutes) && entry.counts(w, model))
+                .collect();
+            let used = windows.iter().filter(|w| w.usable_at(now)).map(|w| w.used).max_by(f64::total_cmp);
+            PlanMeter {
+                account: entry.cap_title(),
+                minutes,
+                reading: match used {
+                    Some(used) => PlanReading::Used(used),
+                    None if windows.iter().any(|w| w.expired(now)) => PlanReading::Resetting,
+                    None => PlanReading::Unread,
+                },
+                cap: caps.cap(&account, conversations, minutes)
+                    .map(|(percent, from, whose)| CapInForce { percent, from: from.id(), whose, name: None }),
+            }
+        }).collect())
     }
 
     /// A saved cap with no reset only clears on an accepted reading of that

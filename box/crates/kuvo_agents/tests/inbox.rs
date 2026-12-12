@@ -2725,3 +2725,54 @@ async fn continuity_replaces_an_expensive_native_thread_only_after_substantial_c
         1
     );
 }
+
+// As a turn ends, the line asks the box before it goes on. Until the box answers, nothing of it
+// starts and it isn't said idle, and every other conversation goes on; an answer counts once, and
+// not after a Stop. What you send now goes without asking.
+#[tokio::test]
+async fn the_line_waits_for_the_boxs_answer_after_a_turn_and_holds_no_other_conversation() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let (asked, mut asks) = mpsc::unbounded_channel::<String>();
+    case.runs.use_line_gate(Arc::new(move |session: &str| asked.send(session.to_owned()).is_ok()));
+    let [id, other] = ["ses_gate", "ses_beside"].map(|id| case.create(id));
+    let mut events = case.runs.events();
+    case.send(&id, "first", Delivery::Steer).await;
+    until("its turn", || case.runs().len() == 1).await;
+    let mut waiting = Vec::new();
+    for text in ["second", "third", "fourth"] {
+        waiting.push(case.send(&id, text, Delivery::Queue).await);
+    }
+
+    case.release(Outcome::Succeeded);
+    assert_eq!(answered(asks.recv()).await.unwrap(), id);
+    case.send(&other, "beside", Delivery::Steer).await;
+    until("the other conversation's turn", || case.runs().len() == 2).await;
+    assert_eq!(case.runs(), ["first", "beside"], "nothing of its own starts while the box looks");
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, InboxEvent::Idle { .. }), "not said idle before the answer");
+    }
+    assert!(case.runs.go_on(&id, true).await.unwrap());
+    until("the next turn", || case.runs().len() == 3).await;
+    assert!(!case.runs.go_on(&id, true).await.unwrap(), "answered once");
+    assert_eq!(case.runs()[2], "second");
+
+    case.release(Outcome::Succeeded);
+    assert_eq!(answered(asks.recv()).await.unwrap(), id);
+    assert!(case.runs.go_on(&id, false).await.unwrap());
+    turn_idle(&mut events, &id).await;
+    assert_eq!(case.runs().len(), 3, "it waits");
+    case.runs.advance_line(id.clone(), waiting[1].clone(), true).await.unwrap();
+    until("Send Now's turn", || case.runs().len() == 4).await;
+    assert!(asks.try_recv().is_err(), "Send Now doesn't ask");
+
+    let turn = case.runs.current_turn(id.clone()).await.unwrap().unwrap();
+    case.release(Outcome::Succeeded);
+    assert_eq!(answered(asks.recv()).await.unwrap(), id);
+    case.runs.interrupt_turns(id.clone(), vec![turn]).await.unwrap();
+    turn_idle(&mut events, &id).await;
+    assert!(!case.runs.go_on(&id, true).await.unwrap(), "no answer counts after a Stop");
+    assert_eq!(case.runs(), ["first", "beside", "second", "third"]);
+    let left: Vec<_> = case.inbox(&id).await.into_iter().map(|input| input.id).collect();
+    assert_eq!(left, waiting[2..]);
+}

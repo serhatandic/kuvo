@@ -34,6 +34,11 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
+/// The caps Kuvo holds turns at: Settings › Usage, a bot's own on its Activity card, and its
+/// conversation waiting at one (`caps-*`).
+#[path = "shots/plan_caps.rs"]
+mod plan_caps;
+
 /// The Vault over two real boxes, asked for by name (`joined-vault-token`).
 #[path = "shots/joined.rs"]
 mod joined;
@@ -1707,6 +1712,16 @@ const SCREENS: &[Screen] = &[
     // sidebar beside it, and a bot at work with its row in Bots; no card, count or line.
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    // Caps Kuvo holds turns at (#5768): typed in Settings › Usage, a bot's own on its Activity card
+    // (its own, following Settings, a stricter one over it, read off the main computer), and its conversation waiting at
+    // one with three messages, a reset known or not.
+    Screen { slug: "caps-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
+    Screen { slug: "caps-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-follows", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-stricter", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
+    Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
@@ -5555,6 +5570,9 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             }
+            if screen.slug.starts_with("caps-") {
+                plan_caps::stand_in(&stand_in, screen.slug, NOW);
+            }
             if screen.slug == "settings5799-vault" {
                 stand_in.with_vault(|vault| vault.drawn("three"));
             }
@@ -7734,6 +7752,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
+    plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
