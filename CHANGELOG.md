@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
+
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
 
 - When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.

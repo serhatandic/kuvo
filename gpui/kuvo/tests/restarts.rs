@@ -243,7 +243,7 @@ fn whats_typed_is_there_again_wherever_it_was_typed(cx: &mut TestAppContext) {
     assert_eq!(dark.read_with(app.cx, |composer, cx| composer.written(cx)), held);
     let again = made(&mut app);
     assert_eq!(again.each_ref().map(|composer| app.text(composer)), ["to the group", "on the side"]);
-    // What's sent or taken away doesn't come back; a file that's gone isn't added.
+    // An unavailable file stays attached until explicitly removed.
     std::fs::remove_file(&picture).unwrap();
     again[0].update(app.cx, |composer, cx| composer.field().clone().update(cx, |field, cx| field.set_text("", cx)));
     drop(again);
@@ -252,8 +252,100 @@ fn whats_typed_is_there_again_wherever_it_was_typed(cx: &mut TestAppContext) {
     let [group, side] = made(&mut app);
     assert_eq!((app.text(&group), app.text(&side)), (String::new(), "on the side".into()));
     let dark = app.conversation("ses_dark");
+    assert_eq!(dark.read_with(app.cx, |composer, _| composer.attached().to_vec()), [picture]);
+    assert_eq!(app.text(&dark), "in this one");
+    dark.update(app.cx, |composer, cx| composer.detach(0, cx));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
     assert!(dark.read_with(app.cx, |composer, _| composer.attached().is_empty()));
     assert_eq!(app.text(&dark), "in this one");
+}
+
+#[gpui::test]
+fn reopened_attachments_wait_for_an_explicit_send_after_a_drive_returns(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let drive = folder.path().join("drive");
+    let away = folder.path().join("disconnected");
+    std::fs::create_dir(&drive).unwrap();
+    let paths = [folder.path().join("a.txt"), drive.join("b.txt"), folder.path().join("c.txt")];
+    for path in &paths {
+        std::fs::write(path, "sample").unwrap();
+    }
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    app.write_in(&dark, "Compare");
+    dark.update(app.cx, |composer, cx| composer.attach_named(paths.clone(), cx));
+    app.cx.run_until_parked();
+    let original = dark.read_with(app.cx, |composer, cx| composer.written(cx));
+    assert_eq!(original.files, paths);
+    assert_eq!(original.words, "Compare [a.txt] [b.txt] [c.txt] ");
+    app.goes();
+
+    std::fs::rename(&drive, &away).unwrap();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    assert_eq!(dark.read_with(app.cx, |composer, cx| composer.written(cx)), original);
+    dark.update(app.cx, |composer, cx| composer.send(cx));
+    app.cx.run_until_parked();
+    let failed = dark.read_with(app.cx, |composer, _| composer.outgoing().to_vec());
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].failed.as_deref(), Some("“b.txt” couldn’t be read."));
+    assert_eq!(failed[0].files, paths);
+    assert!(app.kuvo.seen_at("POST", "kuvo/sessions/ses_dark/send").is_empty());
+    std::fs::rename(&away, &drive).unwrap();
+    app.pass(2);
+    assert!(app.kuvo.seen_at("POST", "kuvo/sessions/ses_dark/send").is_empty());
+    dark.update(app.cx, |composer, cx| composer.edit_unsent(&failed[0].id, cx));
+    app.cx.run_until_parked();
+    assert_eq!(dark.read_with(app.cx, |composer, cx| composer.written(cx)), original);
+    dark.update(app.cx, |composer, cx| composer.send(cx));
+    app.cx.run_until_parked();
+    let sent = app.kuvo.seen_at("POST", "kuvo/sessions/ses_dark/send");
+    assert_eq!(sent.len(), 1);
+    let body = sent[0].body.as_ref().unwrap();
+    assert_eq!(body["words"], original.words);
+    let files = body["files"].as_array().unwrap();
+    assert_eq!(files.iter().map(|file| file["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a.txt", "b.txt", "c.txt"]);
+    assert!(files.iter().all(|file| file["uri"].as_str().unwrap().starts_with("file://")));
+}
+
+#[gpui::test]
+fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut TestAppContext) {
+    use gpui::{Image, ImageFormat};
+    use std::time::SystemTime;
+    let folder = tempfile::tempdir().unwrap();
+    let pasted = folder.path().join("Pasted");
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let image = Image::from_bytes(ImageFormat::Png, bytes.into_inner());
+    let now = SystemTime::now();
+    let path = kuvo::pasted::save(&image, &pasted, now).unwrap();
+    let mut app = open(cx, folder.path());
+    app.cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.clone())));
+    app.write("Explain");
+    let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
+    landing.update(app.cx, |composer, cx| composer.attach_named([path.clone()], cx));
+    app.cx.run_until_parked();
+    let original = landing.read_with(app.cx, |composer, cx| composer.written(cx));
+    app.goes();
+
+    // The next paste still applies the existing one-week cleanup.
+    kuvo::pasted::save(&image, &pasted, now + Duration::from_secs(8 * 24 * 3600)).unwrap();
+    assert!(!path.exists());
+    let mut app = open(cx, folder.path());
+    let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
+    assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
+    landing.update(app.cx, |composer, cx| composer.send(cx));
+    app.cx.run_until_parked();
+    let why = landing.read_with(app.cx, |composer, cx| composer.field().read(cx).error().map(|why| why.to_string()));
+    assert_eq!(why, Some(format!("“{}” couldn’t be read.", path.file_name().unwrap().to_string_lossy())));
+    assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
+    landing.update(app.cx, |composer, cx| composer.detach(0, cx));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    assert_eq!(app.written().trim(), "Explain");
+    assert!(app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().read(cx).attached().is_empty()));
 }
 
 /// Sent while its computer's Kuvo doesn't answer, as it may around an update: those words are nowhere else.
@@ -292,10 +384,11 @@ fn a_message_its_computer_doesnt_have_yet_is_there_again(cx: &mut TestAppContext
 fn an_older_apps_words_come_along(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let mut noted = serde_json::to_value(Reopened::new(true, None)).unwrap();
-    noted["written"] = serde_json::json!({ "": { "words": "half a thought", "files": ["/nowhere/gone.png"] }, "ses_dark": { "words": "in this one" } });
+    noted["written"] = serde_json::json!({ "": { "words": "half a thought", "files": [folder.path().join("gone.png")] }, "ses_dark": { "words": "in this one" } });
     let noted: Reopened = serde_json::from_value(noted).unwrap();
     let mut app = open_after(cx, folder.path(), Some(noted.clone()));
     assert_eq!(app.written(), "half a thought");
+    assert_eq!(app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().read(cx).attached().to_vec()), [folder.path().join("gone.png")]);
     let dark = app.conversation("ses_dark");
     assert_eq!(app.text(&dark), "in this one");
     app.write_in(&dark, ", and more");
