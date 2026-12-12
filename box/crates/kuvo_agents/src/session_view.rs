@@ -24,6 +24,11 @@ pub fn global_file(bot: bool) -> &'static str {
 }
 const DEFAULT: Compaction = Compaction::At(400_000);
 
+fn thousands(n: u64) -> String {
+    let text = format!("{}.{:03}", n / 1000, n % 1000);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 impl Compaction {
     pub fn id(self) -> String {
         match self {
@@ -36,13 +41,7 @@ impl Compaction {
     pub fn field(self) -> String {
         match self {
             Self::At(n) => {
-                let mut text = format!("{}.{:03}", n / 1000, n % 1000);
-                while text.ends_with('0') {
-                    text.pop();
-                }
-                if text.ends_with('.') {
-                    text.pop();
-                }
+                let mut text = thousands(u64::from(n));
                 if n >= 50_000_000 && !text.contains('.') {
                     text.push_str(".0");
                 }
@@ -80,7 +79,10 @@ impl Compaction {
         } else {
             whole
         };
-        if tokens < 50_000 || tokens > u32::MAX as u64 {
+        if tokens < 50_000 {
+            return Err("Enter 50k or more.");
+        }
+        if tokens > u32::MAX as u64 {
             return Err(invalid);
         }
         Ok(Self::At(tokens as u32))
@@ -173,29 +175,29 @@ fn setting(
         "Sessions and chats"
     };
     let placeholder = match global {
-        Compaction::At(_) => format!("{}k · {row}", global.field()),
-        Compaction::Never => format!("Previous setting · {row}"),
+        Compaction::At(_) => format!("{}k", global.field()),
+        Compaction::Never => String::new(),
     };
-    let legacy_disabled = choice == Compaction::Never
-        && kind == AgentKind::Claude
-        && window.is_some_and(|window| window >= 900_000);
-    let line = if legacy_disabled {
-        "The previous setting keeps automatic summaries off on this model."
-    } else if window.is_none() && matches!(choice, Compaction::At(_)) {
-        "Waiting for the model’s context window."
-    } else if summarize_at(kind, window, choice).is_none() {
-        "The coding agent summarizes at its own limit."
-    } else if own.is_some() {
-        "This conversation"
-    } else {
-        row
+    let effective = summarize_at(kind, window, choice);
+    let line = match (effective, choice) {
+        (Some(at), _) => format!("Summarizes at {}k", thousands(at)),
+        (None, Compaction::At(at)) if window.is_some_and(|w| w > 0 && u64::from(at) > w) => {
+            format!("{}k exceeds model limit", choice.field())
+        }
+        (None, Compaction::At(_)) => format!("Summarizes at {}k or sooner", choice.field()),
+        (None, Compaction::Never)
+            if kind == AgentKind::Claude && window.is_some_and(|w| w >= 900_000) =>
+        {
+            "Automatic summaries off".into()
+        }
+        (None, Compaction::Never) => "Agent decides when to summarize".into(),
     };
     json!({
         "kind": "text", "value": own.map_or_else(String::new, Compaction::field),
         "label": "Summarize at", "suffix": "k", "placeholder": placeholder,
         "line": line, "source": if own.is_some() {"This conversation"} else {row},
         "can": true, "canFollow": own.is_some(), "followTitle": "Follow Settings",
-        "effective": summarize_at(kind, window, choice),
+        "effective": effective,
     })
 }
 
@@ -254,7 +256,6 @@ pub fn for_clients(mut header: Map<String, Value>, home: &Path) -> Map<String, V
         .get("id")
         .and_then(Value::as_str)
         .is_some_and(|id| crate::bot_memory::bot_folder(home, id, &header).is_some());
-    let choice = Compaction::for_header(home, &header, bot);
     let window = header
         .get("context")
         .and_then(|c| c["window"].as_u64())
@@ -262,7 +263,7 @@ pub fn for_clients(mut header: Map<String, Value>, home: &Path) -> Map<String, V
     let control = setting(home, &header, bot, kind, window);
     if let Some(context) = header.get_mut("context").and_then(Value::as_object_mut) {
         context.remove("summarizeAt");
-        if let Some(at) = summarize_at(kind, window, choice) {
+        if let Some(at) = control["effective"].as_u64() {
             context.insert("summarizeAt".into(), at.into());
         }
     }
@@ -294,6 +295,40 @@ mod tests {
             None
         );
         assert_eq!(summarize_at(AgentKind::Grok, None, never), None);
+    }
+
+    #[test]
+    fn context_says_only_what_is_known_about_the_summary_point() {
+        let home = tempfile::tempdir().unwrap();
+        let mut header = json!({"id":"ses_chat","model":{"providerID":"codex-cli","id":"gpt"},
+            "context":{"used":196000,"window":258400,"summarizeAt":245000}});
+        let read = |header: &Value| for_clients(header.as_object().unwrap().clone(), home.path());
+        let view = read(&header);
+        assert_eq!(view["summarize"]["line"], "400k exceeds model limit");
+        assert_eq!(view["summarize"]["placeholder"], "400k");
+        assert!(view["summarize"]["effective"].is_null());
+        assert!(view["context"].get("summarizeAt").is_none());
+        header[OVERRIDE] = json!("240000");
+        assert_eq!(
+            read(&header)["summarize"]["line"],
+            "Summarizes at 240k or sooner"
+        );
+        header["context"]["window"] = Value::Null;
+        assert_eq!(
+            read(&header)["summarize"]["line"],
+            "Summarizes at 240k or sooner"
+        );
+        header[OVERRIDE] = Value::Null;
+        Compaction::Never.write_global(home.path(), false).unwrap();
+        let view = read(&header);
+        assert_eq!(view["summarize"]["line"], "Agent decides when to summarize");
+        assert_eq!(view["summarize"]["placeholder"], "");
+        header["model"]["providerID"] = json!("claude-code");
+        header["context"]["window"] = json!(1000000);
+        assert_eq!(
+            read(&header)["summarize"]["line"],
+            "Automatic summaries off"
+        );
     }
 
     #[tokio::test]
@@ -346,16 +381,15 @@ mod tests {
         let view = for_clients(fields.clone(), home);
         assert_eq!(view["summarize"]["source"], "This conversation");
         assert_eq!(view["summarize"]["value"], "250.125");
-        assert_eq!(
-            view["summarize"]["placeholder"],
-            "350k · Bots' conversations"
-        );
+        assert_eq!(view["summarize"]["placeholder"], "350k");
+        assert_eq!(view["summarize"]["line"], "Summarizes at 250.125k");
         assert_eq!(view["context"]["summarizeAt"], 250125);
         let mut smaller = fields;
         smaller.get_mut("context").unwrap()["window"] = json!(200000);
         let view = for_clients(smaller, home);
         assert_eq!(view["summarize"]["effective"], Value::Null);
         assert!(view["context"].get("summarizeAt").is_none());
+        assert_eq!(view["summarize"]["line"], "250.125k exceeds model limit");
         reopened.set_summary_limit(id, None).await.unwrap();
         assert_eq!(
             Compaction::for_session(home, id, true),

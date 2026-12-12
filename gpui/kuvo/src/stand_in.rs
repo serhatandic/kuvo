@@ -203,6 +203,7 @@ struct State {
     /// What each session's `data.context` says (`{used, window?, summarizeAt?}`), where a test said.
     contexts: HashMap<String, Value>,
     summarize: HashMap<String, Value>,
+    summary_replies: HashMap<(String, String), Value>,
     /// The coding agents' bridge can't say its models now (it's starting again).
     agents_unknown: bool,
     /// Your starred models, as `kuvo/models/starred` keeps them.
@@ -2209,11 +2210,15 @@ impl StandIn {
         self.state().contexts.insert(session.to_owned(), context);
     }
 
-    /// What `session`'s `GET api/session/<id>` offers of where it's summarized (`data.summarize`),
-    /// its choice in use following this stand-in's Settings › Conversations, where a test added it
-    /// (`add_settings_section`).
+    /// The summary control on the conversation's header.
     pub fn set_summarize(&self, session: &str, summarize: Value) {
+        self.add_agent_session(session);
         self.state().summarize.insert(session.to_owned(), summarize);
+    }
+
+    /// What the owner will say after a Save or Reset. A refusal has just a message.
+    pub fn summary_reply(&self, session: &str, value: &str, reply: Value) {
+        self.state().summary_replies.insert((session.to_owned(), value.to_owned()), reply);
     }
 
     /// `session`'s subagents that are done, newest first (as `kuvo/work/subagents/<session>` lists
@@ -5007,11 +5012,9 @@ impl StandIn {
                 answer(200, json!({}))
             }
             ("GET", ["kuvo", "sessions", session, "location"]) => {
-                if state.sessions.contains_key(*session) {
-                    return answer(200, json!({ "place": "engine", "running": state.running.contains(*session) }));
-                }
-                if state.agent_sessions.contains(*session) {
-                    return answer(200, json!({ "place": "agents", "running": false }));
+                if state.agent_sessions.contains(*session) || state.sessions.contains_key(*session) {
+                    let place = if state.agent_sessions.contains(*session) { "agents" } else { "engine" };
+                    return answer(200, json!({ "place": place, "running": state.running.contains(*session) }));
                 }
                 // Another computer's, as the setup's lists say it: on that computer, as it stands.
                 let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
@@ -5055,16 +5058,25 @@ impl StandIn {
                     .collect();
                 answer(200, json!({ "data": active }))
             }
+            ("PATCH", ["kuvo", "agents", "api", "session", session, "summarize"]) => {
+                let value = request.body.as_ref().and_then(|body| body["value"].as_str()).unwrap();
+                let reply = state.summary_replies.get(&((*session).into(), value.into())).cloned()
+                    .expect("supply the owner's summary_reply");
+                if reply.get("message").is_some() {
+                    return answer(400, reply);
+                }
+                state.summarize.insert((*session).into(), reply["summarize"].clone());
+                state.contexts.insert((*session).into(), reply["context"].clone());
+                answer(200, json!({ "data": reply }))
+            }
             ("GET", ["kuvo", "agents", "api", "session", session]) |
             ("GET", ["api", "session", session]) if state.sessions.contains_key(*session)
                 && (!route.starts_with("kuvo/agents/") || state.agent_sessions.contains(*session)) => {
                 let mut data = json!({ "id": session });
                 if let Some(model) = state.models.get(*session) { data["model"] = model.clone(); }
                 if let Some(context) = state.contexts.get(*session) { data["context"] = context.clone(); }
-                if let Some(mut summarize) = state.summarize.get(*session).cloned() {
-                    // (Its choice in use is the setting's, as a box reads it.)
-                    if let Some(value) = state.settings.row_value("conversations", "compaction") { summarize["value"] = value; }
-                    data["summarize"] = summarize;
+                if let Some(summarize) = state.summarize.get(*session) {
+                    data["summarize"] = summarize.clone();
                 }
                 answer(200, json!({ "data": data }))
             }
@@ -5080,7 +5092,8 @@ impl StandIn {
                 let skip: usize = query(path, "cursor").and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
                 let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
-                answer(200, json!({ "data": page, "cursor": { "next": next } }))
+                let cursor = next.map_or_else(|| json!({}), |next| json!({ "next": next }));
+                answer(200, json!({ "data": page, "cursor": cursor }))
             }
             // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),

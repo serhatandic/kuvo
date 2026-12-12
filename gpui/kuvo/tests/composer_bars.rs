@@ -981,6 +981,7 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     stand_in.set_context("ses_signup", json!({ "used": 382_000, "window": 1_000_000, "summarizeAt": 400_000 }));
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "summary-change"), "older computers offer no control");
     assert!(shown(cx, "activity-context-words-382k of 1M"));
     let bar = bounds(cx, "activity-context-bar").unwrap();
     let tick = bounds(cx, "activity-context-bar-tick").unwrap();
@@ -995,32 +996,75 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     assert!(shown(cx, "activity-context-words-12k of 1M") && !shown(cx, "activity-context-near"));
 }
 
-/// The summarize point is picked right in Activity, under the context bar: the box's setting
-/// (Settings › Conversations), sent to the conversation's box, which then puts the mark there. The
-/// bar shows from 0 before anything's measured.
 #[gpui::test]
-fn picking_a_summarize_point_in_activity_sends_it_to_the_box(cx: &mut TestAppContext) {
+fn activity_summarize_hides_a_stale_mark_and_cancels_without_writing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_settings_section(
-        json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "When supported agents summarize long conversations on this computer." }),
-        json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "context", "title": "Context", "rows": [{
-            "id": "compaction", "title": "Summarize long conversations at", "kind": "choice", "value": "400000", "can": true,
-            "choices": [{ "id": "200000", "title": "200k tokens" }, { "id": "400000", "title": "400k tokens" }, { "id": "600000", "title": "600k tokens" }, { "id": "never", "title": "Never (large windows)" }] }] }] }),
-    );
-    let choices = json!([{ "id": "200000", "title": "200k" }, { "id": "400000", "title": "400k", "line": "Default" }, { "id": "600000", "title": "600k" }, { "id": "never", "title": "Never" }]);
-    stand_in.set_summarize("ses_signup", json!({ "value": "400000", "label": "Summarize at", "choices": choices, "line": "All conversations" }));
-    stand_in.set_context("ses_signup", json!({ "used": 0, "window": 1_000_000, "summarizeAt": 400_000 }));
+    stand_in.set_context("ses_signup", json!({"used":119481,"window":258400,"summarizeAt":245000}));
+    stand_in.set_summarize("ses_signup", json!({
+        "kind":"text", "label":"Summarize at", "suffix":"k", "value":"240", "placeholder":"400k",
+        "line":"Summarizes at 240k or sooner", "source":"This conversation", "can":true,
+        "canFollow":true, "followTitle":"Follow Settings", "effective":null
+    }));
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-context-words-0 of 1M") && shown(cx, "activity-context-bar"), "the bar shows from 0");
-    assert!(shown(cx, "activity-summarize-at-400k"), "the point in use, in the box's words");
+    assert!(shown(cx, "summary-Summarizes at 240k or sooner"));
+    assert!(!shown(cx, "activity-context-bar-tick"));
+    click(cx, "summary-change");
+    cx.simulate_input("100");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "summary-Summarizes at 240k or sooner"));
+    assert!(stand_in.seen_at("PATCH", "kuvo/agents/api/session/ses_signup/summarize").is_empty());
+}
 
-    click(cx, "activity-summarize-at-400k");
-    assert!(shown(cx, "menu-item-200k") && shown(cx, "menu-item-Never"));
-    click(cx, "menu-item-600k");
-    assert!(shown(cx, "conversation-activity-popover"), "picking keeps Activity open");
-    assert!(shown(cx, "activity-summarize-at-600k"), "the box's setting is 600k now, as it reads it");
+#[gpui::test]
+fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let mini = stand_in.peer_box("key_devbox").unwrap();
+    mini.set_computer_name("Mini");
+    let session = "ses_releases";
+    let route = "kuvo/agents/api/session/ses_releases/summarize";
+    let inherited = json!({
+        "kind":"text", "label":"Summarize at", "suffix":"k", "value":"", "placeholder":"400k",
+        "line":"400k exceeds model limit", "source":"Sessions and chats", "can":true,
+        "canFollow":false, "followTitle":"Follow Settings", "effective":null
+    });
+    let context = json!({"used":196000, "window":258400});
+    mini.set_summarize(session, inherited.clone());
+    mini.set_context(session, context.clone());
+    mini.summary_reply(session, "", json!({"id":session, "summarize":inherited, "context":context}));
+    mini.summary_reply(session, "20", json!({"message":"Enter 50k or more."}));
+    mini.summary_reply(session, "200", json!({"id":session, "context":{"used":196000,"window":258400,"summarizeAt":200000},
+        "summarize":{"kind":"text","label":"Summarize at","suffix":"k","value":"200","placeholder":"400k",
+        "line":"Summarizes at 200k","source":"This conversation","can":true,"canFollow":true,"followTitle":"Follow Settings","effective":200000}
+    }));
+    let (_, cx) = conversation(cx, &stand_in, session);
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-context-words-196k of 258k"));
+    assert!(shown(cx, "summary-400k exceeds model limit"));
+    assert!(!shown(cx, "activity-context-bar-tick") && !shown(cx, "summary-reset"));
+    click(cx, "summary-change");
+    cx.simulate_input("20");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "summary-save") && shown(cx, "activity-summarize-failure"));
+    // Append to the refused number in place.
+    cx.simulate_input("0");
+    click(cx, "summary-save");
     assert!(!shown(cx, "activity-summarize-failure"));
+    assert!(shown(cx, "summary-Summarizes at 200k"));
+    assert!(shown(cx, "activity-context-bar-tick"));
+    reopen_activity(cx);
+    assert!(shown(cx, "summary-Summarizes at 200k"));
+    click(cx, "summary-reset");
+    assert!(stand_in.seen_at("PATCH", route).is_empty());
+    assert_eq!(mini.seen_at("PATCH", route).len(), 3);
+    for computer in [&stand_in, &mini] {
+        assert!(computer.seen_at("PATCH", "kuvo/settings/conversations").is_empty());
+    }
+    assert!(shown(cx, "summary-400k exceeds model limit"));
+    assert!(!shown(cx, "activity-context-bar-tick") && !shown(cx, "summary-reset"));
 }
 
 /// Four documents it made, as the box lists them (more than its overview shows).
