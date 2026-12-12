@@ -806,6 +806,14 @@ impl StandIn {
         self.state().queue.down = !readable;
     }
 
+    /// Whether it has just started, its Work Queue and what waits on you not readable yet (503,
+    /// as the box says them until its saved items are open).
+    pub fn starting(&self, starting: bool) {
+        let mut state = self.state();
+        state.queue.starting = starting;
+        state.areas.waiting_starting = starting;
+    }
+
     pub fn work_item_fixture(&self, id: &str, fields: Value, file: Option<(&str, Vec<u8>)>) {
         let mut state = self.state();
         state.queue.item_fixture(id, fields);
@@ -3228,7 +3236,7 @@ impl State {
         let line = self.line(true).to_string();
         self.lists.retain(|_, sender| sender.send(line.clone()).is_ok());
         // What waits on you may have changed with it.
-        if let Some((_, waiting)) = self.area("GET", "kuvo/waiting") {
+        if let Some((200, waiting)) = self.area("GET", "kuvo/waiting") {
             let line = waiting.to_string();
             self.waits.retain(|_, sender| sender.send(line.clone()).is_ok());
         }
@@ -5442,7 +5450,10 @@ impl StandIn {
                     let _ = sender.send("{}".into());
                     state.usage_followers.insert(id, sender);
                 } else {
-                    if let Some((_, now)) = state.area("GET", once) {
+                    // (Counts it can't say now aren't a line of counts.)
+                    if let Some((status, now)) = state.area("GET", once)
+                        && (status == 200 || !matches!(once, "kuvo/waiting" | "kuvo/setup/waiting/counts"))
+                    {
                         let _ = sender.send(now.to_string());
                     }
                     if matches!(once, "kuvo/waiting" | "kuvo/setup/waiting/counts") { state.waits.insert(id, sender) } else { state.computers.insert(id, sender) };

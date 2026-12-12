@@ -73,7 +73,10 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .filter(|area| *area == open || appearance.shows_area(area.slug()))
         .map(|area| {
         let dot = area_dot(workspace, &waiting, area, cx);
-        let button = area_button(area, area == open, dot, cx);
+        // (A dot from counts the box couldn't confirm now, a computer still starting: as last
+        // checked, quieter, as the rings are while their readings wait.)
+        let unconfirmed = dot == Some(Dot::NeedsYou) && workspace.waiting_unconfirmed(area, cx);
+        let button = area_button(area, area == open, dot, unconfirmed, cx);
         let button = ContextMenuArea::new(SharedString::from(format!("rail-{}-menu", area.slug())), button, rail_menu(Some(area), areas.clone(), cx));
         crate::shot_points::capture(format!("rail-{}", area.slug()), div().child(button)).into_any_element()
     });
@@ -98,7 +101,7 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
 /// Help and Settings, with Help's menu opening beside them, its foot level with theirs.
 fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl IntoElement {
     let menu = workspace.help_menu().clone();
-    let help = button("rail-help", IconName::Question, menu.is_open(), None, cx)
+    let help = button("rail-help", IconName::Question, menu.is_open(), None, false, cx)
         .when(!menu.is_open(), |d| d.tooltip(|_, cx| Tooltip::new("Help").build(cx)))
         // (On the press, as a dropdown's trigger: a press while it's open closes it, rather than
         // closing on the press and opening again on the release.)
@@ -114,7 +117,7 @@ fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl 
         .items_center()
         .gap(space::S1_5)
         .child(help)
-        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, cx), rail_menu(None, workspace.rail_areas(), cx)))
+        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, false, cx), rail_menu(None, workspace.rail_areas(), cx)))
         .children(crate::help::menu_popover(&menu))
 }
 
@@ -172,22 +175,24 @@ fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> O
     }
 }
 
-fn area_button(area: Area, selected: bool, dot: Option<Dot>, cx: &mut Context<Workspace>) -> AnyElement {
+fn area_button(area: Area, selected: bool, dot: Option<Dot>, unconfirmed: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let (name, keys) = (area.name(), area.keys());
     let icon = if selected { area.icon_filled() } else { area.icon() };
     // (A dot on it says what it means beside the area's name: "Bots · Waiting on you".)
     let said: SharedString = match dot {
+        Some(dot) if unconfirmed => format!("{name} · {} when last checked", dot.words()).into(),
         Some(dot) => format!("{name} · {}", dot.words()).into(),
         None => name.into(),
     };
-    button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, dot, cx)
+    button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, dot, unconfirmed, cx)
         // (Its id says whether it's open, so a tooltip from before doesn't linger.)
         .tooltip(move |_, cx| Tooltip::new(said.clone()).shortcut(keys).build(cx))
         .on_click(cx.listener(move |this, _, window, cx| this.rail_pressed(area, window, cx)))
         .into_any_element()
 }
 
-fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Option<Dot>, cx: &App) -> gpui::Stateful<gpui::Div> {
+/// `unconfirmed`: its dot is as last checked, drawn quieter (found as `{id}-dot-unconfirmed`).
+fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Option<Dot>, unconfirmed: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     let (hover, selected_bg) = (c.hover, c.selected);
     let id: SharedString = id.into();
@@ -216,7 +221,14 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Opti
                 .relative()
                 .size(IconSize::Rail.pixels())
                 .child(Icon::new(icon).size(IconSize::Rail).color(if selected { c.text } else { c.icon }))
-                .children(dot.map(|dot| dot.on_icon(&id, tile, tile_hovered, group, cx))),
+                .children(dot.map(|dot| {
+                    let drawn = dot.on_icon(&id, tile, tile_hovered, group, cx);
+                    if !unconfirmed {
+                        return drawn;
+                    }
+                    let selector = format!("{id}-dot-unconfirmed");
+                    div().debug_selector(move || selector).absolute().inset_0().opacity(UPDATING_OPACITY).child(drawn).into_any_element()
+                })),
         )
 }
 

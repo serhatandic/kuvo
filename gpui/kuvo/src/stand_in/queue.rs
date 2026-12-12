@@ -23,6 +23,8 @@ pub struct Queue {
     next_label: u64,
     /// Its view can't be read now (503).
     pub down: bool,
+    /// Its saved items aren't open yet, as its box has just started (503, in the box's words).
+    pub starting: bool,
     /// Whether the app on its computer shows the Work Queue, as it last said
     /// (`work-queue.preferences`): agents there use it only when asked while it's hidden.
     pub visible: Option<bool>,
@@ -421,6 +423,7 @@ impl Queue {
         self.at = now;
         Some(match (method, rest) {
             ("GET", []) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
+            ("GET", []) if self.starting => (503, json!({ "message": "The Work Queue is still starting. Try again in a moment." })),
             ("GET", []) => {
                 let words = super::query(path, "q").map(super::decoded).map(|q| q.replace('+', " ")).filter(|q| !q.trim().is_empty());
                 // Its filters, each a list separated by commas (an empty name is this box, among

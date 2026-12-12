@@ -249,6 +249,9 @@ pub struct QueueView {
     client: BoxClient,
     live: bool,
     said: Reading<QueueSaid>,
+    /// Why its computer can't say it now (`503`, as while it starts), in its words: said with its
+    /// loading line.
+    starting: Option<String>,
     shown: Shown,
     /// The list last shown: where Back from an item goes.
     scope: Scope,
@@ -410,6 +413,7 @@ impl QueueView {
             client,
             live,
             said: Reading::NotYet,
+            starting: None,
             shown: Shown::List(Scope::All),
             scope: Scope::All,
             whole: Reading::NotYet,
@@ -578,6 +582,14 @@ impl QueueView {
             if !self.narrowing().is_empty() {
                 self.search(cx);
             }
+            self.rebuild(cx);
+        }
+    }
+
+    /// Why its computer can't say the queue now, in its words (none: it can, or it's yet to answer).
+    pub fn set_starting(&mut self, starting: Option<String>, cx: &mut Context<Self>) {
+        if self.starting != starting {
+            self.starting = starting;
             self.rebuild(cx);
         }
     }
@@ -931,7 +943,13 @@ impl QueueView {
 
     fn unread(&self) -> Option<Vec<Row>> {
         match &self.said {
-            Reading::NotYet => return Some(vec![Row::Note { key: "queue-loading".into(), words: "Loading the Work Queue…".into(), busy: true }, Row::End]),
+            Reading::NotYet => {
+                let words = match &self.starting {
+                    Some(why) => format!("Loading the Work Queue… {why}"),
+                    None => "Loading the Work Queue…".to_owned(),
+                };
+                return Some(vec![Row::Note { key: "queue-loading".into(), words, busy: true }, Row::End]);
+            }
             Reading::Failed(why) => return Some(vec![Row::Failed { key: "queue-failed".into(), words: format!("The Work Queue couldn’t be read: {why}") }, Row::End]),
             Reading::Ready(_) => {}
         }
