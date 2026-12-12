@@ -1636,3 +1636,47 @@ fn show_logs_reads_only_b_from_a() {
     two.relay_down();
     assert!(read().is_err(), "no cached answer or fallback to A");
 }
+
+/// Read both catalog presentations through the desktop client, including the
+/// optional fields a newly curated bot supplies to the editable New Bot form.
+#[test]
+fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
+    use std::fs;
+    let two = TwoComputers::start();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(file)).unwrap()).unwrap();
+    let mut catalog = read("catalog/index.json");
+    let fixture = read("box/test/fixtures/marketplace/agent.json");
+    catalog["revision"] = json!(catalog["revision"].as_u64().unwrap() + 1);
+    catalog["agents"] = json!([fixture]);
+
+    two.stop_box("B");
+    for home in [&two.a.home, &two.b.home] {
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::copy(root.join("box/resources/shared/bot-words.json"), home.join("bin/bot-words.json")).unwrap();
+    }
+    let cache = two.b.home.join("box/marketplace");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("catalog-v1.json"), catalog.to_string()).unwrap();
+    two.start_box("B");
+
+    let local = two.app();
+    let market = local.marketplace(&Default::default()).unwrap();
+    let bots = market.area("agents").unwrap();
+    assert_eq!(bots.title, "Bots");
+    assert!(bots.items.is_empty() && local.bot_templates().unwrap().templates.is_empty());
+    assert_eq!(bots.empty, "No ready-made bots yet.");
+
+    let remote = two.b_from_a();
+    let market = until("B’s catalog after restart", Duration::from_secs(30), || remote.marketplace(&Default::default()).ok());
+    let items = &market.area("agents").unwrap().items;
+    let offered = remote.bot_templates().unwrap();
+    assert_eq!((items.len(), offered.templates.len()), (1, 1));
+    let template = &offered.templates[0];
+    assert_eq!(template.id, items[0].id);
+    assert_eq!(template.name, items[0].title);
+    assert_eq!(template.job, items[0].summary);
+    assert_eq!(template.instructions, fixture["instructions"]);
+    assert_eq!(template.look.as_ref().unwrap().color, fixture["look"]["color"]);
+    assert_eq!(template.personality.as_deref(), fixture["personality"].as_str());
+}

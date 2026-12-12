@@ -644,6 +644,12 @@ fn composer_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> S
 #[gpui::test]
 fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.catalog_bots((1..=7).map(|i| {
+        let mut bot = StandIn::catalog_bot();
+        bot["id"] = json!(format!("garden-{i}"));
+        bot["title"] = json!(format!("Garden {i}"));
+        bot
+    }).collect());
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
@@ -662,9 +668,9 @@ fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestApp
     assert!(row.windows(2).all(|pair| pair[0].right() <= pair[1].left() || pair[0].bottom() <= pair[1].top()), "{row:?}");
     assert!(row.iter().all(|pill| pill.left() >= pickers.left() && pill.right() <= pickers.right()), "{row:?} in {pickers:?}");
     // Six suggestions, the rest behind Show All.
-    assert!(shown(cx, "new-suggestion-ci") && !shown(cx, "new-suggestion-review"));
+    assert!(shown(cx, "new-suggestion-garden-6") && !shown(cx, "new-suggestion-garden-7"));
     click(cx, "new-show-all");
-    assert!(shown(cx, "new-suggestion-review"));
+    assert!(shown(cx, "new-suggestion-garden-7"));
 
     click(cx, "new-name-field");
     cx.simulate_input("Plain");
@@ -705,31 +711,32 @@ fn create_bot_keeps_the_job_on_refusal_then_starts_it_once(cx: &mut TestAppConte
 #[gpui::test]
 fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
     let bots = page(&workspace, cx);
     let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
-    let compass = offered.templates.iter().find(|template| template.id == "brief").expect("Compass").clone();
-    click(cx, "new-suggestion-brief");
+    let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
+    click(cx, "new-suggestion-garden-log");
     let fields = bots.read_with(cx, |page, cx| {
         let (name, job) = page.new_fields();
         (name.read(cx).text().to_owned(), job.read(cx).text().to_owned(), page.form_look())
     });
-    assert_eq!(fields, ("Compass".to_owned(), compass.instructions.clone(), compass.look.clone()));
-    assert!(shown(cx, "new-personality-value-Mentor") && shown(cx, "new-from"), "its personality, and where it started from");
+    assert_eq!(fields, ("Garden Log".to_owned(), garden.instructions.clone(), garden.look.clone()));
+    assert!(shown(cx, "new-personality-value-Straight Shooter") && shown(cx, "new-from"), "its personality, and where it started from");
 
     // Made as it was suggested: its job keeps the suggestion's short line.
     click(cx, "new-create");
     assert_eq!(made(&stand_in), json!({
-        "name": "Compass", "look": compass.look.as_ref().map(look_json), "template": "brief", "personality": "preset.mentor",
-        "startJob": true, "job": { "line": compass.job, "details": compass.instructions },
+        "name": "Garden Log", "look": garden.look.as_ref().map(look_json), "template": "garden-log", "personality": "preset.straight",
+        "startJob": true, "job": { "line": garden.job, "details": garden.instructions },
     }));
     assert_eq!(composer_text(&workspace, cx), "");
 
     // Changed: the name, face and job as typed (the job's line is the box's to take from it).
     click(cx, "new-bot");
-    click(cx, "new-suggestion-brief");
+    click(cx, "new-suggestion-garden-log");
     bots.update(cx, |page, cx| {
         let (name, job) = page.new_fields();
         name.update(cx, |field, cx| field.set_text("Morning", cx));
@@ -738,11 +745,11 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     click(cx, "new-color-lime");
     click(cx, "new-create");
     let made = made(&stand_in);
-    assert_eq!((&made["name"], &made["look"]["color"], &made["job"], &made["template"]), (&json!("Morning"), &json!("lime"), &json!({ "details": "Only my calendar, at 7." }), &json!("brief")));
+    assert_eq!((&made["name"], &made["look"]["color"], &made["job"], &made["template"]), (&json!("Morning"), &json!("lime"), &json!({ "details": "Only my calendar, at 7." }), &json!("garden-log")));
 
     // Clear goes back to a blank bot.
     click(cx, "new-bot");
-    click(cx, "new-suggestion-news");
+    click(cx, "new-suggestion-garden-log");
     click(cx, "new-template-clear");
     let fields = bots.read_with(cx, |page, cx| {
         let (name, job) = page.new_fields();
@@ -757,10 +764,13 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_suggestion_made_for_a_project_asks_for_no_folder(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut bot = StandIn::catalog_bot();
+    bot["wantsProject"] = json!(true);
+    stand_in.catalog_bots(vec![bot]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    click(cx, "new-suggestion-ci");
+    click(cx, "new-suggestion-garden-log");
     assert!(!shown(cx, "new-project-menu") && shown(cx, "new-runs-on-menu"));
     // Changed since: Clear keeps a colour picked after it, and lets the rest go.
     click(cx, "new-color-pink");
@@ -768,7 +778,7 @@ fn a_suggestion_made_for_a_project_asks_for_no_folder(cx: &mut TestAppContext) {
     assert!(shown(cx, "new-personality-value-Default tone"));
     let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look");
     assert_eq!(look.color, "pink");
-    click(cx, "new-suggestion-ci");
+    click(cx, "new-suggestion-garden-log");
     click(cx, "new-create");
     assert!(bodies(&stand_in, "POST", "kuvo/bots").iter().all(|made| made.get("project").is_none()), "no project sent");
 }
@@ -894,17 +904,18 @@ fn a_bot_isnt_made_at_an_effort_its_model_lacks() {
 #[gpui::test]
 fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    click(cx, "new-suggestion-news");
+    click(cx, "new-suggestion-garden-log");
     assert!(shown(cx, "new-personality-value-Straight Shooter"));
     click(cx, "new-personality-menu");
     click(cx, "menu-item-Default tone");
     assert!(shown(cx, "new-personality-value-Default tone"));
     click(cx, "new-create");
     let made = made(&stand_in);
-    assert_eq!((&made["template"], &made["personality"]), (&json!("news"), &Value::Null), "{made}");
+    assert_eq!((&made["template"], &made["personality"]), (&json!("garden-log"), &Value::Null), "{made}");
     // The box made it with the default tone, not the suggestion's.
     let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
     let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
@@ -915,26 +926,27 @@ fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
 fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_lacks(&[kuvo_box::bots::MAKE_JOB]);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
     let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
-    let herald = offered.templates.iter().find(|template| template.id == "news").expect("Herald").clone();
-    click(cx, "new-suggestion-news");
+    let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
+    click(cx, "new-suggestion-garden-log");
     click(cx, "new-personality-menu");
     click(cx, "menu-item-Default tone");
     click(cx, "new-create");
     // It would keep a template's job over the one typed, and its personality over none: the
     // template stays out, and what it gave is sent as picked.
-    assert_eq!(made(&stand_in), json!({ "name": "Herald", "look": herald.look.as_ref().map(look_json), "job": { "line": herald.job, "details": herald.instructions } }));
+    assert_eq!(made(&stand_in), json!({ "name": "Garden Log", "look": garden.look.as_ref().map(look_json), "job": { "line": garden.job, "details": garden.instructions } }));
     let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
     let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
     assert!(listed.get("personality").is_none(), "the default tone: {listed}");
-    assert_eq!(composer_text(&workspace, cx), herald.instructions, "its job waits in the composer");
+    assert_eq!(composer_text(&workspace, cx), garden.instructions, "its job waits in the composer");
 
     // Untouched but for the tone kept: still without the template, with its personality named.
     click(cx, "new-bot");
-    click(cx, "new-suggestion-news");
+    click(cx, "new-suggestion-garden-log");
     click(cx, "new-create");
     let made = made(&stand_in);
     assert_eq!((made.get("template"), &made["personality"]), (None, &json!("preset.straight")), "{made}");
@@ -1113,7 +1125,7 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     // Narrow, New Bot's column and its pickers stay inside the window.
     cx.simulate_resize(size(px(550.), px(900.)));
     cx.run_until_parked();
-    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu", "new-suggestions"] {
+    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu", "new-marketplace"] {
         let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
         assert!(at.left() >= px(0.) && at.right() <= px(550.), "{selector}: {at:?}");
     }

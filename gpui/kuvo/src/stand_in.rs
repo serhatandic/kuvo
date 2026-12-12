@@ -245,6 +245,7 @@ struct State {
     bot_import: bot_import::BotImport,
     /// The Marketplace: the catalog, and what the setup added (`kuvo/marketplace`).
     marketplace: marketplace::Market,
+    catalog_unavailable: bool,
     made: Option<f64>,
     /// Its accounts, sign-ins and settings.
     settings: settings::Settings,
@@ -1333,6 +1334,19 @@ impl StandIn {
     /// The Marketplace's sample: nothing added yet, or a setup in use (a second computer too).
     pub fn marketplace_sample(&self, sample: marketplace::Sample) {
         self.state().marketplace.sample(sample);
+    }
+
+    /// The same ready-made bot the disposable box serves in conformance tests.
+    pub fn catalog_bot() -> Value {
+        serde_json::from_str(include_str!("../../../box/test/fixtures/marketplace/agent.json")).expect("catalog fixture")
+    }
+
+    pub fn catalog_readable(&self, readable: bool) {
+        self.state().catalog_unavailable = !readable;
+    }
+
+    pub fn catalog_bots(&self, bots: Vec<Value>) {
+        self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }
 
     /// The Marketplace as a box that keeps each computer's sign-in (#5457) answers it, over these
@@ -3020,7 +3034,7 @@ impl State {
 
     fn sync_bots(&mut self) {
         // Those following the bots hear them as they are now.
-        if let Some((200, list)) = self.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], 0.) {
+        if let Some((200, list)) = self.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], &self.marketplace, 0.) {
             let line = list.to_string();
             self.bots_followers.retain(|_, sender| sender.send(line.clone()).is_ok());
         }
@@ -3789,6 +3803,9 @@ impl StandIn {
             state.areas.usage_refresh_pending = state.areas.usage_refresh_delayed;
             state.areas.usage_refresh_completed = !state.areas.usage_refresh_pending;
         }
+        if state.catalog_unavailable && matches!(route, "kuvo/marketplace" | "kuvo/bots/templates") {
+            return answer(503, json!({ "message": "The catalog couldn’t be read." }));
+        }
         if route.starts_with("kuvo/marketplace") {
             let asked = |name: &str| query(path, name).map(decoded);
             let body = request.body.clone().unwrap_or(Value::Null);
@@ -4008,7 +4025,8 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
-        if let Some((status, value)) = state.bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, now) {
+        let State { bots, marketplace, .. } = &mut *state;
+        if let Some((status, value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
             state.sync_bots();
             if let Some((session, text)) = state.bots.started_job.take() {
                 state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));
@@ -5329,7 +5347,8 @@ impl StandIn {
                     drop(state);
                     return self.open(&Request::get("kuvo/bots"), hold);
                 }
-                if let Some((200, list)) = state.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], 0.) {
+                let State { bots, marketplace, .. } = &mut *state;
+                if let Some((200, list)) = bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], marketplace, 0.) {
                     let _ = sender.send(list.to_string());
                 }
                 let id = state.next;

@@ -470,7 +470,7 @@ impl BotsView {
         }
     }
 
-    /// Keep the open form. Only its model and the list to pick from belong to the computer.
+    /// Keep the open form. Read the destination’s model and suggestions without clearing the fields.
     fn pick_runs_on(&mut self, on: Option<String>, cx: &mut Context<Self>) {
         if self.form.on == on || on.as_ref().is_some_and(|on| !self.pickable(on)) {
             return;
@@ -550,7 +550,11 @@ impl BotsView {
             Shown::Elsewhere(_) => {
                 self.read_offers(cx);
             }
-            Shown::New => self.read_offers(cx),
+            Shown::New => {
+                self.starting = Reading::NotYet;
+                self.read_offers(cx);
+                cx.notify();
+            }
             Shown::Nothing => {}
         }
     }
@@ -562,17 +566,21 @@ impl BotsView {
         let mine = on.clone();
         self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine {
             // The same route supplies both the form and the computer's starting model.
-            // Once New Bot is open, a different computer mustn't replace the form.
             if matches!(this.shown, Shown::New) {
                 this.starting = match &read {
                     Ok(templates) => Reading::Ready(templates.starting().cloned()),
                     Err(error) => Reading::Failed(error.to_string()),
                 };
-                if this.templates().is_some() {
-                    return;
+                // Keep the open form on a failed switch. Its suggestions show the
+                // refusal until this computer answers, never the previous list.
+                match read {
+                    Ok(templates) => this.templates = Reading::Ready(templates),
+                    Err(_) if this.templates().is_some() => return,
+                    Err(error) => this.templates = Reading::Failed(error.to_string()),
                 }
+            } else {
+                this.templates = reading(read, &this.templates);
             }
-            this.templates = reading(read, &this.templates);
             this.keep_what_is_offered();
         }, cx);
         self.run_on(client, "read-offered", |client| client.offered_models(None, None), move |this, read, _| if this.form.on == on { this.offered = reading(read, &this.offered) }, cx);
@@ -995,6 +1003,7 @@ impl BotsView {
 
     fn start_form(&mut self, cx: &mut Context<Self>) {
         self.form = Form { request: new_request(), ..Form::default() };
+        self.templates = Reading::NotYet;
         self.starting = Reading::NotYet;
         self.offered = Reading::NotYet;
         self.new_name.update(cx, |field, cx| field.set_text("", cx));

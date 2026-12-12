@@ -1425,6 +1425,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-custom", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skills", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2103,10 +2104,10 @@ fn bot_new_effort(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         page.act(BotAct::FormEffort(Some("xhigh".into())), cx);
     });
 }
-/// New Bot, started from a suggestion (Compass).
+/// New Bot, started from a catalog suggestion.
 fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("brief".into())), cx));
+    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("garden-log".into())), cx));
 }
 /// New Bot, turned down by the box (no name).
 fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5872,6 +5873,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "market-servers-sign-in-failed" {
                 stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
+            }
+            if matches!(screen.slug, "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker") {
+                stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
             }
             if screen.slug.starts_with("settings-agents") {
                 stand_in.show_agents();
