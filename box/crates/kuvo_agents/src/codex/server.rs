@@ -114,6 +114,13 @@ impl Server {
         format!("{}:{}", self.holder_id, self.holder_generation)
     }
 
+    /// The name of what Codex asked on line `sequence`: the same when its holder says that line
+    /// again to a next resident, and never another ask's. Codex's own number for a request (or its
+    /// turn) can't tell: a new process may give it to something else, as may the same one.
+    pub(super) fn ask_name(&self, sequence: u64) -> String {
+        format!("codex-{}-{sequence}", self.holder_id)
+    }
+
     pub(super) fn turn_note(&self, thread: &str) -> Option<Value> {
         lock(&self.turns).get(thread).cloned()
     }
@@ -226,6 +233,8 @@ pub(super) enum Event {
         id: Value,
         method: String,
         params: Value,
+        /// Its holder's number for the line it came on.
+        sequence: u64,
     },
     /// The app-server stopped: its threads must be loaded again, and a turn on it is over.
     Stopped { server: u64, gap: Option<String> },
@@ -813,7 +822,10 @@ impl Shared {
                 }
             }
             Incoming::Request {
-                id, method, params, ..
+                id,
+                method,
+                params,
+                sequence,
             } => {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
@@ -841,6 +853,7 @@ impl Shared {
                             id,
                             method,
                             params,
+                            sequence,
                         })
                         .err()
                         .and_then(|failed| match failed.0 {

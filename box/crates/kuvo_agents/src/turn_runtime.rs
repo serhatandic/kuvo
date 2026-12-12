@@ -122,6 +122,17 @@ fn start_wait() -> Duration {
     TURN_START
 }
 
+/// How long a turn waits before its agent is started again, the `restarts`th time.
+fn retry_wait(restarts: u32) -> Duration {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Ok(ms) = std::env::var("KUVO_TEST_RETRY_MS")
+        && let Ok(ms) = ms.parse::<u64>()
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_millis(250 * u64::from(restarts))
+}
+
 fn start_timeout() -> io::Error {
     io::Error::new(ErrorKind::TimedOut, "The agent did not start the message in time. Try again.")
 }
@@ -493,7 +504,7 @@ async fn run<F, Fut>(
                     biased;
                     () = stop.cancelled() => None,
                     next = async {
-                        tokio::time::sleep(Duration::from_millis(250 * u64::from(process_restarts))).await;
+                        tokio::time::sleep(retry_wait(process_restarts)).await;
                         if !begins_retry(&retries) {
                             // This resident makes way: only a Stop still ends the turn here.
                             std::future::pending::<()>().await;
