@@ -641,6 +641,12 @@ impl StandIn {
         work(&mut self.state().settings)
     }
 
+    pub fn plan_notices(&self, view: std::result::Result<Value, u16>, pending: bool) {
+        let mut state = self.state();
+        state.settings.plan_notices = view;
+        state.settings.plan_pending = pending;
+    }
+
     /// A browser setting changes, as from another client meanwhile.
     pub fn set_browser_setting(&self, key: &str, value: Value) {
         self.state().settings.set_browser(key, value);

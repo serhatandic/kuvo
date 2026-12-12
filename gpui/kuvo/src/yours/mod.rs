@@ -242,11 +242,12 @@ impl Default for Notifications {
 }
 
 impl Notifications {
-    /// Where news of `kind` shows (your accounts' limits: as a session's finishing does).
+    /// Where news of `kind` shows. For plan notices the sender decides, including bell only.
     pub fn show(&self, kind: kuvo_box::notices::NoticeKind) -> Show {
         use kuvo_box::notices::NoticeKind;
         let set = match kind {
-            NoticeKind::Finished | NoticeKind::Usage => self.finished,
+            NoticeKind::Usage => return Show::Everywhere,
+            NoticeKind::Finished => self.finished,
             NoticeKind::NeedsYou => self.needs_you,
             NoticeKind::Bots => self.bots,
         };
@@ -485,14 +486,16 @@ impl Change {
             Change::Notify(kind, show) => {
                 use kuvo_box::notices::NoticeKind;
                 let notifications = &mut yours.notifications;
+                let choice = match kind {
+                    NoticeKind::Usage => return,
+                    NoticeKind::Finished => &mut notifications.finished,
+                    NoticeKind::NeedsYou => &mut notifications.needs_you,
+                    NoticeKind::Bots => &mut notifications.bots,
+                };
+                *choice = Some(show);
                 // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
                 // (What an older app's "always" meant stays, as it's written over.)
                 notifications.in_front = Some(notifications.in_front());
-                match kind {
-                    NoticeKind::Finished | NoticeKind::Usage => notifications.finished = Some(show),
-                    NoticeKind::NeedsYou => notifications.needs_you = Some(show),
-                    NoticeKind::Bots => notifications.bots = Some(show),
-                }
             }
             Change::InFront(on) => yours.notifications.in_front = Some(on),
             Change::QueueOpened(computer, at, count) => { yours.queue_opened_count.insert(computer.clone(), count); yours.queue_last_opened.insert(computer, at); }

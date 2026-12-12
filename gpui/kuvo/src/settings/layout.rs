@@ -24,7 +24,7 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 /// Advanced, so nothing it says is lost.
 pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
-    tab("accounts", "Accounts", IconName::User, &["accounts", "usage"], "sign in plan provider api key coding agents limits notices"),
+    tab("accounts", "Accounts", IconName::User, &["accounts"], "sign in plan provider api key coding agents limits"),
     tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "agents"], "default model thinking subagents titles summarize"),
     tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask allow"),
     tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request worktree folder"),
@@ -43,7 +43,8 @@ pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "acti
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
-pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp"];
+/// The usage switches in older Accounts pages are superseded by Notifications.
+pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage"];
 
 /// The tab that draws `section`, one its box lists (a tab's own id is its own): the one its box
 /// names (`given`), else this table's, and Advanced for one it can't place. What only names a

@@ -34,7 +34,7 @@ pub const YOURS: &[Listed] = &[
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
     listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
-    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front"),
+    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front usage plan limits notices"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
@@ -106,6 +106,7 @@ impl<T> From<T> for Shared<T> {
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    PlanNotice(super::plan_notices::Edit),
     /// Anonymous usage on or off, for all your computers.
     Analytics(bool),
     /// Sessions working from the Work Queue on or off, for all your computers.
@@ -606,6 +607,8 @@ fn capitalized(words: &str) -> String {
 /// What your own settings' pages are drawn from: your settings now, and what this device has.
 pub struct YoursFacts<'a> {
     pub yours: &'a crate::yours::Yours,
+    pub(super) plan_notices: &'a super::plan_notices::Notices,
+    pub computers: &'a Reading<Vec<kuvo_box::areas::Computer>>,
     /// The anonymous usage switch, as the window's computer has it.
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them.
@@ -740,7 +743,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 let picked = now.show(kind);
                 Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
             };
-            let kinds = vec![
+            let mut kinds = vec![
                 kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
                 kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
                 kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
@@ -757,7 +760,11 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             if let Some(opens) = facts.notification_settings {
                 how.push(Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
             }
-            vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right.".into(), kinds), Block::Group("How".into(), String::new(), how)]
+            let note = facts.plan_notices.extend(&mut kinds, facts.computers);
+            let mut groups = vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right. Choose plan notices once for all your computers.".into(), kinds)];
+            groups.extend(note);
+            groups.push(Block::Group("How".into(), String::new(), how));
+            groups
         }
         _ => Vec::new(),
     };
