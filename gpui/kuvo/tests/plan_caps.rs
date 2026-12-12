@@ -334,6 +334,8 @@ fn an_open_card_follows_a_change_elsewhere_and_keeps_what_is_typed(cx: &mut Test
 /// Follow Settings sends one change after the other, each from the version the one before made.
 #[gpui::test]
 fn changes_made_before_the_first_is_answered_go_one_after_another(cx: &mut TestAppContext) {
+    // Live WorkBars also receives background updates from the box line thread.
+    cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_caps(Some(Caps::new((None, Some(80)))));
     cx.update(|cx| Theme::init(Appearance::Light, cx));
