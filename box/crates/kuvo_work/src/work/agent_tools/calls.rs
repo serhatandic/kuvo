@@ -434,8 +434,13 @@ impl Work {
 
     /// What each other computer has of the caller's sessions (list_sessions): asked live of each
     /// that told it has some, or that the caller started one on; one that doesn't answer gives
-    /// what it last told, as of then.
-    pub async fn rows_everywhere(&self, caller: &Caller) -> Vec<RowsThere> {
+    /// what it last told, as of then. With `search`, each looks among all of them for those it
+    /// finds before it gives its latest.
+    pub async fn rows_everywhere(&self, caller: &Caller, search: Option<&str>) -> Vec<RowsThere> {
+        let mut args = Map::new();
+        if let Some(search) = search {
+            args.insert("search".into(), Value::from(search));
+        }
         let kept = for_lead(&self.peers, &caller.session)
             .await
             .unwrap_or_default();
@@ -452,7 +457,7 @@ impl Work {
             .collect();
         let calls = asked
             .iter()
-            .map(|peer| self.call_peer(peer, "list_sessions", Map::new(), caller, Keep::No, None));
+            .map(|peer| self.call_peer(peer, "list_sessions", args.clone(), caller, Keep::No, None));
         let outcomes = futures_util::future::join_all(calls).await;
         let mut there = Vec::new();
         for (peer, went) in asked.iter().zip(outcomes) {

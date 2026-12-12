@@ -14,7 +14,12 @@ use kuvo_peers::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Caller, Said, calls::name_of, refused, said, session_id};
+use super::{
+    Caller, Said,
+    calls::name_of,
+    listing::{Wanted, page_of, some},
+    refused, said, session_id,
+};
 use crate::work::{
     Work,
     watch::{is_archived, reports_to, tools::under},
@@ -33,7 +38,19 @@ pub struct Agent {
     pub project: Option<String>,
     pub about: Option<String>,
     pub computer: Option<String>,
+    /// Among the latest, where a name is looked for first (so an older one of the same name
+    /// doesn't stand in the way of the one in use).
+    pub latest: bool,
+    /// Whether list_agents lists it by default: a bot, or a session at work, stopped on an error
+    /// or active in the last day (on another computer, one of its latest few).
+    pub now: bool,
 }
+
+/// How many of a computer's latest conversations a name is looked for among first.
+const LATEST: usize = 40;
+/// How many of another computer's sessions list_agents lists by default: it tells no times, only
+/// its latest first.
+const LATEST_THERE: usize = 5;
 
 /// Where the agent named is: its conversation here, or the computer it's on.
 enum Place {
@@ -45,6 +62,9 @@ enum LetterSaveError {
     Before(std::io::Error),
     Uncertain(std::io::Error),
 }
+
+/// What a list of agents begins with.
+const AGENTS_HEAD: &str = "Agents you can write to with send_message, or whose conversation you can read with read_conversation (by name or address):";
 
 fn cut(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
@@ -76,17 +96,18 @@ impl Work {
                     project: None,
                     about: text("job"),
                     computer: None,
+                    latest: true,
+                    now: true,
                 }
             })
             .collect();
         let fresh = engine.is_some();
-        let mut sessions: Vec<Value> = Vec::new();
+        let mut sessions: Vec<(Value, bool)> = Vec::new();
         if let Some(engine) = engine {
-            let agents = engine.agent_sessions().await;
-            sessions.extend(agents.into_iter().map(|(header, _)| header));
+            sessions.extend(engine.agent_sessions().await);
         }
         let frozen = self.peers.view().local.ownership.frozen.clone();
-        sessions.retain(|data| {
+        sessions.retain(|(data, _)| {
             let id = data["id"].as_str().unwrap_or_default();
             data["parentID"].is_null()
                 && !bots.iter().any(|bot| bot.session == id)
@@ -94,15 +115,13 @@ impl Work {
                 && !kuvo_engine::old_seat::is(data)
                 && !is_archived(data)
         });
-        sessions.sort_by(|a, b| {
-            b["time"]["updated"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .total_cmp(&a["time"]["updated"].as_f64().unwrap_or(0.0))
-        });
+        let updated = |data: &Value| data["time"]["updated"].as_f64().unwrap_or(0.0);
+        sessions.sort_by(|(a, _), (b, _)| updated(b).total_cmp(&updated(a)));
         let projects = kuvo_services::git::read_projects(&self.home).unwrap_or_default();
         let chats = self.home.join("chats");
-        for data in sessions.iter().take(40) {
+        let day_ago = (kuvo_store::now_ms() - super::listing::DAY_MS) as f64;
+        // (Every one, for a name to reach an older one too.)
+        for (index, (data, running)) in sessions.iter().enumerate() {
             let folder = data["location"]["directory"]
                 .as_str()
                 .or(data["directory"].as_str());
@@ -128,6 +147,8 @@ impl Work {
                 project,
                 about: None,
                 computer: None,
+                latest: index < LATEST,
+                now: *running || data["outcome"] == "failed" || updated(data) >= day_ago,
             });
         }
         // Each other computer's, those it alone lists.
@@ -138,6 +159,8 @@ impl Work {
             .map(|member| (member, view.told_agents(&member.key)))
             .collect();
         for (member, list) in &told {
+            // (It tells its sessions the latest first, without times.)
+            let mut sessions_there = 0;
             for agent in list {
                 let listing = told
                     .iter()
@@ -146,13 +169,19 @@ impl Work {
                 if listing > 1 || agents.iter().any(|each| each.session == agent.session) {
                     continue;
                 }
+                let bot = agent.kind == AgentKind::Bot;
+                if !bot {
+                    sessions_there += 1;
+                }
                 agents.push(Agent {
                     session: agent.session.clone(),
                     name: agent.name.clone(),
-                    bot: agent.kind == AgentKind::Bot,
+                    bot,
                     project: None,
                     about: None,
                     computer: Some(name_of(member)),
+                    latest: true,
+                    now: bot || sessions_there <= LATEST_THERE,
                 });
             }
         }
@@ -186,32 +215,117 @@ impl Work {
         let lines: Vec<String> = agents
             .iter()
             .filter(|agent| Some(agent.session.as_str()) != caller)
-            .map(|agent| {
-                let about = agent
-                    .about
-                    .as_ref()
-                    .map(|about| format!(": {about}"))
-                    .unwrap_or_default();
-                let gets = if Some(agent.session.as_str()) == starter {
-                    " (your starter: your last message reaches them by itself, once for each of their requests, when your turn ends; report that way, not with send_message)"
-                } else {
-                    ""
-                };
-                format!(
-                    "- {} ({}) address: {}{gets}{about}",
-                    agent.name,
-                    self.what_agent(agent),
-                    agent.session
-                )
-            })
+            .map(|agent| self.agent_line(agent, starter))
             .collect();
         if lines.is_empty() {
             return "No other agents yet.".into();
         }
+        format!("{AGENTS_HEAD}\n{}", lines.join("\n"))
+    }
+
+    /// One agent in a line, for one here to read (the one its report reaches by itself, `starter`,
+    /// marked so).
+    fn agent_line(&self, agent: &Agent, starter: Option<&str>) -> String {
+        let about = agent
+            .about
+            .as_ref()
+            .map(|about| format!(": {about}"))
+            .unwrap_or_default();
+        let gets = if Some(agent.session.as_str()) == starter {
+            " (your starter: your last message reaches them by itself, once for each of their requests, when your turn ends; report that way, not with send_message)"
+        } else {
+            ""
+        };
         format!(
-            "Agents you can write to with send_message, or whose conversation you can read with read_conversation (by name or address):\n{}",
-            lines.join("\n")
+            "- {} ({}) address: {}{gets}{about}",
+            agent.name,
+            self.what_agent(agent),
+            agent.session
         )
+    }
+
+    /// list_agents: by default the bots, and the sessions at work, stopped on an error or active
+    /// in the last day (a few of each other computer's latest), with a line for the rest; every one
+    /// with `all`, those a search finds with `search`; a page at a time.
+    pub(super) async fn list_agents_tool(
+        &self,
+        engine: &BotEngine,
+        caller: Option<&Caller>,
+        args: &Map<String, Value>,
+    ) -> Said {
+        let wanted = match Wanted::of(args) {
+            Ok(wanted) => wanted,
+            Err(why) => return refused(why),
+        };
+        let (agents, _, _) = self.everyone(Some(engine)).await;
+        let me = caller.map(|caller| caller.session.as_str());
+        let starter = caller.and_then(|caller| reports_to(&caller.data));
+        let others: Vec<&Agent> = agents
+            .iter()
+            .filter(|agent| Some(agent.session.as_str()) != me)
+            .collect();
+        if others.is_empty() {
+            return said("No other agents yet.");
+        }
+        let mut not_listed = 0;
+        let mut lines = Vec::new();
+        for agent in &others {
+            let kept = match &wanted.search {
+                Some(_) => {
+                    let what = self.what_agent(agent);
+                    let about = agent.about.as_deref().unwrap_or_default();
+                    wanted.finds(&[&agent.name, &agent.session, &what, about])
+                }
+                None => wanted.all || agent.now || Some(agent.session.as_str()) == starter,
+            };
+            if kept {
+                lines.push(self.agent_line(agent, starter));
+            } else {
+                not_listed += 1;
+            }
+        }
+        let (page, pages) = match page_of(lines, String::len, wanted.page) {
+            Ok(page) => page,
+            Err(pages) => {
+                return refused(format!(
+                    "There's no page {} of this list: it has {}.",
+                    wanted.page,
+                    some(pages, "page", "pages")
+                ));
+            }
+        };
+        let mut parts = Vec::new();
+        if page.is_empty() {
+            parts.push(match &wanted.search {
+                Some(search) => format!(
+                    "No agent has {} in its name, address, project or computer.",
+                    Value::from(search.as_str())
+                ),
+                None => "No bots, and no sessions at work, stopped on an error or active in the last day.".into(),
+            });
+        } else {
+            parts.push(format!("{AGENTS_HEAD}\n{}", page.join("\n")));
+        }
+        let mut after = Vec::new();
+        if wanted.page < pages {
+            after.push(format!(
+                "That's page {} of {pages}: list_agents with {} gives the next.",
+                wanted.page,
+                wanted.again(wanted.page + 1)
+            ));
+        } else if pages > 1 {
+            after.push(format!("That's the last page, {pages} of {pages}."));
+        }
+        if wanted.search.is_none() && !wanted.all && not_listed > 0 {
+            after.push(format!(
+                "{} not listed: none of them at work, stopped on an error or active in the last day (on another computer, older than its latest {LATEST_THERE}). list_agents with all: true lists every one; with search: and words from a name, it finds one. send_message and read_conversation take any one's name or address.",
+                some(not_listed, "older session is", "older sessions are")
+            ));
+        }
+        if !after.is_empty() {
+            parts.push(after.join("\n"));
+        }
+        said(parts.join("\n\n"))
     }
 
     /// The agent `wanted` names (its name, with "&" or not, or its address), and where it is; or
@@ -234,10 +348,13 @@ impl Work {
             .filter(|agent| agent.session == name)
             .collect();
         if matches.is_empty() && !address {
-            matches = agents
-                .iter()
-                .filter(|agent| folded(&agent.name) == folded(name))
-                .collect();
+            // (Among the latest first, as before older ones could be named: one of their names
+            // in use now is still the one meant.)
+            let named = |agent: &&Agent| folded(&agent.name) == folded(name);
+            matches = agents.iter().filter(|agent| agent.latest).filter(named).collect();
+            if matches.is_empty() {
+                matches = agents.iter().filter(named).collect();
+            }
         }
         if matches.len() > 1 {
             let listed: Vec<Agent> = matches.into_iter().cloned().collect();
@@ -320,6 +437,8 @@ impl Work {
                 project: None,
                 about: None,
                 computer: None,
+                latest: false,
+                now: false,
             });
             return Ok((
                 Agent {
@@ -368,6 +487,8 @@ impl Work {
             project: None,
             about: None,
             computer: None,
+            latest: false,
+            now: false,
         });
         Ok((agent, Place::Here(data)))
     }

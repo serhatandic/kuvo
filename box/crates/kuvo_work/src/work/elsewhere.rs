@@ -145,7 +145,10 @@ impl RemoteWork for Elsewhere {
             let (lead, args) = (call.from.as_str(), &call.request.args);
             let said = match call.request.tool {
                 Tool::ListSessions => {
-                    let rows = work.live_rows(&engine, lead, ROWS_EACH).await;
+                    // (Searched before they're cut to the latest: an old one is found here too.)
+                    let search = args.get("search").and_then(Value::as_str).unwrap_or_default();
+                    let finds = |row: &Value| super::agent_tools::search_finds(search, row);
+                    let rows = work.live_rows(&engine, lead, ROWS_EACH, finds).await;
                     let rows = rows.ok_or_else(|| not_now("Its sessions can't be read now."))?;
                     return Ok(Answer::rows(rows));
                 }

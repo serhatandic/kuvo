@@ -1,13 +1,18 @@
-//! list_sessions' words, for the caller's sessions here and on your other computers, and
+//! list_sessions, for the caller's sessions here and on your other computers, and
 //! make_project: a new project, made once the user allows it (at once for a bot they said Always
 //! to), its tool waiting for their answer a while.
 
 use std::{path::Path, time::Duration};
 
+use kuvo_engine::BotEngine;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{Caller, Said, calls::RowsThere, refused, said};
+use super::{
+    Caller, Said,
+    listing::{DAY_MS, Wanted, page_of, search_finds, some},
+    refused, said,
+};
 use crate::work::{
     Work,
     asks::{asks_in, folder_name, project_place},
@@ -43,6 +48,23 @@ fn ago(at: i64, now: i64) -> String {
     format!("{} days ago", (hours as f64 / 24.0).round() as i64)
 }
 
+/// When a session was last active, as its row says (milliseconds): else when it began.
+fn active_of(row: &Value) -> Option<i64> {
+    let at = row["active"].as_f64().or_else(|| row["started"].as_f64());
+    at.map(|at| at as i64)
+}
+
+/// How list_sessions weighs a session by default: whether it matters now (at work, asking,
+/// stopped at a usage limit or on an error, still running something, or active in the last day),
+/// and whether it's said whole, with its last reply (all of those but an error over a day old).
+fn weigh(row: &Value, now: i64) -> (bool, bool) {
+    let state = row["state"].as_str().unwrap_or_default();
+    let left = row["leftRunning"].as_array().is_some_and(|left| !left.is_empty());
+    let live = left || matches!(state, "working" | "asking" | "limit");
+    let recent = active_of(row).is_some_and(|at| at >= now - DAY_MS);
+    (live || recent || state == "failed", live || recent)
+}
+
 impl Work {
     /// Where a session works, in words.
     fn place_words(&self, row: &Value) -> String {
@@ -64,25 +86,12 @@ impl Work {
         )
     }
 
-    /// One session in a line (and its last reply under it), as list_sessions says it.
-    fn row_line(&self, row: &Value) -> String {
+    /// Where a session stands, in words.
+    fn state_words(row: &Value) -> String {
         let text = |field: &str| row[field].as_str().unwrap_or_default();
-        let model = &row["model"];
-        let model = match (model["providerID"].as_str(), model["id"].as_str()) {
-            (Some(provider), Some(id)) => {
-                let variant = model["variant"]
-                    .as_str()
-                    .filter(|variant| !variant.is_empty());
-                let variant = variant
-                    .map(|variant| format!(" ({variant})"))
-                    .unwrap_or_default();
-                format!(" · {provider}/{id}{variant}")
-            }
-            _ => String::new(),
-        };
         let left = row["leftRunning"].as_array().into_iter().flatten();
         let left: Vec<&str> = left.filter_map(Value::as_str).collect();
-        let state = match text("state") {
+        match text("state") {
             "asking" => {
                 let id = row["askID"]
                     .as_str()
@@ -107,7 +116,43 @@ impl Work {
                 format!("working (and left running: {})", left.join(", "))
             }
             state => state.to_owned(),
+        }
+    }
+
+    /// One older session in a short line, as list_sessions says it beside those that matter now:
+    /// where it stands and when it was last active, without its last reply.
+    fn short_line(&self, row: &Value, now: i64) -> String {
+        let text = |field: &str| row[field].as_str().unwrap_or_default();
+        let when = active_of(row)
+            .filter(|at| *at > 0)
+            .map(|at| format!(", last active {}", ago(at, now)))
+            .unwrap_or_default();
+        format!(
+            "- {} (address {}), {}: {}{when}",
+            text("title"),
+            text("session"),
+            self.place_words(row),
+            Self::state_words(row)
+        )
+    }
+
+    /// One session in a line (and its last reply under it), as list_sessions says it.
+    fn row_line(&self, row: &Value) -> String {
+        let text = |field: &str| row[field].as_str().unwrap_or_default();
+        let model = &row["model"];
+        let model = match (model["providerID"].as_str(), model["id"].as_str()) {
+            (Some(provider), Some(id)) => {
+                let variant = model["variant"]
+                    .as_str()
+                    .filter(|variant| !variant.is_empty());
+                let variant = variant
+                    .map(|variant| format!(" ({variant})"))
+                    .unwrap_or_default();
+                format!(" · {provider}/{id}{variant}")
+            }
+            _ => String::new(),
         };
+        let state = Self::state_words(row);
         let under = if row["depth"].as_u64().unwrap_or(1) > 1 {
             format!(", started by {}", text("startedBy"))
         } else {
@@ -144,48 +189,140 @@ impl Work {
         )
     }
 
-    /// list_sessions' words: the caller's sessions here (`rows`), then those on each other
-    /// computer, live or as of when it last told.
-    pub fn describe_list(&self, rows: &[Value], there: &[RowsThere]) -> Said {
-        let others: Vec<&RowsThere> = there.iter().filter(|each| !each.rows.is_empty()).collect();
-        if rows.is_empty() && others.is_empty() {
-            return said(
-                "You haven't started any sessions (or they're archived). Start one with start_session.",
-            );
+    /// list_sessions: the caller's sessions here, then those on each other computer (live, or as
+    /// of when it last told). By default those that matter now, and a line for the rest; every one
+    /// with `all`, those a search finds with `search`; a page at a time.
+    pub(super) async fn list_sessions_tool(
+        &self,
+        engine: &BotEngine,
+        caller: &Caller,
+        args: &Map<String, Value>,
+    ) -> Said {
+        let wanted = match Wanted::of(args) {
+            Ok(wanted) => wanted,
+            Err(why) => return refused(why),
+        };
+        let now = kuvo_store::now_ms();
+        let (working, _) = self.at_work_now(engine).await;
+        let here = self.brief_rows(engine, &caller.session, &working).await;
+        let there = self.rows_everywhere(caller, wanted.search.as_deref()).await;
+        let mut listed = Vec::new();
+        let (mut count, mut older) = (0, 0);
+        let mut every: Vec<(Option<usize>, Option<&Value>, &Value)> = Vec::new();
+        for (data, row) in here.iter().flatten() {
+            every.push((None, Some(data), row));
         }
-        let lines = |rows: &[Value]| {
-            rows.iter()
-                .map(|row| self.row_line(row))
-                .collect::<Vec<_>>()
-                .join("\n")
+        for (at, each) in there.iter().enumerate() {
+            for row in &each.rows {
+                every.push((Some(at), None, row));
+            }
+        }
+        for (at, data, row) in every {
+            count += 1;
+            let (matters, whole) = weigh(row, now);
+            let kept = match &wanted.search {
+                Some(search) => search_finds(search, row),
+                None => wanted.all || matters,
+            };
+            if !kept {
+                older += 1;
+                continue;
+            }
+            // (Its last reply and context read only for one said whole; another computer's
+            // rows come whole.)
+            let line = match data {
+                Some(data) if whole => self.row_line(&self.full_row(engine, data, &working).await),
+                _ if whole => self.row_line(row),
+                _ => self.short_line(row, now),
+            };
+            listed.push((at, line));
+        }
+        let here_name = self.settings.here();
+        let unread = here.is_none().then(|| {
+            format!("Your sessions on {here_name} can't be read right now: try again shortly.")
+        });
+        if count == 0 {
+            return match unread {
+                Some(unread) => refused(unread),
+                None => said(
+                    "You haven't started any sessions (or they're archived). Start one with start_session.",
+                ),
+            };
+        }
+        let (page, pages) = match page_of(listed, |(_, line)| line.len(), wanted.page) {
+            Ok(page) => page,
+            Err(pages) => {
+                return refused(format!(
+                    "There's no page {} of this list: it has {}.",
+                    wanted.page,
+                    some(pages, "page", "pages")
+                ));
+            }
         };
         let mut parts = Vec::new();
-        if !rows.is_empty() {
-            let on = if others.is_empty() {
-                String::new()
-            } else {
-                format!(" on {}", self.settings.here())
+        if page.is_empty() {
+            parts.push(match &wanted.search {
+                Some(search) => format!(
+                    "None of your sessions has {} in its title, address, project or folder.",
+                    Value::from(search.as_str())
+                ),
+                None => {
+                    "None of your sessions is at work, asking, stopped on an error or active in the last day."
+                        .into()
+                }
+            });
+        }
+        let others = there.iter().any(|each| !each.rows.is_empty());
+        let mut at_start = 0;
+        while at_start < page.len() {
+            let at = page[at_start].0;
+            let run = page[at_start..].iter().take_while(|(each, _)| *each == at).count();
+            let lines: Vec<&str> = page[at_start..at_start + run]
+                .iter()
+                .map(|(_, line)| line.as_str())
+                .collect();
+            at_start += run;
+            let head = match at.map(|at| &there[at]) {
+                None if others => format!("Your sessions on {here_name}, the latest first:"),
+                None => "Your sessions, the latest first:".into(),
+                Some(each) => {
+                    let name = &each.name;
+                    match &each.away {
+                        Some(away) => {
+                            let when = each
+                                .as_of
+                                .map_or_else(|| "when it last told".into(), |at| ago(at, now));
+                            format!(
+                                "On {name}, as of {when}. {name} isn't answering ({away}): what it asks waits, and a stop or an answer you give is kept and done when it's back."
+                            )
+                        }
+                        None => format!("On {name}, the latest first:"),
+                    }
+                }
             };
-            parts.push(format!(
-                "Your sessions{on}, the latest first:\n{}",
-                lines(rows)
+            parts.push(format!("{head}\n{}", lines.join("\n")));
+        }
+        let mut after = Vec::new();
+        if let Some(unread) = unread {
+            after.push(unread);
+        }
+        if wanted.page < pages {
+            after.push(format!(
+                "That's page {} of {pages}: list_sessions with {} gives the next.",
+                wanted.page,
+                wanted.again(wanted.page + 1)
+            ));
+        } else if pages > 1 {
+            after.push(format!("That's the last page, {pages} of {pages}."));
+        }
+        if wanted.search.is_none() && !wanted.all && older > 0 {
+            after.push(format!(
+                "{} not listed: finished, stopped or idle, and last active over a day ago. list_sessions with all: true lists every one; with search: and words from its title (or its address), it finds one.",
+                some(older, "older session is", "older sessions are")
             ));
         }
-        let now = kuvo_store::now_ms();
-        for each in others {
-            let name = &each.name;
-            let head = match &each.away {
-                Some(away) => {
-                    let when = each
-                        .as_of
-                        .map_or_else(|| "when it last told".into(), |at| ago(at, now));
-                    format!(
-                        "On {name}, as of {when}. {name} isn't answering ({away}): what it asks waits, and a stop or an answer you give is kept and done when it's back."
-                    )
-                }
-                None => format!("On {name}, the latest first:"),
-            };
-            parts.push(format!("{head}\n{}", lines(&each.rows)));
+        if !after.is_empty() {
+            parts.push(after.join("\n"));
         }
         said(parts.join("\n\n"))
     }
@@ -517,6 +654,35 @@ async fn answered(asks: &Path, bots: &Path, id: &str, wait: Duration) -> Waited 
             () = told.changed() => {}
             () = tokio::time::sleep_until(until) => return Waited::TooLong,
         }
+    }
+}
+
+#[cfg(test)]
+mod weigh_tests {
+    use serde_json::json;
+
+    use super::{DAY_MS, weigh};
+
+    /// What list_sessions lists by default, and says whole: what needs its lead now, at any age,
+    /// and what was active in the last day; an old error in a short line; the rest left to all.
+    #[test]
+    fn what_matters_now() {
+        let now = 100 * DAY_MS;
+        let old = json!(now - 3 * DAY_MS);
+        let row = |state: &str| json!({"state": state, "active": old, "started": old});
+        assert_eq!(weigh(&row("asking"), now), (true, true));
+        assert_eq!(weigh(&row("working"), now), (true, true));
+        assert_eq!(weigh(&row("limit"), now), (true, true));
+        assert_eq!(weigh(&row("failed"), now), (true, false));
+        assert_eq!(weigh(&row("finished"), now), (false, false));
+        let mut left = row("finished");
+        left["leftRunning"] = json!(["npm run dev"]);
+        assert_eq!(weigh(&left, now), (true, true));
+        let recent = json!({"state": "finished", "active": now - DAY_MS + 60_000, "started": old});
+        assert_eq!(weigh(&recent, now), (true, true));
+        // (Another computer's row kept from before tells when it began, not when it was active.)
+        let kept = json!({"state": "idle", "started": now - 60_000});
+        assert_eq!(weigh(&kept, now), (true, true));
     }
 }
 

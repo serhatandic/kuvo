@@ -150,6 +150,14 @@ async fn context_of(engine: &BotEngine, session: &str) -> Option<Value> {
     None
 }
 
+/// When a conversation was last active (milliseconds), as its data says: when it last changed,
+/// else when it began.
+fn active_at(data: &Value) -> Value {
+    let time = &data["time"];
+    let at = time["updated"].as_f64().or_else(|| time["created"].as_f64());
+    at.map_or(Value::Null, |at| json!(at))
+}
+
 /// What a session said in its latest turn of work, past a summary asked for after it.
 fn reply_of_last_turn(page: &[Value]) -> Option<String> {
     let work = past_summaries(page);
@@ -321,29 +329,52 @@ impl Work {
     }
 
     /// The rows of `lead`'s sessions here, the latest first, at most `most`, as list_sessions
-    /// shows them: with how full each one's context is. None where they can't be read now.
+    /// shows them: with how full each one's context is. Only those `keep` keeps (from their brief
+    /// rows) count. None where they can't be read now.
     pub async fn live_rows(
         &self,
         engine: &BotEngine,
         lead: &str,
         most: usize,
+        keep: impl Fn(&Value) -> bool,
     ) -> Option<Vec<Value>> {
-        let all = work_sessions(engine).await?;
-        let mine: Vec<&Value> = under(lead, &all).into_iter().take(most).collect();
-        if mine.is_empty() {
-            return Some(Vec::new());
-        }
         let (working, _) = self.at_work_now(engine).await;
+        let brief = self.brief_rows(engine, lead, &working).await?;
         let mut rows = Vec::new();
-        for data in mine {
-            let mut row = self.describe_work(engine, data, &working, true).await;
-            if let Some(context) = context_of(engine, data["id"].as_str().unwrap_or_default()).await
-            {
-                row["context"] = context;
-            }
-            rows.push(row);
+        for (data, _) in brief.iter().filter(|(_, row)| keep(row)).take(most) {
+            rows.push(self.full_row(engine, data, &working).await);
         }
         Some(rows)
+    }
+
+    /// Every one of `lead`'s sessions here, the latest first, each with its conversation's data
+    /// and its row as list_sessions first weighs it: where it stands and when it was last active
+    /// (`active`), without reading its last reply. None where they can't be read now.
+    pub async fn brief_rows(
+        &self,
+        engine: &BotEngine,
+        lead: &str,
+        working: &HashSet<String>,
+    ) -> Option<Vec<(Value, Value)>> {
+        let all = work_sessions(engine).await?;
+        let mut rows = Vec::new();
+        for data in under(lead, &all) {
+            let mut row = self.describe_work(engine, data, working, false).await;
+            row["active"] = active_at(data);
+            rows.push((data.clone(), row));
+        }
+        Some(rows)
+    }
+
+    /// A session's whole row, as list_sessions shows it: with its last reply and how full its
+    /// context is.
+    pub async fn full_row(&self, engine: &BotEngine, data: &Value, working: &HashSet<String>) -> Value {
+        let mut row = self.describe_work(engine, data, working, true).await;
+        row["active"] = active_at(data);
+        if let Some(context) = context_of(engine, data["id"].as_str().unwrap_or_default()).await {
+            row["context"] = context;
+        }
+        row
     }
 
     /// One of `lead`'s sessions by its address, or what to say when it isn't one.

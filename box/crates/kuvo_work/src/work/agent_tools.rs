@@ -6,6 +6,7 @@
 mod calls;
 mod letters;
 mod limits;
+mod listing;
 mod own;
 mod receipts;
 mod sessions;
@@ -19,6 +20,8 @@ use kuvo_protocol::routes::post_kuvo_agent_tools as route;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) use listing::search_finds;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
@@ -561,16 +564,7 @@ impl Work {
                 }
                 Some(caller) => self.notify_user_tool(caller, args).await,
             },
-            "list_agents" => {
-                let (agents, _, _) = self.everyone(Some(&finder)).await;
-                said(self.describe_agents(
-                    &agents,
-                    caller.as_ref().map(|caller| caller.session.as_str()),
-                    caller
-                        .as_ref()
-                        .and_then(|caller| super::watch::reports_to(&caller.data)),
-                ))
-            }
+            "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
                 self.send_message_tool(Some(&finder), caller.as_ref(), args, operation)
                     .await?
@@ -590,9 +584,7 @@ impl Work {
                     ));
                 };
                 if name == "list_sessions" {
-                    let rows = self.live_rows(engine, &caller.session, 40).await;
-                    let there = self.rows_everywhere(caller).await;
-                    return Ok(self.describe_list(&rows.unwrap_or_default(), &there));
+                    return Ok(self.list_sessions_tool(engine, caller, args).await);
                 }
                 let session = args
                     .get("session")
@@ -610,7 +602,7 @@ impl Work {
                         .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
                         .filter_map(|row| row["id"].as_str().map(str::to_owned))
                         .collect::<std::collections::BTreeSet<_>>();
-                    for there in self.rows_everywhere(caller).await {
+                    for there in self.rows_everywhere(caller, Some(session)).await {
                         matches.extend(there.rows.iter()
                             .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
                             .filter_map(|row| row["session"].as_str().map(str::to_owned)));

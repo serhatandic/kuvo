@@ -48,6 +48,7 @@
       "session": {
        "id": "ses_build",
        "title": "Build",
+       "minutesAgo": 5,
        "directory": "/tmp/api",
        "metadata": {
         "kuvo": {
@@ -581,6 +582,7 @@
       "session": {
        "id": "ses_other",
        "title": "Other",
+       "minutesAgo": 5,
        "directory": "/tmp/api"
       }
      }
@@ -606,7 +608,7 @@
       "json": {
        "isError": false,
        "text": {
-        "<contains>": "- Other (session, here, in api) address: ses_other"
+        "<contains>": "- Other (session, on this computer, in api) address: ses_other"
        }
       }
      }
@@ -732,7 +734,7 @@
       "json": {
        "isError": false,
        "text": {
-        "<contains>": "Other's conversation (session, here, in api, address ses_other), oldest first."
+        "<contains>": "Other's conversation (session, on this computer, in api, address ses_other), oldest first."
        }
       }
      }
@@ -1419,6 +1421,475 @@
       "json": {
        "isError": false,
        "text": "Kept: you have no job now."
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "list_sessions keeps to what matters now, and every older session is a search or a page away",
+   "steps": [
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead"
+      }
+     }
+    },
+    {
+     "given": {
+      "sessions": {
+       "count": 70,
+       "id": "ses_old#",
+       "title": "Old work # on the billing export",
+       "directory": "/tmp/api",
+       "minutesAgo": 4320,
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead"
+        }
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_broken",
+       "title": "Broken import",
+       "directory": "/tmp/api",
+       "minutesAgo": 7200,
+       "outcome": "failed",
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead"
+        }
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_docs",
+       "title": "Fresh docs",
+       "directory": "/tmp/api",
+       "minutesAgo": 30,
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead"
+        }
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_tests",
+       "title": "Fresh tests",
+       "directory": "/tmp/api",
+       "minutesAgo": 90,
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead"
+        }
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {},
+      "session": "ses_lead"
+     },
+     "why": "70 sessions three days old are a line, not 70 rows; one that failed stays, in a short line.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Your sessions, the latest first:\n- Fresh docs (address ses_docs), in api: idle\n- Fresh tests (address ses_tests), in api: idle\n- Broken import (address ses_broken), in api: failed, last active 5 days ago\n\n70 older sessions are not listed: finished, stopped or idle, and last active over a day ago. list_sessions with all: true lists every one; with search: and words from its title (or its address), it finds one."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "search": "old WORK 42"
+      },
+      "session": "ses_lead"
+     },
+     "why": "An old one is found by words from its title, in any case.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Your sessions, the latest first:\n- Old work 42 on the billing export (address ses_old42), in api: idle, last active 3 days ago"
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "search": "ses_old7"
+      },
+      "session": "ses_lead"
+     },
+     "why": "And by its address.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "- Old work 70 on the billing export (address ses_old70)"
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "all": true
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "That's page 1 of 2: list_sessions with all: true, page: 2 gives the next."
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "all": true,
+       "page": 2
+      },
+      "session": "ses_lead"
+     },
+     "why": "Every one is listed across the pages, the oldest last, an old error too.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "- Old work 70 on the billing export (address ses_old70), in api: idle, last active 3 days ago\n- Broken import (address ses_broken), in api: failed, last active 5 days ago\n\nThat's the last page, 2 of 2."
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "all": true,
+       "page": 3
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": true,
+       "text": "There's no page 3 of this list: it has 2 pages."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "search": "payroll"
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "None of your sessions has \"payroll\" in its title, address, project or folder."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "page": 0
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": true,
+       "text": "page is a whole number from 1."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "stop_session",
+      "arguments": {
+       "session": "ses_old55"
+      },
+      "session": "ses_lead"
+     },
+     "why": "An old one not listed is still yours to act on by its address.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Stopped \"Old work 55 on the billing export\"."
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "list_sessions pages a large set of recent sessions",
+   "steps": [
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead"
+      }
+     }
+    },
+    {
+     "given": {
+      "sessions": {
+       "count": 90,
+       "id": "ses_new#",
+       "title": "Recent work # on the checkout flow and its receipts",
+       "directory": "/tmp/api",
+       "minutesAgo": 10,
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead"
+        }
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {},
+      "session": "ses_lead"
+     },
+     "why": "Every one matters now, so they come a page of about 1,500 tokens at a time.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "That's page 1 of 2: list_sessions with page: 2 gives the next."
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_sessions",
+      "arguments": {
+       "page": 2
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "- Recent work 90 on the checkout flow and its receipts (address ses_new90), in api: idle\n\nThat's the last page, 2 of 2."
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "list_agents lists bots and what's active, and an older session is still found by name and written to",
+   "steps": [
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead"
+      }
+     }
+    },
+    {
+     "given": {
+      "bot": {
+       "id": "bot_mira",
+       "name": "Mira",
+       "session": "ses_mira",
+       "job": "Keeps the release on track"
+      }
+     }
+    },
+    {
+     "given": {
+      "sessions": {
+       "count": 70,
+       "id": "ses_old#",
+       "title": "Old work # on the billing export",
+       "directory": "/tmp/api",
+       "minutesAgo": 4320
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_broken",
+       "title": "Broken import",
+       "directory": "/tmp/api",
+       "minutesAgo": 7200,
+       "outcome": "failed"
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_docs",
+       "title": "Fresh docs",
+       "directory": "/tmp/api",
+       "minutesAgo": 30
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_agents",
+      "arguments": {},
+      "session": "ses_lead"
+     },
+     "why": "The bot is always listed; a session that failed days ago too; 70 old ones are a line.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Agents you can write to with send_message, or whose conversation you can read with read_conversation (by name or address):\n- Mira (bot, on this computer) address: ses_mira: Keeps the release on track\n- Fresh docs (session, on this computer, in api) address: ses_docs\n- Broken import (session, on this computer, in api) address: ses_broken\n\n70 older sessions are not listed: none of them at work, stopped on an error or active in the last day (on another computer, older than its latest 5). list_agents with all: true lists every one; with search: and words from a name, it finds one. send_message and read_conversation take any one's name or address."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_agents",
+      "arguments": {
+       "search": "work 55"
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Agents you can write to with send_message, or whose conversation you can read with read_conversation (by name or address):\n- Old work 55 on the billing export (session, on this computer, in api) address: ses_old55"
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_agents",
+      "arguments": {
+       "all": true
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "That's page 1 of 2: list_agents with all: true, page: 2 gives the next."
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "list_agents",
+      "arguments": {
+       "all": true,
+       "page": 2
+      },
+      "session": "ses_lead"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": {
+        "<contains>": "- Broken import (session, on this computer, in api) address: ses_broken\n\nThat's the last page, 2 of 2."
+       }
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "send_message",
+      "arguments": {
+       "to": "Old work 55 on the billing export",
+       "text": "Is the export done?"
+      },
+      "session": "ses_lead"
+     },
+     "why": "Past the 40 latest, a session is still written to by its exact name.",
+     "expect": {
+      "status": 200,
+      "json": {
+       "isError": false,
+       "text": "Sent to Old work 55 on the billing export. Its answer, if it writes one, comes to you as a message."
       }
      }
     }
