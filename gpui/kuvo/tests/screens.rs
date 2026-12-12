@@ -2307,3 +2307,27 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     again(&workspace, cx);
     assert!(bounds(cx, "spin-subagent-ses_sub").is_some());
 }
+
+#[gpui::test]
+fn a_passkey_request_uses_the_conversations_card_and_only_its_offered_answers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let card = |kind, id| {
+        let request = json!({"id":id,"session":"ses_limits","kind":kind,"host":"fixture.test",
+            "instruction":"Finish signing in.", "passkey":true});
+        json!(kuvo_protocol::browser::passkey_card(&request).unwrap())
+    };
+    stand_in.set_asks("ses_limits", vec![card("action", "browser_first"), card("code", "browser_second")]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    assert!(bounds(cx, "ask-card").is_some());
+    assert!(bounds(cx, "ask-choice-reject").is_some());
+    click(cx, "ask-choice-once");
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_first");
+    assert_eq!(answered[0].body, Some(json!({"answer":"once"})));
+    assert!(bounds(cx, "ask-choice-once").is_none());
+    click(cx, "ask-choice-reject");
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_second");
+    assert_eq!(answered[0].body, Some(json!({"answer":"reject"})));
+    assert!(bounds(cx, "ask-card").is_none());
+    assert!(bounds(cx, "composer-card").is_some());
+}

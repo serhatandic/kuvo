@@ -128,7 +128,7 @@ impl Naming {
             Kind::Bot => "bot",
         };
         let location = match agent.machine.as_deref() {
-            None => "on the Mac".to_owned(),
+            None => "on this computer".to_owned(),
             current if current == self.here.as_deref() => "here".to_owned(),
             Some(machine) => format!("on {machine}"),
         };

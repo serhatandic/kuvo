@@ -45,10 +45,12 @@ pub struct Market {
     #[serde(skip)]
     pub integrations: bool,
     /// The box is still completing the page (starting, or asking the main computer): read it
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// again after this many milliseconds. Older boxes don't say.
     #[serde(default, rename = "readAgainIn")]
     pub read_again_in: Option<u64>,
     /// Whether the list is confirmed with the main computer: `confirmed`, `checking`, or
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `unanswered` (the main didn't answer: the page offers Try Again). Older boxes don't say,
     /// and their list is as confirmed.
     #[serde(default, rename = "listState")]
@@ -74,6 +76,7 @@ pub struct MarketComputer {
     pub here: bool,
     #[serde(default)]
     pub available: bool,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Whether a local integration can be added there (an older box can't).
     #[serde(default)]
     pub integrations: bool,
@@ -104,6 +107,7 @@ pub struct MarketArea {
     #[serde(default)]
     pub empty: String,
     /// With a category or Added on: what's shown, in the box's words ("3 integrations in Code"),
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// and how many. Older boxes don't say.
     #[serde(default, rename = "filteredLine")]
     pub filtered_line: Option<String>,
@@ -120,6 +124,7 @@ impl MarketArea {
     }
 
     /// Integrations' Add Integration as the box advertises it: `custom`, one field (`input`) for a
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// link or a command. A box from before it advertises Add Custom's title, address and sign-in.
     pub fn add_integration(&self) -> Option<&MarketAction> {
         self.action("custom").filter(|action| action.form.as_ref().is_some_and(|form| matches!(form.fields.as_slice(), [field] if field.id == "input")))
@@ -161,6 +166,7 @@ pub struct SignInRow {
     #[serde(default, rename = "removedHere")]
     pub removed_here: bool,
     /// Its checkbox on the sheet, where something's missing (#5571): ticked to start with, and
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// whether it can be changed. A box from before says none.
     #[serde(default)]
     pub pick: Option<Tick>,
@@ -560,6 +566,7 @@ pub struct AppDetails {
     #[serde(default)]
     pub form: Option<MarketForm>,
     /// Not in a list the main computer has confirmed yet: read it again after this many
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// milliseconds. Older boxes don't say.
     #[serde(default, rename = "readAgainIn")]
     pub read_again_in: Option<u64>,

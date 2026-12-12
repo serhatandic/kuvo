@@ -487,8 +487,9 @@ impl InstallTask {
     pub fn browser_task(
         &self,
         engine: kuvo_engine::Engine,
+        asks: super::manager::BrowserAsks,
     ) -> io::Result<super::manager::BrowserTask> {
-        super::manager::BrowserTask::start(self.handle.home.clone(), engine, self.handle.clone())
+        super::manager::BrowserTask::start(self.handle.home.clone(), engine, self.handle.clone(), asks)
     }
     pub fn register(&self, routes: &mut Registry) {
         let read = self.handle.clone();

@@ -7,15 +7,27 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. If nobody is signed in on that Mac's screen, it says so instead.
+- Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
+- Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
+
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
+- When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.
+- Switching computers in New Bot keeps your form in place while the model picker reads the new computer’s models.
+
+- If Kuvo Account refuses to start a checkout, Plans now says why: you already have one open, or you've started too many in the last hour.
+- Linking a conversation to a fourth Work Queue item keeps all its earlier links, even across queues.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
+- When a coding agent’s update fails, Accounts says why again, without the updater’s raw output.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.
+- Create Bot saves the job you entered and starts the bot on it right away, leaving the composer empty.
 
+- A browser tab in the side panel keeps its page’s title once the page loads, instead of switching to the site’s address. A page that moves on as soon as it loads still appears in browser history.
 - Lists, conversations and wide content scroll again without bars along their edges.
+- A command's output no longer opens by itself while an agent works: each command stays a closed row showing whether it's running or failed, and its group's line says what's running. Open one to see its output; it stays open as it prints, and no other opens.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 - Codex usage now follows the reset time set when you start using your plan. Agents report when current usage is unknown instead of quoting an old percentage.
@@ -29,6 +41,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Each notification in the bell says when it came (“2m ago”). Clear All leaves what still needs your answer and updates that are still running, and Update All at the top starts every available update on every computer at once.
 - Each row in the bell is at most two lines: a long line ends in “…” and its time is never cut, and the agent’s icon stands beside both lines.
 - A computer's Settings tabs no longer shift while they load: each tab appears whole, with a quiet "Reading…" if it takes a moment and Try Again if the computer doesn't answer. Versions and sizes still being checked fill in beside their rows.
+- Settings › Keyboard names the model picker's own keys as the picker's: “Pick the highlighted model” and “Pick row 1–9”, apart from Choose model while writing a message.
+- A computer's Browser, Advanced and Clock settings use curly apostrophes like the rest, and the Clock no longer says “It's  now.” when a time zone's offset isn't known.
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
 - The app no longer grows to gigabytes after days of pictures: pictures you've scrolled past or conversations you've left give their memory back, and come back as soon as you look at them again.

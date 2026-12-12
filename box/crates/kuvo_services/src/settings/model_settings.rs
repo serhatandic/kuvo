@@ -17,6 +17,14 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
     )
 }
 
+/// Why a program's update failed, as the person can be told: the reason the updater gave in Kuvo's
+/// own words (`programUpdate.reason`), never its `message`, which can hold what the program printed.
+/// A box from before it said one, or one that isn't a line of words, leaves the notice plain.
+fn failure_reason(update: &Value) -> Option<&str> {
+    let reason = update["reason"].as_str()?.trim();
+    (!reason.is_empty() && !reason.contains(['\n', '\r'])).then_some(reason)
+}
+
 fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     let id = entry["id"].as_str().unwrap_or_default();
     let name = entry["name"].as_str().unwrap_or_default();
@@ -72,7 +80,11 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
         row["tone"] = json!("warning");
     }
     if update["state"] == "failed" {
-        row["notice"] = json!({"words":format!("Couldn’t update {name}"),"tone":"warning"});
+        let words = match failure_reason(update) {
+            Some(reason) => format!("Couldn’t update {name}\n{reason}"),
+            None => format!("Couldn’t update {name}"),
+        };
+        row["notice"] = json!({"words":words,"tone":"warning"});
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     }
@@ -217,7 +229,7 @@ pub async fn models(ctx: &Context) -> Value {
             let chosen = kuvo_store::new_sessions::read(&ctx.settings.home);
             if let Some(level) = chosen.thinking {
                 words.push_str(" · ");
-                words.push_str(&new_sessions::thinking_title(&level));
+                words.push_str(&kuvo_protocol::settings_pages::new_sessions::thinking_title(&level));
             }
         }
         json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})
@@ -537,6 +549,37 @@ mod tests {
             None
         );
         assert_eq!(notifications(&json!({})), None);
+    }
+
+    #[test]
+    fn a_failed_update_says_its_reason_and_never_the_programs_diagnostic() {
+        let notice = |update: Value| {
+            let entry = json!({"id":"codex-cli","name":"Codex","state":"signedIn",
+                "metadata":{"programUpdate":update}});
+            account_row(&entry, true, "agents")["notice"].clone()
+        };
+        assert_eq!(
+            notice(json!({"state":"failed","version":"1.0.0",
+                "message":"Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex\nOPENAI_API_KEY=sk-fixture",
+                "reason":"Codex is still 1.0.0 after “codex update”."})),
+            json!({"words":"Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.","tone":"warning"})
+        );
+        // A diagnostic alone, however short and plain it reads, is never the reason: an older box
+        // says only that, and a program's line can be anything.
+        for diagnostic in ["no network", "spawn npm ENOENT", "Codex is still 1.0.0 after “codex update”."] {
+            assert_eq!(
+                notice(json!({"state":"failed","message":diagnostic})),
+                json!({"words":"Couldn’t update Codex","tone":"warning"}),
+                "{diagnostic}"
+            );
+        }
+        for unusable in [Value::Null, json!(""), json!("  "), json!(7), json!("Two\nlines")] {
+            assert_eq!(
+                notice(json!({"state":"failed","message":"no network","reason":unusable}))["words"],
+                "Couldn’t update Codex",
+                "{unusable}"
+            );
+        }
     }
 
     #[test]

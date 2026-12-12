@@ -283,28 +283,6 @@ fn a_failed_read_says_why_and_tries_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_older_box_shows_its_totals_trend_and_providers(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo::insights::SUMMARY]);
-    let (_, cx) = insights(cx, stand_in.clone());
-    assert!(stand_in.seen_at("GET", SUMMARY).is_empty());
-    assert!(!stand_in.seen_at("GET", "kuvo/agents/api/kuvo/insights").is_empty());
-    for part in ["insights-total-cost", "insights-chart", "insights-on-Providers", "insights-row-0"] {
-        assert!(shown(cx, part), "{part}");
-    }
-    assert!(!shown(cx, "insights-tab-bots") && !shown(cx, "insights-standouts"));
-    // It doesn't say when it counted, and refresh reads it again.
-    assert!(!shown(cx, "insights-counted"));
-    let reads = stand_in.seen_at("GET", "kuvo/agents/api/kuvo/insights").len();
-    click(cx, "insights-refresh");
-    assert_eq!(stand_in.seen_at("GET", "kuvo/agents/api/kuvo/insights").len(), reads + 1);
-    // Its providers still narrow, as it can.
-    click(cx, "insights-row-0");
-    assert!(stand_in.seen_at("GET", "kuvo/agents/api/kuvo/insights").last().unwrap().path.contains("&provider="));
-    assert!(shown(cx, "insights-narrow-chip"));
-}
-
-#[gpui::test]
 fn a_narrow_window_keeps_the_figures_in_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, cx) = insights(cx, stand_in);

@@ -60,17 +60,7 @@ pub(super) fn answer(
 ) -> Said {
     let raw = args.get("path").and_then(Value::as_str).unwrap_or_default();
     if name == "show_widget" {
-        return if args
-            .get("html")
-            .and_then(Value::as_str)
-            .is_some_and(|h| !h.trim().is_empty())
-        {
-            said(
-                "Shown in the conversation, live. The user sees it now; what they click in it that calls kuvo.send comes to you as their message.",
-            )
-        } else {
-            refused("Missing html.")
-        };
+        return refused("Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.");
     }
     let home = kuvo_os::platform::Account::current()
         .and_then(|account| {
@@ -136,7 +126,7 @@ pub(super) fn answer(
                 ));
             }
             said(format!(
-                "Shown in the conversation: the file {raw}. The user sees it there, on their Mac and their phone."
+                "Shown in the conversation: the file {raw}."
             ))
         }
         "mark_final" => {
@@ -151,5 +141,23 @@ pub(super) fn answer(
             ))
         }
         _ => refused(format!("There's no tool {name}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_legacy_widget_call_is_refused_and_files_still_show() {
+        let mut args = Map::new();
+        args.insert("html".into(), Value::from("<b>Hello</b>"));
+        assert!(answer("show_widget", &args, None, None).refused);
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        args.insert("path".into(), Value::from(file.path().to_str().unwrap()));
+        let shown = answer("show_file", &args, None, None);
+        assert!(!shown.refused);
+        assert!(!shown.text.contains("phone") && !shown.text.contains("Mac"));
     }
 }

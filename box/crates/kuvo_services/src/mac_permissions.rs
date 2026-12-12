@@ -93,16 +93,7 @@ impl Permission {
         }
     }
 }
-/// Who is at this Mac's screen, as macOS says (the owner of its console).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AtScreen {
-    /// This account: what Kuvo opens shows on the screen.
-    You,
-    /// Nobody: the Mac is at its login window.
-    Nobody,
-    /// Another account: what Kuvo opens stays out of sight, in this account's session.
-    Someone,
-}
+pub use kuvo_protocol::settings_pages::computer::AtScreen;
 
 /// This Mac's screen, as Kuvo opens a System Settings pane on it: the one seam to macOS.
 pub trait Screen: Send + Sync {

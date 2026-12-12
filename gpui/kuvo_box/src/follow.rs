@@ -401,8 +401,9 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     // (Where the box can say only what changed, only that comes: not every session again.)
     let route_for = |merged, changes| match (merged, changes) {
         (true, true) => sessions::MERGED_SESSIONS_CHANGES_ROUTE.into(),
-        // COMPAT: a box before #5346 says the whole merged list on every line. Goes once every box
-        // says `line.merged-sessions.changes`.
+        // COMPAT(2027-03-11): a box before #5346 says the whole merged list on every line, as the
+        // app's stand-in plays it. Goes once every box and the stand-in say
+        // `line.merged-sessions.changes`.
         (true, false) => sessions::MERGED_SESSIONS_ROUTE.into(),
         (false, _) => sessions::events_route(None),
     };
@@ -848,6 +849,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     }
     // Where it lives, once: where its box opens it in one answer, with its newest page, whether
     // it runs and its parts, shown at once (another computer's in one trip there, not three in a
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // row). A box from before says where it is first, then its page.
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
     let (location, place, opened) = loop {
@@ -1007,25 +1009,6 @@ impl BoxClient {
             }));
         }
         Follow { updates, stop, wants: None }
-    }
-
-    /// Signal when accounts may have changed: as the engine (or bridge) says so, and once as it's
-    /// followed and after anything may have been missed.
-    pub fn follow_account_changes(&self, place: Where, _timing: Timing) -> Follow<()> {
-        let line = self.line();
-        let follow = on_line(|latest: Latest<()>| {
-            latest.put(());
-            line.watch(place.events_route(), move |said| match said {
-                Said::Data(event) => {
-                    if matches!(event["type"].as_str(), Some("integration.updated" | "credential.updated" | "credential.switched")) {
-                        latest.put(());
-                    }
-                }
-                Said::Gap | Said::Fresh => latest.put(()),
-                Said::Refused(_) => {}
-            })
-        });
-        follow
     }
 }
 

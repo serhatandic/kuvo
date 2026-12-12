@@ -12,11 +12,14 @@ async fn agents_are_not_offered_undrawn_conversation_content() {
     let listed = server.request(None, false, json!({"id":2,"method":"tools/list"}), CancellationToken::new(), None).await;
     let instructions = initialized["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("show_file"));
-    assert!(instructions.contains("A plain choice for the user: your question tool."));
+    assert!(!instructions.contains("<from-phone>"));
+    assert!(instructions.contains("your question tool") && instructions.contains("end your turn with the question"));
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "find_tools"));
-    assert!(findable(&server, None).await.iter().any(|name| name == "show_file"));
     assert!(!tools.iter().any(|tool| tool["name"] == "show_widget"));
+    let found = findable(&server, None).await;
+    assert!(found.iter().any(|name| name == "show_file"));
+    assert!(!found.iter().any(|name| name == "show_widget"));
     for text in [instructions.to_owned(), listed["result"].to_string()] {
         let text = text.to_lowercase();
         assert!(!text.contains("widget"), "{text}");
@@ -80,6 +83,10 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
         assert!(bot_found.iter().any(|name| name == tool), "{tool} not offered to a bot");
     }
     assert!(bot_words.contains("schedule_wake_up"), "{bot_words}");
+    let call = json!({"id":4,"method":"tools/call","params":{"name":"find_tools","arguments":{"query":"notify_user"}}});
+    let answer = server.request(Some("ses_bot"), true, call, CancellationToken::new(), None).await;
+    let description = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(description.contains("their computer") && !description.contains("their phone"), "{description}");
     // (Claude Code cuts a server's instructions past 2,048 characters.)
     assert!(bot_words.chars().count() < 2048 && plain_words.chars().count() < 2048, "{}", bot_words.chars().count());
     // A connection shared by several conversations (OpenCode's) lists the bots' own tools for

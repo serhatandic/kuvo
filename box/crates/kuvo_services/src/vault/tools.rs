@@ -321,7 +321,7 @@ impl Resident {
 }
 
 /// How agents use what the vault lets them, said once under `vault_items`'s list.
-const USE: &str = "Use an item by its name: browser_sign_in fills a sign-in on its own site, Git and SSH sign with an SSH key through Kuvo's SSH agent, and vault_run puts an API key, a file or a note in one command's environment. A key, file, note or password you may use in a command, you can read, so keep values out of what you write: Kuvo hides them in vault_run's output only so they don't land in the conversation by accident.";
+const USE: &str = "Use an item by its name: browser_sign_in fills a sign-in on its own site, Git and SSH use Kuvo's SSH agent on macOS and Linux, and vault_run puts an API key, a file or a note in one command's environment. A key, file, note or password you may use in a command, you can read, so keep values out of what you write: Kuvo hides them in vault_run's output only so they don't land in the conversation by accident.";
 
 fn gave_item(item: &Item, once: bool) -> String {
     let once = if once { ", for this once" } else { "" };

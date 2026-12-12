@@ -187,6 +187,8 @@ struct Form {
     model: Option<ModelRef>,
     /// Runs on: the computer it's made on, by its key (none: this one).
     on: Option<String>,
+    /// Keep the chosen computer's name while it is missing from the list.
+    on_name: Option<String>,
     /// This New Bot's own id: a retry sends it again, so the bot is made once.
     request: String,
     creating: bool,
@@ -243,6 +245,8 @@ pub struct BotsView {
     work: Reading<Work>,
     all_sessions: bool,
     templates: Reading<Templates>,
+    /// New Bot's default comes from the chosen computer, independently of the form.
+    starting: Reading<Option<ModelRef>>,
     offered: Reading<Offered>,
     /// Rows with a change on its way, and what they say meanwhile.
     busy: Vec<(String, String)>,
@@ -276,6 +280,8 @@ pub struct BotsView {
     loading_control: Option<String>,
     list: ListState,
     focus: FocusHandle,
+    #[cfg(feature = "stand-in")]
+    held_reads: HashMap<String, async_channel::Receiver<()>>,
     tasks: HashMap<String, Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -349,6 +355,7 @@ impl BotsView {
             work: Reading::NotYet,
             all_sessions: false,
             templates: Reading::NotYet,
+            starting: Reading::NotYet,
             offered: Reading::NotYet,
             busy: Vec::new(),
             problem: None,
@@ -376,6 +383,8 @@ impl BotsView {
             loading_control: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
+            #[cfg(feature = "stand-in")]
+            held_reads: HashMap::new(),
             tasks: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -419,16 +428,13 @@ impl BotsView {
         }
     }
 
-    /// Runs on, as the nearest box says it, `now`. The computer picked going away: this one again.
+    /// A change in reachability must never redirect a Create Bot retry to this computer.
     pub fn set_runs_on(&mut self, computers: Vec<kuvo_box::models::RunsOnComputer>, now: f64, cx: &mut Context<Self>) {
         self.runs_on_now = now;
         if self.runs_on == computers {
             return;
         }
         self.runs_on = computers;
-        if self.form.on.as_ref().is_some_and(|on| !self.pickable(on)) {
-            self.pick_runs_on(None, cx);
-        }
         self.rebuild(cx);
     }
 
@@ -444,27 +450,31 @@ impl BotsView {
 
     /// The box New Bot makes its bot on: the computer picked in Runs on's, else this one's.
     fn form_client(&self) -> BoxClient {
-        self.form.on.as_ref().and_then(|on| self.client.peer(on)).unwrap_or_else(|| self.client.clone())
+        match self.form.on.as_deref() {
+            Some(key) => self.client.peer_for_owner(key, &self.runs_on_name(Some(key))),
+            None => self.client.clone(),
+        }
     }
 
     /// A computer as Runs on names it: "This Mac" for this window's own.
     fn runs_on_name(&self, key: Option<&str>) -> String {
         match key.and_then(|key| self.runs_on.iter().find(|row| row.computer.id == key)) {
             Some(row) => row.computer.name.clone(),
+            None if key.is_some() => self.form.on_name.clone().unwrap_or_default(),
             None if self.client.here() => crate::launch::HERE.to_owned(),
             None => self.this_box.clone(),
         }
     }
 
-    /// Runs on picked: what a bot can be is that computer's to say (its projects, its models), so
-    /// they're read there, and what was picked of the last one's is let go.
+    /// Keep the open form. Only its model and the list to pick from belong to the computer.
     fn pick_runs_on(&mut self, on: Option<String>, cx: &mut Context<Self>) {
         if self.form.on == on || on.as_ref().is_some_and(|on| !self.pickable(on)) {
             return;
         }
+        self.form.on_name = on.as_deref().map(|key| self.runs_on_name(Some(key)));
         self.form.on = on;
         self.form.model = None;
-        self.templates = Reading::NotYet;
+        self.starting = Reading::NotYet;
         self.offered = Reading::NotYet;
         self.read_offers(cx);
     }
@@ -511,9 +521,8 @@ impl BotsView {
             self.all_sessions = false;
             self.work = Reading::NotYet;
             self.list.scroll_to(gpui::ListOffset::default());
-            // New Bot starts empty, unless one's still being made: that form stays, so a second
-            // Create can't make another.
-            if self.shown == Shown::New && !self.form.creating {
+            // Keep the request and its fields if creation is still pending or failed while away.
+            if self.shown == Shown::New && !self.form.creating && self.form.error.is_none() {
                 self.start_form(cx);
             }
         }
@@ -548,6 +557,17 @@ impl BotsView {
         let (client, on) = (self.form_client(), self.form.on.clone());
         let mine = on.clone();
         self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine {
+            // The same route supplies both the form and the computer's starting model.
+            // Once New Bot is open, a different computer mustn't replace the form.
+            if matches!(this.shown, Shown::New) {
+                this.starting = match &read {
+                    Ok(templates) => Reading::Ready(templates.starting().cloned()),
+                    Err(error) => Reading::Failed(error.to_string()),
+                };
+                if this.templates().is_some() {
+                    return;
+                }
+            }
             this.templates = reading(read, &this.templates);
             this.keep_what_is_offered();
         }, cx);
@@ -561,9 +581,24 @@ impl BotsView {
         self.run_on(client, name, work, then, cx)
     }
 
+    /// Let tests and shots deliver the next starting model and catalog independently.
+    #[cfg(feature = "stand-in")]
+    pub fn hold_offers(&mut self) -> [async_channel::Sender<()>; 2] {
+        ["read-templates", "read-offered"].map(|key| {
+            let (release, wait) = async_channel::bounded(1);
+            self.held_reads.insert(key.into(), wait);
+            release
+        })
+    }
+
     /// The same, against `client` (another computer's box).
     fn run_on<T: Send + 'static>(&mut self, client: BoxClient, name: impl Into<String>, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static, cx: &mut Context<Self>) {
-        if !self.live {
+        let name = name.into();
+        #[cfg(feature = "stand-in")]
+        let wait = self.held_reads.remove(&name);
+        #[cfg(not(feature = "stand-in"))]
+        let wait: Option<async_channel::Receiver<()>> = None;
+        if !self.live && wait.is_none() {
             let done = work(&client);
             then(self, done, cx);
             self.rebuild(cx);
@@ -571,13 +606,16 @@ impl BotsView {
         }
         let task = cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move { work(&client) }).await;
+            if let Some(wait) = wait {
+                let _ = wait.recv().await;
+            }
             this.update(cx, |this, cx| {
                 then(this, done, cx);
                 this.rebuild(cx);
             })
             .ok();
         });
-        self.tasks.insert(name.into(), task);
+        self.tasks.insert(name, task);
     }
 
     // MARK: What's shown
@@ -953,6 +991,8 @@ impl BotsView {
 
     fn start_form(&mut self, cx: &mut Context<Self>) {
         self.form = Form { request: new_request(), ..Form::default() };
+        self.starting = Reading::NotYet;
+        self.offered = Reading::NotYet;
         self.new_name.update(cx, |field, cx| field.set_text("", cx));
         self.new_job.update(cx, |field, cx| field.set_text("", cx));
         self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -1094,9 +1134,8 @@ impl BotsView {
                             this.form = Form::default();
                             this.new_job.update(cx, |field, cx| field.set_text("", cx));
                         }
-                        // On to its conversation (from a template its job waits in the composer,
-                        // to edit and send; otherwise it writes first), unless you've gone
-                        // elsewhere meanwhile: then it's in the list, and nothing moves.
+                        // Only an unsent message comes back as a draft. Leave navigation alone
+                        // if the user went elsewhere while the bot was being made.
                         if its_form && this.shown == Shown::New {
                             cx.emit(BotsEvent::Chat { bot: made.bot.id.clone(), session: made.bot.session.clone(), draft: made.first_message.filter(|draft| !draft.is_empty()) });
                         }
@@ -1193,7 +1232,10 @@ impl BotsView {
             Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
             Act::Create => self.create(cx),
             // (As Back: to where New Bot was opened from, never an empty page.)
-            Act::CancelNew => cx.emit(BotsEvent::Back),
+            Act::CancelNew => {
+                self.form.error = None;
+                cx.emit(BotsEvent::Back);
+            }
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
             // (Its area reads the list and this page again.)
             Act::TryAgain => cx.emit(BotsEvent::Changed),

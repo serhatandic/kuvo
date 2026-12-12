@@ -134,6 +134,7 @@ impl Availability {
         self.sales == "open"
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Whether the licence on its own can be picked now, as the box says (an older box: while
     /// sales are open).
     pub fn licence_available(&self) -> bool {

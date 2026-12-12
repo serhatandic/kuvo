@@ -81,6 +81,7 @@ pub struct ViewModel {
 pub enum InfoRead {
     Loading,
     Ready(FileInfo),
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Older box without `kuvo/file/info`: still render the card using the guessed kind.
     Unsupported,
     /// `kuvo_box::Error::NotFound`.

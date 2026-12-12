@@ -1,6 +1,5 @@
 //! Synthetic Insights answers used by desktop tests and the shot runner: the summary a box makes
-//! (`insights/summary`), and the older overview an older box answers. A month of sessions under six
-//! bots and on their own, consistent at every level (the #930 drafts' figures).
+//! (`insights/summary`). A month of sessions under six bots and on their own, consistent at every level (the #930 drafts' figures).
 use serde_json::{Value, json};
 
 const ROUTE: &str = "kuvo/agents/api/kuvo/insights";
@@ -265,19 +264,6 @@ pub fn answer(method: &str, route: &str, query: impl Fn(&str) -> Option<String>,
         "day": crate::time::day(now, 0, i as i64 - (points as i64 - 1)), "cost": (day.cost * 100.).round() / 100., "tokens": day.tokens.round(),
     })).collect();
     let state = if matching.is_empty() { "empty" } else { "ready" };
-    if tail.is_empty() {
-        // An older box's overview: totals, the days and providers; no bots, cache or change.
-        let providers: Vec<Value> = PROVIDERS.iter().enumerate().filter_map(|(i, (id, _))| {
-            let sums = matching.iter().filter(|each| each.provider == i).fold(Sums::default(), |mut all, each| { all.add(Sums::of(each, scale)); all });
-            (sums.tokens > 0.).then(|| json!({ "name": id, "provider": id, "cost": sums.cost, "processed": sums.tokens, "tokens": sums.tokens * 0.2, "calls": 1, "messages": 0, "unpriced": 0 }))
-        }).collect();
-        let daily: Vec<Value> = trend.iter().map(|day| json!({ "name": day["day"], "cost": day["cost"], "processed": day["tokens"], "calls": 1, "messages": 0, "unpriced": 0 })).collect();
-        return Some((200, json!({ "data": {
-            "state": state, "scanning": false, "totals": { "cost": totals.cost, "processed": totals.tokens, "tokens": totals.tokens * 0.2, "calls": matching.len(), "messages": 0, "unpriced": 0 },
-            "daily": daily, "providers": providers, "breakdowns": { "model": [], "agent": [], "day": [], "skill": [] },
-            "computers": [], "bots": [], "coverage": [], "unavailable": [],
-        } })));
-    }
     if tail != "/summary" { return None; }
 
     let conversation = |each: &Session, alone: bool| row("session", each.id, each.title, Sums::of(each, scale), overall, session_note(each, alone));

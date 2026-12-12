@@ -55,10 +55,6 @@ pub struct WorkBars {
     pub work_followers: HashMap<u64, Sender<String>>,
     /// When each bot's work last changed.
     pub work_changed: BTreeMap<String, f64>,
-    /// It answers as a box from before Activity's one feed (#5196, #5606): no `atWork`, no
-    /// `finished`, and a bot's sessions only on `kuvo/work?bot=`. COMPAT (2026-12-06): plays the
-    /// box the app's fallbacks are for. Goes with them, once every box sends `atWork` and `finished`.
-    pub before_one_feed: bool,
 }
 
 /// What a bot's own conversation's feed carries of its work: its sessions at work, and those that
@@ -94,9 +90,6 @@ impl WorkBars {
             if !work[rows].is_array() {
                 work[rows] = json!([]);
             }
-        }
-        if self.before_one_feed {
-            return self.with_subagent_rows(work, Vec::new());
         }
         if work.get("atWork").is_none() {
             let busy = !work["commands"].as_array().is_some_and(Vec::is_empty)

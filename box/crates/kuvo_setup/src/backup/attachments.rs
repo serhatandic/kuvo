@@ -166,12 +166,7 @@ fn file(value: &mut Value, resolve: &mut Resolve<'_>) -> Result<()> {
     Ok(())
 }
 
-const HEADINGS: [&str; 3] = [
-    "The attached files are on disk here (what's in them is in this message already):",
-    "Open these attached files with your tools if you need them:",
-    "These attached files stayed on the user's Mac (they couldn't be read, or copied to this machine):",
-];
-const UNSENT: &str = " (on the user's Mac: it couldn't be copied to this machine)";
+use kuvo_store::message_files::{ATTACHED_HEADINGS as HEADINGS, UNSENT_SUFFIX as UNSENT};
 
 fn block<'a>(
     text: &'a str,
@@ -226,7 +221,7 @@ fn note(
     let mut lines = Vec::new();
     for line in old.split('\n') {
         if HEADINGS.contains(&line) {
-            stayed = line == HEADINGS[2];
+            stayed = HEADINGS[2..].contains(&line);
         } else if !stayed
             && !line.ends_with(UNSENT)
             && Path::new(line).is_absolute()

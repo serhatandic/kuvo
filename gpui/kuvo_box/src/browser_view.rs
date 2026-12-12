@@ -65,6 +65,48 @@ impl From<Error> for BrowserViewError {
 
 // MARK: What the box says
 
+/// The viewer receives the outstanding sites on connect, then changes by target.
+/// These notices belong to pages, independent of any conversation's pending asks.
+#[derive(Default)]
+pub struct PasskeyNotices(std::collections::HashMap<String, String>);
+
+impl PasskeyNotices {
+    pub fn receive(&mut self, method: &str, params: &Value) {
+        match method {
+            "Kuvo.hello" => {
+                self.0.clear();
+                if let Some(sites) = params["passkeys"].as_object() {
+                    for (target, host) in sites {
+                        if let Some(site) = host.as_str() {
+                            self.0.insert(target.clone(), site.to_owned());
+                        }
+                    }
+                }
+            }
+            "Kuvo.passkeyAsked" => {
+                if let (Some(target), Some(host)) = (params["targetId"].as_str(), params["host"].as_str()) {
+                    self.0.insert(target.to_owned(), host.to_owned());
+                }
+            }
+            "Kuvo.passkeyCleared" => {
+                if let Some(target) = params["targetId"].as_str() {
+                    self.0.remove(target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn retain_pages(&mut self, pages: &Pages) {
+        self.0.retain(|target, site| pages.page(target).is_some_and(|page| kuvo_protocol::browser::host_of(&page.url).as_ref() == Some(site)));
+    }
+
+    pub fn notice(&self, page: &Page) -> Option<&'static str> {
+        let site = self.0.get(&page.target_id)?;
+        (kuvo_protocol::browser::host_of(&page.url).as_ref() == Some(site)).then_some(kuvo_protocol::browser::PASSKEY_NOTICE)
+    }
+}
+
 /// One of the browser's pages, as its keeper says it (`Kuvo.pages`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

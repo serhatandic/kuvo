@@ -676,20 +676,30 @@ fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_typed_job_is_sent_and_waits_in_its_composer(cx: &mut TestAppContext) {
+fn create_bot_keeps_the_job_on_refusal_then_starts_it_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    cx.simulate_input("Bug Watch");
+    let job = "Watch new bug reports.\n\nCheck whether each reproduces on main. Report the affected project, steps and expected result.\nSend a short morning summary with the files likely involved. Flag any reports that need more details.";
     click(cx, "new-job-field");
-    cx.simulate_input("Watch new bug reports and send a short morning summary.");
+    cx.simulate_input(job);
     click(cx, "new-create");
-    let made = made(&stand_in);
-    assert_eq!(made["job"], json!({ "details": "Watch new bug reports and send a short morning summary." }), "{made}");
-    assert!(made.get("template").is_none() && made.get("personality").is_none());
+    assert!(shown(cx, "new-error"));
+    assert_eq!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().1.read(cx).text().to_owned()), job);
+
+    click(cx, "new-name-field");
+    cx.simulate_input("Bug Watch");
+    click(cx, "new-create");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Bug Watch"));
-    assert_eq!(composer_text(&workspace, cx), "Watch new bug reports and send a short morning summary.");
+    assert_eq!(composer_text(&workspace, cx), "");
+    let listed = said(&stand_in);
+    let bot = listed["bots"].as_array().unwrap().iter().find(|bot| bot["name"] == "Bug Watch").unwrap();
+    assert_eq!(bot["jobDetails"], job);
+    let messages = stand_in.messages_of(bot["session"].as_str().unwrap());
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["text"], job);
+    assert_eq!(bot["now"]["state"], "working");
 }
 
 #[gpui::test]
@@ -713,9 +723,9 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     click(cx, "new-create");
     assert_eq!(made(&stand_in), json!({
         "name": "Compass", "look": compass.look.as_ref().map(look_json), "template": "brief", "personality": "preset.mentor",
-        "job": { "line": compass.job, "details": compass.instructions },
+        "startJob": true, "job": { "line": compass.job, "details": compass.instructions },
     }));
-    assert_eq!(composer_text(&workspace, cx), compass.instructions);
+    assert_eq!(composer_text(&workspace, cx), "");
 
     // Changed: the name, face and job as typed (the job's line is the box's to take from it).
     click(cx, "new-bot");
@@ -1254,6 +1264,32 @@ mod live {
         cx.run_until_parked();
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira"), vec![json!({ "personality": null })]);
         assert!(!shown(cx, "bots-problem") && !shown(cx, "bot-personality-busy") && shown(cx, "bot-personality-menu"));
+    }
+
+    #[gpui::test]
+    fn a_failed_create_keeps_the_job_when_you_return_to_new_bot(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        page.update(cx, |page, cx| page.show(Some("new"), cx));
+        cx.run_until_parked();
+        cx.simulate_input("Watcher");
+        click(cx, "new-job-field");
+        cx.simulate_input("Watch the build.");
+        stand_in.bots_changeable(false);
+        page.update(cx, |page, cx| {
+            page.act(Act::Create, cx);
+            page.show(Some("bot:bot_mira"), cx);
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.show(Some("new"), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "new-error"));
+        assert_eq!(page.read_with(cx, |page, cx| page.new_fields().1.read(cx).text().to_owned()), "Watch the build.");
+        stand_in.bots_changeable(true);
+        click(cx, "new-create");
+        let sent = bodies(&stand_in, "POST", "kuvo/bots");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
     }
 
     #[gpui::test]

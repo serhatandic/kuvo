@@ -2,8 +2,9 @@
 use super::pages::computer_title;
 use super::*;
 use kuvo_agents::program_updates::notices::agents_update_themselves;
+use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer, Devices};
 use kuvo_store::files;
-use crate::mac_permissions::{self, AtScreen, Screen};
+use crate::mac_permissions::{self, Screen};
 
 pub async fn read(ctx: &Context) -> Value {
     let (title, info, working, update, setup, work, permissions) = tokio::join!(
@@ -16,147 +17,32 @@ pub async fn read(ctx: &Context) -> Value {
         ctx.ask(Method::GET, "kuvo/box/permissions", None)
     );
     let info = info.unwrap_or_default();
-    let name = info["name"].as_str().unwrap_or("this computer");
-    let where_ = super::pages::in_words(&title);
     let mac = info["kind"] == "mac";
-    let known_running = info["engineState"].as_str().map(|state| state != "stopped");
-    let running = known_running == Some(true);
-    let working = working.ok().and_then(Result::ok).and_then(|v| v["working"].as_u64()).map(|n| n != 0);
-    let stops = match working {
-        Some(true) => format!("Agents are at work on {where_} now: what they’re doing stops."),
-        Some(false) => format!("Nothing is at work on {where_} now."),
-        None => format!("What agents are doing on {where_} now stops."),
+    let devices = match () {
+        _ if info.is_null() => Devices::Unread,
+        _ if mac => Devices::Mac(mac_devices(&ctx.settings.home)),
+        _ => Devices::Added,
     };
-    let mut state = json!({"id":"state","title":if running{"Running"}else{"Not running"},"kind":"actions","value":running,"line":if !running{"OpenCode isn’t running here. Other coding agents can still work."}else if mac{"Kuvo Helper keeps it running, and starts it at login."}else{"It runs whether or not an app is open."},"actions":[{"id":"restart","title":"Restart…","confirm":{"title":format!("Restart Kuvo on {where_}?"),"body":format!("{stops} Kuvo is back in a moment."),"button":"Restart"}}]});
-    if known_running.is_none() {
-        state = json!({"id":"state","title":"Kuvo’s state couldn’t be read","kind":"status","tone":"warning"});
-    }
-    if !running {
-        state["tone"] = json!("warning");
-    }
-    // A Mac's Kuvo, run by Kuvo Helper, stops until it next starts; only on the Mac itself.
-    if mac && let Some(actions) = state["actions"].as_array_mut() {
-        let mut stop = json!({"id":"stop","title":"Stop Kuvo Here…","style":"destructive","confirm":{
-            "title":format!("Stop Kuvo on {where_}?"),
-            "body":format!("{stops} Your other computers and devices can’t reach {where_} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."),
-            "button":"Stop Kuvo"}});
-        if !from_here(ctx) {
-            stop = json!({"id":"stop","title":"Stop Kuvo Here…","can":{"why":format!("Stop it on {name} itself.")}});
-        }
-        actions.push(stop);
-    }
-    let update = update.unwrap_or_default();
-    let version = update["version"]
-        .as_str()
-        .map(|v| format!("Kuvo Code {v}"))
-        .unwrap_or_else(|| "Kuvo Code".into());
-    let mut version_row = json!({"id":"version","title":version,"kind":"status"});
-    if update.is_null() {
-        version_row["line"] = json!("Updates couldn’t be read just now.");
-        version_row["tone"] = json!("warning");
-    } else if let Some(updating) = update["updating"].as_str() {
-        version_row["line"] = json!(if updating == "checking" {
-            "Looking for a newer version."
-        } else {
-            "Getting the release ready."
-        });
-        version_row["busy"] = json!(if updating == "checking" {
-            "Checking…"
-        } else {
-            "Updating…"
-        });
-    } else if update["setUp"] != true || update["blocked"].is_string() {
-        version_row["line"] = json!(
-            update["blocked"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("Updates aren’t set up for {where_} yet."))
-        );
-    } else {
-        let main = setup.is_ok_and(|setup| setup["you"]["role"] != "member");
-        version_row["line"] = json!(if update["last"]["result"] == "failed" {
-            update["last"]["message"]
-                .as_str()
-                .unwrap_or("This computer updates with your setup.")
-        } else {
-            "This computer updates with your setup."
-        });
-        version_row["kind"] = json!(if main { "actions" } else { "status" });
-        if let Some(v) = update.get("version") {
-            version_row["value"] = v.clone();
-        }
-        version_row["actions"] = if main {
-            json!([{"id":"update","title":"Update Now"}])
-        } else {
-            json!([])
-        };
-    }
-    let reach = format!("Your other computers reach {where_}, end to end encrypted.");
-    let devices = if info.is_null() {
-        json!({"id":"devices","title":"Let my devices connect","kind":"status","value":"Couldn’t be read","tone":"warning"})
-    } else if mac {
-        match mac_devices(&ctx.settings.home) {
-            Some(on) => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":on,"can":{"why":format!("Change it in Kuvo Code on {name}.")}}),
-            None => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":false,"can":{"why":"This copy of Kuvo has no relay for your devices to connect through."}}),
-        }
-    } else {
-        json!({"id":"devices","title":"Let my devices connect","line":format!("{reach} A computer you added always lets them in."),"kind":"status","value":"On"})
-    };
-    let mut agents = group(
-        "agents",
-        vec![
-            json!({"id":"agents-update","title":"Update coding agents automatically","kind":"switch","value":agents_update_themselves(&ctx.settings.home),"can":true,"line":"Off: each agent keeps its version until you update it in Accounts. On: agents update themselves as they run."}),
-        ],
-    );
-    agents["title"] = json!("Coding Agents");
-    let mut computer = group("computer", vec![state, version_row, devices]);
-    computer["title"] = json!("Kuvo Code");
-    let mut groups = vec![computer];
-    // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
-    let work_failed = work.is_err();
-    let work = work.unwrap_or_default();
-    if let Some(on) = work["keepsAwake"].as_bool() {
-        let line = if work["awakeNow"] == true {
-            "Awake now: agents are at work. The display can still sleep."
-        } else {
-            "Only while agents work. The display can still sleep."
-        };
-        let mut rows = vec![json!({"id":"keep-awake","title":format!("Keep {where_} awake while agents work"),"line":line,"kind":"switch","value":on,"can":true})];
-        // (A laptop's: on battery too, or only while it's plugged in.)
-        if let Some(battery) = work["awakeOnBattery"].as_bool() {
-            let mut also = json!({"id":"awake-on-battery","title":"Also on battery","line":"Off: only while it’s plugged in.","kind":"switch","value":battery,"can":true});
-            if !on {
-                also["can"] = json!({"why":"Keep it awake while agents work first."});
-            }
-            rows.push(also);
-        }
-        let mut awake = group("awake", rows);
-        awake["title"] = json!("While Agents Work");
-        groups.push(awake);
-    }
-    if work_failed {
-        let mut card = group("awake", vec![json!({"id":"keep-awake","title":"Couldn’t read in time","kind":"status","tone":"warning"})]);
-        card["title"] = json!("While Agents Work");
-        groups.push(card);
-    }
-    groups.push(agents);
-    if let Ok(permissions) = permissions
-        && permissions["applies"] == true
-    {
-        let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
-        let here = from_here(ctx);
-        // (Asked from elsewhere, the pane opens on this Mac's own screen: whose it is says if it can.)
-        let screen = if here { None } else { ctx.settings.screen.at_screen() };
-        let opened = |id: &str| still_open(&ctx.settings.opened, id);
-        let rows = permission_rows(&permissions, here, name, screen, &opened);
-        let mut card = group("macos", rows);
-        card["title"] = json!(format!("What macOS Allows {helper}"));
-        card["note"] = json!(format!(
-            "{helper} is the program your agents run under. Only you allow these, in System Settings."
-        ));
-        groups.push(card);
-    }
-    page("computer", &title, groups)
+    let (update, work, permissions) = (update.unwrap_or_default(), work.ok(), permissions.ok());
+    let here = from_here(ctx);
+    // (Asked from elsewhere, a pane opens on this Mac's own screen: whose it is says if it can.)
+    let asks_screen = !here && permissions.as_ref().is_some_and(|permissions| permissions["applies"] == true);
+    stamped(computer::page(&Computer {
+        title: &title,
+        name: info["name"].as_str().unwrap_or("this computer"),
+        mac,
+        here,
+        running: info["engineState"].as_str().map(|state| state != "stopped"),
+        working: working.ok().and_then(Result::ok).and_then(|at| at["working"].as_u64()).map(|n| n != 0),
+        update: &update,
+        main: setup.is_ok_and(|setup| setup["you"]["role"] != "member"),
+        devices,
+        agents_update: agents_update_themselves(&ctx.settings.home),
+        work: work.as_ref(),
+        permissions: permissions.as_ref(),
+        screen: if asks_screen { ctx.settings.screen.at_screen() } else { None },
+        opened: &opened_now(&ctx.settings.opened),
+    }))
 }
 
 /// The permissions whose System Settings pane was opened on this Mac's screen from another
@@ -164,76 +50,12 @@ pub async fn read(ctx: &Context) -> Value {
 pub(super) type Opened = std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>;
 
 /// How long a row says its pane was opened on this Mac, once it was opened from elsewhere.
-const STILL_OPEN: Duration = Duration::from_secs(10 * 60);
+const SAYS_OPENED: Duration = Duration::from_secs(10 * 60);
 
-fn still_open(opened: &Opened, id: &str) -> bool {
-    opened
-        .lock()
-        .expect("opened panes")
-        .get(id)
-        .is_some_and(|when| when.elapsed() < STILL_OPEN)
-}
-
-/// What macOS allows the helper, a row each (`kuvo/box/permissions`). One not allowed opens its
-/// System Settings pane: this computer's app opens it itself; asked from anywhere else, this Mac
-/// opens it on its own screen (`open_on_screen`), and the row says what's left to do there.
-fn permission_rows(
-    permissions: &Value,
-    here: bool,
-    name: &str,
-    screen: Option<AtScreen>,
-    opened: &dyn Fn(&str) -> bool,
-) -> Vec<Value> {
-    let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
-    let mut rows = Vec::new();
-    for each in permissions["list"].as_array().into_iter().flatten() {
-        let id = each["id"].as_str().unwrap_or_default();
-        let line = each["line"].as_str().unwrap_or_default();
-        let mut row = json!({"id":format!("allows-{id}"),"title":each["name"],"line":line,"kind":"status","value":"Allowed"});
-        if each["allowed"] == false {
-            row["tone"] = json!("warning");
-            row["kind"] = json!("actions");
-            row["value"] = json!("Not allowed");
-            let not = match id {
-                "screenRecording" => "Not allowed. Agents can’t look at the screen.",
-                "accessibility" => "Not allowed. Agents can’t click or type in other apps.",
-                "fullDiskAccess" => "Not allowed. Agents may be blocked from opening protected files.",
-                _ => line,
-            };
-            row["line"] = json!(match screen {
-                _ if here => not.to_owned(),
-                _ if opened(id) => format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id)),
-                Some(AtScreen::Nobody) => format!("{not} {}", nobody_at(name)),
-                Some(AtScreen::Someone) => format!("{not} {}", someone_at(name)),
-                Some(AtScreen::You) | None => not.to_owned(),
-            });
-            let action = if here {
-                json!({"id":format!("open-{id}"),"title":"Open System Settings","opens":each["settings"]})
-            } else {
-                json!({"id":format!("open-{id}"),"title":"Open System Settings","busyWords":"Opening System Settings…"})
-            };
-            row["actions"] = json!([action]);
-        } else if each["allowed"] != true {
-            row["value"] = json!("Not known yet");
-            row["line"] = json!(
-                format!(
-                    "{} {line}",
-                    each["unknownLine"].as_str().unwrap_or_default()
-                )
-                .trim()
-            );
-        }
-        rows.push(row);
-    }
-    rows
-}
-
-fn nobody_at(name: &str) -> String {
-    format!("Nobody is signed in on {name}’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.")
-}
-
-fn someone_at(name: &str) -> String {
-    format!("Another account is using {name}’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first.")
+fn opened_now(opened: &Opened) -> Vec<String> {
+    let mut opened = opened.lock().expect("opened panes");
+    opened.retain(|_, when| when.elapsed() < SAYS_OPENED);
+    opened.keys().cloned().collect()
 }
 
 /// Opens the System Settings pane where `id` is allowed on this Mac's own screen: only a pane
@@ -246,26 +68,14 @@ fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str
         refused(StatusCode::CONFLICT, format!("This permission doesn’t apply to Kuvo on {name}."))
     })?;
     match screen.at_screen() {
-        Some(AtScreen::Nobody) => return Err(refused(StatusCode::CONFLICT, nobody_at(name))),
-        Some(AtScreen::Someone) => return Err(refused(StatusCode::CONFLICT, someone_at(name))),
+        Some(AtScreen::Nobody) => return Err(refused(StatusCode::CONFLICT, computer::nobody_at(name))),
+        Some(AtScreen::Someone) => return Err(refused(StatusCode::CONFLICT, computer::someone_at(name))),
         Some(AtScreen::You) | None => {}
     }
     screen.open(pane).map_err(|error| {
         eprintln!("System Settings didn't open for {id}: {error}");
-        refused(
-            StatusCode::BAD_GATEWAY,
-            format!("System Settings couldn’t open on {name}. Open it there, on its screen or through Screen Sharing, at Privacy & Security › {}.", pane_words(id)),
-        )
+        refused(StatusCode::BAD_GATEWAY, computer::not_opened(name, id))
     })
-}
-
-/// Where in Privacy & Security a permission is, in macOS's words.
-fn pane_words(id: &str) -> &'static str {
-    match id {
-        "screenRecording" => "Screen Recording",
-        "accessibility" => "Accessibility",
-        _ => "Full Disk Access",
-    }
 }
 
 /// Whether a Mac lets your devices connect, as its app last said (`run/mac-link.json`: the
@@ -361,7 +171,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests {
-    use super::{AtScreen, Screen, mac_devices, mac_permissions, open_on_screen, permission_rows};
+    use super::{AtScreen, Computer, Devices, Screen, computer, mac_devices, mac_permissions, open_on_screen};
     use http::StatusCode;
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -402,6 +212,29 @@ mod tests {
         json!({"applies":true,"name":"Kuvo Helper","known":true,"list":list})
     }
 
+    /// The rows of mini-local's "What macOS Allows" card, as its page is made.
+    fn allows(permissions: &Value, here: bool, screen: Option<AtScreen>, opened: &[&str]) -> Vec<Value> {
+        let opened: Vec<String> = opened.iter().map(|id| (*id).to_owned()).collect();
+        let update = json!({"version":"1.0.0","setUp":true});
+        let page = computer::page(&Computer {
+            title: if here { "This Mac" } else { "mini-local" },
+            name: "mini-local",
+            mac: true,
+            here,
+            running: Some(true),
+            working: Some(false),
+            update: &update,
+            main: true,
+            devices: Devices::Mac(Some(true)),
+            agents_update: false,
+            work: None,
+            permissions: Some(permissions),
+            screen,
+            opened: &opened,
+        });
+        page["groups"].as_array().unwrap().iter().find(|group| group["id"] == "macos").unwrap()["rows"].as_array().unwrap().clone()
+    }
+
     fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
         rows.iter().find(|row| row["id"] == format!("allows-{id}")).unwrap()
     }
@@ -416,8 +249,7 @@ mod tests {
     #[test]
     fn open_system_settings_from_another_computer_is_done_by_that_mac() {
         let permissions = none_allowed(&["screenRecording", "accessibility", "fullDiskAccess"]);
-        let never = |_: &str| false;
-        let there = permission_rows(&permissions, false, "mini-local", Some(AtScreen::You), &never);
+        let there = allows(&permissions, false, Some(AtScreen::You), &[]);
         for id in ["screenRecording", "accessibility", "fullDiskAccess"] {
             let action = &row(&there, id)["actions"][0];
             assert_eq!(action["id"], format!("open-{id}"));
@@ -427,7 +259,7 @@ mod tests {
         assert_eq!(row(&there, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
         assert!(!json!(there).to_string().contains("itself"));
 
-        let here = permission_rows(&permissions, true, "mini-local", None, &never);
+        let here = allows(&permissions, true, None, &[]);
         assert_eq!(
             row(&here, "fullDiskAccess")["actions"][0],
             json!({"id":"open-fullDiskAccess","title":"Open System Settings","opens":"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"})
@@ -439,19 +271,17 @@ mod tests {
     #[test]
     fn the_row_says_what_is_left_on_that_mac_and_when_nobody_is_at_its_screen() {
         let permissions = none_allowed(&["screenRecording", "fullDiskAccess"]);
-        let files = |id: &str| id == "fullDiskAccess";
-        let rows = permission_rows(&permissions, false, "mini-local", Some(AtScreen::You), &files);
+        let rows = allows(&permissions, false, Some(AtScreen::You), &["fullDiskAccess"]);
         assert_eq!(row(&rows, "fullDiskAccess")["line"], "System Settings opened on mini-local, at Privacy & Security › Full Disk Access. Turn on Kuvo Helper there, on its screen or through Screen Sharing.");
         assert_eq!(row(&rows, "screenRecording")["line"], "Not allowed. Agents can’t look at the screen.");
 
-        let never = |_: &str| false;
-        let nobody = permission_rows(&permissions, false, "mini-local", Some(AtScreen::Nobody), &never);
+        let nobody = allows(&permissions, false, Some(AtScreen::Nobody), &[]);
         assert_eq!(row(&nobody, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files. Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.");
         assert!(row(&nobody, "fullDiskAccess")["actions"][0].get("can").is_none(), "the button stays, to try once someone signs in");
-        let someone = permission_rows(&permissions, false, "mini-local", Some(AtScreen::Someone), &never);
+        let someone = allows(&permissions, false, Some(AtScreen::Someone), &[]);
         assert!(row(&someone, "screenRecording")["line"].as_str().unwrap().ends_with("Another account is using mini-local’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first."));
         // (This Mac's own app: the screen is its own.)
-        let here = permission_rows(&permissions, true, "mini-local", Some(AtScreen::Nobody), &files);
+        let here = allows(&permissions, true, Some(AtScreen::Nobody), &["fullDiskAccess"]);
         assert_eq!(row(&here, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
     }
 

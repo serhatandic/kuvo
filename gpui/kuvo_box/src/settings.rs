@@ -15,24 +15,6 @@ fn with_method(method: &str, path: impl Into<String>, body: Value) -> Request {
     Request { method: method.into(), path: path.into(), headers: Vec::new(), body: Some(body) }
 }
 
-// MARK: The engine's settings
-
-/// The engine's settings document as the box serves it, read by path.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Config(pub Value);
-
-impl Config {
-    /// The value at `path` (`["agents", "title", "model"]`), if set.
-    pub fn at(&self, path: &[&str]) -> Option<&Value> {
-        path.iter().try_fold(&self.0, |value, key| value.get(key))
-    }
-
-    /// A model it names at `path` (`provider/model`), if set.
-    pub fn model_at(&self, path: &[&str]) -> Option<String> {
-        self.at(path).and_then(Value::as_str).map(str::to_owned)
-    }
-}
-
 // MARK: The browser
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -109,6 +91,7 @@ pub struct Analytics {
     #[serde(default)]
     pub setup_wide: bool,
     /// Whether the app shows the first-launch note now, as the box decides it (`noteDue`): once
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// for the setup, and only where something would be sent. An older box doesn't say: no note.
     #[serde(default)]
     pub note_due: bool,
@@ -162,18 +145,6 @@ impl BoxClient {
         self.value(&with_method("POST", "kuvo/analytics/events", json!({ "events": events })))
     }
 
-    /// The engine's settings document.
-    pub fn config(&self) -> Result<Config> {
-        self.get::<Value>("kuvo/config").map(Config)
-    }
-
-    /// Sets one value at `path` (`None` removes it), from what was read there (`was`), so one
-    /// changed meanwhile is refused (409) rather than overwritten. Answers the whole document.
-    pub fn set_config(&self, path: &[&str], value: Option<&str>, was: Option<&str>) -> Result<Config> {
-        let change = json!({ "path": path, "value": value, "was": was });
-        self.value::<Value>(&with_method("PATCH", "kuvo/config", json!({ "changes": [change] }))).map(Config)
-    }
-
     /// Changes some of the browser's settings (`{"searchEngine": "kagi"}`), answered whole.
     pub fn set_browser_settings(&self, changes: Value) -> Result<BrowserSettings> {
         self.value(&with_method("PATCH", "kuvo/browser/settings", changes))
@@ -194,13 +165,6 @@ impl BoxClient {
     /// Sets whether a session is archived by itself once its pull request is merged.
     pub fn set_auto_archive_merged(&self, on: bool) -> Result<UsageSettings> {
         let answer: Value = self.value(&with_method("PUT", "kuvo/agents/api/kuvo/usage/settings", json!({ "autoArchiveMerged": on })))?;
-        Ok(usage_settings(&answer))
-    }
-
-    /// Turns the usage notices on and off, as one part, from the version read.
-    pub fn set_usage_notices(&self, notices: UsageNotices, based: Option<&str>) -> Result<UsageSettings> {
-        let body = json!({ "notifications": notices, "based": { "notifications": based } });
-        let answer: Value = self.value(&with_method("PUT", "kuvo/agents/api/kuvo/usage/settings", body))?;
         Ok(usage_settings(&answer))
     }
 }
@@ -241,12 +205,5 @@ mod tests {
         assert_eq!(read.unavailable.len(), 1);
         let never_set = usage_settings(&json!({ "data": { "settings": {}, "versions": {} } }));
         assert_eq!(never_set, UsageSettings::default());
-    }
-
-    #[test]
-    fn a_config_is_read_by_path() {
-        let config = Config(json!({ "model": "anthropic/claude-sonnet-4-5", "agents": { "title": { "model": "openai/gpt-5-mini" } } }));
-        assert_eq!(config.model_at(&["agents", "title", "model"]).as_deref(), Some("openai/gpt-5-mini"));
-        assert_eq!(config.model_at(&["subagent_model"]), None);
     }
 }

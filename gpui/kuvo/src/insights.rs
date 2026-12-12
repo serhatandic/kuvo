@@ -22,8 +22,7 @@ use serde::Deserialize;
 use crate::areas::Reachability;
 
 const ROUTE: &str = "kuvo/agents/api/kuvo/insights";
-/// The box makes the whole screen (`insights/summary`). Without it, an older box's overview gives
-/// the totals, the trend and its providers.
+/// The box makes the whole screen (`insights/summary`).
 pub const SUMMARY: &str = "usage.insights.summary";
 /// Rows a list shows before "Show all", and sessions an expanded bot shows.
 const ROWS: usize = 5;
@@ -148,55 +147,9 @@ struct Summary {
     /// The box's last summary for it, served at once while it reads it afresh: when it was read.
     #[serde(default, rename = "asOf")]
     as_of: Option<f64>,
-    /// When the box last counted its usage (an older box doesn't say).
+    /// When the box last counted its usage, where it says.
     #[serde(default, rename = "countedAt")]
     counted_at: Option<f64>,
-}
-
-/// An older box's overview: totals, days and providers, without cache rates, change or bots.
-#[derive(Deserialize)]
-struct Overview {
-    state: String,
-    totals: OverviewMeasures,
-    daily: Vec<OverviewRow>,
-    #[serde(default)]
-    providers: Vec<OverviewRow>,
-}
-
-#[derive(Deserialize)]
-struct OverviewMeasures {
-    cost: Option<f64>,
-    processed: Option<f64>,
-}
-
-#[derive(Deserialize)]
-struct OverviewRow {
-    name: String,
-    cost: Option<f64>,
-    processed: Option<f64>,
-}
-
-impl From<Overview> for Summary {
-    fn from(overview: Overview) -> Self {
-        let measures = |cost: Option<f64>, tokens: Option<f64>| Measures { cost: cost.unwrap_or_default(), tokens: tokens.unwrap_or_default(), ..Measures::default() };
-        Summary {
-            state: if matches!(overview.state.as_str(), "loading" | "empty") { overview.state } else { "ready".into() },
-            totals: measures(overview.totals.cost, overview.totals.processed),
-            change: None,
-            trend: overview.daily.into_iter().map(|day| Day { day: day.name, cost: day.cost.unwrap_or_default(), tokens: day.processed.unwrap_or_default() }).collect(),
-            lists: vec![List {
-                key: "providers".into(),
-                name: "Providers".into(),
-                rows: overview.providers.into_iter().map(|row| Row {
-                    kind: "provider".into(), id: row.name.clone(), name: row.name.clone(), note: None, provider: Some(row.name),
-                    look: None, sessions: Vec::new(), measures: measures(row.cost, row.processed),
-                }).collect(),
-            }],
-            standouts: Vec::new(),
-            as_of: None,
-            counted_at: None,
-        }
-    }
 }
 
 /// What the screen is narrowed to: a row clicked (by its kind and id, drawn as it was), or a usage
@@ -403,15 +356,11 @@ impl InsightsView {
         query
     }
 
-    /// `recount`: the box counts again first (`refresh=1`; an older box reads it again as it is).
+    /// `recount`: the box counts again first (`refresh=1`).
     fn read(client: &BoxClient, query: String, recount: bool) -> kuvo_box::Result<Summary> {
         if client.gate() == kuvo_box::Gate::Unknown { client.connect()?; }
-        if client.advertises(SUMMARY) {
-            let recount = if recount { "&refresh=1" } else { "" };
-            client.get::<Answer<Summary>>(&format!("{ROUTE}/summary{query}{recount}")).map(|answer| answer.data)
-        } else {
-            client.get::<Answer<Overview>>(&format!("{ROUTE}{query}")).map(|answer| answer.data.into())
-        }
+        let recount = if recount { "&refresh=1" } else { "" };
+        client.get::<Answer<Summary>>(&format!("{ROUTE}/summary{query}{recount}")).map(|answer| answer.data)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

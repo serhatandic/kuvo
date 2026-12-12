@@ -1420,6 +1420,7 @@ impl AreaView {
         // The counts are the box's (`counts`, across your computers): none is counted here. Each says
         // what it counts, the open items of the whole queue and of each label, whatever narrows
         // the list. The box client's compatibility fallback supplies counts of known open rows
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // from older boxes, never their counts of all items.
         let counts = &queue.counts;
         let faint_on = |selected: bool| {

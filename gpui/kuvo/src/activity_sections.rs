@@ -1,4 +1,5 @@
 //! Which sections the activity card shows: a setting this computer's box keeps (its Activity Card
+//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 //! page, a switch a section; an older box's Conversations page), so the card is the same in every conversation and
 //! in every app reading that box, and Settings shows the same switches. The card follows the page
 //! while it's open; between openings the last word heard is drawn at once.
@@ -12,6 +13,7 @@ use serde_json::Value;
 
 /// The box's page the switches are on.
 const PAGE: &str = "activity";
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// Where an older box keeps them, on its Conversations page.
 const OLDER_PAGE: &str = "conversations";
 
@@ -83,10 +85,12 @@ pub fn shown(section: Section, cx: &App) -> bool {
 pub struct Sections {
     client: BoxClient,
     live: bool,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The page the switches are read from ([`PAGE`], or an older box's).
     page: &'static str,
     /// The box said it has no [`PAGE`].
     older: bool,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Each switch's revision, as last read; none: its box doesn't keep them (an older box), and
     /// a choice holds only while the app runs.
     revisions: HashMap<Section, String>,
@@ -127,6 +131,7 @@ impl Sections {
         }
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// An older box has no Activity Card page: its Conversations page then.
     fn read_older(&mut self, cx: &mut Context<Self>) {
         if self.page == PAGE && self.older {

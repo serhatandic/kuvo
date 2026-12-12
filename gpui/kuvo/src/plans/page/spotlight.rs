@@ -5,6 +5,7 @@
 //! Continue to Payment on sale, Notify Me When Sales Open while paused.
 //!
 //! Every plan, price, size, word and flag is the box's (`kuvo/account/availability`): the page
+//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 //! draws them, and only says the page's own lines. A box from before #5586 sends no words and
 //! raises no plan: the cards show their name, price and size alone, the first plan picked.
 

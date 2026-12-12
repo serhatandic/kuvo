@@ -227,25 +227,6 @@ fn every_attachment_is_one_kind_of_tile_drawn_from_what_its_box_says(cx: &mut Te
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 4);
 }
 
-/// A box from before previews (no `file.preview`, as the TypeScript box): every file is still named
-/// by its file name, a picture still drawn from its file, and the rest show their kind's mark.
-#[gpui::test]
-fn with_a_box_from_before_previews_files_are_named_and_pictures_drawn_from_their_files(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.from_before_previews();
-    let (workspace, cx) = window(cx, stand_in.clone());
-    let composer = open(&workspace, "ses_signup", cx);
-    let folder = tempfile::tempdir().unwrap();
-    let (shot, log) = (folder.path().join("shot.png"), folder.path().join("crash.log"));
-    std::fs::write(&shot, b"png").unwrap();
-    std::fs::write(&log, b"15:02 INFO started").unwrap();
-    paste_files(&[shot, log], cx);
-    assert_eq!(written(&composer, cx), "[shot.png] [crash.log] ");
-    assert!(shown(cx, "tile-picture-0"), "the picture, from its file");
-    assert!(shown(cx, "tile-mark-1"), "the log's mark: no box said its lines");
-    assert!(stand_in.seen_at("GET", "kuvo/file/info").is_empty(), "nothing asked of a box that can't say it");
-}
-
 /// A file is named the moment it's attached, before its box answers, so one sent at once goes under
 /// a name of its own; a file coming back with its words (a message taken back to edit) keeps the
 /// name they write it as.

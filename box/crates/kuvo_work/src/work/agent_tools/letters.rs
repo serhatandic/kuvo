@@ -161,13 +161,12 @@ impl Work {
         (agents, fresh, view.sessions_starting(self.peers.now()))
     }
 
-    /// What an agent is, for one here to read: "bot, on the Mac", "session, here, in api",
+    /// What an agent is, for one here to read: "bot, on this computer", "session, on this computer, in api",
     /// "session, on devbox".
     fn what_agent(&self, agent: &Agent) -> String {
         let place = match &agent.computer {
             Some(computer) => format!("on {computer}"),
-            None if self.settings.is_mac() => "on the Mac".into(),
-            None => "here".into(),
+            None => "on this computer".into(),
         };
         let kind = if agent.bot { "bot" } else { "session" };
         let project = agent

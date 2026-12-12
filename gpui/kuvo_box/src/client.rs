@@ -71,6 +71,7 @@ pub struct Draft {
     /// The send's own id: the same send again (after a dropped connection) is taken once.
     pub id: String,
     route: Arc<OnceLock<DraftRoute>>,
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     legacy_attempted: Arc<OnceLock<()>>,
     /// The box it was first sent to (`kuvo/sessions/<id>/draft`): asked again, it's of that one.
     asked_box: Arc<OnceLock<String>>,
@@ -939,6 +940,7 @@ mod draft_submission_tests {
     }
 
     #[test]
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     fn losing_a_legacy_reply_never_moves_the_same_draft_to_a_different_protocol_lane() {
         let draft = Draft::new("msg_draft", "Lost reply");
         let _ = BoxClient::new(Owner).send_draft("ses_owned", &draft, None).unwrap();

@@ -256,8 +256,8 @@ impl Facts {
         self.is_at_work() || self.asked.is_some()
     }
     /// Whether its row shows it at work, by its box's one rule (`atWork`): never only for a command
-    /// it left running. (COMPAT (2026-12-06): a row from a box before `atWork` goes by `running`.
-    /// Goes once every box says `atWork`.)
+    /// it left running. (COMPAT(2027-03-11): a row from a box before `atWork` goes by `running`,
+    /// as the app's stand-in's rows do. Goes once every box and the stand-in say `atWork`.)
     pub fn is_at_work(&self) -> bool {
         self.at_work.unwrap_or_else(|| self.is_running())
     }
@@ -290,6 +290,7 @@ pub struct Project {
     pub asking: usize,
     #[serde(default, deserialize_with = "count")]
     pub working: usize,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its list's first sessions, in the order its box shows them; none from a box before it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Vec<String>>,
@@ -393,6 +394,7 @@ pub struct Line {
     /// What the box couldn't read yet (`bridge`): its sessions are as last read.
     #[serde(default)]
     pub pending: Option<Vec<String>>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Whole projection from the box, even on delta lines (none from an older box).
     #[serde(default, rename = "unreadSessions")]
     pub unread_sessions: Option<Vec<UnreadTarget>>,
@@ -494,6 +496,7 @@ impl Listing {
         &self.projects
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Where a new conversation starts: a project or Chats. None before the list is read or on an older box.
     pub fn start_project(&self) -> Option<Option<&str>> {
         self.start_project.as_ref().map(Option::as_deref)
@@ -518,25 +521,13 @@ impl Listing {
         self.sessions.get(id).or_else(|| self.former.get(id))
     }
 
-    /// Apply an older computer's successful read response to the matching unread turn in its list.
-    /// A later turn, a moved session and a missing row are not covered by this confirmation.
-    pub fn confirm_read(&mut self, session: &str, computer: Option<&str>, unread: f64) -> bool {
-        let Some(facts) = self.sessions.get_mut(session) else { return false };
-        if facts.on.as_ref().map(|on| on.id.as_str()) != computer || facts.unread != Some(unread) {
-            return false;
-        }
-        facts.unread = None;
-        if let Some(targets) = &mut self.unread_sessions {
-            targets.retain(|target| target.session != session || target.unread != unread);
-        }
-        true
-    }
-
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Which unread marks belong in Sessions, ordered by the box. Older boxes omit it.
     pub fn unread_sessions(&self) -> Option<&[UnreadTarget]> {
         self.unread_sessions.as_deref()
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rail follows the box's projection; fall back to the previous contract on older boxes.
     pub fn has_unread_sessions(&self) -> bool {
         self.unread_sessions.as_ref().map_or_else(

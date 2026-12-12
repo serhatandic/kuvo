@@ -164,7 +164,8 @@ pub struct RemovalStarted {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerRename {
-    Legacy { name: String },
+    /// The box said only the name it saved (the route's plain answer).
+    Named { name: String },
     Shared { name: Option<String>, save: ComputerNameSave },
 }
 
@@ -332,9 +333,11 @@ pub struct Computer {
     #[serde(default)]
     pub key: String,
     pub name: String,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `mac` or `machine` (0.7's split, for older boxes only: draw `system_type`).
     #[serde(default)]
     pub kind: String,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `mac`, `linux`, `windows` or `unknown`: its icon. None from a box before it said.
     #[serde(default, rename = "systemType")]
     pub system_type: Option<String>,
@@ -353,6 +356,7 @@ pub struct Computer {
     /// `connected`, `connecting`, or `away`.
     #[serde(default)]
     pub reach: String,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The desktop app's version on a Mac, or Kuvo's on older machines.
     #[serde(default)]
     pub version: Option<String>,
@@ -690,6 +694,7 @@ impl Computer {
         self.reach_titles.get(state).cloned().unwrap_or_default()
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Older machines reported Kuvo in `version`. On a Mac that field names the desktop app.
     pub fn kuvo_version(&self) -> Option<&str> {
         self.kuvo.as_deref().or_else(|| if self.kind == "machine" { self.version.as_deref() } else { None })
@@ -752,6 +757,7 @@ pub struct FleetUpdate {
     /// that lists your computers).
     pub can_retry: bool,
     pub fixable: Option<bool>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What its row shows, in the box's words: none from a box from before it said them.
     #[serde(default)]
     pub line: Option<FleetLine>,
@@ -767,10 +773,12 @@ pub struct FleetLine {
     /// Where it's `warning`, the few words a narrow place shows.
     #[serde(default)]
     pub short: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The few words of every row, at the right of a list of the computers; none from a box before.
     #[serde(default)]
     pub brief: Option<String>,
     /// How far along its way it is, as the box says: `getting-ready`, `ready`, `switching`,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `done` or `off` (none where `tone` says it: it can't update). None from a box from before.
     #[serde(default)]
     pub phase: Option<String>,
@@ -802,15 +810,18 @@ pub struct FleetUpdateSummary {
     pub title: Option<String>,
     pub detail: Option<String>,
     /// The quiet line a list of the computers draws under `title` (where it's a warning, how the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// rest stand); none from a box before.
     #[serde(default)]
     pub note: Option<String>,
     pub warning: Option<bool>,
     /// The rest up to date, it waits on computers that are off, and from when it shows as waiting,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// still; none from a box before it.
     #[serde(default, deserialize_with = "lenient")]
     pub waiting: Option<FleetWaiting>,
     /// Where the setup's update is, as the box says: `getting-ready`, `ready`, `switching`,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `waiting` (the rest up to date, some off) or `done`. None from a box from before.
     #[serde(default)]
     pub phase: Option<String>,
@@ -1045,6 +1056,7 @@ pub struct UsageSnapshot {
     pub pending_computers: Vec<SetupComputer>,
     #[serde(deserialize_with = "readable")]
     pub rows: Vec<Account>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rings to draw, in order, as the box lays them out (`rail`); none from a box before cards.
     #[serde(default, deserialize_with = "readable_list")]
     pub rail: Option<Vec<RailItem>>,
@@ -1115,6 +1127,7 @@ pub struct Account {
     pub boxes: Vec<RowBox>,
     #[serde(default, deserialize_with = "lenient")]
     pub usage: Option<LimitDisplay>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What its card on the rail shows, in the box's words (`card`); none from a box before cards.
     #[serde(default, deserialize_with = "lenient")]
     pub card: Option<Card>,
@@ -1240,6 +1253,7 @@ pub struct Card {
     #[serde(default, deserialize_with = "readable")]
     pub as_of: Vec<CardWord>,
     /// When its current numbers were read (`updated`: "Updated 3m ago"), beside its refresh;
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// empty where `asOf` says it, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
@@ -1338,6 +1352,7 @@ pub struct RailItem {
     #[serde(default, deserialize_with = "readable")]
     pub insights: Vec<CardInsight>,
     /// When its accounts' numbers were last read (`updated`), beside its refresh; empty where one
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// isn't current, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
@@ -1369,6 +1384,7 @@ pub(crate) fn readable<'de, D: serde::Deserializer<'de>, T: serde::de::Deseriali
     Ok(values.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
 }
 
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// A list that may be missing (a box before it): its items this can read, or none.
 pub(crate) fn readable_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error> {
     let value = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
@@ -1497,7 +1513,7 @@ impl BoxClient {
         {
             return Ok(ComputerRename::Shared { name, save });
         }
-        Ok(ComputerRename::Legacy { name: crate::client::decode::<Named>(&response)?.name })
+        Ok(ComputerRename::Named { name: crate::client::decode::<Named>(&response)?.name })
     }
 
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
@@ -1773,6 +1789,7 @@ mod tests {
         assert!(older.usage.is_none());
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// A card and a line say they're old only where the box says so; an older box says nothing.
     #[test]
     fn stale_cards_and_lines_are_the_box_word() {
@@ -1899,7 +1916,7 @@ mod computer_action_tests {
         };
         assert_eq!(save.status, NameSaveStatus::Pending);
         assert_eq!(client.rename_computer_with_receipt("old", "Original Box").unwrap(),
-            ComputerRename::Legacy { name: "Original Box".into() });
+            ComputerRename::Named { name: "Original Box".into() });
         assert!(matches!(client.rename_computer_with_receipt("refused", "Refused"), Err(Error::Refused(_))));
         assert!(matches!(client.hand_over_setup("peer", 2).unwrap(), SetupLeadershipReply::Accepted(position) if position.epoch == 3));
     }

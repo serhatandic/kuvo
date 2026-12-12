@@ -1,6 +1,6 @@
 //! How many sessions an agent may start unattended: a few at a time (a bot's work with only a net
 //! against a runaway), counted in `run/tool-limits.json` (the letters' count's file too), and the
-//! limits you set for a bot (Edit Bot › Work), its sessions here and on your other computers.
+//! limits you set for a bot, its sessions here and on your other computers.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -159,7 +159,7 @@ fn past_limit(
 ) -> Option<(String, bool)> {
     let limit = |name: &str| limits.get(name).and_then(Value::as_u64);
     let s = |most: u64| if most == 1 { "" } else { "s" };
-    let ask = " Wait for one to finish, or ask the user to raise it (Edit Bot › Work).";
+    let ask = " Wait for one to finish, or ask the user to raise it.";
     if let Some(most) = limit("depth").filter(|most| depth > *most) {
         let deep = if most == 1 {
             "one level deep".into()
@@ -262,7 +262,7 @@ impl Work {
                 counted.note(None, false);
                 return Err(if daily {
                     format!(
-                        "{words} Ask the user to raise it (Edit Bot › Work), or go on tomorrow."
+                        "{words} Ask the user to raise it, or go on tomorrow."
                     )
                 } else {
                     words

@@ -6,18 +6,17 @@
 use std::hash::{Hash, Hasher};
 
 use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
-use kuvo_protocol::settings_pages::sections;
+use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
+use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer, Devices};
+use kuvo_protocol::settings_pages::{advanced, browser, instructions, new_sessions, sections};
 use serde_json::{Value, json};
 
 use super::Settings;
 
-const OWN_CLOCK: &str = "own-clock";
 /// What Advanced's Diagnostics row copies here.
 pub const DIAGNOSTICS: &str = "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
-const ZONES: &[&str] = &["America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Europe/Istanbul", "Asia/Dubai", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney", "UTC"];
-fn zone_title(zone: &str) -> String {
-    zone.replace('_', " ").replace('/', " › ")
-}
+/// The zone its own clock is in.
+const OWN_ZONE: &str = "Europe/Istanbul";
 
 /// A row with its revision: a hash of what it is and whether it can be changed, never its words.
 pub(super) fn row(mut row: Value) -> Value {
@@ -153,7 +152,7 @@ impl Settings {
                     return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
                 if id.starts_with("allows-") && action.starts_with("open-") && self.computer.nobody_at_screen {
-                    return Some(refused(409, &nobody_at(name)));
+                    return Some(refused(409, &computer::nobody_at(name)));
                 }
                 self.act(id, action);
                 (200, self.page(section, name, here)?)
@@ -187,81 +186,31 @@ impl Settings {
         Value::Array(sections)
     }
 
-    /// This computer's page, as a Mac's own box describes it (PROTOCOL.md, "A box's settings",
-    /// This computer): how it stands, its version, your devices let in, and what macOS allows
-    /// the program its agents run under.
+    /// This computer's page, as its box describes it (`kuvo_protocol::settings_pages::computer`),
+    /// from how the stand-in's computer stands: a Mac's own where the app asking runs beside it.
     fn computer_page(&self, name: &str, here: bool) -> Value {
         let at = &self.computer;
-        let place = if here { "this Mac" } else { name };
-        let opens_here = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
-        let stops = if at.working { format!("Agents are at work on {place} now: what they’re doing stops.") } else { format!("Nothing is at work on {place} now.") };
-        let mut rows = vec![row(json!({
-            "id": "state", "title": "Running", "kind": "actions",
-            "line": if at.at_login { "Kuvo Helper keeps it running, and starts it at login." } else { "Kuvo Helper keeps it running." },
-            "actions": [{ "id": "restart", "title": "Restart…", "confirm": { "title": format!("Restart Kuvo on {place}?"), "body": format!("{stops} Kuvo is back in a moment."), "button": "Restart" } },
-                if here { json!({ "id": "stop", "title": "Stop Kuvo Here…", "style": "destructive", "confirm": { "title": format!("Stop Kuvo on {place}?"), "body": format!("{stops} Your other computers and devices can’t reach {place} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."), "button": "Stop Kuvo" } }) }
-                else { json!({ "id": "stop", "title": "Stop Kuvo Here…", "can": { "why": format!("Stop it on {name} itself.") } }) }],
-        }))];
-        let mut update = json!({ "id": "update", "title": if at.ready.is_some() { "Update Now" } else { "Check Now" } });
-        if at.working {
-            update["confirm"] = json!({ "title": format!("Update Kuvo on {place} now?"), "body": format!("{stops} A newer version, if there is one, installs now."), "button": "Update Now" });
-        }
-        rows.push(match (&at.updating, &at.ready) {
-            (true, _) => row(json!({ "id": "version", "title": format!("Kuvo Code {}", at.version), "line": "A newer version is being installed.", "kind": "status", "busy": "Updating…" })),
-            (_, Some(ready)) => row(json!({ "id": "version", "title": format!("Kuvo Code {ready} is ready"), "line": "It installs when nothing’s at work, or now.", "kind": "actions", "value": ready, "actions": [update] })),
-            _ => row(json!({ "id": "version", "title": format!("Kuvo Code {}", at.version), "line": "Up to date. It updates itself when nothing’s at work.", "kind": "actions", "value": at.version, "actions": [update] })),
-        });
-        let mut devices = json!({ "id": "devices", "title": "Let my devices connect", "line": format!("Your other computers reach {place}, end to end encrypted."), "kind": "switch", "value": at.devices, "can": true });
-        if !here {
-            devices["can"] = json!({ "why": format!("Change it in Kuvo Code on {name} itself.") });
-        } else if at.devices {
-            devices["confirm"] = json!({ "title": "Stop letting your devices connect?", "body": format!("Kuvo Code on your other computers can’t reach {place} until you turn this on again."), "button": "Turn Off" });
-        }
-        rows.push(row(devices));
-        let mut groups = vec![json!({ "id": "computer", "title": "Kuvo Code", "rows": rows })];
-        // (As a Mac's box keeps its Mac awake while agents work.)
-        if here {
-            let line = if at.working { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
-            let mut battery = json!({ "id": "awake-on-battery", "title": "Also on battery", "line": "Off: only while it’s plugged in.", "kind": "switch", "value": true, "can": true });
-            if !at.keeps_awake {
-                battery["can"] = json!({ "why": "Keep it awake while agents work first." });
-            }
-            groups.push(json!({ "id": "awake", "title": "While Agents Work", "rows": [row(json!({ "id": "keep-awake", "title": format!("Keep {place} awake while agents work"), "line": line, "kind": "switch", "value": at.keeps_awake, "can": true })), row(battery)] }));
-        }
-        let permissions = &at.permissions;
-        if permissions.applies {
-            let mut allows = vec![if at.at_login {
-                row(json!({ "id": "login-items", "title": "Login Items", "line": format!("Kuvo starts when you log in to {place}."), "kind": "status", "value": "On" }))
-            } else {
-                row(json!({ "id": "login-items", "title": "Login Items", "line": format!("Off, so Kuvo on {place} doesn’t start at login."), "tone": "warning", "kind": "actions", "value": "Off", "actions": [opens_here("open-login-items", "Open Login Items", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")] }))
-            }];
-            for (id, title, pane, allowed, is_for, not, where_) in [
-                ("screenRecording", "Screen Recording", "Privacy_ScreenCapture", permissions.screen_recording, "For agents that look at the screen.", "Not allowed. Agents can’t look at the screen.", "Screen Recording"),
-                ("accessibility", "Accessibility", "Privacy_Accessibility", permissions.accessibility, "For agents that click and type in other apps.", "Not allowed. Agents can’t click or type in other apps.", "Accessibility"),
-                ("fullDiskAccess", "Files", "Privacy_AllFiles", permissions.full_disk_access, "For agents that work with your files anywhere on this Mac.", "Not allowed. Agents may be blocked from opening protected files.", "Full Disk Access"),
-            ] {
-                let row_id = format!("allows-{id}");
-                allows.push(if !permissions.known {
-                    row(json!({ "id": row_id, "title": title, "line": format!("Kuvo Helper hasn’t said yet. {is_for}"), "kind": "status", "value": "Not known yet" }))
-                } else if allowed {
-                    row(json!({ "id": row_id, "title": title, "line": is_for, "kind": "status", "value": "Allowed" }))
-                } else if here {
-                    row(json!({ "id": row_id, "title": title, "line": not, "tone": "warning", "kind": "actions", "value": "Not allowed", "actions": [opens_here(&format!("open-{id}"), "Open System Settings", &crate::stand_in::permissions::settings_pane(pane))] }))
-                } else {
-                    // (From another computer, that Mac opens the pane on its own screen.)
-                    let line = if at.opened_panes.iter().any(|opened| opened == id) {
-                        format!("System Settings opened on {name}, at Privacy & Security › {where_}. Turn on Kuvo Helper there, on its screen or through Screen Sharing.")
-                    } else if at.nobody_at_screen {
-                        format!("{not} {}", nobody_at(name))
-                    } else {
-                        not.to_owned()
-                    };
-                    row(json!({ "id": row_id, "title": title, "line": line, "tone": "warning", "kind": "actions", "value": "Not allowed", "actions": [{ "id": format!("open-{id}"), "title": "Open System Settings", "busyWords": "Opening System Settings…" }] }))
-                });
-            }
-            groups.push(json!({ "id": "macos", "title": "What macOS Allows Kuvo Helper", "note": "Kuvo Helper is the program your agents run under. Only you allow these, in System Settings.", "rows": allows }));
-        }
-        json!({ "id": "computer", "title": if here { "This Mac" } else { name }, "groups": groups })
+        let update = if at.updating { json!({ "version": at.version, "updating": "installing" }) } else { json!({ "version": at.version, "setUp": true }) };
+        // (A Mac's box keeps its Mac awake while agents work; a machine's says nothing of it.)
+        let work = if here { json!({ "keepsAwake": at.keeps_awake, "awakeNow": at.working && at.keeps_awake, "awakeOnBattery": at.awake_on_battery }) } else { json!({}) };
+        let permissions = at.permissions.said();
+        stamped(computer::page(&Computer {
+            title: if here { "This Mac" } else { name },
+            name,
+            mac: here,
+            here,
+            running: Some(true),
+            working: Some(at.working),
+            update: &update,
+            main: true,
+            devices: if here { Devices::Mac(Some(at.devices)) } else { Devices::Added },
+            agents_update: at.agents_update,
+            work: Some(&work),
+            permissions: Some(&permissions),
+            // (Asked from elsewhere, that Mac opens a pane on its own screen.)
+            screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
+            opened: &at.opened_panes,
+        }))
     }
 
     fn page(&self, section: &str, name: &str, here: bool) -> Option<Value> {
@@ -273,6 +222,7 @@ impl Settings {
             "permissions" => Some(self.permissions(name)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
+            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
             // (An older box keeps the card's switches on its Conversations page, and has no Activity Card page.)
             "activity" if self.activity_older => None,
             "conversations" if self.activity_older => Some(json!({ "id": "conversations", "title": "Conversations", "groups": [self.activity_card()] })),
@@ -290,50 +240,40 @@ impl Settings {
         card
     }
 
-    /// As a box describes it (`kuvo_setup`'s instructions page): one text, setup-wide.
+    /// As a box describes it (`kuvo_protocol::settings_pages::instructions`): one text, setup-wide.
     fn instructions_page(&self) -> Value {
-        json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts.",
-            "rows": [row(json!({ "id": "instructions", "title": "", "kind": "text", "value": self.instructions, "lines": { "min": 4, "max": 16 }, "placeholder": "Answer in Turkish. Use pnpm, never npm.", "can": true }))] }] })
+        stamped(instructions::page(&self.instructions, true))
     }
 
-    /// As a box describes it (`kuvo_services`' Advanced): logs opened here, diagnostics, reset.
+    /// As a box describes it (`kuvo_protocol::settings_pages::advanced`): logs opened here,
+    /// diagnostics, reset, and how Kuvo leaves it.
     fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
-        let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
-        json!({ "id": "advanced", "title": "Advanced", "groups": [
-            { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-                "actions": [{ "id": "copy", "title": "Copy", "copies": DIAGNOSTICS }] })),
-                row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] }))] },
-            { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
-                "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
-            if rented { json!({ "id": "cancel-sandbox", "title": "Sandbox", "rows": [row(json!({ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.", "kind": "actions",
-                "actions": [{ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "style": "destructive", "sheet": "cancel-sandbox" }] }))] }) } else { json!({ "id": "remove-kuvo", "title": "Remove Kuvo", "rows": [row(json!({ "id": "remove-kuvo", "title": format!("Take Kuvo off {}", if here { super::super::NAME } else { name }), "line": "Keep its data for a reinstall, or erase it all. Your project folders and your own coding agents are never touched.", "kind": "actions",
-                "actions": [{ "id": "remove-kuvo", "title": "Remove Kuvo…", "style": "destructive", "sheet": "remove-kuvo" }] }))] }) },
-        ] })
+        stamped(advanced::page(&advanced::Advanced {
+            title: if here { "This Mac" } else { name },
+            name,
+            diagnostics: DIAGNOSTICS,
+            logs: "~/.kuvo-code/run",
+            logs_address: here.then_some("file:///Users/sam/.kuvo-code/run/"),
+            rented,
+        }))
     }
 
-    /// As a box describes it (`kuvo_services`' New Sessions): agent and thinking.
+    /// As a box describes it (`kuvo_protocol::settings_pages::new_sessions`), for the coding agents
+    /// that run here, without the model for new sessions' own levels.
     fn new_sessions_page(&self) -> Value {
-        let agents = [("automatic", "Automatic"), ("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Cursor"), ("grok-cli", "Grok"), ("antigravity", "Antigravity")];
-        let thinking = [("automatic", "The Model’s Own"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("highest", "The Most It Offers")];
-        let choices = |all: &[(&str, &str)]| all.iter().map(|(id, title)| json!({ "id": id, "title": title })).collect::<Vec<_>>();
-        json!({ "id": "new-sessions", "title": "New Sessions", "groups": [{ "id": "new-sessions", "title": "New Sessions", "note": "For a session started on this computer with nothing else picked. Its model is the one in Models.", "rows": [
-            row(json!({ "id": "agent", "title": "Agent", "line": "The coding agent a new session starts on. Automatic: the one your model for new sessions runs on.", "kind": "choice", "value": self.new_agent,
-                "choices": agents.iter().map(|(id, title)| if *id == "automatic" { json!({ "id": id, "title": title }) } else { json!({ "id": id, "title": title, "mark": id }) }).collect::<Vec<_>>(), "can": true })),
-            row(json!({ "id": "thinking", "title": "Thinking", "line": "How hard its model thinks, where the model offers that level.", "kind": "choice", "value": self.new_thinking, "choices": choices(&thinking), "can": true })),
-        ] }] })
+        let agents: Vec<(String, String)> = [("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Cursor"), ("grok-cli", "Grok"), ("antigravity", "Antigravity")]
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .to_vec();
+        fn chosen(picked: &str) -> Option<&str> {
+            Some(picked).filter(|picked| *picked != new_sessions::AUTOMATIC)
+        }
+        stamped(new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking)))
     }
 
+    /// As a box describes it (`kuvo_protocol::settings_pages::clock`): the zone set, else its own
+    /// clock's (its offset not known here).
     fn clock(&self, name: &str) -> Value {
-        let mut choices: Vec<Value> = ZONES.iter().map(|zone| json!({ "id": zone, "title": zone_title(zone) })).collect();
-        let line = match &self.zone {
-            Some(_) => "Bots’ wake-ups and times of day go by it.".to_owned(),
-            None => {
-                choices.insert(0, json!({ "id": OWN_CLOCK, "title": format!("{name}’s clock ({})", zone_title("Europe/Istanbul")) }));
-                format!("None set yet: {name} goes by its own clock.")
-            }
-        };
-        let value = self.zone.clone().unwrap_or_else(|| OWN_CLOCK.to_owned());
-        json!({ "id": "clock", "title": "Clock", "groups": [{ "id": "clock", "title": "Clock", "rows": [row(json!({ "id": "time-zone", "title": "Time zone", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true }))] }] })
+        stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), offset: None, carried: false, missing_rules: false }))
     }
 
     fn permissions(&self, name: &str) -> Value {
@@ -369,19 +309,7 @@ impl Settings {
     }
 
     fn browser_page(&self) -> Value {
-        let settings = &self.browser;
-        let never: Vec<Value> = settings["never"]
-            .as_array()
-            .map(|never| never.iter().filter_map(Value::as_str).map(|host| row(json!({ "id": format!("never-{host}"), "title": host, "kind": "actions", "actions": [{ "id": "offer-again", "title": "Offer Again" }] }))).collect())
-            .unwrap_or_default();
-        json!({ "id": "browser", "title": "Browser", "groups": [
-            { "id": "browser", "title": "Browsing", "rows": [
-                row(json!({ "id": "search-engine", "title": "Search engine", "line": "For anything typed in the address field that isn’t an address.", "kind": "choice", "value": settings["searchEngine"], "choices": settings["searchEngines"], "can": true })),
-                row(json!({ "id": "tidies", "title": "Close agents’ tabs you haven’t looked at", "line": "An hour after an agent last used one, so tabs don’t pile up.", "kind": "switch", "value": settings["tidiesAgentTabs"] == json!(true), "can": true })),
-                row(json!({ "id": "offers", "title": "Offer to save sign-ins", "line": "When you sign in to a site in the browser.", "kind": "switch", "value": settings["offersToSave"] == json!(true), "can": true })),
-            ] },
-            { "id": "never", "rows": [row(json!({ "id": "never", "title": "Never Offered", "line": "Sites you said Never to when it offered to save a sign-in.", "kind": "list", "empty": "None yet.", "items": never }))] },
-        ] })
+        stamped(browser::page(&self.browser))
     }
 
     /// A row's change, kept as its older route keeps it; a refusal where the value doesn't fit.
@@ -435,13 +363,13 @@ impl Settings {
                 }
                 self.browser["searchEngine"] = value.clone();
             }
-            ("computer", "keep-awake") => match value.as_bool() {
-                Some(on) => self.computer.keeps_awake = on,
+            ("computer", "keep-awake" | "awake-on-battery" | "agents-update") => match value.as_bool() {
+                Some(on) => *match id {
+                    "keep-awake" => &mut self.computer.keeps_awake,
+                    "awake-on-battery" => &mut self.computer.awake_on_battery,
+                    _ => &mut self.computer.agents_update,
+                } = on,
                 None => return Some(refused(400, "Say true or false.")),
-            },
-            ("computer", "devices") => match value.as_bool() {
-                Some(on) => self.computer.devices = on,
-                None => return Some(refused(400, "A switch is on or off.")),
             },
             ("activity" | "conversations", card) if card.starts_with("activity-") => match value.as_bool() {
                 Some(on) => {
@@ -491,21 +419,10 @@ impl Settings {
         }
         match (id, action) {
             ("state", "restart") => self.computer.restarted += 1,
-            // (Update Now: the newer version is what it has from then on.)
-            ("version", "update") => {
-                self.computer.asked_to_update += 1;
-                if let Some(ready) = self.computer.ready.take() {
-                    self.computer.version = ready;
-                }
-            }
+            ("version", "update") => self.computer.asked_to_update += 1,
             _ => {}
         }
     }
-}
-
-/// What the box says when nobody is at a Mac's screen to open System Settings on.
-fn nobody_at(name: &str) -> String {
-    format!("Nobody is signed in on {name}’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.")
 }
 
 /// A page a test added, each row given its revision.
