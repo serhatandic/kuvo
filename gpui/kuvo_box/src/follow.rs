@@ -472,6 +472,7 @@ impl ShownLately {
         }
         let mut copy = conversation.clone();
         copy.running = false;
+        copy.turn = None;
         copy.away = None;
         copy.wake = None;
         kept.push(copy);
@@ -600,7 +601,10 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
         conversation.catch_up(page.data, None, &[], Some(false));
     } else {
         let earlier = page.earlier(READ);
-        conversation.catch_up(page.data, earlier, &[], Some(runtime.running));
+        // (Where it's here, only its runtime says which turn it's in.)
+        let asks = runtime.run.running && runtime.run.turn.is_none();
+        let run = asks.then(|| runtime_run(client, &location, place, session)).flatten().unwrap_or(runtime.run);
+        conversation.catch_up(page.data, earlier, &[], Some(run));
     }
     Ok(conversation)
 }
@@ -651,7 +655,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     let mut working = None;
     let page = match opened {
         Some(Ok(mut opened)) => {
-            told = Some((opened.running(), opened.take_parts()));
+            told = Some((opened.run(), opened.take_parts()));
             working = opened.working_title.take();
             Ok(opened.page)
         }
@@ -694,7 +698,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 let owner = client.conversation_owner(location);
                 owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages))
             });
-            let running = runtime_running(client, location, place, &session);
+            let running = runtime_run(client, location, place, &session);
             (parts.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), running)
         }),
         (Err(_), _) => (Vec::new(), None),
@@ -768,14 +772,15 @@ fn read_parts(client: &BoxClient, shown: &Mutex<Shown>, messages: &[Message]) ->
     }
 }
 
-/// Whether a run is under way in it, as its engine (or bridge) says (`api/session/active`); none
-/// when it couldn't say.
-fn runtime_running(client: &BoxClient, location: &messages::Location, place: Where, session: &str) -> Option<bool> {
+/// Whether a run is under way in it, and which, as its engine (or bridge) says
+/// (`api/session/active`); none when it couldn't say.
+fn runtime_run(client: &BoxClient, location: &messages::Location, place: Where, session: &str) -> Option<messages::Run> {
     if matches!(location, messages::Location::Peer { .. }) {
-        return client.conversation_runtime(session, location).ok().map(|runtime| runtime.running);
+        return client.conversation_runtime(session, location).ok().map(|runtime| runtime.run);
     }
     let active: Value = client.get(&format!("{}api/session/active", place.prefix())).ok()?;
-    Some(active.get("data")?.as_object()?.contains_key(session))
+    let busy = active.get("data")?.as_object()?.get(session);
+    Some(messages::Run { running: busy.is_some(), turn: busy.and_then(|busy| busy["turn"].as_str()).map(str::to_owned) })
 }
 
 /// Reads as it's asked to (and on its timer while one's set), until it's ended or the conversation's
@@ -795,15 +800,17 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
                 continue;
             }
             // A turn can end between opening the page and subscribing, or its end can
-            // go unheard. Ask only for the runtime until it says to catch up the page.
-            let (session, place) = {
+            // go unheard (with another begun since, which Stop must name). Ask only for the
+            // runtime until it says to catch up the page.
+            let (session, place, turn) = {
                 let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if !now.conversation.running {
                     continue;
                 }
-                (now.conversation.session.clone(), now.conversation.place)
+                (now.conversation.session.clone(), now.conversation.place, now.conversation.turn.clone())
             };
-            if runtime_running(client, location, place, &session) != Some(false) {
+            let run = runtime_run(client, location, place, &session);
+            if run.is_none_or(|run| run.running && run.turn == turn) {
                 continue;
             }
         }

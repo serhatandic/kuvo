@@ -520,3 +520,26 @@ fn a_press_on_the_backdrop_closes_the_sheet_without_a_key_reaching_the_composer(
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_signup/stop").is_empty(), "nothing in the composer was pressed");
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "A draft");
 }
+
+/// Stop names the turn on screen as it was pressed, so one its box gets after the next has begun
+/// doesn't stop that one; and the next, once it's on screen.
+#[gpui::test]
+fn stop_names_the_turn_on_screen(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.begin_turn("ses_signup", "msg_first");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_session(&workspace, "ses_signup", cx);
+    // (The next begins on its box; the view hasn't heard yet.)
+    stand_in.begin_turn("ses_signup", "msg_second");
+    click(cx, "stop");
+    let stops = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_signup/stop").into_iter().filter_map(|seen| seen.body).collect::<Vec<Value>>();
+    assert_eq!(stops(&stand_in), [json!({ "items": [], "turn": "msg_first" })]);
+
+    stand_in.begin_turn("ses_signup", "msg_second");
+    let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
+    let now = kuvo_box::follow::read_at_once(&client, "ses_signup").expect("the conversation");
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(now), cx));
+    cx.run_until_parked();
+    click(cx, "stop");
+    assert_eq!(stops(&stand_in)[1], json!({ "items": [], "turn": "msg_second" }));
+}

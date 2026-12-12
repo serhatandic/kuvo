@@ -161,6 +161,8 @@ struct State {
     /// Each conversation's engine messages, oldest first.
     messages: HashMap<String, Vec<Value>>,
     running: HashSet<String>,
+    /// The turn each is in, where the box says it (`queue.stop.turn`).
+    turns: HashMap<String, String>,
     models: HashMap<String, Value>,
     /// Open followed routes: the session list's and the engine's events, by an id of their own.
     lists: HashMap<u64, Sender<String>>,
@@ -2536,6 +2538,13 @@ impl StandIn {
             facts["running"] = json!(running);
         }
         state.list_changed();
+    }
+
+    /// The turn `session` is in from now on, by the message that began it, told as a box tells it.
+    pub fn begin_turn(&self, session: &str, turn: &str) {
+        self.state().turns.insert(session.to_owned(), turn.to_owned());
+        self.set_running(session, true);
+        self.state().emit("session.execution.started", json!({ "sessionID": session, "turn": turn }));
     }
 
     /// Steer and Send Now as they were asked of its queue (`steer <id>`, `now <id>`), in order.
@@ -4974,7 +4983,11 @@ impl StandIn {
                 }
             }
             ("GET", ["api", "session", "active"]) => {
-                let active: serde_json::Map<String, Value> = state.running.iter().map(|session| (session.clone(), json!({}))).collect();
+                let active: serde_json::Map<String, Value> = state
+                    .running
+                    .iter()
+                    .map(|session| (session.clone(), state.turns.get(session).map_or_else(|| json!({}), |turn| json!({ "turn": turn }))))
+                    .collect();
                 answer(200, json!({ "data": active }))
             }
             ("GET", ["kuvo", "agents", "api", "session", session]) |

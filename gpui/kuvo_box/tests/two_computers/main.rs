@@ -840,6 +840,75 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
     });
 }
 
+// MARK: A late Stop
+
+/// Stop pressed in the app on A as a turn on B ended, and reaching B once the message that waited
+/// has a turn of its own: that turn goes on to its end, what still waits is held as after any
+/// Stop until Resume, and each message reaches B's agent once.
+#[test]
+fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running() {
+    let two = TwoComputers::start();
+    let session = "ses_lateStopOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["the first", [words("One."), { "until": "end-first" }]]));
+    two.agents("B", "agents.script", json!(["the second", [words("Two."), { "until": "end-second" }, words(" And done.")]]));
+    two.agents("B", "agents.script", json!(["the third", [words("Three.")]]));
+    let b = two.b_from_a();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let follow = b.follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            if let ConversationUpdate::Conversation(conversation) = update {
+                *shown = Some(conversation);
+            }
+        }
+    };
+    let says = |shown: &Option<Conversation>, text: &str| shown.as_ref().is_some_and(|now| now.running && last_words(now).as_deref() == Some(text));
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let first = BoxClient::new_id();
+    delivery.send(session, &Draft::new(first.clone(), "the first"), None).expect("sent from A");
+    until("the first turn in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        says(&shown, "One.").then_some(())
+    });
+    // What the app's Stop names: the turn on screen.
+    let on_screen = shown.as_ref().and_then(|now| now.turn.clone());
+    for text in ["the second", "the third"] {
+        let mut draft = Draft::new(BoxClient::new_id(), text);
+        draft.delivery = kuvo_box::Delivery::Queue;
+        delivery.send(session, &draft, None).expect("sent from A");
+    }
+    until("both to wait on B", Duration::from_secs(30), || b.queue(session).ok()?.items.filter(|items| items.len() == 2));
+    two.agents("B", "agents.go", json!(["end-first"]));
+    until("the second turn in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        says(&shown, "Two.").then_some(())
+    });
+
+    b.stop_session(session, on_screen.as_deref(), &[]).expect("Stop is taken");
+    two.agents("B", "agents.go", json!(["end-second"]));
+    until("the second turn to end by itself", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|now| !now.running && last_words(now).as_deref() == Some("Two. And done.")).map(|_| ())
+    });
+    assert_eq!(on_screen.as_deref(), Some(first.as_str()), "a turn goes by the message that began it");
+    // (A read of the queue answers what its last one saw, and looks again.)
+    until("only the third to wait", Duration::from_secs(30), || b.queue(session).ok()?.items.filter(|items| items.len() == 1));
+    assert!(b.queue(session).expect("B's queue").paused, "Stop holds what waits");
+
+    b.resume_queue(session).expect("Resume is taken");
+    until("the third turn, once resumed", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|now| !now.running && last_words(now).as_deref() == Some("Three.")).map(|_| ())
+    });
+    let prompts = two.agents("B", "agents.prompts", json!([]));
+    for text in ["the first", "the second", "the third"] {
+        let told = prompts.as_array().unwrap().iter().filter(|prompt| prompt.as_str().unwrap().contains(text)).count();
+        assert_eq!(told, 1, "{text}: {prompts}");
+    }
+}
+
 // MARK: A letter from a starter or Chief on another computer says so (#5589)
 
 /// Letters from A, left in A's outbox as send_message leaves them, reach conversations on B with

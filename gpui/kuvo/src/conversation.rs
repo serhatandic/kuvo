@@ -1575,7 +1575,7 @@ impl ConversationView {
                 if self.earlier != conversation.earlier {
                     self.earlier_failed = None;
                 }
-                let (running, place) = (conversation.running, conversation.place);
+                let (running, turn, place) = (conversation.running, conversation.turn.clone(), conversation.place);
                 let told = conversation.messages.len();
                 self.bars.update(cx, |bars, cx| bars.conversation_changed(place, running, told, cx));
                 // The box's models (or this conversation's model) changed since: read again.
@@ -1626,6 +1626,7 @@ impl ConversationView {
                 self.open_panel_shows(cx);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
+                    composer.set_turn(turn);
                     composer.set_place(place, cx);
                     if read_models || returned || first && composer.reads() {
                         composer.read_models(cx);
@@ -1661,6 +1662,7 @@ impl ConversationView {
                 self.problem = Some(Problem::Gone(refusal.message));
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(false, cx);
+                    composer.set_turn(None);
                     composer.set_place_failed(Some(words), cx);
                 });
             }
