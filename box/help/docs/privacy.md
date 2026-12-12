@@ -26,7 +26,7 @@ When you add a computer over SSH, Kuvo installs itself through your SSH connecti
 
 - **To the coding agents' makers and model providers**: what you send an agent, and what it needs to answer, like the files it reads and what its commands print. This goes where the agent you picked sends it.
 - **Plan usage**: to show your usage circles, Kuvo asks each agent's maker how much of your plan is used, with your own sign-in.
-- **Downloads**: Kuvo's updates from its releases on GitHub; the browser (Chrome for Testing) from Google's storage, and on Linux the libraries it needs from Rocky Linux; coding agents from their makers' installers; the Marketplace's list from GitHub; and public lists of model prices, for Insights.
+- **Downloads**: Kuvo's updates from its releases on GitHub; the browser (Chrome for Testing) from Google's storage, and on Linux the libraries it needs from Rocky Linux; coding agents from their makers' installers; and public lists of model prices, for Insights. Kuvo checks `api.kuvo.run` for the Marketplace list daily and when you open Marketplace.
 - **Apps and MCP servers you connect** get what your agents send them.
 
 ## Anonymous usage
