@@ -350,13 +350,22 @@ impl Bots {
         if let Some(refusal) = unknown(body, projects) {
             return refusal;
         }
+        // Made at one of its model's own efforts, as the box checks it (none: the model's own).
+        let model = match body["model"].get("variant") {
+            Some(effort) => match at_effort(&body["model"], effort) {
+                Ok(model) => model,
+                Err(refused) => return refused,
+            },
+            None if body["model"].is_object() => body["model"].clone(),
+            None => starting(),
+        };
         let short = format!("new{}", self.next);
         self.next += 1;
         let look = if body["look"].is_object() { body["look"].clone() } else { template.as_ref().map(|template| template["look"].clone()).unwrap_or(json!({ "color": "mint", "shape": "round", "face": "calm" })) };
         let mut bot = json!({
             "id": format!("bot_{short}"), "session": format!("ses_{short}"), "name": name, "look": look,
             "job": "", "jobDetails": "", "paused": false, "watching": 0, "agents": false,
-            "model": if body["model"].is_object() { body["model"].clone() } else { starting() },
+            "model": model,
             "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now),
         });
         let of_template = || template.as_ref().and_then(|template| template["personality"].as_str().map(str::to_owned));
@@ -438,18 +447,9 @@ impl Bots {
         // An effort is one of its model's own (the one it has, or the one the change names).
         if let Some(effort) = change.get("effort") {
             let model = change.get("model").unwrap_or(&bot["model"]).clone();
-            let Some((listed, efforts)) = super::models().into_iter().chain(super::agents_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]) else {
-                return (400, json!({ "message": "It has no model to set an effort for." }));
-            };
-            let name = listed["name"].as_str().unwrap_or_default().to_owned();
-            match effort.as_str().filter(|effort| !effort.is_empty()) {
-                Some(effort) if efforts.is_empty() => {
-                    let _ = effort;
-                    return (400, json!({ "message": format!("{name} has no efforts to choose from.") }));
-                }
-                Some(effort) if !efforts.contains(&effort) => return (400, json!({ "message": format!("{name} has no “{effort}” effort: its efforts are {}.", efforts.join(", ")) })),
-                Some(effort) => bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"], "variant": effort }),
-                None => bot["model"] = json!({ "providerID": model["providerID"], "id": model["id"] }),
+            match at_effort(&model, effort) {
+                Ok(model) => bot["model"] = model,
+                Err(refused) => return refused,
             }
         }
         for (field, value) in change {
@@ -566,6 +566,24 @@ fn deletes(computer: &str, mac: bool, watching: Option<u64>) -> Value {
 
 fn starting() -> Value {
     json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" })
+}
+
+/// `model` at `effort`, one of its own as the box lists them (null or "": the model's own), or
+/// why not in the box's words.
+fn at_effort(model: &Value, effort: &Value) -> Result<Value, (u16, Value)> {
+    if !effort.is_null() && !effort.is_string() {
+        return Err((400, json!({ "message": "That isn’t an effort." })));
+    }
+    let Some((listed, efforts)) = super::models().into_iter().chain(super::agents_models()).find(|(each, _)| each["providerID"] == model["providerID"] && each["id"] == model["id"]) else {
+        return Err((400, json!({ "message": "It has no model to set an effort for." })));
+    };
+    let name = listed["name"].as_str().unwrap_or_default().to_owned();
+    match effort.as_str().filter(|effort| !effort.is_empty()) {
+        Some(_) if efforts.is_empty() => Err((400, json!({ "message": format!("{name} has no efforts to choose from.") }))),
+        Some(effort) if !efforts.contains(&effort) => Err((400, json!({ "message": format!("{name} has no “{effort}” effort: its efforts are {}.", efforts.join(", ")) }))),
+        Some(effort) => Ok(json!({ "providerID": model["providerID"], "id": model["id"], "variant": effort })),
+        None => Ok(json!({ "providerID": model["providerID"], "id": model["id"] })),
+    }
 }
 
 fn personalities() -> Vec<Value> {

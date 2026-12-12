@@ -251,6 +251,40 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     assert_eq!(stand_in.seen_at("POST", "kuvo/bots").len(), here_before, "not on this computer");
 }
 
+/// New Bot's effort is the computer's it was picked on: another computer starts again at its own
+/// model, and the bot is made there, at the effort picked there.
+#[gpui::test]
+fn a_new_bots_effort_goes_to_the_computer_its_made_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-name-field");
+    cx.simulate_input("Watcher");
+    let pick = |cx: &mut VisualTestContext, provider: &str, model: &str, effort: &str| {
+        click(cx, "new-model-menu");
+        click(cx, &format!("model-rail-{provider}"));
+        click(cx, &format!("model-row-{provider}/{model}"));
+        click(cx, "new-model-menu");
+        click(cx, &format!("model-effort-{effort}"));
+    };
+    pick(cx, "openai", "gpt-6", "xhigh");
+    assert!(shown(cx, "new-model-value-GPT-6 · Extra"));
+    click(cx, "new-runs-on-menu");
+    click(cx, "menu-item-devbox");
+    assert!(!shown(cx, "new-model-value-GPT-6 · Extra"), "nothing picked here carries over");
+    pick(cx, "anthropic", "claude-sonnet-5-5", "low");
+    click(cx, "new-create");
+    let sent = devbox.seen_at("POST", "kuvo/bots").pop().and_then(|seen| seen.body).expect("made on devbox");
+    assert_eq!(sent["model"], json!({ "providerID": "anthropic", "id": "claude-sonnet-5-5", "variant": "low" }));
+    let bots = BoxClient::new(devbox.clone()).bots_said().unwrap();
+    let watcher = bots.bots.iter().find(|bot| bot.name == "Watcher").expect("made on devbox");
+    assert_eq!(watcher.model.as_ref().and_then(|model| model.variant.as_deref()), Some("low"));
+    assert!(stand_in.seen_at("POST", "kuvo/bots").is_empty(), "not on this computer");
+}
+
 #[gpui::test]
 fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

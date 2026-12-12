@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { launch, request, until, write } from "./adapter.mjs";
 import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
+import { seedCatalog } from "./marketplace-fixture.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -81,6 +82,9 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
 
   // `given`: box state, as this box keeps it.
   const fixtures = {
+    marketplaceCatalog() {
+      seedCatalog(home);
+    },
     boxServices() {
       // The resident starts services itself.
     },

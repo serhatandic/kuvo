@@ -85,7 +85,7 @@ async fn seeing_a_bot_reads_the_answer_even_before_the_list_hears_it_ended() {
         engine,
         Arc::new(NoSetup),
     );
-    bots.register(&mut registry);
+    bots.register(&mut registry, None);
     let dispatcher = registry.build(LineTiming::default());
 
     // Wait for the list to learn the previous unread point, then let the next answer end before

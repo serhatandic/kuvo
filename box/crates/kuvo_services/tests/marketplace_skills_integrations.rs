@@ -100,7 +100,11 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     assert_eq!(st, 200);
     let areas = listed["areas"].as_array().unwrap();
     assert_eq!(areas[0]["count"], 10);
-    assert_eq!(areas[1]["count"], 6);
+    assert_eq!(areas[1]["id"], "agents");
+    assert_eq!(areas[1]["title"], "Bots");
+    assert_eq!(areas[1]["count"], 0);
+    assert_eq!(areas[1]["items"], json!([]));
+    assert_eq!(areas[1]["empty"], "No ready-made bots yet.");
     assert_eq!(areas[2]["count"], 9);
     let apps = areas[0]["items"].as_array().unwrap();
     assert!(!apps.iter().any(|a| a["id"] == "slack"));
