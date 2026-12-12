@@ -615,3 +615,56 @@ fn the_sandbox_offer_says_it_wakes_for_work_not_that_it_never_sleeps(cx: &mut Te
     let words = page.read_with(cx, |page, _| page.said("sandbox-offer")).map(|(words, _)| words);
     assert_eq!(words.as_deref(), Some("Or rent a sandbox: a Linux computer Kuvo runs for you. It rests when idle and wakes by itself when there’s work."));
 }
+
+#[gpui::test]
+fn account_entry_signs_up_and_back_in_without_choosing_a_plan(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-signed-out"));
+    click(cx, "account-sign-up");
+    click(cx, "plans-sign-in-cancel");
+    assert!(!shown(cx, "plans-sign-in-go") && stand_in.cloud_now().unwrap().sent.is_empty());
+
+    for action in ["account-sign-up", "account-sign-in"] {
+        click(cx, action);
+        cx.simulate_input("sam");
+        click(cx, "plans-sign-in-go");
+        assert!(shown(cx, "plans-sign-in-problem"));
+        cx.simulate_input("@example.com");
+        click(cx, "plans-sign-in-go");
+        assert!(!shown(cx, "plans-sign-in-problem"));
+        cx.simulate_input("WRONG000");
+        click(cx, "plans-sign-in-go");
+        assert!(shown(cx, "plans-sign-in-problem"));
+        cx.simulate_input("ABCD1234");
+        click(cx, "plans-sign-in-go");
+        assert!(shown(cx, "account-who") && !shown(cx, "plans-sign-in-go"));
+        assert!(!shown(cx, "account-signed-out") && !shown(cx, "plans-page"));
+        let cloud = stand_in.cloud_now().unwrap();
+        assert!(cloud.signed_in && cloud.holds.is_empty() && cloud.waitlisted.is_empty());
+        click(cx, "account-sign-out");
+    }
+    assert_eq!(stand_in.cloud_now().unwrap().sent, ["sam@example.com", "sam@example.com"]);
+    click(cx, "account-see-plans");
+    assert!(shown(cx, "plans-page"));
+}
+
+#[gpui::test]
+fn account_entry_waits_for_a_fresh_signed_out_answer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-sign-up"));
+    stand_in.cloud(Cloud { refuse_me: true, ..Cloud::signed_out() });
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    assert!(!shown(cx, "account-signed-out") && !shown(cx, "account-sign-in"));
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    click(cx, "account-unread-retry");
+    assert!(shown(cx, "account-who"));
+}

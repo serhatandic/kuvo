@@ -1,7 +1,6 @@
 //! Settings › Account (#5112): who the setup is signed in as, each rented sandbox with its plan, price
 //! and renewal, the work licence (included, bought on its own, or not yet), and invoices through
-//! Creem's portal in the browser. Signed out, it says Kuvo is free for personal use, and that you
-//! sign in only when you buy. Every fact and refusal is the box's.
+//! Creem's portal in the browser. Signing in here ends on this page.
 
 use gpui::{AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use kuvo_box::accounts::said;
@@ -11,7 +10,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use super::{Account, Held, long_day, per};
+use super::{Account, Held, long_day, per, sign_in::Sheet};
 
 pub enum AccountEvent {
     /// Computers › Plans.
@@ -31,6 +30,7 @@ struct Asking {
 pub struct AccountView {
     account: Entity<Account>,
     asking: Option<Asking>,
+    sign_in: Option<Sheet>,
     busy: Option<Task<()>>,
     problem: Option<String>,
     /// The address last opened (tests read it).
@@ -42,8 +42,13 @@ impl EventEmitter<AccountEvent> for AccountView {}
 
 impl AccountView {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> AccountView {
-        let observe = cx.observe(&account, |_, _, cx| cx.notify());
-        AccountView { account, asking: None, busy: None, problem: None, opened: None, _observe: observe }
+        let observe = cx.observe(&account, |this: &mut Self, account, cx| {
+            if account.read(cx).signed_in() {
+                this.sign_in = None;
+            }
+            cx.notify();
+        });
+        AccountView { account, sign_in: None, asking: None, busy: None, problem: None, opened: None, _observe: observe }
     }
 
     /// Shown: read again.
@@ -76,6 +81,21 @@ impl AccountView {
             let done = cx.background_executor().spawn(async move { work(&client) }).await;
             this.update(cx, |this, cx| finish(this, done, cx)).ok();
         }));
+        cx.notify();
+    }
+
+    fn sign_in(&mut self, title: &'static str, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.sign_in = Some(Sheet::open(
+            self.account.clone(),
+            title,
+            "We’ll email you a code. When you enter it, we’ll sign you in or create an account if you’re new.",
+            cx,
+            |this, _, cx| {
+                this.sign_in = None;
+                cx.notify();
+            },
+        ));
         cx.notify();
     }
 
@@ -114,9 +134,15 @@ impl AccountView {
         let account = self.account.read(cx);
         let busy = self.busy.is_some();
         let Some(email) = account.email().map(str::to_owned) else {
-            // Signed out: nothing to manage, and nothing needed for personal use.
-            let row = Self::row("account-signed-out", "Not signed in", "Kuvo is free for personal use. You sign in only when you rent a sandbox or get a work licence.", true, true)
-                .end_slot(Button::new("account-see-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
+            let actions = div().flex().items_center().gap(space::S2)
+                .child(Button::new("account-sign-up", "Sign Up").size(ButtonSize::Small).primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign up for Kuvo", cx))))
+                .child(Button::new("account-sign-in", "Sign In").size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign in to Kuvo", cx))))
+                .child(Button::new("account-see-plans", "See Plans").size(ButtonSize::Small).ghost()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
+            let row = Self::row("account-signed-out", "Not signed in", "Kuvo is free for personal use. No plan required.", true, true)
+                .end_slot(actions);
             return div().pt(space::S8).child(row).into_any_element();
         };
         let who = Self::row("account-who", email, "Signed in on all your computers", true, true)
@@ -285,6 +311,7 @@ impl Render for AccountView {
             .size_full()
             .bg(c.sidebar)
             .child(div().id("account-scroll").size_full().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).child(body))))
+            .children(self.sign_in.as_ref().map(|sheet| sheet.view.clone()))
             .children(self.asking_view(cx))
     }
 }

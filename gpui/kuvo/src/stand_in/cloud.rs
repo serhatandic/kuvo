@@ -74,6 +74,7 @@ impl Sandbox {
 #[derive(Clone, Debug, Default)]
 pub struct Cloud {
     pub signed_in: bool,
+    pub refuse_me: bool,
     pub licence: Licence,
     pub sandboxes: Vec<Sandbox>,
     /// Sales paused (`sales: paused`): nothing on sale yet, the licence included.
@@ -196,6 +197,7 @@ impl Cloud {
         let signed_out = || ((401, json!({ "reason": "signed_out", "message": "Sign in first." })), false);
         Some(match (method, rest) {
             ("GET", "availability") => ((200, self.availability()), false),
+            ("GET", "me") if self.refuse_me => ((503, json!({ "reason": "account_unavailable", "message": "Your account couldn’t be read." })), false),
             ("GET", "me") if self.signed_in => ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false),
             ("GET", "me") => ((200, json!({ "account": null, "sessionId": null })), false),
             ("POST", "signin/start") => {

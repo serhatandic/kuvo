@@ -5,19 +5,18 @@
 //! and every refusal are the box's.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
     Task, Window, div, px,
 };
 use kuvo_box::accounts::said;
-use kuvo_box::plans::{Billing, Challenge, Checkout, CheckoutState};
+use kuvo_box::plans::{Billing, Checkout, CheckoutState};
 use kuvo_ui::{
     ActiveTheme, IconName, StyledType, TypeSize,
     button::Button,
-    text_field::{TextField, TextFieldEvent},
     theme::space,
 };
 
-use super::{Account, money, per};
+use super::{Account, money, per, sign_in::{Outcome, Sheet}};
 use crate::areas::Reading;
 
 mod spotlight;
@@ -40,9 +39,7 @@ enum After {
 /// Where the purchase is.
 enum Step {
     Choosing,
-    /// Signing in first: this sign-in's key (the same for retries of one send), what it's for,
-    /// the code sent (where it was), what the box refused.
-    SignIn { key: String, after: After, challenge: Option<Challenge>, busy: bool, problem: Option<String> },
+    SignIn(Sheet),
     /// Asking the box for a checkout.
     Opening,
     /// Checkout is open in the browser; how it stands, as the box last said, and why it couldn't
@@ -68,11 +65,7 @@ pub struct PlansView {
     problem: Option<String>,
     /// The plans you'll be told about when they're back.
     waitlisted: Vec<String>,
-    email: Entity<TextField>,
-    code: Entity<TextField>,
     focus: FocusHandle,
-    /// The field that takes the keyboard next (the email as signing in opens, then the code).
-    focus_next: Option<Entity<TextField>>,
     /// A sandbox's plan change under way.
     changing_busy: bool,
     /// The plan card the pointer is on: the preview shows it.
@@ -95,18 +88,6 @@ impl EventEmitter<PlansEvent> for PlansView {}
 
 impl PlansView {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> PlansView {
-        let email = cx.new(|cx| TextField::new(cx).placeholder("you@example.com").submits_on_enter(true));
-        let code = cx.new(|cx| TextField::new(cx).placeholder("8-character code").submits_on_enter(true));
-        let typed = cx.subscribe(&email, |this: &mut PlansView, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit(_) => this.send_code(cx),
-            TextFieldEvent::Cancel => this.close(cx),
-            TextFieldEvent::Changed => cx.notify(),
-        });
-        let coded = cx.subscribe(&code, |this: &mut PlansView, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit(_) => this.verify(cx),
-            TextFieldEvent::Cancel => this.close(cx),
-            TextFieldEvent::Changed => cx.notify(),
-        });
         let observed = cx.observe(&account, |_, _, cx| cx.notify());
         PlansView {
             account,
@@ -116,10 +97,7 @@ impl PlansView {
             step: Step::Choosing,
             problem: None,
             waitlisted: Vec::new(),
-            email,
-            code,
             focus: cx.focus_handle(),
-            focus_next: None,
             changing_busy: false,
             pointed: None,
             here: "This computer".into(),
@@ -129,7 +107,7 @@ impl PlansView {
             work: None,
             release: None,
             poll: None,
-            _subscriptions: vec![typed, coded, observed],
+            _subscriptions: vec![observed],
         }
     }
 
@@ -172,7 +150,7 @@ impl PlansView {
     pub fn sheet(&self) -> Option<&'static str> {
         match self.step {
             Step::Choosing => None,
-            Step::SignIn { .. } => Some("sign-in"),
+            Step::SignIn(_) => Some("sign-in"),
             Step::Opening | Step::Paying { .. } => Some("paying"),
         }
     }
@@ -231,84 +209,25 @@ impl PlansView {
     }
 
     fn sign_in_first(&mut self, after: After, cx: &mut Context<Self>) {
-        self.step = Step::SignIn { key: kuvo_box::ids::sign_in(), after, challenge: None, busy: false, problem: None };
-        // (The pointer is on the sheet now, not on a card.)
+        let description = match after {
+            After::Waitlist(_) if !self.on_sale(cx) => "Your email, to tell you when it’s on sale.",
+            After::Waitlist(_) => "Your email, to tell you when it’s back.",
+            After::Buy => "Your email, for your receipts and to sign in on your other computers. Kuvo stays free for personal use.",
+        };
         self.pointed = None;
-        self.code.update(cx, |field, cx| field.set_text("", cx));
-        self.focus_next = Some(self.email.clone());
-        cx.notify();
-    }
-
-    fn send_code(&mut self, cx: &mut Context<Self>) {
-        let email = self.email.read(cx).text().trim().to_owned();
-        let Step::SignIn { key, busy, problem, .. } = &mut self.step else { return };
-        if email.is_empty() || *busy {
-            return;
-        }
-        *busy = true;
-        *problem = None;
-        // (This sign-in's key: a send tried again is the same send; a new sign-in, a new one.)
-        let key = key.clone();
-        cx.notify();
-        self.run(move |client| client.sign_in_start(&email, &key), |this, done, cx| {
-            if let Step::SignIn { challenge, busy, problem, .. } = &mut this.step {
-                *busy = false;
-                match done {
-                    Ok(sent) => {
-                        *challenge = Some(sent);
-                        this.focus_next = Some(this.code.clone());
-                    }
-                    Err(error) => *problem = Some(said(&error)),
+        self.step = Step::SignIn(Sheet::open(self.account.clone(), "Sign in to continue", description, cx, move |this, outcome, cx| {
+            this.step = Step::Choosing;
+            if matches!(outcome, Outcome::Verified) {
+                match &after {
+                    After::Buy => this.checkout(cx),
+                    After::Waitlist(plan) => this.join_waitlist(plan.clone(), cx),
                 }
             }
             cx.notify();
-        }, cx);
-    }
-
-    fn verify(&mut self, cx: &mut Context<Self>) {
-        let code = self.code.read(cx).text().trim().to_owned();
-        let Step::SignIn { challenge: Some(challenge), busy, problem, .. } = &mut self.step else { return };
-        if code.is_empty() || *busy {
-            return;
-        }
-        *busy = true;
-        *problem = None;
-        let id = challenge.challenge_id.clone();
+        }));
         cx.notify();
-        self.run(move |client| client.sign_in_verify(&id, &code), |this, done, cx| {
-            // (Cancelled meanwhile: signed in, and nothing more.)
-            let Step::SignIn { after, .. } = &this.step else {
-                this.account.update(cx, |account, cx| account.refresh(cx));
-                return cx.notify();
-            };
-            let after = after.clone();
-            match done {
-                Ok(_) => {
-                    this.account.update(cx, |account, cx| account.refresh(cx));
-                    match after {
-                        After::Buy => this.checkout(cx),
-                        After::Waitlist(plan) => {
-                            // (The plan picked stays picked: the bar says you're on its list.)
-                            this.step = Step::Choosing;
-                            this.join_waitlist(plan, cx);
-                        }
-                    }
-                }
-                Err(error) => {
-                    if let Step::SignIn { busy, problem, .. } = &mut this.step {
-                        *busy = false;
-                        *problem = Some(said(&error));
-                    }
-                    // (Typed again from the start, as the box's words ask.)
-                    this.code.update(cx, |field, cx| field.set_text("", cx));
-                    this.focus_next = Some(this.code.clone());
-                }
-            }
-            cx.notify();
-        }, cx);
     }
 
-    /// Asks the box for a checkout, opens it in the browser and waits for it.
     fn checkout(&mut self, cx: &mut Context<Self>) {
         let Some(choice) = self.choice.clone() else { return };
         let billing = self.billing;
@@ -450,34 +369,7 @@ impl PlansView {
         });
         let card = match &self.step {
             Step::Choosing => return None,
-            Step::SignIn { challenge, busy, problem, after, .. } => {
-                let busy = *busy;
-                let sent = challenge.is_some();
-                let (line, field, go, act): (String, Entity<TextField>, &str, fn(&mut PlansView, &mut Context<PlansView>)) = if sent {
-                    (format!("We sent a code to {}. It’s 8 characters.", self.email.read(cx).text().trim()), self.code.clone(), "Sign In", |this, cx| this.verify(cx))
-                } else {
-                    (match after {
-                        After::Waitlist(_) if !self.on_sale(cx) => "Your email, to tell you when it’s on sale.".to_owned(),
-                        After::Waitlist(_) => "Your email, to tell you when it’s back.".to_owned(),
-                        After::Buy => "Your email, for your receipts and to sign in on your other computers. Kuvo stays free for personal use.".to_owned(),
-                    }, self.email.clone(), "Send Code", |this, cx| this.send_code(cx))
-                };
-                let ready = !field.read(cx).text().trim().is_empty();
-                frame("plans-sign-in", cx)
-                    .child(title(if sent { "Enter the code" } else { "Sign in to continue" }))
-                    .child(words(line))
-                    .child(field)
-                    .children(problem.clone().map(|problem| kuvo_ui::Notice::said("plans-sign-in-problem", kuvo_ui::Tone::Error, problem)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().flex_1())
-                            .child(Button::new("plans-sign-in-cancel", "Cancel").ghost().on_click(cx.listener(|this, _, _, cx| this.close(cx))))
-                            .child(div().debug_selector(|| "plans-sign-in-go".into()).child(Button::new("plans-sign-in-go", go).primary().disabled(!ready || busy).loading(busy).on_click(cx.listener(move |this, _, _, cx| act(this, cx))))),
-                    )
-            }
+            Step::SignIn(sheet) => return Some(sheet.view.clone().into_any_element()),
             Step::Opening => frame("plans-paying", cx).child(title("Opening checkout…")).child(words("It opens in your browser.".into())),
             Step::Paying { checkout, state, problem } => {
                 let url = checkout.url.clone();
@@ -521,12 +413,8 @@ impl PlansView {
 }
 
 impl Render for PlansView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        if let Some(field) = self.focus_next.take() {
-            let handle = gpui::Focusable::focus_handle(field.read(cx), cx);
-            window.focus(&handle, cx);
-        }
         let account = self.account.read(cx);
         let body: AnyElement = if !account.supported {
             kuvo_ui::Empty::new("plans-unsupported", "Plans Aren’t Here Yet").then("They come with the next Kuvo update on your main computer.").quiet().into_any_element()
