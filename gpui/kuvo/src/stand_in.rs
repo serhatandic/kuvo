@@ -102,6 +102,9 @@ struct State {
     peers: HashMap<String, StandIn>,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
+    /// Its lists are behind your other computers': it finds a conversation there only where it's
+    /// told which computer to ask (`StandIn::setup_lists_behind`).
+    setup_lists_behind: bool,
     /// Test fixture: the computer names the unread targets in the merged list.
     names_unread_targets: bool,
     delivery_enabled: bool,
@@ -380,6 +383,12 @@ impl StandIn {
     /// release does: its own rows, and its other computers'.
     pub fn share_setup_lists(&self) {
         self.state().setup_lists = true;
+    }
+
+    /// Its lists are behind your other computers' from here on: where a conversation there is, it
+    /// says only to one naming that computer (`location?computer=`), and else that it's gone.
+    pub fn setup_lists_behind(&self) {
+        self.state().setup_lists_behind = true;
     }
 
     /// The stand-in names the unread root sessions in its merged list, as the new box does.
@@ -4944,8 +4953,10 @@ impl StandIn {
                 // Another computer's, as the setup's lists say it: on that computer, as it stands.
                 let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
                 let standing = state.setup_standing.clone();
+                let behind = state.setup_lists_behind;
                 drop(state);
                 for (key, peer) in peers {
+                    if behind && query(path, "computer") != Some(key.as_str()) { continue; }
                     let (has, name) = { let there = peer.state(); (there.sessions.contains_key(*session), there.name()) };
                     if !has { continue; }
                     let mut on = json!({ "id": key, "name": name, "away": false, "actions": ["open", "manage"] });
@@ -5292,6 +5303,15 @@ impl StandIn {
         let route = request.route();
         // A conversation's asks or queue, followed: as it is now, then a line as it changes.
         let parts: Vec<&str> = route.split('/').collect();
+        // Another computer's conversation followed through this box: as that computer says it.
+        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue"), rest @ ..] = parts.as_slice()
+            && (*what == "events" && rest.is_empty() || *what != "events" && rest == ["events"])
+            && let Some(peer) = self.peer_box(computer)
+        {
+            self.state().seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+            let there = if *what == "events" { "api/event".to_owned() } else { format!("kuvo/sessions/{session}/{what}/events") };
+            return peer.open(&Request::get(there), hold);
+        }
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),

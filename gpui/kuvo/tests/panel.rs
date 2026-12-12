@@ -981,6 +981,73 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_sig
     assert!(machine.seen_at("POST", "kuvo/sessions/ses_releases_side/delivery").is_empty(), "not to devbox's own");
 }
 
+/// Beside a conversation on another of your computers, a side chat's tab opens while this
+/// computer's lists are still behind (the MacBook, beta.64: "That conversation isn’t there any
+/// more." in place of a side chat that was there). One that's really gone still says so. Followed
+/// live, as the app follows it.
+#[gpui::test]
+fn a_side_chats_tab_on_another_computer_opens_before_this_computers_lists_have_it(cx: &mut TestAppContext) {
+    use kuvo::conversation::{ConversationView, Problem};
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    machine.add_side_chat_example("ses_releases", "ses_releases_side", NOW - 300_000., false, None);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().computer_of("ses_releases").is_some()));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_releases", window, cx));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    stand_in.setup_lists_behind();
+
+    // What its tab shows once its computer has answered: its messages, or why there are none.
+    let opened = |side: &str, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(Some(side.to_owned())), cx));
+        let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).expect("its tab");
+        let chat = view.read_with(cx, |view, _| view.conversation().cloned()).expect("its conversation");
+        let gone = |chat: &ConversationView| match chat.problem() {
+            Some(Problem::Gone(why)) => Some(why.clone()),
+            _ => None,
+        };
+        until(cx, &chat, |cx| chat.read_with(cx, |chat, _| !chat.entries().is_empty() || gone(chat).is_some()));
+        chat.read_with(cx, |chat, _| (gone(chat), chat.entries().iter().any(|entry| entry.key() == "msg_side_a")))
+    };
+    assert_eq!(opened("ses_releases_side", cx), (None, true), "devbox has it: its answer shows");
+    let asked = stand_in.seen_at("GET", "kuvo/sessions/ses_releases_side/location");
+    assert!(asked.first().is_some_and(|seen| seen.path.ends_with("?computer=key_devbox")), "asked of devbox from the start: {asked:?}");
+    assert_eq!(opened("ses_side_deleted", cx), (Some("That conversation isn’t there any more.".into()), false), "devbox hasn't it either");
+}
+
+/// Until `done`, waking as `entity` says it changed: what the live follow hands on. A guard, not a
+/// clock the test leans on: a follow that never hands anything on ends the run, saying so, rather
+/// than leaving it hanging unseen.
+fn until<T: 'static>(cx: &mut VisualTestContext, entity: &Entity<T>, done: impl Fn(&mut VisualTestContext) -> bool) {
+    use futures::StreamExt as _;
+    let mut told = cx.notifications(entity);
+    let (finished, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("the live follow handed nothing on for a minute: the test stops here");
+            std::process::exit(101);
+        }
+    });
+    let _finished = finished;
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.foreground_executor().block_test(told.next());
+    }
+}
+
 #[gpui::test]
 fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_open_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

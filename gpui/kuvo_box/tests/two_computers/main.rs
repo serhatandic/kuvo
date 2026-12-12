@@ -1757,3 +1757,58 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
         matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
     });
 }
+
+/// A side chat started from A beside B's conversation, as the side panel starts one, while A's lists
+/// are still behind: it opens at once and never says it's gone, and its first message, sent through
+/// A's delivery, reaches its agent once and never the conversation it's beside. Deleted, it says so.
+#[test]
+fn a_new_side_chat_on_b_opens_before_a_lists_it() {
+    use kuvo_box::models::{StartHow, StartIn};
+    let two = TwoComputers::start();
+    let app = two.app();
+    let b = two.b_from_a();
+    let owner = two.on_b();
+    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    b.refresh_offered_models(Some(&model), None, None).unwrap();
+    let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
+    until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());
+    two.agents("B", "agents.script", json!(["Why?", [words("Because of B.")]]));
+
+    two.pause_b_to_a(true);
+    let side = b.start_session(&StartIn::Side(main.clone()), Some(&model), &StartHow::default()).unwrap().session;
+    assert_eq!(app.where_is(&side).unwrap_err().status(), Some(404), "A hasn't heard of it yet");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).unwrap();
+    let open = || app.follow_conversation_on(&side, Some(&two.b.key), FollowTiming::default());
+    let follow = open();
+    delivery.send(&side, &Draft::new(BoxClient::new_id(), "Why?"), None).unwrap();
+    let asked = |session: &str| -> Vec<String> {
+        owner.open_conversation(session, 100).unwrap().page.data.iter().filter_map(|message| match message {
+            Message::User(user) => Some(user.parts().words),
+            _ => None,
+        }).collect()
+    };
+    until("the reply saved on B", Duration::from_secs(30), || {
+        let page = owner.open_conversation(&side, 100).ok()?;
+        page.page.data.iter().any(|message| matches!(message, Message::Assistant(_))).then_some(())
+    });
+    two.pause_b_to_a(false);
+    until("the side chat's answer on A", Duration::from_secs(30), || {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Gone(why) => panic!("B still has the side chat: {why:?}"),
+                ConversationUpdate::Conversation(chat) if !chat.running && last_words(&chat).as_deref() == Some("Because of B.") => return Some(()),
+                _ => {}
+            }
+        }
+        None
+    });
+    assert_eq!(asked(&side), ["Why?"], "once, in the side chat");
+    assert!(asked(&main).is_empty(), "never in the conversation it's beside");
+
+    b.delete_session(&side).unwrap();
+    until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&side).err().filter(|error| error.status() == Some(404)));
+    let deleted = open();
+    until("the deletion on reopen", Duration::from_secs(30), || {
+        matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
+    });
+}
