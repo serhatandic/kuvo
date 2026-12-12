@@ -717,14 +717,51 @@ async function moveRetired(computer, id, logs, wait = 20000) {
     });
   } catch (error) {
     const active = fs.existsSync(journal) ? readJSON(journal) : null;
-    let remaining = [];
+    let remaining = [], conversations = [];
     if (active?.lane) {
       const source = path.join(computer.home, "agents/sessions", active.thing);
       try { remaining = fs.readdirSync(source); } catch {}
+      conversations = active.sessions.filter(session => hasAgentSession(computer, session));
     }
-    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})\nRemaining conversation files: ${remaining.join(", ")}\n${logs()}`, { cause: error });
+    // Tells a clean-up that failed and waits to try again (`cleanupPending`) from one still under way.
+    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})`
+      + `\nBackup kept: ${active?.kept === true}, clean-up failed: ${active?.cleanupPending === true}`
+      + `\nConversations still here: ${conversations.length} of ${active?.sessions?.length ?? 0}`
+      + `\nRemaining conversation files: ${remaining.join(", ")}\n${logs()}`, { cause: error });
   }
 }
+
+test("a move counts as retired only once its clean-up finished, not when its receipt says done", { timeout: 10000 }, async t => {
+  const home = scratch();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const computer = { home }, id = "mov_stillCleaning", sessions = ["ses_parent", "ses_first", "ses_second"];
+  const journal = path.join(home, "run/moves", id + ".json");
+  const outcome = path.join(home, "run/moves", id + ".outcome.json");
+  const save = fields => write(journal, JSON.stringify({ formatVersion: 1, id, thing: sessions[0], role: "from",
+    stage: "finishing", step: "done", lane: true, generation: 1, sessions, ...fields }));
+  const remove = session => fs.rmSync(path.join(agentFolder(computer), session), { recursive: true });
+  for (const session of sessions) write(path.join(agentFolder(computer), session, "session.json"), JSON.stringify({ id: session }));
+
+  // Switched, its backup kept, one child gone: the receipt already says "done".
+  save({ kept: true });
+  remove("ses_second");
+  await assert.rejects(moveRetired(computer, id, () => "the log", 100), error => {
+    assert.match(error.message, /Backup kept: true, clean-up failed: false\nConversations still here: 2 of 3/);
+    return true;
+  });
+
+  // A failed clean-up has an outcome too, but its journal stays for the next try.
+  save({ kept: true, cleanupPending: true });
+  write(outcome, JSON.stringify({ formatVersion: 1, ok: true }));
+  await assert.rejects(moveRetired(computer, id, () => "the log", 100), /clean-up failed: true\nConversations still here: 2 of 3/);
+
+  const retired = moveRetired(computer, id, () => "the log", 5000);
+  remove("ses_first");
+  remove("ses_parent");
+  fs.rmSync(journal);
+  await retired;
+  assert.deepEqual(agentSessionIds(computer), []);
+});
 
 test("a Codex conversation brings its native rollout and portable rows to another computer", {
   timeout: 180000,
@@ -2972,7 +3009,12 @@ for (const reverse of [false, true]) {
     assert.deepEqual((await agentUsers(destination, job)).map(({id, text}) => ({id, text})), transcript.map(({id, text}) => ({id, text})));
     assert.equal(readJSON(path.join(agentFolder(destination), child, "session.json")).parentID, job);
     assert.deepEqual(agentSessionIds(destination).filter(each => siblings.includes(each)).sort(), siblings.sort());
-    await until(() => agentSessionIds(source).length === 0, () => "The retired original was not removed\n" + srcProcess.log());
+    // The receipt says "done" once the conversation belongs to the other computer. Only then does
+    // this one back up and remove each of its 102 conversations, flushing every step to disk: wait
+    // for that to finish, then nothing may be left. A clean-up that fails is tried again only after
+    // 60 seconds, so it still fails here.
+    await moveRetired(source, id, () => srcProcess.log() + "\n" + destProcess.log(), 45000);
+    assert.deepEqual(agentSessionIds(source), [], "The retired original was not removed\n" + srcProcess.log());
     assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, formatVersion: 1 });
     assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].userPaused, true);
     assert.deepEqual(readJSON(path.join(destination.home, noteFile)), {
