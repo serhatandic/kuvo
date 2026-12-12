@@ -90,15 +90,32 @@ pub fn says_in(home: &Home) -> Vec<PathBuf> {
     std::iter::once(view_file(home)).chain(app.map(|app| app.open_file())).collect()
 }
 
+/// On a Mac, selection precedes both the exchange and the first successful opening.
+/// Keep reporting the last proven version during a trial. In between selecting a
+/// rollback and restoring its bundle we can't yet say the old version is back.
+fn installed_version(app: &App, selected: &str) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    #[cfg(target_os = "macos")]
+    if app.is_mac() {
+        let at = app.bundle_info()?.version;
+        if let Some(previous) = app.previous() {
+            return (at == previous || at == selected).then_some(previous);
+        }
+        return (at == selected).then_some(at);
+    }
+    Some(selected.to_owned())
+}
+
 /// How the app installed here stands, as the updater said last; none where there's no such app.
 pub fn view(home: &Home) -> Option<View> {
     let app = app_of(home).ok()??;
-    let installed = app.current().filter(|_| app.installed())?;
+    let selected = app.current().filter(|_| app.installed())?;
     let mut view: View = files::read_state(&view_file(home)).ok().flatten().unwrap_or_default();
     // (What the app's own files say is newer.)
     let open = app.open();
-    view.waiting = view.waiting.filter(|waiting| waiting.version == installed && open.is_none_or(|(version, _)| version != installed));
-    view.installed = Some(installed);
+    view.waiting = view.waiting.filter(|waiting| waiting.version == selected && open.is_none_or(|(version, _)| version != selected));
+    view.installed = Some(installed_version(&app, &selected)?);
     Some(view)
 }
 

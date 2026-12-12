@@ -316,7 +316,9 @@ impl Desk {
                 if trial.proved || self.app().previous().is_none() {
                     return self.confirm(&trial);
                 }
-                self.journal.seen = Some(current.to_owned());
+                if !self.app().is_mac() {
+                    self.journal.seen = Some(current.to_owned());
+                }
                 return match self.judge(&trial) {
                     Verdict::Broken => self.go_back(&trial),
                     // (A newer release may come meanwhile: it's made ready, and may take its place.)
@@ -443,6 +445,15 @@ impl Desk {
     /// The version before it opens again, and this one isn't taken any more.
     fn go_back(&mut self, trial: &Trial) -> io::Result<Option<Option<Duration>>> {
         if self.app().program(&trial.from).is_none() {
+            if self.app().is_mac() {
+                // Never turn a failed opening into proof because the backup went missing.
+                // Persist the decision so an updater restart still retries the rollback.
+                if !trial.back {
+                    self.journal.trial = Some(Trial { back: true, ..trial.clone() });
+                    self.keep()?;
+                }
+                return Err(io::Error::other(format!("Kuvo {} didn’t open and couldn’t restore {}. Install Kuvo again from kuvo.run/download", trial.version, trial.from)));
+            }
             // (There's nothing to go back to: this one stays, as it's all there is.)
             return self.confirm(trial);
         }
@@ -583,24 +594,29 @@ impl Desk {
         self.place.cut("before the switch");
         self.app().select(&target.version, Some(&from))?;
         self.place.cut("after the switch");
-        self.journal.seen = Some(target.version.clone());
-        self.keep()?;
-        say_version(self.app());
+        if self.app().is_mac() {
+            eprintln!("Kuvo’s app {} is ready to try ({from} before).", target.version);
+        } else {
+            self.journal.seen = Some(target.version.clone());
+            self.keep()?;
+            say_version(self.app());
+            eprintln!("Kuvo’s app opens as {} from now on ({from} before).", target.version);
+        }
         self.untidy = true;
-        eprintln!("Kuvo’s app opens as {} from now on ({from} before).", target.version);
         Ok(None)
     }
 
     // MARK: What's said of it
 
     fn view(&self, preparing: bool) -> View {
-        let installed = self.app().current();
+        let selected = self.app().current();
+        let installed = selected.as_deref().and_then(|version| super::installed_version(self.app(), version));
         let open = self.journal.open.as_ref().filter(|open| open.process.state() == ProcessState::Live);
-        let waiting = installed.as_ref().zip(open).filter(|(installed, open)| order(&open.version, installed) == Some(Ordering::Less)).map(|(installed, _)| Waiting {
-            version: installed.clone(),
+        let waiting = selected.zip(open).filter(|(selected, open)| order(&open.version, selected) == Some(Ordering::Less)).map(|(version, _)| Waiting {
+            version,
             since: self.journal.trial.as_ref().map_or(self.began, |trial| trial.at),
         });
-        let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand);
+        let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand && installed.as_ref() == Some(&refused.from));
         let back = held.map(|refused| Back { from: refused.version.clone(), to: refused.from.clone() });
         let said = back.as_ref().map(Back::words);
         View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), back, preparing }

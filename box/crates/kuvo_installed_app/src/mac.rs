@@ -238,6 +238,9 @@ impl App {
     /// Where the bundle is, as far as putting a version there goes.
     pub fn spot(&self) -> Spot {
         let Some(bundle) = self.bundle() else { return Spot::Not("Kuvo hasn’t said yet where it’s installed. It does once it’s opened.".into()) };
+        if self.exchange_failed(&bundle) {
+            return Spot::Not("Kuvo couldn’t replace this copy in Applications. Update it from the account that installed it, or install a new copy from kuvo.run/download.".into());
+        }
         spot(&bundle, &self.versions())
     }
 
@@ -330,6 +333,7 @@ fn can_exchange(bundle: &Path, parent: &Path) -> bool {
 // alone is never evidence that it's ours. In particular, neither the administrator's
 // directory nor a symlink or a replacement with the right Info.plist will do.
 const SHARED: &str = "shared";
+const EXCHANGE_FAILED: &str = "exchange-failed";
 
 fn identity(bundle: &Path) -> io::Result<String> {
     let meta = fs::symlink_metadata(bundle)?;
@@ -340,6 +344,26 @@ fn identity(bundle: &Path) -> io::Result<String> {
 }
 
 impl App {
+    // Only the app's own last attempt can give up on a shared install. macOS
+    // may have denied the updater permission while still allowing the app.
+    fn exchange_failed(&self, bundle: &Path) -> bool {
+        let Some(want) = self.current() else { return false };
+        let Ok(held) = fs::read_to_string(self.version_folder(&want).join(EXCHANGE_FAILED)) else { return false };
+        !writable(bundle) && identity(bundle).is_ok_and(|id| id == held)
+    }
+
+    fn place_from_app(&self) -> io::Result<bool> {
+        let result = self.put_in_place();
+        if result.is_err()
+            && let (Some(bundle), Some(want), Some(previous)) = (self.bundle(), self.current(), self.previous())
+            && !writable(&bundle)
+            && Info::of(&bundle).is_some_and(|at| at.version == previous)
+        {
+            write_whole(&self.version_folder(&want).join(EXCHANGE_FAILED), &identity(&bundle)?)?;
+        }
+        result
+    }
+
     fn shared_bundle(&self, bundle: &Path, version: &str) -> Option<PathBuf> {
         let note = fs::read_to_string(self.version_folder(version).join(SHARED)).ok()?;
         let (key, expected) = note.split_once(' ')?;
@@ -443,7 +467,7 @@ impl App {
         let text = fs::read_to_string(self.folder.join(UPDATER)).ok()?;
         let flag = |name: &str| text.contains(&format!("\"{name}\":true"));
         let process = text.split("\"process\":").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
-        let says = Says { updates: flag("updates"), administrator: flag("administrator"), process };
+        let says = Says { updates: flag("updates") && !self.bundle().is_some_and(|bundle| self.exchange_failed(&bundle)), administrator: flag("administrator"), process };
         // (Still Kuvo's updater, from Kuvo's own folder: its number may be another program's by now.)
         let home = self.folder.parent()?.canonicalize().ok()?;
         let updater = |program: &Path| program.starts_with(&home) && program.file_name().is_some_and(|name| name == "kuvo-box" || name == "kuvo-keeper");
@@ -493,9 +517,8 @@ pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &(dyn Fn(&[String])
         std::thread::sleep(Duration::from_millis(100));
     }
     if !reopen {
-        return i32::from(!app.put_in_place().unwrap_or(false));
+        return i32::from(!app.place_from_app().unwrap_or(false));
     }
-    let _ = app.note_restarts();
     let Some(bundle) = app.bundle() else { return 1 };
     let _ = write_whole(&app.folder.join(HELPER), &format!("{}\n", std::process::id()));
     let done = brought_back(app, &bundle, admin);
@@ -530,14 +553,20 @@ fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle
             seen = Instant::now();
         }
         let gone = seen.elapsed() > GONE;
-        if !running && at != want && asked.is_none() {
-            let _ = app.put_in_place();
+        if !running && at != want && asked.is_none()
+            && app.place_from_app().is_err() && app.exchange_failed(bundle)
+        {
+            open();
+            return finish(1);
         }
         let at = Info::of(bundle).map(|info| info.version);
         let decided = app.previous().is_none() && at == want;
         match (&mut opened, at.as_ref().filter(|at| Some(*at) == want.as_ref())) {
             // (It's in place: opened, and once more where it went before it said that it's open.)
             (None, Some(at)) if !running => {
+                // Only now can the trial open. Waiting for a password or copying the
+                // bundle must never use up the time it has to prove itself.
+                let _ = app.note_restarts();
                 open();
                 opened = Some((at.clone(), 1));
                 seen = Instant::now();
