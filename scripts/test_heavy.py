@@ -1416,10 +1416,14 @@ class SharedCargoTests(unittest.TestCase):
                         '[dependencies]\ncommon={path="../../common"}\n')
                     (project / "src/main.rs").write_text(
                         'fn main() { println!("{} {} %s", env!("CARGO_MANIFEST_DIR"), common::value()); }\n' % name)
+                    (project / "build.rs").write_text(
+                        'fn main() { println!("cargo:rustc-env=HAS_DEBUG_INFO={}", std::env::var("DEBUG").unwrap()); }\n')
                     (project / "tests").mkdir()
                     (project / "tests/identity.rs").write_text(
                         'use std::{path::Path, process::Command};\n'
                         '#[test] fn this_checkout() {\n'
+                        ' assert!(cfg!(debug_assertions));\n'
+                        ' assert_eq!(env!("HAS_DEBUG_INFO"), std::env::var("EXPECTED_DEBUG").unwrap());\n'
                         ' let manifest = env!("CARGO_MANIFEST_DIR");\n'
                         ' assert_eq!(Path::new(manifest), std::env::current_dir().unwrap());\n'
                         ' let bin = env!("CARGO_BIN_EXE_probe");\n'
@@ -1440,7 +1444,8 @@ class SharedCargoTests(unittest.TestCase):
                         result = subprocess.run([project.parent / "scripts" / wrapper, *args],
                                                 cwd=project, env=dict(env, **more),
                                                 capture_output=True, text=True, timeout=120)
-                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                        self.assertNotIn("stripping debug info with `rust-objcopy` failed", result.stderr)
                         return result.stderr
 
                     def said(project):
@@ -1461,8 +1466,10 @@ class SharedCargoTests(unittest.TestCase):
                     self.assertIn("Fresh probe", third)
                     self.assertEqual(said(a), f"{a} 42 a")
                     self.assertEqual(said(b), f"{b} 42 b")
-                    cargo(a, "test", "--offline", "--test", "identity")
-                    cargo(b, "test", "--offline", "--test", "identity")
+                    cargo(a, "test", "--offline", "--test", "identity", EXPECTED_DEBUG="false")
+                    cargo(b, "test", "--offline", "--test", "identity", EXPECTED_DEBUG="false")
+                    cargo(a, "test", "--offline", "--test", "identity",
+                          CARGO_PROFILE_DEV_DEBUG="2", EXPECTED_DEBUG="true")
                     # Direct Cargo and release/explicit destinations are still local.
                     subprocess.run(["cargo", "build", "--offline"], cwd=a, env=env,
                                    check=True, capture_output=True, timeout=120)
@@ -1474,7 +1481,8 @@ class SharedCargoTests(unittest.TestCase):
                     cargo(b, "build", "--offline", "--target-dir", str(explicit))
                     self.assertTrue((explicit / "debug/probe").is_file())
                     self.assertEqual(said(b), f"{b} 42 b")
-                    cargo(b, "test", "--offline", "--test", "identity", KUVO_SHARED_CARGO="0")
+                    cargo(b, "test", "--offline", "--test", "identity",
+                          KUVO_SHARED_CARGO="0", EXPECTED_DEBUG="true")
                     self.assertTrue((b / "target/debug/deps").is_dir())
 
 
