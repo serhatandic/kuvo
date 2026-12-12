@@ -2108,3 +2108,125 @@ async fn a_conversations_caps_show_the_plans_use_and_the_cap_in_force() {
     let (status, _) = call(http::Method::GET, "?conversation=bot_mira&session=mira", Value::Null).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// Saves `value`'s parts of the usage settings, as Settings and the Activity card do.
+async fn save_settings(routes: &kuvo_server::Dispatcher, value: Value) {
+    let answer = routes.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::PUT, path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: http::HeaderMap::new(),
+        body: value.to_string().into(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{value}");
+}
+
+/// The feed an open Activity card follows tells of a cap changed in the setup, whichever computer
+/// changed it, as it tells of a reading; another setting isn't news there.
+#[tokio::test]
+async fn the_limits_feed_tells_of_a_changed_cap_and_of_no_other_setting() {
+    use http_body_util::BodyExt;
+    use std::time::Duration;
+    /// Whether the feed says something changed `within` this long.
+    async fn changes(feed: &mut kuvo_server::Body, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            loop {
+                let frame = feed.frame().await.expect("the feed ended").unwrap();
+                let Ok(lines) = frame.into_data() else { continue };
+                if lines.split(|byte| *byte == b'\n').filter(|line| !line.is_empty())
+                    .any(|line| serde_json::from_slice::<Value>(line).unwrap()["changed"] == true)
+                {
+                    return;
+                }
+            }
+        }).await.is_ok()
+    }
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs, None);
+    register_refresh(&mut routes, service, |_, _| async { false }, || async {});
+    let routes = routes.build(kuvo_server::LineTiming::default());
+    let answer = routes.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::GET, path: "kuvo/agents/api/kuvo/limits/events".into(), headers: http::HeaderMap::new(),
+        body: Default::default(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let mut feed = answer.body;
+    let (quiet, soon) = (Duration::from_millis(500), Duration::from_secs(10));
+    assert!(changes(&mut feed, soon).await, "it says so as it opens");
+    // (Opening it also asks for a read, which says when it's done.)
+    while changes(&mut feed, quiet).await {}
+
+    save_settings(&routes, json!({(kuvo_setup::auto_archive::DAYS): 30})).await;
+    assert!(!changes(&mut feed, quiet).await, "not a cap");
+    for weekly in [80, 65] {
+        save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":weekly}}})).await;
+        assert!(changes(&mut feed, soon).await, "the cap is {weekly}% now");
+        while changes(&mut feed, quiet).await {}
+    }
+}
+
+/// Another computer's: the bot there that started a conversation here, whose cap is the strictest,
+/// and its newer reading of the same account. What holds the next turn and what the card shows are
+/// one cap and one reading, also once the reset passed unread, and after a reading with room.
+#[tokio::test]
+async fn another_computers_cap_and_reading_hold_a_turn_and_show_alike() {
+    use crate::usage::readings::Source;
+    use kuvo_engine::PlanReading;
+    let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut made = Vec::new();
+    for (home, key) in homes.iter().zip(["here", "studio"]) {
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), key.into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+        let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), key.into(), key.into());
+        // (The setup stops when dropped.)
+        made.push((service, prefs, setup));
+    }
+    let (here, studio) = (&made[0].0, &made[1].0);
+    let mut routes = Registry::new();
+    settings::register(&mut routes, made[0].1.clone(), None);
+    let routes = routes.build(kuvo_server::LineTiming::default());
+    save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":80},"conversations":{"bot_far":{"weekly":65}}}})).await;
+
+    let max = Account { provider: "claude-max".into(), service: Provider::Claude, account: Some("max".into()), label: Some("Max".into()),
+        identity: Some(Account::identity_of("max")), sign_in: "max".into(), login: None, notice_card: None };
+    let week = |used: f64, read: u64, resets_at: u64| Window { id: "seven_day".into(), used, name: None, model: None,
+        minutes: Some(10080), resets_at: Some(resets_at), amount: None, read, source: Source::Usage };
+    let (at, minute) = (now(), 60_000);
+    let (heard, reset) = (at + minute, at + 60 * minute);
+    let started = ["ses_here".to_owned(), "ses_far".to_owned(), "bot_far".to_owned()];
+    let own = &started[..1];
+    let holds = |conversations: &[String], now: u64| here.plan_cap_at("claude-max", "opus", conversations, now);
+    let shows = |conversations: &[String], now: u64| {
+        let week = here.plan_meters_at("claude-max", "opus", conversations, now).unwrap().remove(1);
+        (week.reading, week.cap.map(|cap| (cap.percent, cap.from, cap.whose)))
+    };
+    let leads = Some((65, "lead", Some("bot_far".to_owned())));
+
+    here.observe(max.clone(), vec![week(0.5, at, reset)], at).unwrap();
+    assert!(holds(&started, at).is_none());
+    assert_eq!(shows(&started, at), (PlanReading::Used(0.5), leads.clone()));
+
+    // Studio used more of it since.
+    studio.observe(max.clone(), vec![week(0.66, heard, reset)], heard).unwrap();
+    here.peer_roster(&BTreeMap::from([("studio".into(), "Studio".into())]), None, heard);
+    here.take_peer("studio", "Studio", Reading::from(&studio.peer_snapshot(None, heard).wire(), heard, None).unwrap(), heard);
+    let held = holds(&started, heard).expect("held at the bot's 65%");
+    assert_eq!((held.percent, held.from.as_deref(), held.whose.as_deref()), (65, Some("lead"), Some("bot_far")));
+    assert_eq!(shows(&started, heard), (PlanReading::Used(0.66), leads.clone()));
+    // (One it didn't start follows the 80%, which isn't reached.)
+    assert!(holds(own, heard).is_none());
+    assert_eq!(shows(own, heard).1.map(|cap| cap.0), Some(80));
+
+    // Nothing read since the reset: no reading is shown, and what waits isn't let go on that.
+    assert!(!here.plan_cap_cleared_at("claude-max", &started, &held, reset));
+    assert_eq!(shows(&started, reset), (PlanReading::Resetting, leads.clone()));
+    let after = reset + minute;
+    here.observe(max, vec![week(0.02, after, reset + 10080 * minute)], after).unwrap();
+    assert!(here.plan_cap_cleared_at("claude-max", &started, &held, after) && holds(&started, after).is_none());
+    assert_eq!(shows(&started, after), (PlanReading::Used(0.02), leads));
+}
