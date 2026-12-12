@@ -18,7 +18,9 @@ conversation's authenticated loopback HTTP connection.
   credential, even if a computer missed the removal while away.
 - On each `tools/list`, read that index afresh, select the apps available in the conversation's
   folder (including Marketplace bot scope), and collect their MCP tool descriptors. A failure
-  in one app does not remove the rest. The names are `integration_<app-id>__<tool>` under the
+  in one app does not remove the rest: it is asked again after 5 seconds, then after twice as
+  long each time (30 minutes at most) while a conversation still has it, and only the
+  conversations whose list went without it are told once it answers. The names are `integration_<app-id>__<tool>` under the
   existing MCP server name. Preserve the tool's description, input schema and result. Never
   expose the connection's internal key in a descriptor. Keep direct names within the common
   model tool-name constraints; all original names can be addressed via the generic tools.
