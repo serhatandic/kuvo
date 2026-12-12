@@ -600,6 +600,13 @@ every client, and with no client connected.
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
+- **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
+  asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
+  yours on its way, until a list has it and its row's own take their place; and `answerFailed`,
+  said before why, for an answer to an ask that didn't go. Every action goes by the message's id,
+  so the box settles one that arrived or went meanwhile. A save refused because the message went,
+  was taken back or was changed meanwhile says `note`: what to say beside the change still held.
+  A box before these says none: a client offers as above, and says it in its own words.
 
 ### Undo a coding-agent message
 

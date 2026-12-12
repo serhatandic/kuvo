@@ -1589,7 +1589,7 @@ impl Delivery {
         if given.revision != saved.revision {
             return Err(Refusal::json(
                 StatusCode::CONFLICT,
-                json!({ "message": "It was changed meanwhile.", "revision": saved.revision }),
+                json!({ "message": "It was changed meanwhile.", "revision": saved.revision, "note": crate::queue::edit::STALE_NOTE }),
             ));
         }
         let local = target.owner == "here";
