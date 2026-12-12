@@ -145,8 +145,8 @@ impl Timing {
     }
 }
 
-/// The app this home's Kuvo updates, there or not; none on a computer that has none of its own: a Mac,
-/// whose app updates itself, and a Linux inside Windows.
+/// The app this home's Kuvo updates, there or not; none on a computer that has none of its own: a Linux
+/// inside Windows. A Mac's is where it last said it opened from (`kuvo_installed_app::mac`).
 pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     let account = home.root().parent().ok_or_else(|| io::Error::other("Kuvo’s home has no folder"))?;
     if is_scratch(home)? {
@@ -156,9 +156,13 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
         if real(account) == real(&kuvo_os::platform::Account::current()?.home) {
             return Ok(None);
         }
-        let given = std::env::var_os("KUVO_TEST_APP_FOLDER").map(std::path::PathBuf::from);
+        let given = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
         let inside = |folder: &std::path::PathBuf| folder.starts_with(account) && folder.components().all(|part| part != std::path::Component::ParentDir);
-        if let Some(folder) = given.filter(inside) {
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = given("KUVO_TEST_MAC_APP_FOLDER").filter(inside) {
+            return Ok(Some(App::mac(folder)));
+        }
+        if let Some(folder) = given("KUVO_TEST_APP_FOLDER").filter(inside) {
             return Ok(Some(App::at(folder)));
         }
         #[cfg(target_os = "linux")]
@@ -171,8 +175,11 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     #[cfg(target_os = "linux")]
     return Ok((Platform::current() == Platform::Linux && crate::fleet::checked_home(home, account)).then(|| App::in_home(account)));
     #[cfg(target_os = "macos")]
-    Ok(None)
+    Ok(crate::fleet::checked_home(home, account).then(|| App::mac(home.root().join(MAC_FOLDER))))
 }
+
+/// The app's folder of a Mac, in Kuvo's home (`kuvo_installed_app::mac`).
+pub const MAC_FOLDER: &str = "app";
 
 /// Keeps this home's app up to date for as long as it's polled; `checks`: a person asked to look now. It
 /// never ends by itself, and where there's no such app it does nothing.
@@ -192,6 +199,8 @@ async fn follow(place: Arc<Place>, timing: Timing, checks: &Notify) {
     let mut files = watch::FileSet::new(watch::WatchHub::default());
     let (home, app) = (&place.home, &place.app);
     files.set_files(vec![
+        app.folder().join("where"),
+        app.folder().join("sparkle"),
         app.folder().join("current"),
         app.open_file(),
         app.openings_file(),

@@ -12,6 +12,10 @@ impl App {
     /// The app's programs that run now, each by its number and its program's path. (The box's own
     /// programs in a version's folder aren't the app.)
     pub fn running(&self) -> Vec<(u32, PathBuf)> {
+        #[cfg(target_os = "macos")]
+        if self.mac {
+            return self.mac_running();
+        }
         // (By the folder it's in, which is there also once the app isn't.)
         let folder = match (self.folder.parent().map(Path::canonicalize), self.folder.file_name()) {
             (Some(Ok(parent)), Some(name)) => parent.join(name),
@@ -29,7 +33,8 @@ impl App {
 
     /// The versions that are open, by their folders' names.
     pub(crate) fn open_versions(&self) -> Vec<std::ffi::OsString> {
-        self.running().iter().filter_map(|(_, program)| Some(program.parent()?.file_name()?.to_owned())).collect()
+        let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
+        self.running().iter().filter_map(|(_, program)| Some(program.strip_prefix(&versions).or_else(|_| program.strip_prefix(self.versions())).ok()?.components().next()?.as_os_str().to_owned())).collect()
     }
 
     pub fn is_open(&self) -> bool {

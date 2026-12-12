@@ -1,0 +1,483 @@
+// The Mac's app, updated by its computer's own Kuvo as on Windows and Linux
+// (docs/architecture/updates-unstoppable.md, "The Mac").
+//
+// Real: the keeper, the box and their signed releases; the app's folder; bundles signed (ad hoc) and opened
+// by macOS, in an Applications folder of the test's own, swapped in place; a web server in place of GitHub.
+// A stand-in: the bundle's program (`kuvo-app-stand-in`), which opens no window, and does what the app does
+// on a Mac: it says where it is and that it's open, and as Restart to Update is pressed it starts its own
+// program to bring it back. An administrator is a script of the test's that makes the folder writable for
+// as long as what's run as one runs.
+//
+//   KUVO_BOX_BIN=… KUVO_CONFORMANCE_APP_BIN=<kuvo-app-stand-in> node --test --test-concurrency=1 protocol/conformance/app-updates-mac.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import { readJSON, request, until, write } from "./adapter.mjs";
+import { digest } from "./install-media.mjs";
+import { computer } from "./installed-app.mjs";
+
+const mac = process.platform === "darwin";
+// For the run in the user's own Terminal (~/.kuvo-code-build/mac-update-proof/prove-updater.sh): the bundles
+// signed with this identity (the Developer ID), with the hardened runtime, as Kuvo's app is; the app in this
+// Applications folder (/Applications); and an administrator who is asked for their password, as a person is.
+const SIGN = process.env.KUVO_TEST_MAC_SIGN;
+const APPLICATIONS = process.env.KUVO_TEST_MAC_APPLICATIONS;
+const REAL_ADMIN = process.env.KUVO_TEST_MAC_REAL_ADMIN === "1";
+const skip = !mac && "the Mac's app is a Mac's";
+const lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+/** Signs a bundle: ad hoc, or as the run in the user's Terminal says. */
+const sign = app => execFileSync("/usr/bin/codesign", SIGN ? ["--force", "--sign", SIGN, "--options", "runtime", "--timestamp", app] : ["--force", "--sign", "-", app], { stdio: "ignore" });
+
+/** A bundle of `version` in `folder`, which opens as `opens` says (`stays`, `crashes`, `hangs`, `lies`), signed
+ *  ad hoc. Its ID is the computer's own, so no other test's app is ever taken for it. */
+function bundle(pc, version, opens = "stays", folder = pc.made) {
+  const app = path.join(folder, `${version}-${opens}`, "Kuvo Test.app");
+  fs.rmSync(path.dirname(app), { recursive: true, force: true });
+  write(path.join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleExecutable</key><string>kuvo</string>
+	<key>CFBundleIdentifier</key><string>${pc.id}</string>
+	<key>CFBundleName</key><string>Kuvo Test</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>${version}</string>
+	<key>LSMinimumSystemVersion</key><string>${opens === "future" ? "99.0" : "13.0"}</string>
+	<key>LSUIElement</key><true/>
+	<key>KuvoUpdates</key><true/>
+</dict></plist>
+`);
+  write(path.join(app, "Contents/MacOS/kuvo"), fs.readFileSync(process.env.KUVO_CONFORMANCE_APP_BIN), { mode: 0o755 });
+  write(path.join(app, "Contents/Resources/test-stand-in"), `stand-in ${version} ${opens === "future" ? "stays" : opens}\n`);
+  write(path.join(app, "Contents/Resources/test-app-folder"), pc.appFolder);
+  if (!REAL_ADMIN) write(path.join(app, "Contents/Resources/test-admin"), pc.admin);
+  sign(app);
+  return app;
+}
+
+/** A Mac's computer: its Kuvo runs 0.8.0, and the app of `version` is in its Applications folder. */
+async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needsAdmin = false, env = {} } = {}) {
+  const id = `run.kuvo.code.updatetest${process.pid}${Math.floor(Math.random() * 1e6)}`;
+  // (Registered before the bench's own, which takes the home away: it runs first.)
+  let cleanUp = async () => {};
+  t.after(() => cleanUp());
+  const pc = await computer(t, { app: null, env: { KUVO_TEST_APP_PROVES: "6000", ...env } });
+  // (Set before the keeper reads it: it's started again with it.)
+  await pc.powerGoes();
+  const appFolder = path.join(pc.home, "app");
+  pc.env.KUVO_TEST_MAC_APP_FOLDER = appFolder;
+  const applications = APPLICATIONS ?? path.join(path.dirname(pc.home), "Applications");
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-mac-app-"));
+  const admin = path.join(made, "admin.sh");
+  // (An administrator: the folder is writable for as long as what's run as one runs. It's run as this
+  // account all the same.)
+  write(admin, `#!/bin/sh\nchmod u+w "${applications}"\n"$@"\ncode=$?\nchmod u-w "${applications}"\necho "$(date +%s) $code" >> "${made}/admin.log"\nexit $code\n`, { mode: 0o755 });
+  const mine = { ...pc, id, appFolder, applications, made, admin, seen: new Set() };
+  mine.app = path.join(applications, `Kuvo Test ${id.slice(-8)}.app`);
+  mine.put = (version, opens, { asAdmin = false } = {}) => {
+    fs.mkdirSync(applications, { recursive: true });
+    const from = bundle(mine, version, opens);
+    if (asAdmin) {
+      // (Put there by an administrator: this account can't change it.)
+      execFileSync("/usr/bin/sudo", ["-n", "/bin/rm", "-rf", mine.app]);
+      execFileSync("/usr/bin/sudo", ["-n", "/usr/bin/ditto", from, mine.app]);
+      execFileSync("/usr/bin/sudo", ["-n", "/usr/sbin/chown", "-R", "root:wheel", mine.app]);
+      return;
+    }
+    fs.rmSync(mine.app, { recursive: true, force: true });
+    execFileSync("/usr/bin/ditto", [from, mine.app]);
+  };
+  mine.at = () => /<key>CFBundleShortVersionString<\/key><string>([^<]+)</.exec(fs.readFileSync(path.join(mine.app, "Contents/Info.plist"), "utf8"))?.[1];
+  mine.read = name => fs.existsSync(path.join(appFolder, name)) ? fs.readFileSync(path.join(appFolder, name), "utf8").trim() : undefined;
+  mine.kept = () => fs.existsSync(path.join(appFolder, "versions")) ? fs.readdirSync(path.join(appFolder, "versions")).sort() : [];
+  /** The app opened by macOS, as a person opens it; it's open once it says so. */
+  mine.open = async (at = mine.app, { says = true } = {}) => {
+    const before = mine.read("open");
+    execFileSync("/usr/bin/open", [at]);
+    if (!says) return;
+    await until(() => mine.read("open") && mine.read("open") !== before, () => `the app should open\n${mine.log()}`, 30000, 50);
+    return mine.opened();
+  };
+  /** The app that said last that it's open. */
+  mine.opened = () => {
+    const [version, pid] = mine.read("open").split(" ");
+    mine.seen.add(Number(pid));
+    return { version, pid: Number(pid) };
+  };
+  /** Asks the app that's open to close, restart (Restart to Update) or quit (⌘Q). */
+  mine.ask = (one, what) => write(path.join(appFolder, `test-${one.pid}`), what);
+  mine.gone = one => until(() => !runs(one.pid), `the app (${one.pid}) should be gone`, 20000);
+  mine.offerMac = (version, opens = "stays") => {
+    const from = bundle(mine, version, opens);
+    const zip = path.join(made, `app-${version}-${opens}.zip`);
+    fs.rmSync(zip, { force: true });
+    execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", from, zip]);
+    const bytes = fs.readFileSync(zip);
+    const unpacked = Number(execFileSync("/usr/bin/du", ["-sk", from], { encoding: "utf8" }).split("\t")[0]) * 1024;
+    pc.feed.files.set(`/app-${version}.zip`, bytes);
+    pc.offer(version, { apps: { url: `${pc.feed.url}/app-${version}.zip`, sha256: digest(bytes), size: bytes.length, unpacked } });
+  };
+  mine.ready = version => until(() => mine.kept().includes(`v_${version}`) && mine.read("current") === `v_${version}`, () => `${version} should be ready and chosen\n${mine.log()}`, 90000);
+  mine.settled = why => until(() => !mine.read("previous") && !readJSON(path.join(appFolder, "update.json")).trial, () => `${why}\n${mine.log()}`, 60000);
+  const log = pc.log;
+  mine.log = () => [log(), `app at ${fs.existsSync(mine.app) ? mine.at() : "gone"}; kept ${mine.kept().join(" ")}`, ...["current", "previous", "placed", "where", "open", "openings", "updater.json", "update.json", "sparkle"].map(name => `${name}: ${mine.read(name)}`), fs.existsSync(path.join(made, "admin.log")) ? fs.readFileSync(path.join(made, "admin.log"), "utf8") : ""].join("\n");
+  cleanUp = async () => {
+    // (What macOS opened of the test's app, by the processes it said it is; nothing else.)
+    for (const note of [mine.read("openings") ?? "", mine.read("restarting") ?? ""].join("\n").split("\n")) {
+      const pid = Number(note.split(" ")[2] ?? note);
+      if (pid) mine.seen.add(pid);
+    }
+    for (const pid of mine.seen) {
+      const program = spawnSync("/bin/ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).stdout.trim();
+      if (program.startsWith(fs.realpathSync(path.dirname(pc.home))) || program.startsWith(path.dirname(pc.home)) || program.includes(made) || program.startsWith(mine.app)) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    if (!APPLICATIONS) try { fs.chmodSync(applications, 0o755); } catch {}
+    // (Only the test's own app, in a shared Applications folder; as an administrator where one put it there.)
+    for (const one of [mine.app, path.join(applications, ".kuvo-update")]) {
+      if (APPLICATIONS && fs.existsSync(one) && (one === mine.app || REAL_ADMIN)) {
+        if (REAL_ADMIN) spawnSync("/usr/bin/sudo", ["-n", "/bin/rm", "-rf", one]); else fs.rmSync(one, { recursive: true, force: true });
+      }
+    }
+    for (const folder of [APPLICATIONS ? path.dirname(mine.app) : applications, made, appFolder]) {
+      const found = APPLICATIONS && folder === path.dirname(mine.app) ? [mine.app] : findBundles(folder);
+      if (fs.existsSync(folder)) spawnSync(lsregister, ["-u", ...found], { stdio: "ignore" });
+    }
+    fs.rmSync(made, { recursive: true, force: true });
+  };
+  if (version) {
+    mine.put(version, opens, { asAdmin: needsAdmin && REAL_ADMIN });
+    // (It was opened before, and said where it is.)
+    write(path.join(appFolder, "where"), `${mine.app}\n`);
+  }
+  pc.start();
+  await pc.on("0.8.0");
+  return mine;
+}
+
+function findBundles(folder) {
+  const found = [];
+  const walk = (at, depth) => {
+    for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+      const full = path.join(at, entry.name);
+      if (entry.isDirectory() && fs.existsSync(path.join(full, "Contents/Info.plist"))) found.push(full);
+      else if (entry.isDirectory() && depth < 4) walk(full, depth + 1);
+    }
+  };
+  try { walk(folder, 0); } catch {}
+  return found;
+}
+
+function runs(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+}
+
+// MARK: The update
+
+test("pressed Restart to Update, the Mac's app comes back as the new version in the same place, and the one before goes once it opened", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  assert.equal(old.version, "0.8.0");
+  await until(() => pc.read("updater.json")?.includes('"updates":true'), () => `the updater should say it updates the app\n${pc.log()}`, 30000);
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  // It's ready beside it: the app that's open goes on as it is, and is told a newer one waits.
+  assert.equal(pc.at(), "0.8.0");
+  assert.equal(pc.read("previous"), "v_0.8.0");
+  const box = await pc.on("0.8.1");
+  await until(async () => (await pc.app_(box))?.waiting?.version === "0.8.1", () => `the app should be told 0.8.1 waits\n${pc.log()}`, 30000);
+  pc.ask(old, "restart");
+  await pc.gone(old);
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open by itself\n${pc.log()}`, 60000);
+  pc.opened();
+  assert.equal(pc.at(), "0.8.1");
+  await pc.settled("0.8.1 should stay once it opened");
+  await until(() => pc.kept().length === 0, () => `the one before should go\n${pc.log()}`, 30000);
+  assert.equal(pc.read("placed"), "0.8.1");
+  const after = await pc.app_(box);
+  assert.deepEqual([after.installed, after.waiting, after.said], ["0.8.1", undefined, undefined]);
+});
+
+test("nobody presses it: the Mac's app is the new version the next time it's opened", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  // (Kuvo never restarts by itself while it's open.)
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.equal(runs(old.pid), true);
+  assert.equal(pc.at(), "0.8.0");
+  pc.ask(old, "close");
+  await pc.gone(old);
+  await until(() => pc.at() === "0.8.1", () => `the updater should put 0.8.1 in place once the app is closed\n${pc.log()}`, 30000);
+  const opened = await pc.open();
+  assert.equal(opened.version, "0.8.1");
+  await pc.settled("0.8.1 should stay");
+});
+
+test("quit with ⌘Q, its own program puts the new version in place where the updater can't", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  // (The updater stops, as macOS would stop it changing another's app.)
+  await pc.powerGoes();
+  pc.ask(old, "quit");
+  await pc.gone(old);
+  await until(() => pc.at() === "0.8.1", () => `the app's own program should put 0.8.1 in place\n${pc.log()}`, 30000);
+  pc.start();
+  await pc.on("0.8.1");
+  assert.equal((await pc.open()).version, "0.8.1");
+  await pc.settled("0.8.1 should stay");
+});
+
+// MARK: Going back
+
+test("a new version that doesn't open on a Mac is put back, the one before opens, and it says so once", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.offerMac("0.8.1", "crashes");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  pc.ask(old, "restart");
+  await pc.gone(old);
+  // It's opened, crashes, is opened once more, crashes: the one before is put back and opened.
+  await until(() => pc.read("current") === "v_0.8.0" && pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back and open\n${pc.log()}`, 120000);
+  const back = await pc.app_(box);
+  assert.equal(back.back?.version, "0.8.1");
+  assert.match(back.said, /Kuvo 0\.8\.1 didn’t open, so you’re back on 0\.8\.0\./);
+  // It isn't taken again; a newer one is.
+  pc.offerMac("0.8.2");
+  pc.look();
+  await pc.on("0.8.2");
+  await pc.ready("0.8.2");
+});
+
+test("a new version that opens and never says so is ended and put back", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.offerMac("0.8.1", "hangs");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  pc.ask(old, "restart");
+  await pc.gone(old);
+  await until(() => pc.at() === "0.8.0" && pc.read("current") === "v_0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 120000);
+});
+
+// MARK: What can go wrong
+
+for (const step of ["unpacked", "in its place", "before the switch", "after the switch", "before it's put in place", "after it's put in place", "before it stays", "after it stays"]) {
+  test(`the power goes ${step}: the Mac's app is whole, opens, and the update goes on`, { skip, timeout: 300000 }, async t => {
+    // (The app's part begins well after the updater does, so the cut is in it, and never in the box's own trial.)
+    const pc = await macComputer(t, { env: { KUVO_TEST_APP_SETTLES: "30000" } });
+    pc.offerMac("0.8.1");
+    write(path.join(pc.run, "test-app-cut"), step);
+    pc.look();
+    // Kuvo updates itself first, and the app only then: each waited for on its own (as on Windows and Linux).
+    const updated = () => { try { const last = readJSON(path.join(pc.run, "update.json")).last; return last?.result === "updated" && last.to === "0.8.1"; } catch { return false; } };
+    await until(updated, () => `Kuvo should update itself to 0.8.1 first\n${pc.log()}`, 120000);
+    const late = ["before it stays", "after it stays"].includes(step);
+    if (late) {
+      await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place\n${pc.log()}`, 90000);
+      await pc.open();
+    }
+    await until(() => !fs.existsSync(path.join(pc.run, "test-app-cut")), () => `the updater should be cut short ${step}\n${pc.log()}`, 90000);
+    await pc.powerGoes().catch(() => {});
+    // Whatever the step, what's there opens.
+    assert.ok(["0.8.0", "0.8.1"].includes(pc.at()), pc.log());
+    pc.start();
+    await pc.on("0.8.1");
+    await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place after the power came back\n${pc.log()}`, 90000);
+    if (!late) await pc.open();
+    await pc.settled(`0.8.1 should stay after the power went ${step}`);
+    assert.equal(pc.at(), "0.8.1");
+  });
+}
+
+test("a Mac whose disk is full keeps its app as it is and says why, until there's room", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  write(path.join(pc.run, "test-app-free"), "1000");
+  pc.offerMac("0.8.1");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await until(async () => /enough space/.test((await pc.app_(box))?.said ?? ""), () => `it should say there's no room\n${pc.log()}`, 60000);
+  assert.deepEqual([pc.at(), pc.read("current"), pc.kept()], ["0.8.0", "v_0.8.0", []]);
+  fs.rmSync(path.join(pc.run, "test-app-free"));
+  write(path.join(pc.run, "keeper-check-now"), "");
+  pc.look();
+  await pc.ready("0.8.1");
+});
+
+test("a Mac app that was moved is updated where it is now", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.ask(old, "close");
+  await pc.gone(old);
+  // Moved to a folder of its own, and opened there.
+  const moved = path.join(pc.applications, "Elsewhere", "Kuvo Test.app");
+  fs.mkdirSync(path.dirname(moved), { recursive: true });
+  fs.renameSync(pc.app, moved);
+  pc.app = moved;
+  const there = await pc.open(moved);
+  assert.equal(pc.read("where"), moved);
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  pc.ask(there, "restart");
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open where the app is now\n${pc.log()}`, 60000);
+  assert.equal(pc.at(), "0.8.1");
+  await pc.settled("0.8.1 should stay");
+});
+
+const adminSkip = skip || (APPLICATIONS && !REAL_ADMIN) && "an Applications folder that isn't the test's own is never made read-only";
+
+test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t, { admin: true });
+  const old = await pc.open();
+  if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o555);
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `the updater should say an administrator is needed\n${pc.log()}`, 30000);
+  // The app is closed: nothing is put in place without one.
+  pc.ask(old, "close");
+  await pc.gone(old);
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.equal(pc.at(), "0.8.0");
+  const again = await pc.open();
+  pc.ask(again, "restart");
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open once an administrator let it\n${pc.log()}`, 90000);
+  await pc.settled("0.8.1 should stay");
+  await until(() => !fs.existsSync(path.join(pc.applications, ".kuvo-update")), () => `what the administrator kept should go\n${pc.log()}`, 30000);
+  if (REAL_ADMIN) return;
+  await until(() => fs.existsSync(path.join(pc.made, "admin.log")), "what was run as an administrator should end", 10000);
+  assert.equal(fs.readFileSync(path.join(pc.made, "admin.log"), "utf8").trim().split("\n").length, 1, "asked once");
+  assert.equal(fs.statSync(pc.applications).mode & 0o200, 0, "the folder is as it was");
+  fs.chmodSync(pc.applications, 0o755);
+});
+
+test("where only an administrator may change the Mac's app, a version that doesn't open is put back as well", { skip: adminSkip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t, { admin: true });
+  const old = await pc.open();
+  if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o555);
+  pc.offerMac("0.8.1", "crashes");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  pc.ask(old, "restart");
+  await until(() => pc.read("current") === "v_0.8.0" && pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 150000);
+  await until(() => !fs.existsSync(path.join(pc.applications, ".kuvo-update")), () => `what the administrator kept should go\n${pc.log()}`, 30000);
+  if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o755);
+});
+
+test("a Mac app put by another account where this one may change the folder isn't updated from this account, and says why", { skip: skip || REAL_ADMIN && "not with a real administrator", timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  // (Its folders read-only to this account, in a folder it may change: as another account's install.)
+  const contents = ["", "Contents", "Contents/MacOS", "Contents/Resources"].map(part => path.join(pc.app, part));
+  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o555);
+  t.after(() => { for (const folder of contents.reverse()) try { fs.chmodSync(folder, 0o755); } catch {} });
+  pc.offerMac("0.8.1");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await until(async () => /another account/.test((await pc.app_(box))?.said ?? ""), () => `it should say why\n${pc.log()}`, 60000);
+  assert.ok(pc.read("updater.json")?.includes('"updates":false'), "Sparkle updates it while Macs cross over");
+  pc.ask(old, "close");
+  await pc.gone(old);
+  assert.equal(pc.at(), "0.8.0");
+  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o755);
+});
+
+test("a new version not signed as the app is, or for a newer macOS, isn't used", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  await pc.open();
+  pc.offerMac("0.8.1", "future");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await until(async () => /needs macOS 99\.0/.test((await pc.app_(box))?.said ?? ""), () => `it should say why\n${pc.log()}`, 60000);
+  assert.deepEqual([pc.at(), pc.read("current"), pc.kept()], ["0.8.0", "v_0.8.0", []]);
+  // One whose ID is another app's: not Kuvo.
+  const other = { ...pc, id: "com.example.other" };
+  const from = bundle(other, "0.8.2");
+  const zip = path.join(pc.made, "other.zip");
+  execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", from, zip]);
+  const bytes = fs.readFileSync(zip);
+  pc.feed.files.set("/app-0.8.2.zip", bytes);
+  pc.offer("0.8.2", { apps: { url: `${pc.feed.url}/app-0.8.2.zip`, sha256: digest(bytes), size: bytes.length, unpacked: 10_000_000 } });
+  pc.look();
+  const newer = await pc.on("0.8.2");
+  await until(async () => /isn’t signed as Kuvo is|isn’t packed/.test((await pc.app_(newer))?.said ?? ""), () => `it should say why\n${pc.log()}`, 60000);
+  assert.equal(pc.at(), "0.8.0");
+});
+
+// MARK: From Sparkle
+
+test("an app that still updates with Sparkle is left to it; once it opens with the updater, the updater takes over", { skip, timeout: 300000 }, async t => {
+  // An app from before the updater: it says nothing of where it is.
+  const pc = await macComputer(t, { version: null });
+  pc.put("0.8.0");
+  fs.writeFileSync(path.join(pc.app, "Contents/Resources/test-app-folder"), path.join(pc.made, "nowhere"));
+  sign(pc.app);
+  execFileSync("/usr/bin/open", [pc.app]);
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.deepEqual([pc.at(), pc.kept()], ["0.8.0", []], "nothing is done to an app the updater doesn't know");
+  const nowhere = path.join(pc.made, "nowhere", "open");
+  await until(() => fs.existsSync(nowhere), "the app from before should open", 30000);
+  const before = { pid: Number(fs.readFileSync(nowhere, "utf8").split(" ")[1]) };
+  pc.seen.add(before.pid);
+  process.kill(before.pid, "SIGKILL");
+  await pc.gone(before);
+  // Sparkle puts the first version with the updater there, and it opens with Sparkle still.
+  pc.put("0.8.1");
+  write(path.join(pc.appFolder, "sparkle"), "");
+  const first = await pc.open();
+  pc.offerMac("0.8.2");
+  pc.look();
+  await pc.on("0.8.2");
+  pc.ask(first, "close");
+  await pc.gone(first);
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.deepEqual([pc.at(), pc.kept()], ["0.8.1", []], "where Sparkle may install as the app quits, nothing is put there");
+  // It opens with the updater: the updater takes it from there.
+  fs.rmSync(path.join(pc.appFolder, "sparkle"));
+  const second = await pc.open();
+  await pc.ready("0.8.2");
+  pc.ask(second, "restart");
+  await until(() => pc.read("open")?.startsWith("0.8.2 "), () => `0.8.2 should open\n${pc.log()}`, 60000);
+  await pc.settled("0.8.2 should stay");
+});
+
+test("a version put there by another (Sparkle, a person) is what opens, and is never swapped over", { skip, timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  pc.offerMac("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  pc.ask(old, "close");
+  await pc.gone(old);
+  await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place\n${pc.log()}`, 30000);
+  // A newer one is put there by hand.
+  pc.put("0.8.3");
+  const opened = await pc.open();
+  assert.equal(opened.version, "0.8.3");
+  await until(() => pc.read("current") === "v_0.8.3" && !pc.read("previous"), () => `0.8.3 should be taken as what opens\n${pc.log()}`, 30000);
+  assert.equal(pc.at(), "0.8.3");
+  assert.ok(request);
+});

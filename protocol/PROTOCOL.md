@@ -1488,6 +1488,9 @@ takes in has been taken in.
 - It gives the box its worktree records (`POST kuvo/worktrees/record`). <!-- compat: 0.7 worktrees -->
 - Its kit (`bots/kit.json`, `wakes/timezone`, `KUVO_TZ`), carried into the box's own facts. <!-- compat: 0.7 bot-kit -->
 - Its agents bridge's installs and copied sign-ins in `agents/runtime`, taken away. <!-- compat: 0.7 agents-runtime -->
+- Its app updates with Sparkle (as do the betas before the Mac's updater did it): the versions after it carry
+  Sparkle still and use it where their Mac's updater doesn't update the app, and the updater leaves an app
+  that opened with Sparkle alone (`~/.kuvo-code/app/sparkle`); `appcast.xml` stays. <!-- compat: 0.7 sparkle -->
 - Plan limits from before `rows`: each box's `accounts` keep peer readings' numbers. <!-- compat: 0.7 limits-own-numbers -->
 - Its own group chats (`groups.json`), moved into the coding agents' bridge once. <!-- compat: 0.7 mac-group-chats -->
 - Its Settings › Git, given to each box once (`POST kuvo/git/settings/move`). <!-- compat: 0.7 mac-git-settings -->

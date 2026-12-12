@@ -29,7 +29,7 @@ use crate::{
 /// comes meanwhile isn't held up by what this has open.)
 pub const NEXT: &str = ".next";
 /// In a version's folder, the sum of the pack it was made from: what says it's whole and which it is.
-const MADE_FROM: &str = "made-from";
+use kuvo_installed_app::versions::MADE_FROM;
 /// What stays free on the disk besides: agents work there too.
 const ROOM: u64 = 500_000_000;
 /// How long the new version has to say what it is. (Its first run is also a virus scan's first look.)
@@ -142,7 +142,7 @@ pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Pro
         let (place, target, next) = (place.clone(), target.clone(), next.clone());
         threads::own_thread("app-update", move || {
             process::lower_this_thread();
-            unpack_whole(&place, &target, pack, kept, &next)
+            if place.app.is_mac() { unpack_bundle(&place, &target, pack, &next) } else { unpack_whole(&place, &target, pack, kept, &next) }
         })
         .await?
     };
@@ -314,6 +314,56 @@ fn unpack_whole(place: &Place, target: &Target, pack: File, kept: File, next: &P
     Ok(())
 }
 
+/// A version's program in its folder `next`: a Mac's is in its bundle.
+fn program_in(place: &Place, next: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if place.app.is_mac() {
+        use kuvo_installed_app::mac::{BUNDLE, Info};
+        let bundle = next.join(BUNDLE);
+        return Info::of(&bundle).map_or_else(|| bundle.join("Contents/MacOS/kuvo"), |info| info.program(&bundle));
+    }
+    let _ = place;
+    next.join(PROGRAM)
+}
+
+/// A Mac's version in `next`: its bundle, out of the pack as `ditto` packed it (the signature and the
+/// notarization stay whole), named so that macOS passes it over until it's where the app is. It's Kuvo,
+/// the version the release says, signed as the one in place is, and made for this Mac.
+fn unpack_bundle(place: &Place, target: &Target, pack: File, next: &Path) -> Result<(), Problem> {
+    #[cfg(target_os = "macos")]
+    {
+        use kuvo_installed_app::mac::{BUNDLE, Info, verify};
+        drop(pack);
+        remove_folder(next)?;
+        fs::create_dir(next)?;
+        let unpacked = next.join("unpacked");
+        let path = place.downloads().join(format!("{}.part", target.pack.sha256));
+        let done = std::process::Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&path).arg(&unpacked).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        place.go_on()?;
+        let found: Vec<_> = fs::read_dir(&unpacked).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        let [bundle] = &found[..] else { return Err(wrong()) };
+        if !done.success() || bundle.extension().is_none_or(|kind| kind != "app") || !fs::symlink_metadata(bundle).is_ok_and(|there| there.is_dir()) {
+            return Err(wrong());
+        }
+        fs::rename(bundle, next.join(BUNDLE))?;
+        fs::remove_dir(&unpacked)?;
+        let new = next.join(BUNDLE);
+        let (Some(info), Some(there)) = (Info::of(&new), place.app.bundle()) else { return Err(wrong()) };
+        if info.version != target.version {
+            return Err(wrong());
+        }
+        verify(&new, &there).map_err(Problem::Said)?;
+        fs::write(next.join(MADE_FROM), &target.pack.sha256)?;
+        files::sync_tree(next, &place.app.versions())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (place, target, pack, next);
+        Err(wrong())
+    }
+}
+
 /// What installs the box's release on Linux, as the version it's for has it.
 const INSTALLER: &str = "kuvo-install";
 /// A pack's files: those and no others, each a plain one, and all of them.
@@ -371,7 +421,7 @@ fn carry_release(place: &Place, target: &Target, mut pack: File, folder: &Path) 
 /// Runs the new version's program where it is, with a deadline: that it loads here, and that it's the
 /// version its release says.
 async fn try_it(place: &Arc<Place>, target: &Target, next: &Path) -> Result<(), Problem> {
-    let program = next.join(PROGRAM);
+    let program = program_in(place, next);
     let asked = program.clone();
     if let Some(lacks) = threads::own_thread("app-update", move || lacks(&asked)).await?? {
         return Err(Problem::Said(lacks));

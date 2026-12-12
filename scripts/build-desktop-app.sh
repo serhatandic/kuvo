@@ -237,6 +237,8 @@ if [ -n "$FEED_URL" ]; then
     put SUPublicEDKey string "$UPDATE_PUBLIC_KEY"
     put SUEnableAutomaticChecks bool true
     put SUVerifyUpdateBeforeExtraction bool true
+    # (And its Mac's own Kuvo updates it: a build that names no feed, one to try, is never replaced.)
+    put KuvoUpdates bool true
 fi
 plutil -lint "$INFO" >/dev/null
 
