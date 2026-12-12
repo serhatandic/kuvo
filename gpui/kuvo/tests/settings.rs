@@ -3009,8 +3009,10 @@ fn an_api_key_is_added_for_my_bots_by_default(cx: &mut TestAppContext) {
     click(cx, "menu-item-API Key");
     assert!(shown(cx, "settings-form") && shown(cx, "settings-form-who-bots"));
     assert!(!shown(cx, "settings-form-bots-picks"), "My Bots: no faces to pick");
+    assert!(form_words(&view, cx).is_empty(), "nothing under the empty Name and Key");
     click(cx, "settings-form-name-field");
     cx.simulate_input("RESEND_API_KEY");
+    assert!(form_words(&view, cx).is_empty() && !view.read_with(cx, |view, cx| view.form().unwrap().read(cx).is_ready()), "no key yet: only Save says so");
     click(cx, "settings-form-value-field");
     cx.simulate_input("re_made_up_0001");
     // Each check got the key as dots.
