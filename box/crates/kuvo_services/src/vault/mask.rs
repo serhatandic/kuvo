@@ -51,6 +51,19 @@ impl Hidden {
     pub fn new(item: impl Into<String>, value: Secret) -> Self {
         Self { item: item.into(), value, exact: false }
     }
+
+    /// A file's `bytes`: as its text, and as base64 and hex (the text's own forms don't cover a
+    /// binary file).
+    pub(super) fn file(item: &str, bytes: &[u8]) -> Vec<Self> {
+        // (One that isn't text is hidden only as its bytes read, not made into text's forms.)
+        let text = std::str::from_utf8(bytes).is_ok();
+        let mut hidden = vec![Self { item: item.into(), value: Secret::new(String::from_utf8_lossy(bytes).into_owned()), exact: !text }];
+        let encoded = Zeroizing::new(STANDARD.encode(bytes));
+        for value in [encoded.to_string(), wrapped(&encoded, 76), wrapped(&encoded, 64), hex::encode(bytes)] {
+            hidden.push(Self { item: item.into(), value: Secret::new(value), exact: true });
+        }
+        hidden
+    }
 }
 
 /// The longest value made into all of its forms (a file's text past this is hidden as written
@@ -185,7 +198,7 @@ fn hide_strings(value: Value, found: &mut impl FnMut(&str)) {
 }
 
 /// Base64 text in lines of `size` columns.
-pub(super) fn wrapped(encoded: &str, size: usize) -> String {
+fn wrapped(encoded: &str, size: usize) -> String {
     encoded
         .as_bytes()
         .chunks(size)

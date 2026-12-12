@@ -297,6 +297,13 @@ advertise `vault.run`.
   at 64 and 76 columns), hex, URL and JSON escapes, line by line for multi-line values; a file also as
   its bytes' base64 and hex. A value over 64 KB is hidden as written and as base64 only. A program that
   prints a value transformed any other way shows it: an agent that may use it could read it anyway.
+- **Hiding in requests.** What an agent writes for the person (`need` and `why` of `vault_ask`, `why` of
+  `vault_run` and of a browser sign-in) is masked the same way as it's taken, before it's cut to length,
+  noted in the activity, kept, or shown on a card, in the bell or in a notice (`hide_known`). Hidden are
+  the values that agent may have from `vault_run` (granted, asking first or not, or allowed once and not
+  used yet). One it may never read (no grant, or only for signing in) isn't looked for, so a request can't
+  confirm a guess of it. If those values can't all be read (the vault locked, its files changed, its
+  setup's list not here yet), the request still goes out with the agent's words left out, and says why.
 - **A bot on another computer.** Values never leave a computer for a command: it runs where its bot
   runs, with that computer's own sealed copy.
 - **Limits left.** Nothing caps how many commands run at once; a program a command left running keeps

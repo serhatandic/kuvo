@@ -7,17 +7,22 @@ use std::{
 
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 use super::{
-    Error, How, Item, Result,
+    Error, Hidden, How, Item, Kind, Result,
     activity::{Action, Entry},
     asks::{Answer, AskKind, Book, Decision, Question},
     helper::millis,
     identity::{Identity, Reader},
+    items::one_line,
+    mask,
     routes::{Local, Resident},
 };
 
 const ONCE_FOR: u64 = 30 * 60_000;
+/// Said for an agent's own words where `hide_known` couldn't check them.
+pub(super) const UNCHECKED: &str = "What it wrote isn’t shown: this computer’s vault couldn’t be read to check it for saved values.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -321,6 +326,42 @@ impl Resident {
         }
         answer.acknowledge()?;
         Ok(Ok(allowed))
+    }
+
+    /// The `words` a request says to the person, with every value `caller` may have from
+    /// `vault_run` hidden as in its output: they're kept on disk, and show in the bell, the chat
+    /// and notices. None where that can't be checked (the vault locked, a value that can't be
+    /// read): the words are then left out. It allows nothing, asks nobody, and says no value or
+    /// reason anywhere.
+    pub(super) async fn hide_known<const N: usize>(&self, caller: &Identity, words: [String; N]) -> Option<[String; N]> {
+        let caller = caller.clone();
+        self.on_lane(move |resident| resident.with(|local| {
+            local.vault.check_whole()?;
+            let grants = local.vault.grants()?;
+            let mut hidden = Vec::new();
+            for item in local.vault.items()?.into_iter().filter(Item::for_commands) {
+                if caller.grant(&item, &grants, false).is_none() && !resident.broker.has_once(&caller, &item.id, false) {
+                    continue;
+                }
+                for (field, value) in local.vault.values(&item.id)? {
+                    if item.kind == Kind::File && field == "file" {
+                        let bytes = Zeroizing::new(super::crypto::decode_base64(value.expose()));
+                        hidden.extend(Hidden::file(&item.name, &bytes));
+                    } else {
+                        hidden.push(Hidden::new(item.name.clone(), value));
+                    }
+                }
+            }
+            Ok(words.map(|words| mask(words, &hidden)))
+        })).await.ok()
+    }
+
+    /// An agent's `why` for using an item, as it's kept and shown (`hide_known`), on one line.
+    pub(super) async fn said_why(&self, caller: &Identity, why: &str) -> String {
+        match self.hide_known(caller, [why.to_owned()]).await {
+            Some([why]) => one_line(&why, 300).trim().to_owned(),
+            None => UNCHECKED.into(),
+        }
     }
 
     /// Vault work: it inspects files and may wait on the Keychain or Kuvo Helper for minutes. It

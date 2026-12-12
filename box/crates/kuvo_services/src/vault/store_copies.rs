@@ -107,6 +107,19 @@ impl Vault {
         Activity::new(&self.home).check(&[])
     }
 
+    /// Whether the items here and who may use them can all be read now, so one that isn't listed
+    /// isn't here. (A setup's copies are left out until its list is accepted.)
+    pub(in crate::vault) fn check_whole(&mut self) -> Result<()> {
+        self.check_fleet_health()?;
+        let waiting = self.fence.as_ref().filter(|fence| !fence.accepted).map(|fence| fence.setup.clone());
+        if let Some(setup) = waiting
+            && self.fleet_items()?.iter().any(|item| item.fleet_setup.as_deref() == Some(&setup))
+        {
+            return Err(Error::refused(503, "This computer hasn't read its setup's vault list yet."));
+        }
+        Ok(())
+    }
+
     pub(in crate::vault) fn uncertain_fleet(&mut self, setup: &str) {
         // Keep the last accepted fence during a mixed-version handover. On
         // restart without the catalogue, all same-setup copies are hidden.

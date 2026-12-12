@@ -10,7 +10,7 @@ use super::{
     Error, How, Item, Kind, Result,
     activity::{Action, Entry},
     asks::{AskKind, Decision},
-    broker::Where,
+    broker::{UNCHECKED, Where},
     fill::{NOT_CALLING, text},
     helper::millis,
     identity::Identity,
@@ -268,25 +268,28 @@ impl Resident {
         args: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Answer> {
-        let need = one_line(text(args, "need").unwrap_or_default(), 200);
-        let why = one_line(text(args, "why").unwrap_or_default(), 300);
-        let (need, why) = (need.trim(), why.trim());
-        if need.is_empty() || why.is_empty() {
+        let (need, why) = (text(args, "need").unwrap_or_default(), text(args, "why").unwrap_or_default());
+        if need.trim().is_empty() || why.trim().is_empty() {
             return Ok(Answer::failure("Say what you need and why."));
         }
+        // (Hidden first, then trimmed and cut to length: a value cut short would no longer be found.)
+        let (need, why) = match self.hide_known(caller, [need.to_owned(), why.to_owned()]).await {
+            Some([need, why]) => (Some(one_line(&need, 200).trim().to_owned()), one_line(&why, 300).trim().to_owned()),
+            None => (None, UNCHECKED.to_owned()),
+        };
         let site = text(args, "site").and_then(super::site_of);
         let place = Where {
             site: site.clone(),
             program: None,
-            why: Some(format!("{need}: {why}")),
+            why: Some(need.as_ref().map_or_else(|| why.clone(), |need| format!("{need}: {why}"))),
         };
         let asker = caller.clone();
         self.block(move |local| local.note_agent(Action::Asked, None, &asker, &place, None, None)).await?;
         let mut question = self.broker.question(AskKind::Item, caller).await;
-        question.need = Some(need.into());
+        question.need = need;
         question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
         question.want_name = text(args, "name").map(|name| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty());
-        question.why = Some(why.into());
+        question.why = Some(why);
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
         let (answer, once) = self.give_item(caller, given).await?;
@@ -430,4 +433,169 @@ fn definitions() -> Vec<Value> {
             }, "required": ["command", "why"], "additionalProperties": false }
         }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::super::{How, Who, asks, identity::Bot, session_asks::VaultWaiting, store::Choice};
+    use super::*;
+
+    // (Made-up values: nothing here is a real password or token.)
+    const PASSWORD: &str = "plumtart";
+    const TOKEN: &str = "fixture_tok_4f9a1c77e0b25d83";
+
+    fn resident(root: &Path) -> Arc<Resident> {
+        let account = root.join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        Resident::new_fixture(&root.join("home"), account.clone(), &account, None)
+    }
+
+    fn scout() -> Identity {
+        Identity {
+            session: "ses_root".into(),
+            root: "ses_root".into(),
+            bot: Some(Bot { id: "bot_scout".into(), name: "Scout".into(), session: "ses_root".into() }),
+            ..Identity::default()
+        }
+    }
+
+    /// Adds an item as the person does: for My Bots, unless `who` says otherwise.
+    fn add(resident: &Resident, given: Value, who: Option<&[Choice]>) -> Item {
+        resident.with(|local| local.vault.add_for(given.as_object().unwrap().clone(), 1, Some("fixture".into()), who)).unwrap()
+    }
+
+    /// A request as it waits: what's on it, what the bell and notices get of it, and everything
+    /// written to disk or sent to clients about it.
+    struct Asked {
+        need: Option<String>,
+        why: Option<String>,
+        notice: VaultWaiting,
+        everywhere: String,
+    }
+
+    /// Calls `tool` as Scout, reads its request while it waits, then answers it.
+    async fn ask(root: &Path, resident: &Arc<Resident>, tool: &'static str, args: Value, answer: asks::Answer) -> (Asked, Answer) {
+        let mut waiting = resident.session_waiting();
+        let mut call = tokio::spawn({
+            let resident = resident.clone();
+            async move {
+                let (args, cancel) = (args.as_object().unwrap().clone(), CancellationToken::new());
+                match tool {
+                    "vault_run" => resident.run_tool(&scout(), &args, &cancel).await,
+                    _ => resident.ask_for_item(&scout(), &args, &cancel).await,
+                }
+            }
+        });
+        tokio::select! {
+            changed = waiting.changed() => changed.unwrap(),
+            ended = &mut call => panic!("{tool} ended without asking: {}", ended.unwrap().unwrap().text),
+        }
+        let notice = waiting.borrow_and_update()[0].clone();
+        let question = resident.broker.asks.list().remove(0);
+        let read = |file: &str| std::fs::read_to_string(root.join("home").join(file)).unwrap();
+        let everywhere = [
+            read("run/vault-asks.json"),
+            read("box/vault/activity.jsonl"),
+            serde_json::to_string(&question).unwrap(),
+            notice.title.clone(),
+            notice.why.clone().unwrap_or_default(),
+        ].join("\n");
+        assert!(resident.broker.asks.reply(&question.id, Some("ses_root"), answer).is_ok());
+        let answered = call.await.unwrap().unwrap();
+        (Asked { need: question.need, why: question.why, notice, everywhere }, answered)
+    }
+
+    /// A bot that puts a value it may use into its request: hidden by its item's name, a plain
+    /// short password as much as a token, before the request is kept, shown or noticed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_never_carries_a_value_its_bot_may_use() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        add(&resident, json!({"kind":"login","name":"Fixture site","sites":["fixture.example.test"],"signInOnly":false,"values":{"password":PASSWORD}}), None);
+        let asks_first = [Choice { who: Who::Bots { bots: true }, how: How::Ask }];
+        add(&resident, json!({"kind":"key","name":"Fixture token","values":{"value":TOKEN}}), Some(&asks_first));
+
+        let why = format!("Signing in with {PASSWORD} and {TOKEN} stopped working.");
+        let hidden = "Signing in with [vault: Fixture site] and [vault: Fixture token] stopped working.";
+        let given = json!({"need": format!("a sign-in, not {PASSWORD}"), "why": why});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", given, asks::Answer::default()).await;
+        assert_eq!(asked.need.as_deref(), Some("a sign-in, not [vault: Fixture site]"));
+        assert_eq!(asked.why.as_deref(), Some(hidden));
+        assert_eq!(asked.notice.title, "Scout needs a sign-in, not [vault: Fixture site]");
+        assert_eq!(asked.notice.why.as_deref(), Some(hidden));
+        assert!(!asked.everywhere.contains(PASSWORD) && !asked.everywhere.contains(TOKEN));
+
+        // A command's card says its why the same way. (Declined: it never runs.)
+        let given = json!({"command": "true", "variables": {"TOKEN": "Fixture token"}, "why": why});
+        let (asked, answered) = ask(root.path(), &resident, "vault_run", given, asks::Answer::default()).await;
+        assert_eq!(asked.why.as_deref(), Some(hidden));
+        assert!(!asked.everywhere.contains(PASSWORD) && !asked.everywhere.contains(TOKEN));
+        assert!(answered.is_error);
+
+        // One that ends in a space, at the end of what it wrote, is still found.
+        add(&resident, json!({"kind":"key","name":"Spaced","values":{"value":"quincejam "}}), None);
+        let given = json!({"need": "a sign-in", "why": "It isn't quincejam "});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", given, asks::Answer::default()).await;
+        assert_eq!(asked.why.as_deref(), Some("It isn't [vault: Spaced]"));
+
+        // One that the length limit would cut through doesn't leave its beginning behind.
+        let given = json!({"need": "a sign-in", "why": format!("{}{PASSWORD}", "a ".repeat(147))});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", given, asks::Answer::default()).await;
+        assert!(!asked.everywhere.contains(&PASSWORD[..4]));
+    }
+
+    /// Everything else stays as the bot wrote it, before there's a vault too; a value it may not
+    /// read isn't hidden, so a request never tells a bot it guessed one. It's answered as ever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_without_a_value_its_bot_may_use_stays_as_written() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        let (need, why) = ("an API key for fixture.example.test", "The orchard report needs quincejam by Monday.");
+        let given = json!({"need": need, "why": why, "kind": "api-key"});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", given.clone(), asks::Answer::default()).await;
+        assert_eq!((asked.need.as_deref(), asked.why.as_deref()), (Some(need), Some(why)));
+
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        add(&resident, json!({"kind":"note","name":"Nobody's","values":{"text":"orchard"}}), Some(&[]));
+        add(&resident, json!({"kind":"login","name":"Signing in only","sites":["fixture.example.test"],"values":{"password":"quincejam"}}), None);
+        let key = add(&resident, json!({"kind":"key","name":"Fixture key","values":{"value":TOKEN}}), Some(&[]));
+        let give = asks::Answer { decision: Decision::Once, item: Some(key.id), ..asks::Answer::default() };
+        let (asked, answered) = ask(root.path(), &resident, "vault_ask", given, give).await;
+        assert_eq!((asked.need.as_deref(), asked.why.as_deref()), (Some(need), Some(why)));
+        assert_eq!(asked.notice.title, format!("Scout needs {need}"));
+        assert!(answered.text.starts_with("The user gave you “Fixture key”"), "{}", answered.text);
+    }
+
+    /// A vault that can't be read can't say what to hide: the request still reaches the person,
+    /// without the bot's words.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_leaves_its_words_out_while_the_vault_cant_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("home/box/vault");
+        let given = json!({"need": format!("a sign-in, not {PASSWORD}"), "why": format!("{PASSWORD} stopped working.")});
+        let open = resident(root.path());
+        open.with(|local| local.vault.make().map(drop)).unwrap();
+        let item = add(&open, json!({"kind":"key","name":"Fixture key","values":{"value":PASSWORD}}), None);
+
+        let left_out = |asked: &Asked| {
+            assert_eq!((asked.need.as_deref(), asked.why.as_deref()), (None, Some(UNCHECKED)));
+            assert_eq!(asked.notice.title, "Scout needs something from your vault");
+            assert!(!asked.everywhere.contains(PASSWORD));
+        };
+        // One value it may use is damaged.
+        std::fs::write(folder.join("values").join(&item.id), "damaged").unwrap();
+        let (asked, _) = ask(root.path(), &open, "vault_ask", given.clone(), asks::Answer::default()).await;
+        left_out(&asked);
+        drop(open);
+
+        // The vault is locked: its key is gone from the (stand-in) safe store.
+        std::fs::remove_file(folder.join("test-system-key")).unwrap();
+        let locked = resident(root.path());
+        assert!(locked.with(|local| Ok(local.vault.locked())).unwrap());
+        let (asked, _) = ask(root.path(), &locked, "vault_ask", given, asks::Answer::default()).await;
+        left_out(&asked);
+    }
 }
