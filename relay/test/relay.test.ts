@@ -461,6 +461,51 @@ test('connections are pinged once an interval each, a share of them at a time', 
   }
 });
 
+test('messages read together, in pieces or of any size arrive whole, each marked with its sender', { timeout: 8000 }, async () => {
+  const { relay: small, url } = await smallRelay({ messagesPerSecond: 1000 });
+  try {
+    const join = async () => {
+      const socket = new Client(url);
+      const secret = randomBytes(32);
+      await hello(socket, secret);
+      const got: Buffer[] = [];
+      const device = { socket, address: addressOf(secret), got, more: () => {} };
+      socket.on('message', data => { got.push(data as Buffer); device.more(); });
+      return device;
+    };
+    const [sender, one, two] = await Promise.all([join(), join(), join()]);
+    const nobody = addressOf(randomBytes(32));
+    const expected = new Map([[one, [] as Buffer[]], [two, []], [sender, []]]);
+    // Written in one go, so the relay reads many at once, from empty to the largest.
+    const raw = (sender.socket as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
+    raw.cork();
+    for (const size of [0, 1, 20, 3000, 65_000, 5, 40_000, 0, 33_000, 7]) {
+      for (const to of [one, two]) {
+        const payload = randomBytes(size);
+        const message = bytes([2], to.address, payload);
+        if (size > 10) {
+          sender.socket.send(message.subarray(0, 9), { fin: false });
+          sender.socket.send(message.subarray(9), { fin: true });
+        } else sender.socket.send(message);
+        expected.get(to)!.push(bytes([2], sender.address, payload));
+      }
+      sender.socket.send(bytes([2], nobody, 'x'));
+      expected.get(sender)!.push(bytes([3], nobody));
+    }
+    raw.uncork();
+    for (const [device, messages] of expected) {
+      await new Promise<void>(resolve => {
+        device.more = () => { if (device.got.length >= messages.length) resolve(); };
+        device.more();
+      });
+      assert.deepEqual(device.got, messages);
+      device.socket.terminate();
+    }
+  } finally {
+    await small.close();
+  }
+});
+
 test('a device still sending is there, though its pongs are held up behind what it sends (#144)', async () => {
   const { relay: small, url } = await smallRelay({ pingIntervalMs: 100 });
   try {

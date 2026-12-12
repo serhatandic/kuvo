@@ -72,11 +72,12 @@ export interface RelayOptions {
   log?: (line: string) => void;
 }
 
+// An address as the devices are found by: a character a byte, the cheapest to make for each message.
+const addressKey = (bytes: Buffer, start: number) => bytes.toString('latin1', start, start + ADDRESS_LENGTH);
+
 export function addressOf(secret: Buffer): Buffer {
   return createHash('sha256').update('kuvo-link address v1').update(secret).digest().subarray(0, ADDRESS_LENGTH);
 }
-
-export const base64url = (bytes: Buffer) => bytes.toString('base64url');
 
 interface Device {
   socket: WebSocket;
@@ -331,7 +332,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         if (message.length !== 1 + SECRET_LENGTH) return socket.close(Close.BadSecret, 'bad secret');
         clearTimeout(helloTimer);
         const addressBytes = addressOf(message.subarray(1));
-        const address = base64url(addressBytes);
+        const address = addressKey(addressBytes, 0);
         // A device that reconnects before its old connection is noticed gone takes over. Those
         // that sent to the old one are told first, in this same pass: before anything from the
         // new one can reach them.
@@ -366,10 +367,15 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       switch (kind) {
         case Kind.Send: {
           if (message.length < 1 + ADDRESS_LENGTH) return socket.close(Close.Malformed, 'short');
-          const to = message.subarray(1, 1 + ADDRESS_LENGTH);
-          const target = devices.get(base64url(to));
+          const target = devices.get(addressKey(message, 1));
           if (target) {
-            deliver(target.socket, Buffer.concat([Buffer.from([Kind.Send]), from.addressBytes, message.subarray(1 + ADDRESS_LENGTH)]));
+            // What goes out is what came in with the sender's address in place of the target's, so
+            // it's written over it. A message that's a small part of what was read with it is
+            // copied first: waiting for a slow device, it would keep all of that in memory, where
+            // only its own size counts against the limits.
+            const out = message.length * 2 < message.buffer.byteLength ? Buffer.from(message) : message;
+            from.addressBytes.copy(out, 1);
+            deliver(target.socket, out);
             // Not to itself: a bridge sends itself one now and then to see it's still connected.
             if (target !== from) heard(from, target);
             const waiting = target.socket.bufferedAmount;
@@ -384,7 +390,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
               }
             }
           } else {
-            deliver(socket, Buffer.concat([Buffer.from([Kind.Unreachable]), to]));
+            deliver(socket, Buffer.concat([Buffer.from([Kind.Unreachable]), message.subarray(1, 1 + ADDRESS_LENGTH)]));
           }
           return;
         }
