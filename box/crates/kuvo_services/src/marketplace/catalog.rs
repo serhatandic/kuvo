@@ -3,8 +3,10 @@
 use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::{Mutex, OnceLock}, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::header::{ETAG, HeaderValue, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::{
     config::in_test_folder,
@@ -15,7 +17,7 @@ use crate::{
     },
 };
 
-pub(crate) const CATALOG_URL: &str = "https://raw.githubusercontent.com/serhatandic/kuvo-catalog/main/index.json";
+pub(crate) const CATALOG_URL: &str = "https://api.kuvo.run/v1/marketplace";
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const BUNDLED_CATALOG: &str = include_str!("../../../../../catalog/index.json");
 
@@ -104,28 +106,60 @@ pub use kuvo_setup::marketplace_data::valid_catalog_skill_files;
 
 fn distinct<'a>(mut iter: impl Iterator<Item = &'a str>) -> bool { let mut s = HashSet::new(); iter.all(|x| s.insert(x)) }
 
+const INVALID: &str = "The catalog contains invalid items.";
+
+/// Check the publisher's envelope before decoding individual entries. Keep every
+/// declared ID so a dependency on a newer item is distinct from a broken reference.
+fn entries<'a, T: Deserialize<'a>>(raw: &'a Value, area: &str) -> Result<(HashSet<&'a str>, Vec<T>), String> {
+    let rows = raw.get(area).and_then(Value::as_array).ok_or(INVALID)?;
+    if rows.len() > 100 { return Err(INVALID.into()); }
+    let mut ids = HashSet::new();
+    let mut known = Vec::new();
+    for row in rows {
+        let id = row.get("id").and_then(Value::as_str).ok_or(INVALID)?;
+        if !valid_id_63(id) || !ids.insert(id) { return Err(INVALID.into()); }
+        if let Ok(entry) = T::deserialize(row) { known.push(entry); }
+    }
+    Ok((ids, known))
+}
+
 pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
     if raw.get("format").and_then(Value::as_u64) != Some(1) { return Err("The catalog has an unsupported format.".into()); }
-    let cat: Catalog = serde_json::from_value(raw.clone()).map_err(|_| "The catalog contains invalid items.".to_owned())?;
-    if cat.apps.len() > 100 || cat.skills.len() > 100 || cat.agents.len() > 100 { return Err("The catalog contains invalid items.".into()); }
-    let app_ids: HashSet<&str> = cat.apps.iter().map(|a| a.id.as_str()).collect();
-    let skill_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
-    let ok = distinct(cat.apps.iter().map(|a| a.id.as_str())) && cat.apps.iter().all(|a| {
-        valid_id_63(&a.id) && a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
-            && non_empty(&a.summary, 200) && is_endpoint(&a.url) && matches!(a.auth.as_str(), "open" | "oauth" | "token" | "broker") && valid_logo(a.logo.as_deref())
-    }) && distinct(cat.skills.iter().map(|s| s.id.as_str())) && cat.skills.iter().all(|s| {
-        valid_id_63(&s.id) && non_empty(&s.title, 100) && non_empty(&s.category, 50) && non_empty(&s.summary, 200) && non_empty(&s.version, 64) && valid_catalog_skill_files(&s.files)
-    }) && distinct(cat.agents.iter().map(|a| a.id.as_str())) && cat.agents.iter().all(|a| {
-        valid_id_63(&a.id) && non_empty(&a.title, 100) && non_empty(&a.category, 50) && non_empty(&a.summary, 200) && non_empty(&a.version, 64)
+    let revision = match raw.get("revision") {
+        None => 0,
+        Some(value) => value.as_u64().ok_or(INVALID)?,
+    };
+    let (app_ids, mut apps) = entries::<CatalogApp>(raw, "apps")?;
+    let (skill_ids, skills) = entries::<CatalogSkill>(raw, "skills")?;
+    let (_, mut agents) = entries::<CatalogAgent>(raw, "agents")?;
+
+    // A new sign-in can come with different endpoint or icon requirements.
+    apps.retain(|a| matches!(a.auth.as_str(), "open" | "oauth" | "token" | "broker"));
+    let ok = apps.iter().all(|a| {
+        a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
+            && non_empty(&a.summary, 200) && is_endpoint(&a.url) && valid_logo(a.logo.as_deref())
+    }) && skills.iter().all(|s| {
+        non_empty(&s.title, 100) && non_empty(&s.category, 50) && non_empty(&s.summary, 200) && non_empty(&s.version, 64) && valid_catalog_skill_files(&s.files)
+    }) && agents.iter().all(|a| {
+        non_empty(&a.title, 100) && non_empty(&a.category, 50) && non_empty(&a.summary, 200) && non_empty(&a.version, 64)
             && non_empty(&a.instructions, 8000) && non_empty(&a.suggested_model.id, 200) && non_empty(&a.suggested_model.provider_id, 80)
             && distinct(a.apps.iter().map(String::as_str)) && a.apps.iter().all(|id| is_item_id(id) && app_ids.contains(id.as_str()))
             && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skill_ids.contains(id.as_str()))
-            && a.look.as_ref().is_none_or(CatalogLook::valid)
             && a.personality.as_ref().is_none_or(|id| non_empty(id, 100))
             && a.routines.len() <= 10 && distinct(a.routines.iter().map(|r| r.id.as_str()))
-            && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && matches!(r.every.as_str(), "1d" | "1w"))
+            && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && non_empty(&r.every, 64))
     });
-    if !ok { return Err("The catalog contains invalid items.".into()); }
+    if !ok { return Err(INVALID.into()); }
+
+    // Never offer a bot without all its dependencies or silently change its routine.
+    agents.retain(|a| a.look.as_ref().is_none_or(CatalogLook::valid)
+        && a.routines.iter().all(|r| matches!(r.every.as_str(), "1d" | "1w"))
+        && a.apps.iter().all(|id| apps.iter().any(|app| &app.id == id))
+        && a.skills.iter().all(|id| skills.iter().any(|skill| &skill.id == id)));
+    let cat = Catalog { format: 1, revision, apps, skills, agents };
+    if cat.apps.iter().all(|a| a.auth == "broker") && cat.skills.is_empty() && cat.offered_agents().next().is_none() {
+        return Err("The catalog has no available items.".into());
+    }
     Ok(cat)
 }
 
@@ -134,50 +168,181 @@ pub(crate) fn bundled_catalog() -> &'static Catalog {
     SNAPSHOT.get_or_init(|| parse_catalog(&serde_json::from_str(BUNDLED_CATALOG).expect("bundled catalog/index.json")).expect("valid bundled catalog/index.json"))
 }
 
-pub struct CatalogStore { cache_file: PathBuf, refresh_url: String, cached: Mutex<(bool, Option<Catalog>)>, client: reqwest::Client }
+#[derive(Default)]
+struct Checks {
+    pending: bool,
+    last_read: Option<Instant>,
+}
+
+pub struct CatalogStore {
+    cache_file: PathBuf,
+    cached: OnceLock<Mutex<Option<Catalog>>>,
+    refresh_url: String,
+    client: Option<reqwest::Client>,
+    // Serialize manual and automatic checks. A validator lives only as long as this
+    // process, so a new release always gets to compare its own snapshot on startup.
+    etag: tokio::sync::Mutex<Option<HeaderValue>>,
+    checks: Mutex<Checks>,
+    opened: tokio::sync::Notify,
+}
 
 impl CatalogStore {
     pub fn new(home: &Path, account_home: &Path) -> Self {
-        let refresh_url = in_test_folder(home, account_home).then(|| std::env::var("KUVO_TEST_MARKETPLACE_CATALOG").ok()).flatten().unwrap_or_else(|| CATALOG_URL.into());
+        // Scratch residents never contact the live service. Only a scratch folder may
+        // substitute an endpoint, and even there it must be a local fixture.
+        let refresh_url = if in_test_folder(home, account_home) {
+            std::env::var("KUVO_TEST_MARKETPLACE_CATALOG").ok()
+                .filter(|s| url::Url::parse(s).is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")))
+                .unwrap_or_default()
+        } else if std::env::var_os("KUVO_TEST_RELAY").is_some() {
+            String::new()
+        } else {
+            CATALOG_URL.into()
+        };
         Self {
-            cache_file: home.join("box/marketplace/catalog-v1.json"), refresh_url, cached: Mutex::new((false, None)),
-            client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().unwrap_or_default(),
+            cache_file: home.join("box/marketplace/catalog-v1.json"),
+            cached: OnceLock::new(),
+            refresh_url,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(15))
+                .build().ok(),
+            etag: Default::default(),
+            checks: Default::default(),
+            opened: Default::default(),
         }
     }
 
-    pub fn catalog(&self) -> Catalog {
-        if let Ok(mut g) = self.cached.lock() {
-            if !g.0 {
-                g.0 = true;
-                if let Ok(t) = fs::read_to_string(&self.cache_file)
-                    && let Ok(v) = serde_json::from_str(&t)
-                    && let Ok(p) = parse_catalog(&v)
-                    && p.revision > bundled_catalog().revision
-                { g.1 = Some(p); }
-            }
-            if let Some(cat) = &g.1 { return cat.clone(); }
-        }
-        bundled_catalog().clone()
+    fn cached(&self) -> &Mutex<Option<Catalog>> {
+        self.cached.get_or_init(|| {
+            let kept = fs::read(&self.cache_file).ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .and_then(|v| parse_catalog(&v).ok())
+                .filter(|cat| cat.revision > bundled_catalog().revision);
+            Mutex::new(kept)
+        })
     }
+
+    pub fn catalog(&self) -> Catalog {
+        self.cached().lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| bundled_catalog().clone())
+    }
+
     pub fn offered_apps(&self) -> Vec<CatalogApp> { self.catalog().apps.into_iter().filter(|a| a.auth != "broker").collect() }
     pub fn offered_agents(&self) -> Vec<CatalogAgent> {
         self.catalog().offered_agents().cloned().collect()
     }
 
+    /// Page opens, searches and automatic re-reads share the same GET. Group a burst of
+    /// reads into one check, and tell the caller to read again while it is outstanding.
+    pub(super) fn page_read(&self) -> bool {
+        if self.refresh_url.is_empty() { return false; }
+        let Ok(mut checks) = self.checks.lock() else { return false };
+        let previous = checks.last_read.replace(Instant::now());
+        if !checks.pending && previous.is_none_or(|last| last.elapsed() >= Duration::from_secs(10)) {
+            checks.pending = true;
+            self.opened.notify_one();
+        }
+        checks.pending
+    }
+
+    pub(super) async fn keep_current(&self) {
+        use kuvo_os::timer_fires::{self, Timer};
+        if self.refresh_url.is_empty() { return; }
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        // The first tick is immediate, including after an offline restart.
+        let mut daily = timer_fires::interval(Timer::MarketplaceCatalog, DAY);
+        daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = daily.tick() => {
+                    let mut checks = self.checks.lock().unwrap();
+                    if checks.pending { continue; }
+                    checks.pending = true;
+                }
+                _ = self.opened.notified() => (),
+            }
+            let _ = self.refresh().await;
+            self.checks.lock().unwrap().pending = false;
+        }
+    }
+
     pub async fn refresh(&self) -> Result<bool, SkillFailure> {
         if self.refresh_url.is_empty() { return Ok(false); }
-        let resp = self.client.get(&self.refresh_url).send().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if !resp.status().is_success() { return Err(SkillFailure::new(502, "The catalog download failed.")); }
+        let mut etag = self.etag.lock().await;
+        let client = self.client.as_ref().ok_or_else(|| SkillFailure::new(502, "The catalog download failed."))?;
+        let mut request = client.get(&self.refresh_url);
+        if let Some(tag) = etag.as_ref() {
+            request = request.header(IF_NONE_MATCH, tag);
+        }
+        let resp = request.send().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED { return Ok(false); }
+        if resp.status() != reqwest::StatusCode::OK { return Err(SkillFailure::new(502, "The catalog download failed.")); }
+        let tag = resp.headers().get(ETAG).cloned();
         let bytes = limited_bytes(resp, MAX_CATALOG).await?;
         let next = parse_catalog(&serde_json::from_slice(&bytes).map_err(|e| SkillFailure::new(422, e.to_string()))?).map_err(|e| SkillFailure::new(422, e))?;
-        // Initialize the kept snapshot, then compare and publish under one lock: a late reply
-        // to an earlier refresh must not put an older catalog back on disk.
-        let _ = self.catalog();
-        let mut g = self.cached.lock().map_err(|_| SkillFailure::new(502, "The catalog couldn’t be read."))?;
-        let current = g.1.as_ref().map_or(bundled_catalog().revision, |cat| cat.revision);
-        if next.revision <= current { return Ok(false); }
-        kuvo_store::files::write_atomic(&self.cache_file, &bytes).map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        *g = (true, Some(next));
-        Ok(true)
+        let cached = self.cached();
+        let unreadable = || SkillFailure::new(502, "The catalog couldn’t be read.");
+        let current = cached.lock().map_err(|_| unreadable())?.as_ref().map_or(bundled_catalog().revision, |cat| cat.revision);
+        if next.revision < current { return Ok(false); }
+        let changed = next.revision > current;
+        if changed {
+            // Keep the original bytes for a later release that understands more of them.
+            // Readers can still take the old snapshot during the atomic write.
+            kuvo_store::files::write_atomic(&self.cache_file, &bytes).map_err(|e| SkillFailure::new(502, e.to_string()))?;
+            *cached.lock().map_err(|_| unreadable())? = Some(next);
+        }
+        *etag = tag;
+        Ok(changed)
+    }
+}
+
+// A real catalog worker and loopback feed. Advance Tokio time without letting the
+// network fixture's readiness determine when a day has elapsed.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resident_without_a_page_open_picks_up_the_next_days_catalog() {
+        let home = tempfile::tempdir().unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut store = CatalogStore::new(home.path(), &home.path().join("account"));
+        store.refresh_url = format!("http://{}/v1/marketplace", server.local_addr().unwrap());
+        let store = std::sync::Arc::new(store);
+        let worker = tokio::spawn({
+            let store = store.clone();
+            async move { store.keep_current().await }
+        });
+        let first = bundled_catalog().revision + 1;
+        let feed = tokio::spawn(async move {
+            for revision in first..=first + 1 {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+                }
+                let mut snapshot = bundled_catalog().clone();
+                snapshot.revision = revision;
+                snapshot.skills[0].version = revision.to_string();
+                let body = serde_json::to_string(&snapshot).unwrap();
+                let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        for revision in first..=first + 1 {
+            if revision > first {
+                tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
+            }
+            // Yield to the socket and worker without auto-advancing the paused clock.
+            for _ in 0..10000 {
+                tokio::task::yield_now().await;
+                if store.catalog().revision == revision { break; }
+            }
+            assert_eq!(store.catalog().skills[0].version, revision.to_string());
+        }
+        feed.await.unwrap();
+        worker.abort();
     }
 }

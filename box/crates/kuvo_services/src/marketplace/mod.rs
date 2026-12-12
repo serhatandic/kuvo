@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "mar
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
     relay: Option<connections::RelayServer>,
+    catalog_checks: tokio::task::JoinHandle<()>,
     projection: tokio::task::JoinHandle<()>,
     sharing: tokio::task::JoinHandle<()>,
     /// Keeps this computer's copy of the list confirmed with the main computer.
@@ -51,6 +52,8 @@ impl ResidentMarketplace {
         let mut setup_changes = setup.clone();
         let mut vault_changes = vault.changes();
         let catalog = Arc::new(catalog::CatalogStore::new(home, account_home));
+        let checks = catalog.clone();
+        let catalog_checks = tokio::spawn(async move { checks.keep_current().await });
         let installations = Arc::new(installations::InstallationsStore::new(
             home,
             account_home,
@@ -126,6 +129,7 @@ impl ResidentMarketplace {
         Self {
             service,
             relay,
+            catalog_checks,
             projection,
             sharing,
             confirming,
@@ -134,6 +138,7 @@ impl ResidentMarketplace {
 
     pub async fn stop(self) {
         self.service.editor.stop_all();
+        self.catalog_checks.abort();
         self.projection.abort();
         self.sharing.abort();
         self.confirming.abort();
