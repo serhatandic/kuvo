@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Change permissions in the model card. The model shows a pencil for Accept Edits, an amber bolt for Full Access and a dot when it asks first for now.
+- The lines under Favourites, Search and Reasoning in the model picker line up at every text size.
+
 - If Kuvo loses its connection to Codex, Cursor, Grok or Antigravity for a moment while the agent keeps running, the turn goes on where it was instead of ending with an error.
 - The browser panel shows sharper pictures when the browser runs on this computer. Clicks, typing and scrolling no longer wait for the next picture.
 

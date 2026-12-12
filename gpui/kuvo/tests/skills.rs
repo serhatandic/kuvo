@@ -101,6 +101,17 @@ fn new_skill(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn the_skill_editor_opens_the_shared_picker_at_large_text(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, &[]);
+    cx.update(|_, cx| kuvo_ui::TextSize::set(kuvo_ui::TextSize::Large, cx));
+    new_skill(cx);
+    click(cx, "skill-editor-model");
+    let rail = bounds(cx, "model-rail-divider").expect("Favourites");
+    let search = bounds(cx, "model-picker-search-divider").expect("Search");
+    assert_eq!(rail.bottom(), search.bottom());
+}
+
+#[gpui::test]
 fn new_skill_opens_its_page_beside_the_marketplaces_list_in_the_boxs_words(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
     new_skill(cx);

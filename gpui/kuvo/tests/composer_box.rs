@@ -1,5 +1,5 @@
 //! The composer as approved for #5269: the rounded box holds only what you write (quotes, the
-//! attachments' tiles, the field) and Send at its right; +, the model with its effort, the mode
+//! attachments' tiles, the field) and Send at its right; +, the model with its effort and mode mark
 //! and the status slot sit on a row under it, the slot spinning while the agent works and a ring
 //! of how full the context is while idle. Every attachment is the same tile, drawn from what its
 //! box says of it. The conversation's notices and its composer's are said in one slot over it
@@ -79,7 +79,7 @@ fn written(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> String {
 }
 
 /// Empty, typed and at work: the box holds the field and Send; the row under it holds +, the
-/// model, the mode and the status slot, and doesn't move as you type a line or a run starts.
+/// model and the status slot, and doesn't move as you type a line or a run starts.
 #[gpui::test]
 fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -93,14 +93,13 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     let card = at(cx, "composer-card");
     assert!(inside(at(cx, "composer-field-line"), card) && inside(at(cx, "send"), card), "the field and Send in the box");
     let line = at(cx, "attach").center().y;
-    for each in ["attach", "model-chip", "mode-chip", "composer-status"] {
+    for each in ["attach", "model-chip", "composer-status"] {
         let control = at(cx, each);
         assert!(control.top() >= card.bottom(), "{each} is on the row under the box, not in it");
         assert!((control.center().y - line).abs() < px(0.5), "{each} is on the row's line");
     }
     assert!(at(cx, "attach").right() < at(cx, "model-chip").left(), "+ on the left, the model on the right");
-    let mode = composer.read_with(cx, |composer, _| composer.approval().map(|shown| shown.title_of(&shown.approval).to_owned())).expect("its mode, as its box says it");
-    assert!(shown(cx, &format!("mode-chip-{mode}")), "the mode in its own chip, in its box's words");
+    assert!(!shown(cx, "mode-chip"), "the mode belongs in the model card");
     // Idle: the status slot is a ring of how full its context is (76k of 200k).
     assert!(shown(cx, "composer-context-38"), "the context ring, 38% round");
     assert!(!shown(cx, "composer-working"));
@@ -129,8 +128,8 @@ fn the_plus_is_as_tall_as_the_rows_other_controls(cx: &mut TestAppContext) {
     stand_in.set_full_access(true);
     let (workspace, cx) = window(cx, stand_in.clone());
     open(&workspace, "ses_signup", cx);
-    let (attach, mode) = (at(cx, "attach"), at(cx, "mode-chip"));
-    assert_eq!(attach.size.height, mode.size.height, "the + is as tall as the chips");
+    let (attach, model) = (at(cx, "attach"), at(cx, "model-chip"));
+    assert_eq!(attach.size.height, model.size.height, "the + is as tall as the chips");
     assert_eq!(attach.size.width, attach.size.height, "and square");
 }
 
@@ -167,8 +166,8 @@ fn with_no_context_reading_the_rows_controls_end_the_row(cx: &mut TestAppContext
     composer.update(cx, |composer, cx| composer.take_context(None, cx));
     cx.run_until_parked();
     assert!(!shown(cx, "composer-status"), "no empty slot");
-    let (row, mode) = (at(cx, "composer-row"), at(cx, "mode-chip"));
-    assert!(row.right() - mode.right() <= px(2.), "the mode chip ends the row: {mode:?} in {row:?}");
+    let (row, model) = (at(cx, "composer-row"), at(cx, "model-chip"));
+    assert!(row.right() - model.right() <= px(2.), "the model chip ends the row: {model:?} in {row:?}");
 }
 
 /// Every attachment is the same tile in the box, over the field: a preview its box made (a
@@ -315,7 +314,7 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     let model_bounds = at(cx, "model-chip");
     let notice_bounds = at(cx, "conversation-notices");
     assert!(model_bounds.size.width > px(0.) && more_bounds.right() <= model_bounds.left() && more_bounds.right() <= notice_bounds.right(), "+1 must not overlap or hide the retained model: {more_bounds:?} / {model_bounds:?} / {notice_bounds:?}");
-    for selector in ["model-chip-name-Claude Opus 5.5", "model-chip-effort-High", "mode-chip", "composer-context-38"] {
+    for selector in ["model-chip-name-Claude Opus 5.5", "model-chip-effort-High", "composer-context-38"] {
         let bounds = at(cx, selector);
         assert!(bounds.size.width > px(0.) && bounds.left() >= model_bounds.left() && bounds.right() <= row.right(), "{selector} must remain visible on the row: {bounds:?}");
     }
@@ -353,13 +352,13 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     stand_in.set_model_state("ses_sub", json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true }));
     let (workspace, cx) = window(cx, stand_in.clone());
     open(&workspace, "ses_signup", cx);
-    let row = ["attach", "model-chip", "mode-chip", "composer-status"];
+    let row = ["attach", "model-chip", "composer-status"];
     let session = (at(cx, "composer-card"), row.map(|each| bounds(cx, each).map(|each| each.center().y)));
     open(&workspace, "ses_sub", cx);
     let card = at(cx, "composer-card");
     assert_eq!((card.left(), card.size.width, card.bottom()), (session.0.left(), session.0.size.width, session.0.bottom()), "the same box, in the same place");
     assert_eq!(row.map(|each| bounds(cx, each).map(|each| each.center().y)), session.1, "the same row");
-    assert!(shown(cx, "mode-chip"), "its mode said beside its model");
+    assert!(!shown(cx, "mode-chip"), "a fixed model also has just one chip");
 
     // One that takes none: its note in the box's place, the row still under it.
     stand_in.set_facts("ses_sub", |facts| facts["messages"] = json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
