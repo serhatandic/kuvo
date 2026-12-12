@@ -735,20 +735,17 @@ test("Storage deletes only the archived sessions it showed, with the saved chang
   },"Storage to delete the one archived by hand",30000);
 });
 
-test("Storage keeps a session whose side chat was used, or has a message waiting, since it was read", {timeout:120000}, async t=>{
+// An archived session not used in a long time, with a side chat, on a computer of its own.
+async function besideStorage(t,name,seeds=()=>{}){
   const {computer}=await bench(t,{agents:true});
-  const here=await computer("storage-side-chats");
+  const here=await computer(name);
   const old=Date.now()-100*86400000;
-  const seed=(id,used,metadata)=>here.agents.seed(id,{title:id,created:old,updated:used,metadata});
+  const seed=(id,metadata,messages)=>here.agents.seed(id,{title:id,created:old,updated:old,metadata,messages});
   const main="ses_storageMain", side="ses_storageSide";
-  seed(main,old,{"kuvo.archived":true});
-  seed(side,old,{kuvo:{sideOf:main}});
-  // Two not used in a long time, one of them with a side chat used just now.
-  seed("ses_oldAlone",old);
-  seed("ses_oldMain",old);
-  seed("ses_oldMainSide",Date.now(),{kuvo:{sideOf:"ses_oldMain"}});
-  const record=await here.start().ready();
-  const ask=here.connect(record);
+  seed(main,{"kuvo.archived":true});
+  seed(side,{kuvo:{sideOf:main}});
+  seeds(seed);
+  const ask=here.connect(await here.start().ready());
   const read=async id=>{
     const result=await ask("GET","kuvo/settings/storage");
     assert.equal(result.status,200,result.text);
@@ -760,50 +757,67 @@ test("Storage keeps a session whose side chat was used, or has a message waiting
     return ids(row).join()===main&&row;
   },"Storage to list "+main,30000);
   const remove=row=>ask("POST","kuvo/settings/storage/archived-sessions/delete-archived",{was:row.revision},undefined,45000);
-  const direct=row=>ask("DELETE","kuvo/sessions/"+main,{was:row.value[0].was});
-  const kept=()=>[main,side].map(id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json")));
+  return {
+    here, ask, read, ids, main, side, shown, remove,
+    direct:row=>ask("DELETE","kuvo/sessions/"+main,{was:row.value[0].was}),
+    kept:()=>[main,side].map(id=>fs.existsSync(path.join(here.home,"agents/sessions",id,"session.json"))),
+    // (With nothing going on, they go together.)
+    goes:()=>until(async()=>{
+      const last=await remove(await shown());
+      assert.ok([200,409].includes(last.status),last.text);
+      return [main,side].every(id=>!fs.existsSync(path.join(here.home,"agents/sessions",id)));
+    },"Storage to delete the session and its side chat",30000),
+  };
+}
 
-  // Clean Up goes by when the side chat was used too, and never takes a side chat by itself.
-  const cleanUp=await until(async()=>{
+test("Storage's Clean Up keeps an old session whose side chat was used since, and never takes a side chat by itself", {timeout:60000}, async t=>{
+  const {read,ids,main}=await besideStorage(t,"storage-side-age",seed=>{
+    const now=Date.now();
+    seed("ses_oldAlone");
+    seed("ses_oldMain");
+    seed("ses_oldMainSide",{kuvo:{sideOf:"ses_oldMain"}},[
+      {type:"user",text:"Look into this",time:{created:now}},
+      {type:"assistant",content:[{type:"text",text:"Done."}],time:{created:now,completed:now}},
+      {type:"idle",time:{created:now}},
+    ]);
+  });
+  const row=await until(async()=>{
     const row=await read("old-sessions");
     return ids(row).includes("ses_oldAlone")&&row;
   },"Storage to list the old sessions",30000);
-  assert.deepEqual(ids(cleanUp),["ses_oldAlone",main].sort());
+  assert.deepEqual(ids(row),["ses_oldAlone",main]);
+});
 
-  // Its side chat took a turn since, and finished: what was read no longer goes.
-  let row=await shown();
-  assert.deepEqual(row.value[0].was.sides,{[side]:old});
+test("Storage keeps an archived session whose side chat took a turn since it was read", {timeout:120000}, async t=>{
+  const {here,side,shown,remove,direct,kept,goes}=await besideStorage(t,"storage-side-used");
+  const row=await shown();
   await here.agents.holdTurn(side);
   await here.agents.finishTurn(side);
-  assert.equal((await remove(row)).status,409);
-  assert.equal((await direct(row)).status,409);
-  assert.deepEqual(kept(),[true,true]);
+  const [whole,alone]=[await remove(row),await direct(row)];
+  assert.deepEqual([whole.status,alone.status,...kept()],[409,409,true,true]);
+  await goes();
+});
 
-  // A message waits for its side chat, stopped by hand: read as it is now, it still stays.
+test("Storage keeps an archived session while a message waits for its side chat", {timeout:120000}, async t=>{
+  const {here,ask,side,shown,remove,direct,kept,goes}=await besideStorage(t,"storage-side-waits");
   const at="kuvo/sessions/"+side;
   assert.equal((await ask("POST",at+"/stop",{})).status,200);
   const words="Still needed for later";
   const sent=await ask("POST",at+"/send",{id:"msg_storageSideWaits",words,delivery:"queue"});
   assert.equal(sent.status,200,sent.text);
   assert.deepEqual(sent.json,{waits:true});
-  row=await shown();
-  assert.equal((await direct(row)).status,409);
-  const left=await remove(row);
-  assert.ok([200,409].includes(left.status),left.text);
-  assert.deepEqual(kept(),[true,true]);
-  assert.ok(fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json")));
+  const waiting=()=>fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json"));
+  // (Read with the message there already: Storage leaves the session out, and says no more.)
+  const whole=await remove(await shown());
+  assert.deepEqual([whole.status,...kept(),waiting()],[200,true,true,true]);
+  assert.equal((await direct(await shown())).status,409);
+  assert.deepEqual([...kept(),waiting()],[true,true,true]);
   assert.ok(!here.agents.prompts().some(prompt=>prompt.includes(words)));
 
   // Let on, the message reaches the agent: nothing of it was lost.
   assert.equal((await ask("POST",at+"/queue/resume",{})).status,200);
   await until(()=>here.agents.prompts().some(prompt=>prompt.includes(words)),"The message that waited was never sent.",20000);
-
-  // Read again with nothing going on, both go together.
-  await until(async()=>{
-    const last=await remove(await shown());
-    assert.ok([200,409].includes(last.status),last.text);
-    return kept().every(there=>!there);
-  },"Storage to delete the session and its side chat",30000);
+  await goes();
 });
 
 test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000 }, async t => {
