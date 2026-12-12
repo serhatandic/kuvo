@@ -74,13 +74,13 @@
     {
       "name": "kuvo/bots/templates offers New Bot's templates, personalities, looks and starting places",
       "steps": [
+        { "given": { "marketplaceCatalog": true } },
         {
           "send": "GET kuvo/bots/templates",
           "expect": { "status": 200, "json": {
-            "templates": { "<includes>": [
-              { "id": "news", "name": "Herald", "wantsProject": false, "look": "<object>", "job": "<string>", "instructions": "<string>" },
-              { "id": "ci", "wantsProject": true, "personality": "preset.perfectionist", "look": { "shape": "squircle" } }
-            ] },
+            "templates": [
+              { "id": "garden-log", "name": "Garden Log", "wantsProject": false, "look": { "shape": "squircle" }, "job": "Keep a record of the garden.", "instructions": "Record the garden's progress when asked.", "personality": "preset.straight" }
+            ],
             "personalities": { "<includes>": [ { "id": "preset.straight", "name": "Straight Shooter", "custom": false, "description": "<string>" } ] },
             "looks": { "colors": { "<includes>": [ "mint" ] }, "shapes": { "<includes>": [ "bloom" ] }, "faces": { "<includes>": [ "wink" ] } },
             "startingModel": "<object>",
@@ -94,9 +94,9 @@
       "steps": [
         { "send": "POST kuvo/bots", "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "POST kuvo/bots", "body": { "name": "   " }, "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/bots", "body": { "name": "Herald", "template": "nope" }, "expect": { "status": 400, "json": { "message": "There’s no template “nope”." } } },
-        { "send": "POST kuvo/bots", "body": { "name": "Herald", "personality": "preset.nope" }, "expect": { "status": 400, "json": { "message": "There’s no personality “preset.nope”." } } },
-        { "send": "POST kuvo/bots", "body": { "name": "Herald", "project": "/nowhere/at/all" }, "expect": { "status": 400, "json": { "message": "That project isn’t in Kuvo Code." } } },
+        { "send": "POST kuvo/bots", "body": { "name": "Fern", "template": "nope" }, "headers": { "x-kuvo-from": "app" }, "expect": { "status": 400, "json": { "message": "There’s no template “nope”." } } },
+        { "send": "POST kuvo/bots", "body": { "name": "Fern", "personality": "preset.nope" }, "expect": { "status": 400, "json": { "message": "There’s no personality “preset.nope”." } } },
+        { "send": "POST kuvo/bots", "body": { "name": "Fern", "project": "/nowhere/at/all" }, "expect": { "status": 400, "json": { "message": "That project isn’t in Kuvo Code." } } },
         { "send": "GET kuvo/bots", "expect": { "status": 200, "json": { "bots": [] } } }
       ]
     },
@@ -121,10 +121,10 @@
       "steps": [
         {
           "send": "POST kuvo/bots",
-          "body": { "name": "Herald", "look": { "color": "sky", "shape": "round", "face": "calm", "glow": true }, "model": { "providerID": "opencode", "id": "big-pickle", "variant": null, "extra": 1 } },
-          "expect": { "status": 201, "json": { "bot": { "name": "Herald", "look": { "color": "sky", "shape": "round", "face": "calm", "glow": "<absent>" }, "model": { "providerID": "opencode", "id": "big-pickle", "variant": "<absent>", "extra": "<absent>" } } } }
+          "body": { "name": "Fern", "look": { "color": "sky", "shape": "round", "face": "calm", "glow": true }, "model": { "providerID": "opencode", "id": "big-pickle", "variant": null, "extra": 1 } },
+          "expect": { "status": 201, "json": { "bot": { "name": "Fern", "look": { "color": "sky", "shape": "round", "face": "calm", "glow": "<absent>" }, "model": { "providerID": "opencode", "id": "big-pickle", "variant": "<absent>", "extra": "<absent>" } } } }
         },
-        { "send": "GET kuvo/bots", "expect": { "status": 200, "json": { "bots": [ { "name": "Herald", "look": { "glow": "<absent>" }, "model": { "variant": "<absent>", "extra": "<absent>" } } ] } } }
+        { "send": "GET kuvo/bots", "expect": { "status": 200, "json": { "bots": [ { "name": "Fern", "look": { "glow": "<absent>" }, "model": { "variant": "<absent>", "extra": "<absent>" } } ] } } }
       ]
     },
     {
@@ -148,11 +148,11 @@
       "steps": [
         {
           "send": "POST kuvo/bots",
-          "body": { "name": "Herald", "machine": "elsewhere.invalid", "model": { "providerID": "opencode", "id": "big-pickle" } },
+          "body": { "name": "Fern", "machine": "elsewhere.invalid", "model": { "providerID": "opencode", "id": "big-pickle" } },
           "why": "A Mac's box makes only its own bots, and says so; a machine's ignores `machine`, as every bot made there lives there.",
           "expect": {
             "mac": { "status": 400, "json": { "message": "<string>" } },
-            "machine": { "status": 201, "json": { "bot": { "name": "Herald", "machine": "lab.invalid" } } }
+            "machine": { "status": 201, "json": { "bot": { "name": "Fern", "machine": "lab.invalid" } } }
           }
         }
       ]

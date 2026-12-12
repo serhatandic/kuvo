@@ -94,6 +94,8 @@ pub enum Act {
     AllSuggestions(bool),
     FormPersonality(Option<String>),
     FormModel(Option<ModelRef>),
+    /// The effort New Bot's picked model runs at; none: the model's own.
+    FormEffort(Option<String>),
     /// Runs on: another computer by its key (none: this one).
     FormRunsOn(Option<String>),
     Create,
@@ -184,6 +186,8 @@ struct Form {
     look: Option<Look>,
     /// `Some(None)`: the default tone, picked (over a suggestion's).
     personality: Option<Option<String>>,
+    /// The model picked, its effort as its variant (none: the model's own). Another model, or
+    /// another computer, starts it again at the model's own.
     model: Option<ModelRef>,
     /// Runs on: the computer it's made on, by its key (none: this one).
     on: Option<String>,
@@ -1228,7 +1232,20 @@ impl BotsView {
             }
             Act::AllSuggestions(all) => self.form.all_suggestions = all,
             Act::FormPersonality(personality) => self.form.personality = Some(personality),
-            Act::FormModel(model) => self.form.model = model,
+            // (The same model picked again keeps its effort; another starts at its own.)
+            Act::FormModel(model) => {
+                let kept = self.form.model.take().filter(|before| model.as_ref().is_some_and(|model| model.provider_id == before.provider_id && model.id == before.id)).and_then(|before| before.variant);
+                self.form.model = model.map(|model| ModelRef { variant: kept.or(model.variant), ..model });
+            }
+            // (Only one of the picked model's own efforts, as the box lists them now.)
+            Act::FormEffort(effort) => {
+                let its_own = self.form.model.as_ref().is_some_and(|model| {
+                    effort.as_ref().is_none_or(|effort| self.offered().is_some_and(|catalog| catalog.models.iter().any(|each| each.is(model) && each.efforts.contains(effort))))
+                });
+                if let Some(model) = self.form.model.as_mut().filter(|_| its_own) {
+                    model.variant = effort;
+                }
+            }
             Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
             Act::Create => self.create(cx),
             // (As Back: to where New Bot was opened from, never an empty page.)
