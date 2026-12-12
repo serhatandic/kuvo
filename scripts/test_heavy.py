@@ -1406,7 +1406,7 @@ class SharedCargoTests(unittest.TestCase):
                 checkout = root / name
                 scripts = checkout / "scripts"
                 scripts.mkdir(parents=True)
-                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "rustc-worktree.sh"):
+                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "rustc-worktree.sh", "sccache-server.sh"):
                     shutil.copy2(Path(HEAVY).with_name(script), scripts / script)
                 for workspace in ("box", "gpui"):
                     project = checkout / workspace
@@ -1484,6 +1484,89 @@ class SharedCargoTests(unittest.TestCase):
                     cargo(b, "test", "--offline", "--test", "identity",
                           KUVO_SHARED_CARGO="0", EXPECTED_DEBUG="true")
                     self.assertTrue((b / "target/debug/deps").is_dir())
+
+
+# Stands in for sccache: its server is a file that holds the TMPDIR it started with, which every
+# compile needs. As the real one, a compile starts a server when none runs, and --start-server fails
+# when one does.
+SCCACHE = r"""#!/bin/sh
+echo "$1" >> "$STANDIN/asked"
+if [ "$1" = --start-server ]; then
+    [ ! -e "$STANDIN/server" ] || { echo "sccache: error: Server startup failed: Address in use" >&2; exit 2; }
+    printf %s "$TMPDIR" > "$STANDIN/server"
+    exit
+fi
+[ -e "$STANDIN/server" ] || printf %s "$TMPDIR" > "$STANDIN/server"
+[ -d "$(cat "$STANDIN/server")" ] || { echo "sccache: error: Failed to create temp dir" >&2; exit 1; }
+"""
+
+
+class CacheServerTests(unittest.TestCase):
+    """The shared sccache server outlives the temporary folder of whoever's build started it. Only
+    stand-ins run here: no real Cargo, sccache or shared lock."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir="/tmp")  # (not in Kuvo's, which a test run swaps)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.sccache = self.root / "tools/sccache"
+        for path, text in (
+            (self.sccache, SCCACHE),
+            (self.root / "bin/cargo", '#!/bin/sh\nprintf %s "$TMPDIR" > "$STANDIN/cargo-tmp"\n'
+                                      '[ -n "${NO_WRAPPER-}" ] || "$STANDIN/tools/sccache" rustc\n'),
+        ):
+            path.parent.mkdir()
+            path.write_text(text)
+            path.chmod(0o755)
+        (self.root / ".cargo").mkdir()
+        (self.root / ".cargo/config.toml").write_text(f'[build]\nrustc-wrapper = "{self.sccache}"\n')
+        env = {k: v for k, v in clean_environment().items()
+               if not k.startswith(("CARGO", "RUST", "SCCACHE", "KUVO_"))}
+        self.env = dict(env, HOME=str(self.root), STANDIN=str(self.root), KUVO_HEAVY_CANONICAL="",
+                        KUVO_HEAVY_DIR=str(self.root), KUVO_HEAVY_MEMORY="0", KUVO_SHARED_CARGO="0",
+                        PATH=str(self.root / "bin") + os.pathsep + env["PATH"])
+
+    def build(self, command, **more):
+        """Runs a build from a session whose temporary folder goes once it's over."""
+        with tempfile.TemporaryDirectory(dir=self.root) as session:
+            result = subprocess.run(command, cwd=Path(HEAVY).parent.parent / "gpui", env=dict(self.env, TMPDIR=session, **more),
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / "cargo-tmp").read_text(), session, "the build lost its own TMPDIR")
+
+    def test_a_server_a_build_starts_works_after_its_session_is_gone(self):
+        app = Path(HEAVY).with_name("build-desktop-app.sh").read_text()
+        # The app's own build step: what it runs in the rust lane, up to where Cargo has built.
+        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("target=", 1)[0]
+        for name, command in (
+            ("box build", [Path(HEAVY).with_name("cargo-box.sh"), "build"]),
+            ("app check", [CARGO_LOCKED, "check"]),
+            ("app tests", [CARGO_LOCKED, "test"]),
+            ("clippy", [CARGO_LOCKED, "clippy"]),
+            ("release build", [Path(HEAVY).with_name("cargo-box.sh"), "build", "--release"]),
+            ("app release", ["/bin/sh", "-ec", step]),
+        ):
+            with self.subTest(name):
+                (self.root / "server").unlink(missing_ok=True)
+                self.build(command)
+                self.assertTrue(Path((self.root / "server").read_text()).is_dir(),
+                                "the server kept a temporary folder that's gone")
+                self.build(command)
+
+    def test_a_running_server_is_left_as_it_is(self):
+        own = self.root / "own"
+        own.mkdir()
+        (self.root / "server").write_text(str(own))
+        self.build([CARGO_LOCKED, "build"])
+        self.assertEqual((self.root / "server").read_text(), str(own))
+        self.assertEqual((self.root / "asked").read_text().split(), ["--start-server", "rustc"])
+
+    def test_without_sccache_nothing_is_started(self):
+        # Turned off for this build, though the settings name it; then not in the settings at all.
+        self.build([CARGO_LOCKED, "build"], RUSTC_WRAPPER="", NO_WRAPPER="1")
+        (self.root / ".cargo/config.toml").unlink()
+        self.build([CARGO_LOCKED, "build"], NO_WRAPPER="1")
+        self.assertFalse((self.root / "asked").exists())
 
 
 if __name__ == "__main__":
