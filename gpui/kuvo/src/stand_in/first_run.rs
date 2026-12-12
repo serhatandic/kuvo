@@ -58,6 +58,7 @@ pub struct FirstRun {
     /// that it can't say now (`503`).
     pub ready_says: Option<bool>,
     pub ready_fails: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It says no welcome rows, as a box before #5629.
     pub no_welcome: bool,
     /// The models that need no account are offered too.

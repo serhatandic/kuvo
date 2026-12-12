@@ -24,6 +24,8 @@ const SETTINGS: &str = "box/crates/kuvo_services/src/settings";
 /// The settings pages whose words are the box's alone, shared with the app's stand-in.
 const PAGES: &str = "box/crates/kuvo_protocol/src/settings_pages";
 const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
+/// The session menu's actions, shared with the app's stand-in.
+const SESSION_MENU: &str = "box/crates/kuvo_protocol/src/session_menu.rs";
 const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/accounts/account_facts.rs";
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -352,7 +354,7 @@ impl Navigation {
     /// name runtime-selected rows. More precise paths are attached below where one file draws
     /// several independent destinations.
     fn context(&self, source: &str, function: &str, section: Option<&str>) -> Vec<String> {
-        if source == "box/crates/kuvo_engine/src/sessions.rs" {
+        if source == SESSION_MENU {
             return vec![
                 "Sidebar".into(),
                 self.area("Sessions"),
@@ -378,12 +380,6 @@ impl Navigation {
             path.push("{account}".into());
             return path;
         }
-        if source == "box/crates/kuvo_setup/src/preferences.rs" {
-            return self.settings("clock", false);
-        }
-        if source == "box/crates/kuvo_setup/src/actor/instructions.rs" {
-            return self.settings("instructions", false);
-        }
         if source.starts_with("box/crates/kuvo_services/src/marketplace/") {
             let section = match function {
                 "app_card" => "Apps",
@@ -407,11 +403,11 @@ impl Navigation {
         }
         if let Some(file) = source.strip_prefix(&format!("{PAGES}/")) {
             // (Named for its section, as the box's own pages are; the sections' list draws nothing.)
-            let id = file.trim_end_matches(".rs");
-            if id == "sections" || self.elsewhere.contains(id) {
+            let id = file.trim_end_matches(".rs").replace('_', "-");
+            if id == "sections" || self.elsewhere.contains(id.as_str()) {
                 return Vec::new();
             }
-            return self.settings(id, false);
+            return self.settings(&id, false);
         }
         if let Some(file) = source.strip_prefix(&format!("{SETTINGS}/")) {
             // A section the app draws elsewhere (`ELSEWHERE`) isn't drawn from the box's words with a
@@ -455,17 +451,10 @@ impl Navigation {
                     // (What a computer's Agents tab says is in Marketplace.)
                     self.settings("agents", false)
                 } else if file == "settings/rows.rs"
-                    && matches!(
-                        function,
-                        "updates" | "work_queue" | "shortcuts" | "accounts" | "models" | "usage"
-                    )
+                    && matches!(function, "updates" | "work_queue" | "shortcuts")
                 {
-                    let (section, yours) = match function {
-                        "work_queue" => ("agents", true),
-                        "updates" | "shortcuts" => (function, true),
-                        _ => (function, false),
-                    };
-                    self.settings(section, yours)
+                    let section = if function == "work_queue" { "agents" } else { function };
+                    self.settings(section, true)
                 } else {
                     sidebar("Settings")
                 }
@@ -626,7 +615,7 @@ impl Scanner<'_> {
         if label == "Add Integration" {
             keywords.push("mcp server custom tools api key token header".into());
         }
-        if self.source.ends_with("/settings/new_sessions.rs") {
+        if self.source == format!("{PAGES}/new_sessions.rs") {
             keywords.push("new sessions start default".into());
         }
         // These tiles are the tools under Open on the New tab page, rather than
@@ -804,7 +793,7 @@ impl Scanner<'_> {
                 && let Ok(s) = syn::parse_str::<syn::LitStr>(&label.to_string())
             {
                 let mut label = s.value();
-                if self.source.ends_with("/kuvo_engine/src/sessions.rs") && kind == "control" {
+                if self.source == SESSION_MENU && kind == "control" {
                     if matches!(id.as_deref(), Some("rename" | "delete")) {
                         label.push('…');
                     }
@@ -1263,14 +1252,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                         | "remove_action"
                         | "agent_options"
                 )
-            || self.source.ends_with("/kuvo_engine/src/sessions.rs") && self.function == "register"
+            || self.source == SESSION_MENU && self.function == "actions"
             || self.source.ends_with("/kuvo_peers/src/manage.rs")
-                && matches!(self.function.as_str(), "actions" | "over_ssh")
-            || self.source.ends_with("/kuvo_setup/src/preferences.rs") && self.function == "clock"
-            || self
-                .source
-                .ends_with("/kuvo_setup/src/actor/instructions.rs")
-                && self.function == "page";
+                && matches!(self.function.as_str(), "actions" | "over_ssh");
         if view && node.path.is_ident("json") {
             self.json_labels(node.tokens.clone());
         } else if node.path.is_ident("vec") {
@@ -1288,12 +1272,10 @@ pub fn generate(root: &Path, version: &str) -> Value {
     paths.extend(
         [
             "box/crates/kuvo_services/src/marketplace/routes.rs",
-            "box/crates/kuvo_engine/src/sessions.rs",
+            SESSION_MENU,
             "box/crates/kuvo_peers/src/manage.rs",
             "box/crates/kuvo_agents/src/account_rows.rs",
             ACCOUNT_FACTS,
-            "box/crates/kuvo_setup/src/preferences.rs",
-            "box/crates/kuvo_setup/src/actor/instructions.rs",
         ]
         .map(|source| root.join(source)),
     );

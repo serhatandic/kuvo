@@ -523,6 +523,12 @@ mod programs {
             result.message.as_deref(),
             Some("Stand is still 1.0.0 after “stand update”.\n\nno network")
         );
+        // What the person may be shown is made with it, and holds none of what the program printed.
+        assert_eq!(result.reason.as_deref(), Some("Stand is still 1.0.0 after “stand update”."));
+        let Some(ProgramUpdate::Failed { message, reason, .. }) = updates.update_of("stand", None) else {
+            panic!("its failure is kept");
+        };
+        assert_eq!((Some(message), reason), (result.message.clone(), result.reason.clone()));
         assert_eq!(account.told.load(Ordering::SeqCst), 0);
     }
 

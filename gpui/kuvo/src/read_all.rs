@@ -1,7 +1,7 @@
 //! Mark All as Read, from the sidebar: every conversation on each of your computers that answers
 //! (the Projects header's •••), or one project's (its own •••, Mark as Read). Each computer's
 //! box marks its own read (`POST kuvo/sessions/read`, PROTOCOL.md "Session lists") and its lists
-//! say so; older computers also confirm each read directly. A computer that didn't do it is said
+//! say so. A computer that didn't do it is said
 //! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer.
 
 use gpui::Context;
@@ -13,16 +13,10 @@ use crate::workspace::Workspace;
 /// reached now, and the project's folder there where only that project's are.
 struct Asked {
     name: String,
-    computer: Option<String>,
     client: Option<BoxClient>,
     project: Option<String>,
 }
 
-struct ReadOn {
-    computer: Option<String>,
-    confirmed: Vec<kuvo_box::session_actions::ReadMark>,
-    warning: Option<String>,
-}
 
 impl Workspace {
     /// Mark All as Read: this computer and each of your others that isn't away marks all of its own
@@ -55,7 +49,7 @@ impl Workspace {
             add(&pending.id, &pending.name, false, true, true);
         }
         elsewhere.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut asked = vec![Asked { name: self.box_name().to_string(), computer: None, client: Some(self.client().clone()), project: None }];
+        let mut asked = vec![Asked { name: self.box_name().to_string(), client: Some(self.client().clone()), project: None }];
         for (key, name, away, listed, asks) in elsewhere {
             // (Away, not connected or not reached from here, and nothing of it in the lists:
             // nothing to say.)
@@ -66,7 +60,7 @@ impl Workspace {
             if client.is_none() && !listed {
                 continue;
             }
-            asked.push(Asked { name, computer: Some(key), client, project: None });
+            asked.push(Asked { name, client, project: None });
         }
         self.ask_to_read(asked, cx);
     }
@@ -78,7 +72,7 @@ impl Workspace {
         let folder = kuvo_box::sessions::project_elsewhere(key).map_or(key, |(_, folder)| folder).to_owned();
         // (Away, it isn't asked: it didn't answer.)
         let client = self.project_box(key).filter(|_| !on.as_ref().is_some_and(|on| on.away)).map(|(client, _)| client);
-        self.ask_to_read(vec![Asked { name, computer: on.map(|on| on.id), client, project: Some(folder) }], cx);
+        self.ask_to_read(vec![Asked { name, client, project: Some(folder) }], cx);
     }
 
     /// Asks each computer to mark its conversations read; what any didn't do is said in the
@@ -86,15 +80,8 @@ impl Workspace {
     fn ask_to_read(&mut self, asked: Vec<Asked>, cx: &mut Context<Self>) {
         self.session_menu_mut().action_error = None;
         cx.notify();
-        let read = move || asked.into_iter().map(Self::read_on).collect::<Vec<ReadOn>>();
-        let done = |this: &mut Self, answers: Vec<ReadOn>, cx: &mut Context<Self>| {
-            let mut unread = Vec::new();
-            for answer in answers {
-                for mark in answer.confirmed {
-                    this.confirm_read(answer.computer.clone(), mark.session, mark.unread, cx);
-                }
-                unread.extend(answer.warning);
-            }
+        let read = move || asked.into_iter().filter_map(Self::read_on).collect::<Vec<String>>();
+        let done = |this: &mut Self, unread: Vec<String>, cx: &mut Context<Self>| {
             if !unread.is_empty() {
                 this.session_menu_mut().action_error = Some(unread.join(" "));
             }
@@ -113,26 +100,10 @@ impl Workspace {
         .detach();
     }
 
-    /// One computer's read confirmations and any warning, with its own words for a refusal.
-    fn read_on(asked: Asked) -> ReadOn {
-        let mut answer = ReadOn { computer: asked.computer, confirmed: Vec::new(), warning: None };
-        let result = match asked.client {
-            Some(client) => client.read_all(asked.project.as_deref()),
-            None => {
-                answer.warning = Some(format!("{} didn’t answer.", asked.name));
-                return answer;
-            }
-        };
-        answer.warning = match result {
-            Ok(Some(read)) => {
-                answer.confirmed = read.confirmed;
-                read.incomplete.map(|error| Self::read_error(&asked.name, error))
-            }
-            // (A box from before it read one project alone: asked nothing, as it would mark all.)
-            Ok(None) => Some(format!("{} can’t mark one project as read until it’s updated.", asked.name)),
-            Err(error) => Some(Self::read_error(&asked.name, error)),
-        };
-        answer
+    /// What one computer didn't do, in its own words for a refusal.
+    fn read_on(asked: Asked) -> Option<String> {
+        let Some(client) = asked.client else { return Some(format!("{} didn’t answer.", asked.name)) };
+        client.read_all(asked.project.as_deref()).err().map(|error| Self::read_error(&asked.name, error))
     }
 
     fn read_error(name: &str, error: kuvo_box::Error) -> String {

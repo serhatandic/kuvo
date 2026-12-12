@@ -9,10 +9,12 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Bell {
     /// Its notices, oldest first, each as the merged feed says it (with its `computer`); none:
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// a box from before it kept the bell.
     pub rows: Option<Vec<Value>>,
     pub seen: HashSet<String>,
     pub dismissed: HashSet<String>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The bell's own rows as the box words them, newest first (`bell`); none: a box from before
     /// it listed them.
     pub said: Option<Vec<Value>>,

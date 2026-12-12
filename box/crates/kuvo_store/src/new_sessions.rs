@@ -13,11 +13,9 @@ pub const FILE: &str = "box/new-sessions.json";
 /// Where this computer's approvals are kept: the mode a new session starts in is their `last`.
 pub const APPROVALS: &str = "box/approval.json";
 
-/// The agent that's OpenCode itself (its models are the engine's).
-pub const OPENCODE: &str = "opencode";
-
-/// The thinking levels a default can name; `highest` is the most a model offers.
-pub const THINKING: [&str; 4] = ["low", "medium", "high", "highest"];
+/// The agent that's OpenCode itself (its models are the engine's), and the thinking levels a
+/// default can name (`highest` is the most a model offers).
+pub use kuvo_protocol::settings_pages::new_sessions::{OPENCODE, THINKING};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSessions {

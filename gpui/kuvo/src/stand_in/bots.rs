@@ -47,6 +47,7 @@ pub struct Bots {
     /// Nothing can be made or changed now (503, as with its engine stopped).
     pub stopped: bool,
     /// It keeps New Bot's typed job over a template's and takes a null personality
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
     pub started_job: Option<(String, String)>,

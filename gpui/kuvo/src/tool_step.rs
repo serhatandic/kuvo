@@ -97,6 +97,7 @@ pub struct SentMessage {
 
 /// What a step's box says of it besides its words: how a message it sent went (`sendResult`), the
 /// answer an old message waited for (`sendReply`), and when a wake-up it scheduled is due
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// (`wakeAt`). Each is none from a box before it said it: the step then reads plainly, from its
 /// call, never from the box's words.
 #[derive(Clone, Copy, Debug, Default)]
@@ -270,6 +271,7 @@ pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &V
 
 /// Extracts a standalone `send_message` card (and an old one's waited reply) from a tool step.
 /// `told.sent`: how it went, as its box says it (`sendResult`): then it failed only where the box
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// says it wasn't delivered, in the box's words, never the tool's own reply (a box before it said
 /// so: as the step's status and its error, as it is).
 pub fn sent_message(state: &Value, told: Told) -> SentMessage {
@@ -460,6 +462,7 @@ fn present_queue_list(input: &Value, busy: bool) -> Presentation {
 }
 
 fn present_schedule_wake_up(input: &Value, busy: bool, told: Told, now_ms: f64) -> Presentation {
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // (When it's due, as its box says it; a box before it did says nothing of when.)
     let when = told.wake_at.map(|at| format_local_ms(at as f64, now_ms));
     let summary = wake_summary(input);
@@ -1122,6 +1125,7 @@ mod tests {
         assert_eq!(p.label.as_ref(), format!("Wake-up {}", format_local_ms(at as f64, NOW)));
         assert!(p.label.starts_with("Wake-up today ") || p.label.starts_with("Wake-up tomorrow "), "{}", p.label);
         assert_eq!(p.target.as_deref(), Some("· Check whether the release build passed"));
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before it said when: the row says no time, never one read from its words or the
         // call's (#5196).
         let old = present("kuvo-browser_schedule_wake_up", Some("Scheduled a wake-up"), None, &state, false, Told::default(), NOW).unwrap();
@@ -1244,6 +1248,7 @@ mod tests {
         assert!(!msg.busy);
         assert_eq!(msg.error, None);
         assert_eq!(msg.reply, None);
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before it said who: named by the call where it names them, else "an agent"; never
         // read from the box's words (#5196).
         assert_eq!(sent_message(&plain, Told::default()).to, "an agent");
@@ -1275,6 +1280,7 @@ mod tests {
         assert_eq!(msg.session.as_deref(), Some("ses_build"));
         assert_eq!(msg.error.as_deref(), Some("It wasn't delivered."));
         assert_eq!(msg.reply, None);
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before it said how: its error as it is, its "Error:" prefix aside.
         let msg = sent_message(&failed, Told::default());
         assert_eq!(msg.to, "an agent");

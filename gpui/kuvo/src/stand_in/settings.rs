@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 
 pub mod agents;
 pub mod mcp;
-pub mod skills;
 mod pages;
 pub mod tabs;
 pub use pages::DIAGNOSTICS;
@@ -78,6 +77,7 @@ pub struct Settings {
     more_sections: Vec<(Value, Value)>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Keeps them as an older box does, on its Conversations page.
     pub activity_older: bool,
     /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
@@ -86,6 +86,7 @@ pub struct Settings {
     pub analytics_off: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// A box from before the note (Kuvo Code beta.60): it says neither `noteDue` nor the note.
     pub analytics_before_note: bool,
     /// Its sections can't be read now (`503`).
@@ -105,13 +106,12 @@ pub struct Settings {
 pub struct Computer {
     /// "Let my devices connect".
     pub devices: bool,
-    /// Keep this Mac awake while agents work.
+    /// Keep this Mac awake while agents work, and on battery too.
     pub keeps_awake: bool,
-    /// Whether Kuvo Helper is on in Login Items.
-    pub at_login: bool,
+    pub awake_on_battery: bool,
+    /// Whether coding agents update themselves.
+    pub agents_update: bool,
     pub version: String,
-    /// A newer version it knows of.
-    pub ready: Option<String>,
     pub updating: bool,
     /// Whether agents are at work.
     pub working: bool,
@@ -124,7 +124,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, keeps_awake: true, at_login: true, version: "1.0.0".into(), ready: None, updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
+        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
     }
 }
 
@@ -652,7 +652,7 @@ impl Settings {
                             }
                         }
                         if let Some(update) = said["programUpdate"].as_object() {
-                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
+                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message" | "reason")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
                         }
                         row["metadata"] = metadata;
                         row["section"] = json!(if agents && said["removed"] == true { "addCodingAgent" } else if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });

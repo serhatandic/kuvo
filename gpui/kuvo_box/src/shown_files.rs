@@ -177,6 +177,7 @@ impl BoxClient {
     }
 
     /// Downloads the bytes and whether the source had execute bits at the time it was opened.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// An older box may send the bytes without the source mode.
     pub fn file_for_open(&self, uri: &str) -> Result<(Vec<u8>, Option<bool>)> {
         self.transport().open_intent();

@@ -84,6 +84,7 @@ pub struct Cloud {
     pub refuse_waitlist: bool,
     /// Starting a checkout is refused, as the box says it: status, reason and words.
     pub refuse_hold: Option<(u16, &'static str, &'static str)>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Plans as a box before #5586 says them: no words, none raised.
     pub no_words: bool,
     /// A plan sold out (`available: false`).

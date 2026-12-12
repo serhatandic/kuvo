@@ -228,6 +228,7 @@ pub struct Rings {
     /// Follow the box's limits (the app); else only read as asked (shots and tests).
     live: bool,
     accounts: Option<Vec<Account>>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rings as the box lays them out (`rail`); none from a box before it, which rings each account.
     rail: Option<Vec<RailItem>>,
     /// The plan picked in an agent's card to show its details (its row's id); none: the one its
@@ -564,6 +565,7 @@ impl Rings {
     }
 
     /// The rings to draw, in order: as the box lays them out (`rail`: an account's, or one for an
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// agent's many), else one an account as `ringed` lists them (a box before cards).
     fn shown(&self) -> Vec<Shown> {
         let rows = self.accounts.as_deref().unwrap_or_default();
@@ -1145,6 +1147,7 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         (Some(item), _) if !item.strip.is_empty() => ledger_frame(many_card(item, &shown.members, now, updating, state, cx), cx),
         // The box's words for the account: its windows, open.
         (_, Some(card)) => ledger_frame(one_card(account, card, now, updating, state, cx), cx),
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before cards: what this app drew of its windows then.
         _ => card_frame(account_card(account, now, updating, cx), cx),
     };

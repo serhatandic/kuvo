@@ -57,6 +57,7 @@ impl Ask {
     }
 
     /// Where it is among the conversation's asks, in its box's words ("2 of 3", #5617): none
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// where it's alone, and from a box before.
     pub fn of(&self) -> Option<&str> {
         match self {
@@ -68,6 +69,7 @@ impl Ask {
         }
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The group chat whose turn asks it, where one does (its id): a box from before says none.
     pub fn group(&self) -> Option<&str> {
         match self {
@@ -79,6 +81,7 @@ impl Ask {
         }
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The answers its keys give, as its box marks them (#5617); none from a box before, and
     /// for an ask that has none.
     pub fn keys(&self) -> Option<&Keys> {
@@ -218,6 +221,7 @@ pub struct Asked {
     pub custom: bool,
     pub required: bool,
     /// Where it is among its ask's questions, in its box's words ("Question 2 of 3", #5617): none
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// where it's alone, and from a box before.
     #[serde(default)]
     pub of: Option<String>,

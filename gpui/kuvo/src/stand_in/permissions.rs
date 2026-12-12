@@ -44,7 +44,7 @@ impl Permissions {
         Permissions { applies: true, known: true, ..Permissions::default() }
     }
 
-    fn said(&self) -> Value {
+    pub(crate) fn said(&self) -> Value {
         if !self.applies {
             return json!({ "applies": false, "name": null, "known": false, "screenRecording": null, "accessibility": null, "bundle": null, "list": [] });
         }

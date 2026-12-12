@@ -106,6 +106,7 @@ impl ComputersView {
         self.backups.reads.insert(key, task);
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What the box said: its row; none where it says none (an older box); a read that failed
     /// keeps what it said before.
     fn take_backup(&mut self, key: String, read: kuvo_box::Result<Option<BackupRow>>) {

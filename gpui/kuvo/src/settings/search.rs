@@ -12,7 +12,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::settings_pages::{Found, Searched};
 
 use super::rows::{Act, Block, Control, Row};
-use super::{Item, SettingsView, Side, box_key, described, layout, rows, yours_key};
+use super::{Item, SettingsView, Side, box_key, described, layout, yours_key};
 use crate::areas::Reading;
 
 /// How long typing pauses before the search is asked.
@@ -217,12 +217,7 @@ impl SettingsView {
         // Each computer's, by its tabs.
         for asked in &self.searches.asked {
             let Some(searched) = asked.searched() else { continue };
-            let by_words = |title: &str, line: &str, keywords: &str| has_all(&format!("{title} {line} {keywords}"), &words);
-            // What this app still draws itself for a computer, by its name and words alone.
-            // BOX-NEEDED: Accounts, Models and Usage described by the box (#741), so their rows (an
-            // account's or a model's name) are found by it as every other page's are.
-            let own = rows::OWN.iter().filter(|listed| !searched.sections.iter().any(|section| section.id == listed.id) && by_words(listed.title, "", listed.keywords)).map(|listed| Found { section: listed.id.into(), row: None, title: listed.title.into(), line: None, group: None });
-            let found: Vec<Found> = searched.found.iter().cloned().chain(own).filter(|each| !layout::off_tabs(&each.section)).collect();
+            let found: Vec<Found> = searched.found.iter().filter(|each| !layout::off_tabs(&each.section)).cloned().collect();
             for tab in layout::TABS {
                 let tab_of = |each: &Found| layout::tab_of(&each.section, searched.sections.iter().find(|section| section.id == each.section).and_then(|section| section.tab.as_deref())).id;
                 let place = box_key(&asked.key, tab.id);

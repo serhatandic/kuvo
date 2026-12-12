@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
+/// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 /// Where 0.7 kept "Get beta updates", in the app's own defaults: the desktop app has the same
 /// bundle ID, so the choice made there carries over.
 pub const BETAS_KEY: &str = "updates.betas";

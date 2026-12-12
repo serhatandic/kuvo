@@ -319,9 +319,6 @@ pub struct Workspace {
     /// The conversation open in Sessions as last told read on its computer, and up to which
     /// turn end (`tell_read`).
     read_told: Option<(Option<String>, String, f64)>,
-    /// Read receipts from older computers, until their inventories catch up. The computer's
-    /// reply, not an optimistic UI change, covers exactly the unread turn we asked it to read.
-    read_confirmed: HashMap<(Option<String>, String), f64>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,
@@ -346,6 +343,7 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Projects whose whole list shows (a box before it paged them).
     showing_all: HashSet<String>,
     /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
@@ -455,6 +453,7 @@ pub struct Workspace {
     queue_badge_items: Vec<kuvo_box::work_queue::Item>,
     /// Every Needs you item's last change, as the box counted them (not only the listed ones).
     queue_badge_needs_you: Option<Vec<i64>>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rail's count as the box keeps it (`counts.badge`, #5622); none from a box from before it.
     queue_badge_said: Option<usize>,
     /// How many times the box is being told the Work Queue was opened: no count until it's read
@@ -697,7 +696,6 @@ impl Workspace {
             box_state: BoxState::Connecting,
             listing: Listing::new(),
             read_told: None,
-            read_confirmed: HashMap::new(),
             lists: Lists::Loading,
             open: Open::Landing,
             landing,
@@ -835,6 +833,7 @@ impl Workspace {
                     }
                 }
             }));
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // Where a new session can run, as the nearest box says it (an older box without it:
             // this computer alone, so no Runs on).
             let follow = client.follow_runs_on();
@@ -1130,7 +1129,8 @@ impl Workspace {
     }
 
     /// Asks the initial box for migration from older desktop releases, once.
-    // COMPAT: keep until desktop installs predating the device welcomed flag are unsupported.
+    // COMPAT(2027-03-11): the user's betas from before the device's welcomed flag: asked once so an
+    // update from one doesn't welcome them again. Goes once none is updated from.
     fn ask_welcomed(&mut self, cx: &mut Context<Self>) {
         if self.onboarding_suppressed || crate::yours::now(cx).welcomed {
             self.welcome = Welcome::Had;
@@ -1244,8 +1244,7 @@ impl Workspace {
     /// What the box's session lists say, shown.
     pub fn take_list(&mut self, update: ListUpdate, cx: &mut Context<Self>) {
         match update {
-            ListUpdate::Listing(mut listing) => {
-                self.read_confirmed.retain(|(computer, session), unread| listing.confirm_read(session, computer.as_deref(), *unread));
+            ListUpdate::Listing(listing) => {
                 // (The box updated meanwhile, its server new: what it is now, read again.)
                 // (Not before the first read is back: that one's still on its way.)
                 if self.gate_seen != kuvo_box::gate::Gate::Unknown && self.client.gate() != self.gate_seen && self.client.gate() != kuvo_box::gate::Gate::Unknown {
@@ -2008,6 +2007,7 @@ impl Workspace {
     }
 
     /// A project's list as it shows now, in the box's order: as far as "Show more" opened it, else
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// its first sessions; none from a box before it paged them.
     pub fn project_list(&self, project: &str) -> Option<&[String]> {
         if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
@@ -2024,6 +2024,7 @@ impl Workspace {
         }
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// How many sessions a project's list has in all, as its box says (none from a box before it said).
     pub fn total_of(&self, project: &str) -> Option<u64> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {
@@ -2201,23 +2202,17 @@ impl Workspace {
         }
         let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
         let computer = self.listing.computer_of(session).map(|on| on.id.clone());
-        let told = (computer.clone(), session.clone(), unread);
+        let told = (computer, session.clone(), unread);
         if self.read_told.as_ref() == Some(&told) {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
         self.read_told = Some(told.clone());
         let id = told.1.clone();
-        let read = move || {
-            client.read_session(&id)?;
-            Ok::<bool, kuvo_box::Error>(!client.advertises(kuvo_box::session_actions::READ_ALL))
-        };
-        let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
-            match answer {
-                Ok(true) => this.confirm_read(computer, told.1, told.2, cx),
-                Ok(false) => {}
-                Err(_) if this.read_told.as_ref() == Some(&told) => this.read_told = None,
-                Err(_) => {}
+        let read = move || client.read_session(&id);
+        let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, _: &mut Context<Self>| {
+            if answer.is_err() && this.read_told.as_ref() == Some(&told) {
+                this.read_told = None;
             }
         };
         if !self.live {
@@ -2230,15 +2225,6 @@ impl Workspace {
             this.update(cx, |this, cx| done(this, answer, cx)).ok();
         })
         .detach();
-    }
-
-    /// Draw a confirmed read from an older computer. Keep the receipt only while its latest
-    /// inventory still shows the exact same unread turn; later turns still show their own marks.
-    pub(crate) fn confirm_read(&mut self, computer: Option<String>, session: String, unread: f64, cx: &mut Context<Self>) {
-        if self.listing.confirm_read(&session, computer.as_deref(), unread) {
-            self.read_confirmed.insert((computer, session), unread);
-            cx.notify();
-        }
     }
 
     /// Keeps where `session`'s conversation is read up to as it's scrolled: once it's moved on a
@@ -3646,7 +3632,7 @@ impl Workspace {
         if self.queue_seen(cx) {
             return;
         }
-        // COMPAT: a box before #5622 doesn't keep the rail's count: this app keeps when the Work
+        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't keep the rail's count: this app keeps when the Work
         // Queue was opened, and counts. Goes once every box says `work-queue.badge`.
         let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
         crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);

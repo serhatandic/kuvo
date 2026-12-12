@@ -1,4 +1,6 @@
 //! The computer describes its accounts, model defaults, and usage notice settings.
+use kuvo_protocol::settings_pages::accounts;
+
 use super::pages::{computer_title, said};
 use super::*;
 
@@ -71,8 +73,8 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
         row["tone"] = json!("warning");
     }
-    if update["state"] == "failed" {
-        row["notice"] = json!({"words":format!("Couldn’t update {name}"),"tone":"warning"});
+    if let Some(notice) = accounts::update_failed_notice(name, update) {
+        row["notice"] = notice;
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     }
@@ -223,7 +225,7 @@ pub async fn models(ctx: &Context) -> Value {
             let chosen = kuvo_store::new_sessions::read(&ctx.settings.home);
             if let Some(level) = chosen.thinking {
                 words.push_str(" · ");
-                words.push_str(&new_sessions::thinking_title(&level));
+                words.push_str(&kuvo_protocol::settings_pages::new_sessions::thinking_title(&level));
             }
         }
         json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})
@@ -551,6 +553,37 @@ mod tests {
             None
         );
         assert_eq!(notifications(&json!({})), None);
+    }
+
+    #[test]
+    fn a_failed_update_says_its_reason_and_never_the_programs_diagnostic() {
+        let notice = |update: Value| {
+            let entry = json!({"id":"codex-cli","name":"Codex","state":"signedIn",
+                "metadata":{"programUpdate":update}});
+            account_row(&entry, true, "agents")["notice"].clone()
+        };
+        assert_eq!(
+            notice(json!({"state":"failed","version":"1.0.0",
+                "message":"Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex\nOPENAI_API_KEY=sk-fixture",
+                "reason":"Codex is still 1.0.0 after “codex update”."})),
+            json!({"words":"Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.","tone":"warning"})
+        );
+        // A diagnostic alone, however short and plain it reads, is never the reason: an older box
+        // says only that, and a program's line can be anything.
+        for diagnostic in ["no network", "spawn npm ENOENT", "Codex is still 1.0.0 after “codex update”."] {
+            assert_eq!(
+                notice(json!({"state":"failed","message":diagnostic})),
+                json!({"words":"Couldn’t update Codex","tone":"warning"}),
+                "{diagnostic}"
+            );
+        }
+        for unusable in [Value::Null, json!(""), json!("  "), json!(7), json!("Two\nlines")] {
+            assert_eq!(
+                notice(json!({"state":"failed","message":"no network","reason":unusable}))["words"],
+                "Couldn’t update Codex",
+                "{unusable}"
+            );
+        }
     }
 
     #[test]

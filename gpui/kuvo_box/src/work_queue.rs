@@ -108,6 +108,7 @@ pub struct Counts {
     #[serde(default)]
     pub open: usize,
     /// Each status's items, by its id, before the statuses picked narrow the view (a status
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// chip's count; an older box narrows by none).
     #[serde(default)]
     pub statuses: HashMap<String, usize>,
@@ -126,6 +127,7 @@ pub struct Counts {
     #[serde(default, rename = "needsYouAt")]
     pub needs_you_at: Option<Vec<i64>>,
     /// Each label's open items, by its id, over the whole queue whatever narrows the view. None
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from an older box; for its sidebar view we fill these from the known open rows.
     #[serde(default)]
     pub labels_open: Option<HashMap<String, usize>>,
@@ -133,18 +135,22 @@ pub struct Counts {
     #[serde(default)]
     pub open_total: Option<usize>,
     /// The whole queue's open items without a label: those in none of the labels' rows, whatever
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// narrows the view. None from an older box, whose sidebar has no row for them.
     #[serde(default)]
     pub no_label_open: Option<usize>,
     /// The open items left by every narrowing but the statuses picked (the Open chip's count).
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// None from an older box.
     #[serde(default)]
     pub open_matching: Option<usize>,
     /// Each status's items after every narrowing, the statuses picked too (`statuses` leaves
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// those out). None from an older box, which never narrows by status.
     #[serde(default)]
     pub selected_statuses: Option<HashMap<String, usize>>,
     /// The rail's count: the Needs you items that changed since the Work Queue was last opened on
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// that computer, as the box keeps it (#5622). None from a box from before it.
     #[serde(default)]
     pub badge: Option<usize>,
@@ -177,6 +183,7 @@ pub struct Stamp {
 /// A note or a comment; a reply names the comment it answers by when that was written.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Note {
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its id, to edit or delete it by (`work-queue.notes.edit`; none from an older box).
     #[serde(default)]
     pub id: Option<String>,
@@ -302,6 +309,7 @@ pub const NOTES_EDIT: &str = "work-queue.notes.edit";
 
 /// The Work Queue's choices as a box keeps them (`kuvo/work-queue/preferences`). `use_work_queue`
 /// is for all your computers: whether sessions work from their linked items and keep their status
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// up to date. None where the box doesn't say it (one from before it kept it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -484,9 +492,11 @@ pub struct Whole {
     /// Its notes may be edited and deleted now (`canEditNotes`: not deleted, not on its way).
     pub can_edit_notes: bool,
     /// Its history in words with its comments, oldest first, as the box says it (#5622). None
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from a box from before it.
     pub activity: Option<Vec<Activity>>,
     /// Its page's main button: the status it closes it in, and its words (`Mark Done`). None
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// where the box says no such button, or from a box from before it.
     pub finish: Option<Finish>,
 }
@@ -569,6 +579,7 @@ pub struct QueueSaid {
     /// as the list is scrolled to them.
     pub more: HashMap<String, usize>,
     /// What the list says when it lists nothing, for what narrowed it (#5622). None from a box
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from before it.
     pub empty: Option<String>,
 }
@@ -576,6 +587,7 @@ pub struct QueueSaid {
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
 /// filters, each a list of which any one may match: computers (by key; empty for the box asked),
 /// outside sources (by kind), owners, labels (by id), and statuses (by id; `removed` for Deleted,
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// ignored by an older box). And how far down some statuses it's been scrolled (`more`: by status
 /// id, or `removed`), past the first [`PAGE`] each lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -702,6 +714,7 @@ fn item_route(item: &str) -> String {
 impl BoxClient {
     /// Tells this computer's box whether the app shows the Work Queue (`PATCH
     /// kuvo/work-queue/preferences`), so its agents, even with no app connected, use it only when
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// asked while it's hidden. Nothing on a box from before it took that
     /// ([`QUEUE_PREFERENCES`]): whether it was told.
     pub fn tell_work_queue_shown(&self, visible: bool) -> Result<bool> {
@@ -713,6 +726,7 @@ impl BoxClient {
         Ok(true)
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The Work Queue's choices as the box keeps them: none said by a box from before it kept them.
     pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
         if !self.has_feature(QUEUE_PREFERENCES)? {
@@ -731,6 +745,7 @@ impl BoxClient {
     /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
         let mut said = self.queue_view(&Narrow::default().route())?;
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // Compatibility with older boxes (including beta.57, which omits these two counts
         // when a peer's last summary is incomplete). Only the unfiltered view can supply them.
         // Retire this fallback once every supported box supplies both counts.

@@ -123,8 +123,7 @@ impl Composer {
         self.wanted.retain(|(each, _)| !paths.contains(each));
         self.sync_names();
         let client = self.preview_client();
-        // COMPAT: a box before `file.preview` names nothing and makes no previews; the names made
-        // here stand. Goes once every box says `file.preview`.
+        // (A box not heard from yet names nothing: the names made here stand.)
         if !client.advertises(PREVIEW_FEATURE) {
             let named = paths.into_iter().map(|path| (path, None)).collect();
             return self.named_now(named, Vec::new(), into, &client, cx);
@@ -205,7 +204,8 @@ impl Composer {
 
     /// A message from before names its pictures "[Image 1]", "[Image 2]": each the name of the
     /// picture it means among those that came back with it (`batch`, in its order).
-    /// COMPAT: messages kept from before #5269; goes once no box keeps one.
+    /// COMPAT(2027-03-11): messages the user's betas kept from before #5269, brought back to edit;
+    /// goes once no conversation from before then is kept.
     fn name_the_numbered(&mut self, batch: &[PathBuf], cx: &mut Context<Self>) {
         let pictures: Vec<Option<String>> = batch.iter().filter(|path| is_picture(path)).map(|path| self.reference(path).map(str::to_owned)).collect();
         if pictures.is_empty() {
