@@ -89,6 +89,10 @@ enum Write {
     Detach { done: oneshot::Sender<io::Result<()>> },
 }
 
+/// How long an adapter waits for a child's end, or its handover, to be saved. Its Stop, its other
+/// work and an update wait behind it, so a longer wait is the child's own writer's.
+const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The adapter's handle to a serialized transcript writer for a child. A
 /// completed child ignores late native frames, including a replay of those
 /// already committed by a previous resident.
@@ -227,10 +231,13 @@ impl ChildTurn {
         Ok(())
     }
 
+    /// Ok once it's saved, or will be: streamed words a moment after, anything while another holds
+    /// the child's database once that's free. The writer says itself if an end can't be.
     pub async fn event(&self, event: TurnEvent) -> io::Result<()> {
         let Some(writes) = &self.writes else {
             return Ok(());
         };
+        let ending = matches!(event, TurnEvent::Finished(_));
         let (done, written) = oneshot::channel();
         if writes
             .send(Write::Event {
@@ -247,7 +254,11 @@ impl ChildTurn {
             // The child stopped locally or was unable to save its conversation.
             return self.saved_or_failed();
         }
-        written.await.unwrap_or_else(|_| self.saved_or_failed())
+        let written = async { written.await.unwrap_or_else(|_| self.saved_or_failed()) };
+        if ending {
+            return tokio::time::timeout(SAVED_WITHIN, written).await.unwrap_or(Ok(()));
+        }
+        written.await
     }
 
     pub async fn detach(mut self) -> io::Result<()> {
@@ -258,7 +269,13 @@ impl ChildTurn {
         if writes.send(Write::Detach { done }).await.is_err() {
             return self.saved_or_failed();
         }
-        detached.await.unwrap_or_else(|_| self.saved_or_failed())
+        match tokio::time::timeout(SAVED_WITHIN, detached).await {
+            Ok(saved) => saved.unwrap_or_else(|_| self.saved_or_failed()),
+            Err(_) => Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "The subagent's last words weren't saved in time.",
+            )),
+        }
     }
 
     pub async fn finish(&self, outcome: Outcome) -> io::Result<()> {
@@ -462,7 +479,7 @@ impl ChildTurn {
                     write = inbox.recv() => {
                         match write {
                             Some(Write::Detach { done }) => {
-                                let result = writer.save().await;
+                                let result = writer.save_last().await;
                                 inbox.close();
                                 drop(activity);
                                 if let Err(error) = &result {
@@ -904,5 +921,239 @@ mod save_tests {
             format!("Could not save the subagent's conversation: {error}")
         );
         assert!(folder.join("before.sqlite").is_file());
+    }
+
+    /// A parent's conversation and a child at work in it, in a folder of the test's own.
+    async fn child_at_work(root: &std::path::Path) -> (SessionStore, Feed, ChildTurn) {
+        let store = SessionStore::new(root.to_owned());
+        store
+            .create(
+                json!({"id":"ses_parent","location":{"directory":root}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .await
+            .unwrap();
+        let feed = Feed::default();
+        let child = ChildTurn::start(
+            store.clone(),
+            Some(feed.clone()),
+            "ses_parent",
+            "turn1",
+            Task {
+                call: "native-child".into(),
+                native_id: Some("ses_child".into()),
+                title: "Child".into(),
+                prompt: None,
+                agent: None,
+                model: ModelRef {
+                    provider: "codex-cli".into(),
+                    id: "one".into(),
+                    variant: None,
+                },
+                requested_model: None,
+                background: false,
+                messages: Messages::Direct,
+            },
+        )
+        .await
+        .unwrap();
+        child
+            .event(TurnEvent::StepStarted { model: None })
+            .await
+            .unwrap();
+        (store, feed, child)
+    }
+
+    /// Another connection takes the child's database, as another writer does, until it's dropped.
+    fn hold_database(root: &std::path::Path) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(root.join("ses_child/messages-v1.sqlite")).unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        db
+    }
+
+    fn words(text: &str) -> TurnEvent {
+        TurnEvent::TextDelta {
+            kind: TextKind::Text,
+            block: None,
+            delta: text.into(),
+        }
+    }
+
+    /// What each saved step says, in the conversation's order, and how many ends it has.
+    async fn saved(store: &SessionStore) -> (Vec<String>, usize) {
+        let rows = store
+            .turn_messages("ses_child", "msg_".into())
+            .await
+            .unwrap();
+        let steps = rows
+            .iter()
+            .filter(|row| row["type"] == "assistant")
+            .map(|row| {
+                row["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect()
+            })
+            .collect();
+        let ends = rows.iter().filter(|row| row["type"] == "idle").count();
+        (steps, ends)
+    }
+
+    /// Once the child's writer is done (and has told its end, a moment after).
+    async fn let_go(store: &SessionStore) {
+        let mut changed = store.background().changes();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while store.background().has_child("ses_child") {
+                changed.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the child never ended");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// The ends the child was told to have had, in order.
+    fn ends(events: &mut tokio::sync::broadcast::Receiver<crate::feed::FeedEvent>) -> Vec<String> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| event.kind)
+            .filter(|kind| {
+                kind == "session.idle"
+                    || kind.starts_with("session.execution.") && kind != "session.execution.started"
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_keeps_every_line_and_ends_once_while_its_database_is_held_two_seconds() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, feed, child) = child_at_work(temp.path()).await;
+        let mut events = feed.subscribe();
+        let held = hold_database(temp.path());
+        let since = std::time::Instant::now();
+
+        // Twelve steps, so their order is seen to be the conversation's, not their names'.
+        let mut said = Vec::new();
+        for step in 0..12 {
+            if step == 1 {
+                // It leaves a command running: the end closes it, where it is.
+                child
+                    .event(TurnEvent::Tool {
+                        id: "call".into(),
+                        name: "shell".into(),
+                        state: crate::session::ToolState::Running {
+                            input: json!({"command":"true"}),
+                        },
+                        metadata: Default::default(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            let mut text = String::new();
+            for line in 0..5 {
+                let line = format!("step {step} line {line}\n");
+                child.event(words(&line)).await.unwrap();
+                text.push_str(&line);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            said.push(text);
+            if step < 11 {
+                child
+                    .event(TurnEvent::StepStarted { model: None })
+                    .await
+                    .unwrap();
+            }
+        }
+        // Its agent isn't kept waiting for the end to be saved (a Stop would wait behind it).
+        tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            child.finish(Outcome::Succeeded),
+        )
+        .await
+        .expect("the agent was kept waiting")
+        .unwrap();
+        // Let go of two seconds on at the soonest, with all of it said and the end waiting.
+        tokio::time::sleep(std::time::Duration::from_secs(2).saturating_sub(since.elapsed())).await;
+        assert!(store.background().has_child("ses_child"), "ended before it was saved");
+        drop(held);
+        let_go(&store).await;
+
+        assert_eq!(saved(&store).await, (said, 1));
+        assert_eq!(
+            ends(&mut events),
+            ["session.execution.succeeded", "session.idle"]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_stopped_while_its_database_is_held_keeps_its_words_and_ends_stopped_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, feed, child) = child_at_work(temp.path()).await;
+        let mut events = feed.subscribe();
+        let held = hold_database(temp.path());
+        child.event(words("Before ")).await.unwrap();
+        // Past the half second: its save finds the database held.
+        tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+        child.event(words("the stop")).await.unwrap();
+        assert!(store.background().stop_child("ses_child"));
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert!(store.background().has_child("ses_child"), "gone before its words were saved");
+        drop(held);
+
+        let_go(&store).await;
+        // (A late word of the native agent's changes nothing.)
+        child.event(words(" and more")).await.unwrap();
+        assert_eq!(saved(&store).await, (vec!["Before the stop".into()], 1));
+        let header = store.read("ses_child").await.unwrap().unwrap();
+        assert_eq!(header.outcome(), Some("interrupted"));
+        assert_eq!(
+            ends(&mut events),
+            ["session.execution.interrupted", "session.idle"]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_update_never_waits_for_a_child_whose_database_is_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _feed, child) = child_at_work(temp.path()).await;
+        let held = hold_database(temp.path());
+        child.event(words("Held")).await.unwrap();
+        let since = std::time::Instant::now();
+        child.detach().await.unwrap_err();
+        // (The box gives every agent two seconds together.)
+        assert!(since.elapsed() < std::time::Duration::from_secs(2), "{:?}", since.elapsed());
+        let_go(&store).await;
+        drop(held);
+        // Its turn is left open for the next one: no end was written for it.
+        assert_eq!(saved(&store).await.1, 0);
+        assert_eq!(store.read("ses_child").await.unwrap().unwrap().outcome(), None);
+    }
+
+    #[tokio::test]
+    async fn a_database_never_let_go_of_ends_the_child_failed_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, feed, child) = child_at_work(temp.path()).await;
+        let mut events = feed.subscribe();
+        let _held = hold_database(temp.path());
+        child.event(words("Held")).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+        child
+            .event(words(" words"))
+            .await
+            .expect("one save that had to wait ended the child");
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+        tokio::time::resume();
+        let _ = child.finish(Outcome::Succeeded).await;
+        let_go(&store).await;
+        let error = child.saved_or_failed().unwrap_err();
+        assert!(error.to_string().contains("database is locked"), "{error}");
+        assert_eq!(
+            ends(&mut events),
+            ["session.execution.failed", "session.idle"]
+        );
     }
 }
