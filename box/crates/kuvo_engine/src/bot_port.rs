@@ -14,6 +14,13 @@ pub struct BotEngine {
 }
 
 impl Engine {
+    /// Look up the starter in the current bot directory. A session's saved attribution
+    /// alone can outlive the bot that started it.
+    pub fn with_bot_starter(mut self, lookup: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.bot_starter = Arc::new(lookup);
+        self
+    }
+
     /// The coding agents' conversations, where they run on this computer.
     pub fn bot_engine(&self) -> Option<BotEngine> {
         let bots = self.work_engine();
@@ -29,6 +36,11 @@ impl Engine {
 }
 
 impl BotEngine {
+    pub fn bot_handles_asks(&self, session: &Value) -> bool {
+        crate::start_session::ask_starter(session["metadata"]["kuvo"].as_object())
+            .is_some_and(|id| (self.engine.bot_starter)(id))
+    }
+
     /// A conversation's record, as clients read it; why not where it isn't here.
     pub async fn session_data(&self, session: &str) -> Result<Value, Unreachable> {
         let theirs = self.engine.agent_session(session).await.map_err(|_| {

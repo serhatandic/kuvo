@@ -1006,6 +1006,15 @@ pub fn started_by(session: &Value) -> Option<&str> {
         .filter(|by| !by.is_empty())
 }
 
+/// Only an ask the watcher will forward can be left to the starter.
+pub(crate) fn ask_starter(notes: Option<&serde_json::Map<String, Value>>) -> Option<&str> {
+    let notes = notes?;
+    if !notes.get("wake")?.as_array()?.iter().any(|when| when == "asks") {
+        return None;
+    }
+    notes.get("startedBy")?.as_str().filter(|starter| !starter.is_empty())
+}
+
 /// The conversation a session's report reaches by itself: who started it, where it's told of its
 /// finish. A message to it from the session isn't delivered: that's its one channel.
 pub fn reports_to(session: &Value) -> Option<&str> {
