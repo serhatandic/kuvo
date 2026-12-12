@@ -119,6 +119,7 @@ pub enum PanelEvent {
     /// A side chat's model's Sign In (or Install, Add Key): the accounts of the computer it runs on
     /// (`computer`, by its key; none: this one).
     Accounts { session: String, computer: Option<String> },
+    Integration { id: String, computer: String },
 }
 
 /// A tab's own view, kept while the tab's open.
@@ -871,6 +872,7 @@ impl SidePanel {
                         }
                         cx.notify();
                     }
+                    side_chat::SideChatEvent::Integration { id, computer } => cx.emit(PanelEvent::Integration { id: id.clone(), computer: computer.clone() }),
                     side_chat::SideChatEvent::Accounts { session, computer } => cx.emit(PanelEvent::Accounts { session: session.clone(), computer: computer.clone() }),
                 }));
                 conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));

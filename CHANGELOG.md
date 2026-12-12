@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an integration call fails because the computer running your conversation needs you to sign in, choose Sign In under the failed step to open that computer’s row. The browser opens here when you choose Sign In on the row.
+
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.
 
 - When a session asks a bot that started it for permission or an answer, only the bot gets notified. You can still answer in the session.

@@ -938,6 +938,57 @@ fn a_computer_that_is_signed_in_offers_signing_in_again_or_out(cx: &mut TestAppC
     assert_eq!(row(&words(&workspace, cx), "here-key").words, "Not signed in");
 }
 
+/// A failed call on devbox, with its sign-in checked from here. Even identical errors
+/// only offer Sign In for the integration and computer whose row confirms it.
+#[gpui::test]
+fn a_failed_call_offers_sign_in_only_for_its_computers_missing_sign_in(cx: &mut TestAppContext) {
+    let (here, workspace, cx) = open_fleet(cx, Layout::Setup);
+    here.share_setup_lists();
+    let peer = here.peer_box("key_devbox").unwrap();
+    let failed = |id: &str| json!({
+        "type":"assistant", "id":id, "time":{"created":NOW, "completed":NOW}, "agent":"build", "finish":"stop",
+        "content":[{"type":"tool", "id":"call", "name":"kuvo_integration_call", "integration":"linear",
+            "state":{"status":"error", "error":"Call failed", "input":{}}}]
+    });
+    peer.add_message("ses_releases", failed("remote"));
+    here.add_message("ses_dark", failed("local"));
+    here.marketplace_sign_in_done("linear", "key_stand_in");
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    let open = |cx: &mut Cx, session: &str| {
+        workspace.update_in(cx, |w, window, cx| w.open_read_at_once(session, window, cx));
+        cx.run_until_parked();
+    };
+    open(cx, "ses_dark");
+    assert!(shown(cx, "tool-local:0") && !shown(cx, "integration-sign-in-local:0"));
+    open(cx, "ses_releases");
+    let button = "integration-sign-in-remote:0";
+    assert!(bounds(cx, button).unwrap().top() >= bounds(cx, "tool-remote:0").unwrap().bottom());
+    click(cx, button);
+    assert_eq!(focused(&words(&workspace, cx)), ["key_devbox"]);
+    assert!(sheet_ticks(&workspace, cx).is_empty());
+    assert!(cx.opened_url().is_none());
+    click(cx, "market-signin-key_devbox-sign-in");
+    assert_eq!(bodies(&here, "POST", "kuvo/marketplace/apps/linear/sign-in"), [json!({"computer":"key_devbox"})]);
+    assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/linear/")));
+    here.marketplace_sign_in_done("linear", "key_devbox");
+    follow(cx);
+    open(cx, "ses_releases");
+    assert!(shown(cx, "tool-remote:0") && !shown(cx, button));
+    here.marketplace_sign_in_refused("linear", "key_devbox");
+    open(cx, "ses_dark");
+    open(cx, "ses_releases");
+    assert!(shown(cx, button));
+    here.marketplace_computer_away("key_devbox", true);
+    open(cx, "ses_dark");
+    open(cx, "ses_releases");
+    assert!(shown(cx, "tool-remote:0") && !shown(cx, button));
+    here.marketplace_sign_in_refused("linear", "key_stand_in");
+    open(cx, "ses_dark");
+    click(cx, "integration-sign-in-local:0");
+    assert_eq!(focused(&words(&workspace, cx)), ["key_stand_in"]);
+    assert!(shown(cx, "market-signin-key_stand_in-try-again"));
+}
+
 /// An integration's sheet opened for one computer's sign-in, as a row elsewhere in the app opens it.
 fn open_for(workspace: &Entity<Workspace>, cx: &mut Cx, asked: &[(&str, &str)]) {
     let marketplace = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());

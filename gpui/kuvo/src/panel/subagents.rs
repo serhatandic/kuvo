@@ -330,7 +330,7 @@ impl Transcript {
             })
             .ok();
         };
-        let around = Around { open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, now: crate::time::now_ms() };
+        let around = Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, now: crate::time::now_ms() };
         entries::render(ix, entry, &self.open, toggle, div().into_any_element(), &around, &self.selection, &crate::pictures::Looks::none(), None, cx)
     }
 }
