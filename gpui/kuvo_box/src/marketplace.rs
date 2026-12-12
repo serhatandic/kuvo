@@ -63,8 +63,15 @@ impl Market {
         self.list_state.as_deref() == Some("unanswered")
     }
 
+    /// None while the box can't say yet what it lists: it's still loading.
     pub fn area(&self, id: &str) -> Option<&MarketArea> {
         self.areas.iter().find(|area| area.id == id)
+    }
+
+    /// Why the bot catalog couldn't be read, where no bots are known: there may be some, so it
+    /// isn't an empty catalog.
+    pub fn bots_problem(&self) -> Option<&str> {
+        self.area("agents")?.here.as_ref()?.problem.as_deref()
     }
 }
 
@@ -113,7 +120,8 @@ pub struct MarketArea {
     pub filtered_line: Option<String>,
     #[serde(default, rename = "filteredCount")]
     pub filtered_count: Option<usize>,
-    /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places).
+    /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places). Bots: only
+    /// its problem ([`Market::bots_problem`]).
     #[serde(default)]
     pub here: Option<SkillsHere>,
 }
@@ -1018,6 +1026,12 @@ impl BoxClient {
         Ok(market)
     }
 
+    /// Has the box check the catalog now. That the check failed is an answer too: the page read
+    /// after it says so.
+    pub fn refresh_marketplace(&self) -> Result<Value> {
+        self.value(&Request::post(format!("{ROOT}/refresh"), json!({})))
+    }
+
     /// Your own integration from one field, a link or a command (`check`: what the box makes of it,
     /// nothing added).
     pub fn add_integration(&self, add: &AddIntegration, check: bool) -> Result<IntegrationAdded> {
@@ -1263,6 +1277,21 @@ mod tests {
         assert!(matches!(sign_in, Connected::SignIn(SignIn { ref attempt, .. }) if attempt == "a1"));
         let done: Connected = serde_json::from_value(json!({ "connection": "ready", "problems": [] })).unwrap();
         assert_eq!(done, Connected::Done { connection: Some("ready".into()) });
+    }
+
+    #[test]
+    fn a_bot_catalog_that_is_loading_empty_or_unread_is_told_apart() {
+        let read = |areas: Value| serde_json::from_value::<Market>(json!({ "title": "Marketplace", "areas": areas })).unwrap();
+        let bots = |here: Option<Value>| {
+            let mut area = json!({ "id": "agents", "title": "Bots", "count": 0, "empty": "No ready-made bots yet." });
+            if let Some(here) = here { area["here"] = here; }
+            json!([area])
+        };
+        let loading = read(json!([]));
+        assert!(loading.area("agents").is_none() && loading.bots_problem().is_none());
+        let empty = read(bots(None));
+        assert!(empty.area("agents").is_some() && empty.bots_problem().is_none());
+        assert_eq!(read(bots(Some(json!({ "problem": "The catalog download failed." })))).bots_problem(), Some("The catalog download failed."));
     }
 
     #[test]

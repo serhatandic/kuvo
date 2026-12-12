@@ -164,6 +164,57 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   assert.deepEqual(ids(await browse()), []);
 });
 
+test("Bots are loading while the catalog is checked, then empty, unread or listed as the check came out", { timeout: 90000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  let held;
+  let serve = res => { held = res; };
+  const env = await catalogServer(t, (_req, res) => serve(res));
+  const lab = await computer("Lab", undefined, () => env);
+  write(path.join(lab.home, "bin", "bot-words.json"), fs.readFileSync(words));
+  const ready = await lab.start().ready();
+  const ask = async (method, route) => {
+    const answer = await request(ready, method, route, undefined, { "x-kuvo-from": "app" });
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(offShape(method, "kuvo/marketplace", answer), null);
+    return answer.json;
+  };
+  const area = (page, id) => page.areas.find(each => each.id === id);
+  const refresh = async () => (await request(ready, "POST", "kuvo/marketplace/refresh", undefined, { "x-kuvo-from": "app" })).json.refreshed;
+  await until(() => held, "The resident did not check the catalog.");
+  for (const route of ["kuvo/marketplace", "kuvo/marketplace?q=garden"]) {
+    const page = await until(async () => {
+      const page = await ask("GET", route);
+      return area(page, "apps") && page;
+    }, "The page did not open.");
+    assert.equal(area(page, "agents"), undefined, "no bots are known, and the catalog has not answered");
+    assert.ok(page.readAgainIn > 0);
+  }
+  held.end(JSON.stringify(fixtureCatalog(fixtureRevision, [])));
+  const empty = await until(async () => area(await ask("GET", "kuvo/marketplace"), "agents"), "The check did not finish.");
+  assert.equal(empty.count, 0);
+  assert.equal(empty.empty, "No ready-made bots yet.");
+  assert.equal(empty.here, undefined);
+
+  serve = res => res.writeHead(503).end();
+  assert.equal(await refresh(), false);
+  const unread = area(await ask("GET", "kuvo/marketplace"), "agents");
+  assert.equal(unread.here.problem, "The catalog download failed.");
+  assert.equal(unread.empty, unread.here.problem);
+
+  serve = res => res.end(JSON.stringify(fixtureCatalog(fixtureRevision + 1)));
+  assert.equal(await refresh(), true);
+  assert.deepEqual(area(await ask("GET", "kuvo/marketplace"), "agents").items.map(row => row.id), [fixtureAgent.id]);
+  const unmatched = area(await ask("GET", "kuvo/marketplace?q=not-a-matching-bot"), "agents");
+  assert.equal(unmatched.count, 1);
+  assert.equal(unmatched.empty, "No bots match your search.");
+
+  serve = res => res.writeHead(503).end();
+  assert.equal(await refresh(), false);
+  const kept = area(await ask("GET", "kuvo/marketplace"), "agents");
+  assert.deepEqual(kept.items.map(row => row.id), [fixtureAgent.id]);
+  assert.equal(kept.here, undefined);
+});
+
 // The real resident installs the bot and its skill. A token integration needs no external
 // connection until sign-in. Neither an edit nor a deletion may rewrite those installed copies.
 test("Catalog edits and removals leave the added integration, skill and bot intact", { timeout: 90000 }, async t => {

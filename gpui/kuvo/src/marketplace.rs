@@ -269,6 +269,12 @@ pub struct MarketplaceView {
     typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
+    /// Bots have been listed since the area was opened: Search stays, with what's typed in it,
+    /// while they're read again.
+    bots_answered: bool,
+    /// The next read's answer waits for this (a test's).
+    #[cfg(feature = "stand-in")]
+    held_read: Option<async_channel::Receiver<()>>,
     /// Reads an open integration's sheet again while the box is still checking it.
     sheet_again: Option<Task<()>>,
     logos: HashMap<String, Logo>,
@@ -339,6 +345,9 @@ impl MarketplaceView {
             reading: None,
             typing: None,
             again: None,
+            bots_answered: false,
+            #[cfg(feature = "stand-in")]
+            held_read: None,
             sheet_again: None,
             logos: HashMap::new(),
             sheet: None,
@@ -484,9 +493,10 @@ impl MarketplaceView {
         }
     }
 
-    /// The main computer didn't answer: the page's line says so, with Try Again.
+    /// The main computer didn't answer: the page's line says so, with Try Again. (Never for Bots:
+    /// they come from the catalog, not from the list it keeps.)
     fn unanswered(&self) -> bool {
-        matches!(&self.market, Reading::Ready(market) if market.unanswered())
+        self.section != Section::Agents && matches!(&self.market, Reading::Ready(market) if market.unanswered())
     }
 
     /// An area's name: Apps are Integrations where the box lists them as one.
@@ -571,39 +581,85 @@ impl MarketplaceView {
     }
 
     fn read_now(&mut self, cx: &mut Context<Self>) {
-        // A previous search or visit cannot confirm that the bot catalog is empty.
+        self.forget_bots(cx);
+        self.read(false, cx);
+    }
+
+    /// Try Again, from the bar. A bot catalog that couldn't be read is checked again first: the
+    /// box would otherwise repeat what its last check came to.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        let check = self.section == Section::Agents;
+        self.forget_bots(cx);
+        self.read(check, cx);
+    }
+
+    /// Bots, loading: what an earlier search or visit listed says nothing about this one.
+    fn forget_bots(&mut self, cx: &mut Context<Self>) {
         if self.section == Section::Agents {
             self.market = Reading::NotYet;
             cx.notify();
         }
+    }
+
+    /// Reads the page as it's asked for now, in place of any read under way; what's shown stays
+    /// until it answers. `check`: the box checks its catalog first.
+    fn read(&mut self, check: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let query = self.query();
-        let read = cx.background_executor().spawn(async move { client.marketplace(&query) });
+        #[cfg(feature = "stand-in")]
+        let held = self.held_read.take();
+        #[cfg(not(feature = "stand-in"))]
+        let held: Option<async_channel::Receiver<()>> = None;
+        let read = cx.background_executor().spawn(async move {
+            // (Refused by a box that can't: the page still says what it knows.)
+            if check && let Err(error) = client.refresh_marketplace() && !matches!(error, kuvo_box::Error::Refused(_)) {
+                return Err(error);
+            }
+            client.marketplace(&query)
+        });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
             this.update(cx, |this, cx| this.take(result, cx)).ok();
         }));
+    }
+
+    /// Let a test deliver the next read's answer when it likes.
+    #[cfg(feature = "stand-in")]
+    pub fn hold_read(&mut self) -> async_channel::Sender<()> {
+        let (release, held) = async_channel::bounded(1);
+        self.held_read = Some(held);
+        release
     }
 
     fn take(&mut self, result: kuvo_box::Result<Market>, cx: &mut Context<Self>) {
         match result {
             Ok(market) => {
                 self.reachability = Reachability::Reached;
-                // (The box is still completing it: read again then, as it says.)
+                // (The box is still completing it: read again then, as it says. Bots it listed stay
+                // meanwhile: it may be completing only the integrations.)
                 self.again = market.read_again_in.map(|ms| cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
-                    this.update(cx, |this, cx| this.read_now(cx)).ok();
+                    this.update(cx, |this, cx| this.read(false, cx)).ok();
                 }));
                 if !market.search_placeholder.is_empty() && self.search.read(cx).placeholder_text() != market.search_placeholder {
                     let words = market.search_placeholder.clone();
                     self.search.update(cx, |field, _| field.set_placeholder(words));
                 }
-                self.market = Reading::Ready(market);
+                let bots = self.section == Section::Agents;
+                let unread = market.bots_problem().filter(|_| bots).map(str::to_owned);
+                self.bots_answered |= bots && unread.is_none() && market.area(Section::Agents.id()).is_some();
+                self.market = match unread {
+                    Some(why) => Reading::Failed(why),
+                    None => Reading::Ready(market),
+                };
             }
             Err(error) => {
                 self.reachability = Reachability::Unreachable;
-                // (What it said last stays while it can't say more.)
-                if !matches!(self.market, Reading::Ready(_)) {
+                // (What it said last stays while it can't say more; Bots say they couldn't be read.)
+                if self.section == Section::Agents || !matches!(self.market, Reading::Ready(_)) {
                     self.market = Reading::Failed(kuvo_box::accounts::said(&error));
                 }
             }
@@ -616,6 +672,11 @@ impl MarketplaceView {
             return;
         }
         self.words = words;
+        // (What the words before found, or are still finding, is never shown for these.)
+        if self.section == Section::Agents {
+            self.reading = None;
+            self.forget_bots(cx);
+        }
         self.typing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             this.update(cx, |this, cx| {
@@ -639,6 +700,11 @@ impl MarketplaceView {
                 cx.notify();
             }
             return;
+        }
+        self.bots_answered = false;
+        // (Why Bots couldn't be read says nothing about another area.)
+        if self.section == Section::Agents && matches!(self.market, Reading::Failed(_)) {
+            self.market = Reading::NotYet;
         }
         self.section = section;
         self.category = None;
@@ -1742,7 +1808,7 @@ impl MarketplaceView {
         let stale = failed || self.unanswered();
         let filters = self.area().map(|area| area.filters.clone()).unwrap_or_default();
         let actions = self.area().map(|area| area.actions.clone()).unwrap_or_default();
-        let ready = self.area().is_some();
+        let searchable = self.searchable();
         let top = div()
             .flex()
             .items_end()
@@ -1767,8 +1833,8 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S4)
             .child(top)
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
-            .when(ready, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
+            .when(searchable, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
             .into_any_element()
     }
 
@@ -1813,6 +1879,11 @@ impl MarketplaceView {
             .collect()
     }
 
+    /// Whether Search shows: once there's a list to narrow, and for Bots through every read after.
+    fn searchable(&self) -> bool {
+        self.area().is_some() || (self.section == Section::Agents && self.bots_answered)
+    }
+
     fn search_box(&self, _cx: &mut Context<Self>) -> gpui::Div {
         div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
     }
@@ -1847,13 +1918,15 @@ impl MarketplaceView {
             )
             .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
+        let searchable = self.searchable();
         div()
             .flex()
             .flex_col()
             .gap(space::S3)
             .child(top)
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
-            .when_some(area, |d, area| d.child(search).child(self.chips(&area, cx)))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
+            .when(searchable, |d| d.child(search))
+            .when_some(area, |d, area| d.child(self.chips(&area, cx)))
             .into_any_element()
     }
 

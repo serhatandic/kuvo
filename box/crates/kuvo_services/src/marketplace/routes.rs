@@ -31,7 +31,7 @@ use super::{
         local_agent_bots, marketplace_scope, missing_apps, offered_includes, project_bot_scope, project_bot_scopes,
         seed_routine, valid_request_id,
     },
-    catalog::{CatalogAgent, CatalogSkill, CatalogStore, is_endpoint},
+    catalog::{CatalogAgent, CatalogCheck, CatalogSkill, CatalogStore, DOWNLOAD_FAILED, is_endpoint},
     connections::{ConnectionError, Connections},
     installations::{
         Installations, InstallationsStore, InstalledApp, InstalledSkill, RemovedManaged, RemovedSkill,
@@ -373,8 +373,9 @@ impl MarketplaceService {
     /// The page, from this computer's own copy of the list, at once, and whether that list is
     /// confirmed with the main computer (`listState`). What's added shows as added; nothing is
     /// offered to add, nor counted as final, until the list is confirmed. Before the setup is
-    /// read after a start, no list: the app shows it loading. `readAgainIn` (ms): the page is
-    /// still being completed, to be read again then.
+    /// read after a start, no list: the app shows it loading. Bots likewise while their catalog is
+    /// checked and none is known ([`bots_area`]). `readAgainIn` (ms): the page is still being
+    /// completed, to be read again then.
     pub async fn catalog_view(&self, query: &HashMap<String, String>) -> (u16, Value) {
         self.wait_for_setup().await;
         let (state, list) = match self.settled_list().await {
@@ -389,7 +390,7 @@ impl MarketplaceService {
             Err(e) => return e,
         };
         let known = list.confirmed();
-        let checking_catalog = self.catalog.page_read();
+        let check = self.catalog.page_read();
         let cat = self.catalog.catalog();
         let mut app_list = state.apps.clone();
         for a in cat.apps.iter().filter(|a| a.auth != "broker").cloned() {
@@ -512,22 +513,20 @@ impl MarketplaceService {
         ]));
         skills_area["here"] = here_json;
 
+        let apps_area = build_area("apps", "Integrations", apps, query, json!([{
+            "id": "custom", "title": "Add Integration",
+            "form": { "title": "Add Integration", "submit": "Add", "fields": [
+                { "id": "input", "title": "Link or command", "placeholder": "https://example.com/mcp" },
+            ] }
+        }]));
+        let areas: Vec<Value> = [Some(apps_area), bots_area(agents, query, check), Some(skills_area)].into_iter().flatten().collect();
         let mut answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
-            "areas": [
-                build_area("apps", "Integrations", apps, query, json!([{
-                    "id": "custom", "title": "Add Integration",
-                    "form": { "title": "Add Integration", "submit": "Add", "fields": [
-                        { "id": "input", "title": "Link or command", "placeholder": "https://example.com/mcp" },
-                    ] }
-                }])),
-                build_area("agents", "Bots", agents, query, json!([])),
-                skills_area,
-            ],
+            "areas": areas,
         });
         answer["listState"] = json!(list.id());
         if !known { unconfirmed_areas(&mut answer, &list); }
-        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).chain(checking_catalog.then_some(1000)).min() { answer["readAgainIn"] = json!(ms); }
+        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).chain((check == CatalogCheck::Checking).then_some(1000)).min() { answer["readAgainIn"] = json!(ms); }
         (200, answer)
     }
 
@@ -1242,6 +1241,25 @@ fn unconfirmed_areas(answer: &mut Value, list: &list_state::ListState) {
     }
 }
 
+/// Bots, where what's known of their catalog can be said. With nothing to list while it's being
+/// checked, no area: the check may bring some, and every app draws a missing area as loading.
+/// With none known and the last check failed, `here.problem` says why, and `empty` too, for an app
+/// that only reads that. Bots already known are listed throughout.
+fn bots_area(agents: Vec<Value>, query: &HashMap<String, String>, check: CatalogCheck) -> Option<Value> {
+    let none_known = agents.is_empty();
+    let mut area = build_area("agents", "Bots", agents, query, json!([]));
+    let nothing_listed = area["items"].as_array().is_none_or(Vec::is_empty);
+    match check {
+        CatalogCheck::Checking if nothing_listed => return None,
+        CatalogCheck::Failed if none_known => {
+            area["empty"] = json!(DOWNLOAD_FAILED);
+            area["here"] = json!({ "problem": DOWNLOAD_FAILED });
+        }
+        _ => {}
+    }
+    Some(area)
+}
+
 fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, String>, actions: Value) -> Value {
     let mut titles = Vec::new();
     for item in &items {
@@ -1607,4 +1625,45 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, get_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, _b| s.skill_get(&id).await);
     reg!(routes, svc, patch_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, b| s.skill_patch(&id, &b).await);
     reg!(routes, svc, delete_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, b| s.skill_delete(&id, &b).await);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bots(agents: usize, search: &str, check: CatalogCheck) -> Option<Value> {
+        let agents = (0..agents).map(|i| json!({ "id": format!("bot-{i}"), "title": "Garden Log", "category": "Personal", "summary": "Keep a record of the garden." })).collect();
+        bots_area(agents, &HashMap::from([("q".to_owned(), search.to_owned())]), check)
+    }
+
+    #[test]
+    fn no_bots_is_said_only_once_the_catalog_is_known_to_have_none() {
+        assert_eq!(bots(0, "", CatalogCheck::Checking), None, "still being checked");
+        let empty = bots(0, "", CatalogCheck::Current).unwrap();
+        assert_eq!((&empty["count"], &empty["empty"]), (&json!(0), &json!("No ready-made bots yet.")));
+        assert!(empty.get("here").is_none());
+        let failed = bots(0, "", CatalogCheck::Failed).unwrap();
+        assert_eq!(failed["here"]["problem"], DOWNLOAD_FAILED);
+        assert_eq!(failed["empty"], DOWNLOAD_FAILED, "an app that only reads this doesn't say there are none");
+    }
+
+    #[test]
+    fn a_search_with_no_match_is_told_apart_from_an_empty_catalog() {
+        assert_eq!(bots(1, "invoice", CatalogCheck::Checking), None, "the check may bring one that matches");
+        for check in [CatalogCheck::Current, CatalogCheck::Failed] {
+            let none = bots(1, "invoice", check).unwrap();
+            assert_eq!((&none["count"], &none["empty"]), (&json!(1), &json!("No bots match your search.")));
+            assert!(none.get("here").is_none());
+        }
+        assert_eq!(bots(0, "invoice", CatalogCheck::Current).unwrap()["empty"], "No ready-made bots yet.");
+    }
+
+    #[test]
+    fn known_bots_stay_listed_through_a_check_and_a_failed_one() {
+        for check in [CatalogCheck::Checking, CatalogCheck::Failed, CatalogCheck::Current] {
+            let listed = bots(1, "garden", check).unwrap();
+            assert_eq!(listed["items"][0]["id"], "bot-0");
+            assert!(listed.get("here").is_none());
+        }
+    }
 }

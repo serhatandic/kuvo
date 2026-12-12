@@ -19,6 +19,9 @@ pub use fleet::{Layout, Script};
 /// The catalog the box ships (`catalog/index.json`), logos and all.
 const CATALOG: &str = include_str!("../../../../catalog/index.json");
 
+/// What the box says where the bot catalog's check failed.
+const DOWNLOAD_FAILED: &str = "The catalog download failed.";
+
 /// What the setup has added, for a sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Sample {
@@ -27,6 +30,18 @@ pub enum Sample {
     Fresh,
     /// A setup in use: apps connected, a custom server, skills of every kind, a second computer.
     InUse,
+}
+
+/// How far the bot catalog's check is, as the box says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CatalogCheck {
+    /// It has the latest.
+    #[default]
+    Current,
+    /// Being checked: Bots are left out while there's none to list.
+    Checking,
+    /// The last check failed: Bots say why while none is known.
+    Failed,
 }
 
 pub struct Market {
@@ -64,6 +79,7 @@ pub struct Market {
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
     pub list_state: Option<&'static str>,
+    pub catalog_check: CatalogCheck,
     /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.
     fleet: Option<fleet::Fleet>,
     /// Skills held in their editor (a box with `marketplace.skills.editor`).
@@ -93,6 +109,7 @@ impl Default for Market {
             filtered_words: None,
             add_words: None,
             list_state: None,
+            catalog_check: CatalogCheck::default(),
             fleet: None,
             editor: editor::Editor::default(),
             next: 1,
@@ -583,7 +600,30 @@ impl Market {
             page["listState"] = json!(state);
             self.unconfirmed(&mut page);
         }
+        self.check_catalog(&mut page);
         page
+    }
+
+    /// Bots while their catalog is checked, or after the check failed, as the box answers them.
+    fn check_catalog(&self, page: &mut Value) {
+        fn bots(area: &Value) -> bool {
+            area["id"] == "agents"
+        }
+        match self.catalog_check {
+            CatalogCheck::Current => {}
+            CatalogCheck::Checking => {
+                page["readAgainIn"] = json!(page["readAgainIn"].as_u64().unwrap_or(1000).min(1000));
+                if let Some(areas) = page["areas"].as_array_mut() {
+                    areas.retain(|area| !bots(area) || area["items"].as_array().is_some_and(|items| !items.is_empty()));
+                }
+            }
+            CatalogCheck::Failed => {
+                for area in page["areas"].as_array_mut().into_iter().flatten().filter(|area| bots(area) && area["count"] == 0) {
+                    area["empty"] = json!(DOWNLOAD_FAILED);
+                    area["here"] = json!({ "problem": DOWNLOAD_FAILED });
+                }
+            }
+        }
     }
 
     /// The main computer's name, as the box says it in a list's state.
@@ -730,6 +770,10 @@ impl Market {
         let missing = || json_answer(404, json!({ "message": "There’s no Marketplace item here." }));
         match (method, parts.as_slice()) {
             ("GET", []) => json_answer(200, self.browse(query, name)),
+            ("POST", ["refresh"]) => {
+                self.catalog_check = CatalogCheck::Current;
+                json_answer(200, json!({ "refreshed": true }))
+            }
             ("GET", ["apps", id, "logo"]) => {
                 let logo = self.offered_apps().into_iter().find(|app| app["id"] == json!(id)).and_then(|app| app["logo"].as_str().map(str::to_owned))?;
                 Some((200, "image/png", base64::engine::general_purpose::STANDARD.decode(logo).ok()?))

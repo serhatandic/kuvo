@@ -1369,6 +1369,11 @@ impl StandIn {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }
 
+    /// How far the box's check of the catalog is, until someone has it checked again.
+    pub fn catalog_check(&self, check: marketplace::CatalogCheck) {
+        self.state().marketplace.catalog_check = check;
+    }
+
     /// The Marketplace as a box that keeps each computer's sign-in (#5457) answers it, over these
     /// computers (after the sample is chosen).
     pub fn marketplace_fleet(&self, layout: marketplace::Layout) {

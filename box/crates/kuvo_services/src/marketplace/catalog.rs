@@ -20,6 +20,7 @@ use crate::{
 pub(crate) const CATALOG_URL: &str = "https://api.kuvo.run/v1/marketplace";
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const BUNDLED_CATALOG: &str = include_str!("../../../../../catalog/index.json");
+pub(super) const DOWNLOAD_FAILED: &str = "The catalog download failed.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogApp { pub id: String, pub title: String, pub category: String, pub summary: String, pub url: String, pub auth: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub logo: Option<String> }
@@ -171,7 +172,20 @@ pub(crate) fn bundled_catalog() -> &'static Catalog {
 #[derive(Default)]
 struct Checks {
     pending: bool,
+    /// The last check to finish didn't get a usable catalog.
+    failed: bool,
     last_read: Option<Instant>,
+}
+
+/// How far the catalog a page is drawn from can be trusted to be the latest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CatalogCheck {
+    /// The last check got it, or nothing is ever checked here.
+    Current,
+    /// A check is outstanding: read again soon.
+    Checking,
+    /// The last check failed: this is the last usable copy.
+    Failed,
 }
 
 pub struct CatalogStore {
@@ -234,15 +248,15 @@ impl CatalogStore {
 
     /// Page opens, searches and automatic re-reads share the same GET. Group a burst of
     /// reads into one check, and tell the caller to read again while it is outstanding.
-    pub(super) fn page_read(&self) -> bool {
-        if self.refresh_url.is_empty() { return false; }
-        let Ok(mut checks) = self.checks.lock() else { return false };
+    pub(super) fn page_read(&self) -> CatalogCheck {
+        if self.refresh_url.is_empty() { return CatalogCheck::Current; }
+        let Ok(mut checks) = self.checks.lock() else { return CatalogCheck::Failed };
         let previous = checks.last_read.replace(Instant::now());
         if !checks.pending && previous.is_none_or(|last| last.elapsed() >= Duration::from_secs(10)) {
             checks.pending = true;
             self.opened.notify_one();
         }
-        checks.pending
+        if checks.pending { CatalogCheck::Checking } else if checks.failed { CatalogCheck::Failed } else { CatalogCheck::Current }
     }
 
     pub(super) async fn keep_current(&self) {
@@ -262,22 +276,37 @@ impl CatalogStore {
                 }
                 _ = self.opened.notified() => (),
             }
-            let _ = self.refresh().await;
+            let _ = self.check().await;
             self.checks.lock().unwrap().pending = false;
         }
     }
 
+    /// A check someone asked for. The page they read next shows what it came to, without
+    /// starting another.
     pub async fn refresh(&self) -> Result<bool, SkillFailure> {
+        let result = self.check().await;
+        if let Ok(mut checks) = self.checks.lock() { checks.last_read = Some(Instant::now()); }
+        result
+    }
+
+    /// One check at a time. How it ended is kept before the next can start.
+    async fn check(&self) -> Result<bool, SkillFailure> {
         if self.refresh_url.is_empty() { return Ok(false); }
         let mut etag = self.etag.lock().await;
-        let client = self.client.as_ref().ok_or_else(|| SkillFailure::new(502, "The catalog download failed."))?;
+        let result = self.download(&mut etag).await;
+        if let Ok(mut checks) = self.checks.lock() { checks.failed = result.is_err(); }
+        result
+    }
+
+    async fn download(&self, etag: &mut Option<HeaderValue>) -> Result<bool, SkillFailure> {
+        let client = self.client.as_ref().ok_or_else(|| SkillFailure::new(502, DOWNLOAD_FAILED))?;
         let mut request = client.get(&self.refresh_url);
         if let Some(tag) = etag.as_ref() {
             request = request.header(IF_NONE_MATCH, tag);
         }
         let resp = request.send().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
         if resp.status() == reqwest::StatusCode::NOT_MODIFIED { return Ok(false); }
-        if resp.status() != reqwest::StatusCode::OK { return Err(SkillFailure::new(502, "The catalog download failed.")); }
+        if resp.status() != reqwest::StatusCode::OK { return Err(SkillFailure::new(502, DOWNLOAD_FAILED)); }
         let tag = resp.headers().get(ETAG).cloned();
         let bytes = limited_bytes(resp, MAX_CATALOG).await?;
         let next = parse_catalog(&serde_json::from_slice(&bytes).map_err(|e| SkillFailure::new(422, e.to_string()))?).map_err(|e| SkillFailure::new(422, e))?;
@@ -304,6 +333,76 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// The feed's next request, answered.
+    async fn serve(server: &tokio::net::TcpListener, status: &str, body: &str) {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+        let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    /// Yields to the socket and worker, without auto-advancing the paused clock, until `done`.
+    async fn settle(mut done: impl FnMut() -> bool) {
+        for _ in 0..10000 {
+            if done() { return; }
+            tokio::task::yield_now().await;
+        }
+        panic!("the check did not finish");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_knows_a_check_under_way_from_one_that_ended_and_one_that_failed() {
+        let home = tempfile::tempdir().unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut store = CatalogStore::new(home.path(), &home.path().join("account"));
+        assert_eq!(store.page_read(), CatalogCheck::Current, "nothing is checked here");
+        store.refresh_url = format!("http://{}/v1/marketplace", server.local_addr().unwrap());
+        let store = std::sync::Arc::new(store);
+        let good = serde_json::to_string(bundled_catalog()).unwrap();
+
+        // Opened before the first check has answered.
+        assert_eq!(store.page_read(), CatalogCheck::Checking);
+        let worker = tokio::spawn({
+            let store = store.clone();
+            async move { store.keep_current().await }
+        });
+        for _ in 0..100 { tokio::task::yield_now().await; }
+        assert_eq!(store.page_read(), CatalogCheck::Checking, "still waiting for the feed");
+        let (feed, read) = (server, store.clone());
+        let feed = tokio::spawn({
+            let good = good.clone();
+            async move { serve(&feed, "200 OK", &good).await; feed }
+        });
+        settle(|| read.page_read() != CatalogCheck::Checking).await;
+        assert_eq!(store.page_read(), CatalogCheck::Current);
+        let feed = feed.await.unwrap();
+
+        // Opened again later: checked again, and this one fails.
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert_eq!(store.page_read(), CatalogCheck::Checking);
+        let feed = tokio::spawn(async move { serve(&feed, "503 Service Unavailable", "").await; feed });
+        settle(|| read.page_read() != CatalogCheck::Checking).await;
+        assert_eq!(store.page_read(), CatalogCheck::Failed);
+        assert_eq!(store.page_read(), CatalogCheck::Failed, "reading the result doesn't check again");
+        let feed = feed.await.unwrap();
+
+        // Asked for again: the next read has its answer, with no further check.
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let feed = tokio::spawn(async move { serve(&feed, "200 OK", &good).await; });
+        let asked = tokio::spawn({
+            let store = store.clone();
+            async move { store.refresh().await.is_ok() }
+        });
+        settle(|| asked.is_finished()).await;
+        assert!(asked.await.unwrap());
+        assert_eq!(store.page_read(), CatalogCheck::Current);
+        feed.await.unwrap();
+        worker.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_resident_without_a_page_open_picks_up_the_next_days_catalog() {
         let home = tempfile::tempdir().unwrap();
@@ -318,17 +417,10 @@ mod tests {
         let first = bundled_catalog().revision + 1;
         let feed = tokio::spawn(async move {
             for revision in first..=first + 1 {
-                let (mut socket, _) = server.accept().await.unwrap();
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
-                }
                 let mut snapshot = bundled_catalog().clone();
                 snapshot.revision = revision;
                 snapshot.skills[0].version = revision.to_string();
-                let body = serde_json::to_string(&snapshot).unwrap();
-                let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-                socket.write_all(response.as_bytes()).await.unwrap();
+                serve(&server, "200 OK", &serde_json::to_string(&snapshot).unwrap()).await;
             }
         });
         for revision in first..=first + 1 {
