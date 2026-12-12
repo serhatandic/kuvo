@@ -6,7 +6,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Accounts keeps account names visible while coding agents restart. If they stop, it shows the reason once and offers Try Again when available.
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
 

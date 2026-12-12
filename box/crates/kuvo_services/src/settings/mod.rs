@@ -150,8 +150,6 @@ struct Settings {
     removal: removal::Standing,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
     integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
-    /// Read-only account identities for a temporary coding agent restart.
-    known_agents: std::sync::Mutex<Vec<Value>>,
 }
 
 impl Settings {
@@ -766,7 +764,6 @@ pub fn register(
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
         integration_tokens: Default::default(),
-        known_agents: Default::default(),
     });
     // COMPAT(2027-03-11): Old clients may still request the removed model-list API.
     // Goes when all supported peers, clients and rollback releases use the replacement.
