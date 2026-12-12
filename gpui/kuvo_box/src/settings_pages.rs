@@ -28,6 +28,7 @@ pub struct Section {
     /// What search finds it by besides its title and line.
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The computer's tab it's drawn on, as its box says (an older box says none).
     #[serde(default)]
     pub tab: Option<String>,
@@ -67,9 +68,6 @@ pub struct NextAction {
     pub row: String,
     pub action: String,
 }
-
-/// The feature a box has where it answers a computer's Settings tab whole.
-pub const TABS: &str = "settings.tabs";
 
 /// One of a computer's Settings tabs, whole (`kuvo/settings/tabs/:tab`): its sections' pages in
 /// order, and how soon a client without streaming reads it again.
@@ -288,6 +286,7 @@ pub struct Form {
     pub fields: Vec<Field>,
     #[serde(default)]
     pub note: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its own revision, sent back as `was` with its values and checks (a box from before forms had
     /// theirs: the row's).
     #[serde(default)]
@@ -390,6 +389,7 @@ pub struct Shows {
     pub route: String,
     pub field: String,
     /// What the system's check (Touch ID, Windows Hello) says it's for: "show the password for
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Stripe". An older box's: none.
     #[serde(default)]
     pub reason: Option<String>,
@@ -976,12 +976,6 @@ impl BoxClient {
             .map(|field| field.choices.clone()))
     }
 
-    /// Whether this box answers a computer's Settings tabs whole (else its sections are read one by
-    /// one, as an older box's are).
-    pub fn has_settings_tabs(&self) -> Result<bool> {
-        self.has_feature(TABS)
-    }
-
     /// A computer's Settings tab, whole: each of its sections' pages, read together by the box.
     pub fn settings_tab(&self, tab: &str) -> Result<Tab> {
         self.get(&format!("kuvo/settings/tabs/{}", segment(tab)))
@@ -1274,6 +1268,7 @@ mod form_field_tests {
         assert!(!form.fields[0].multi && form.fields[1].multi);
         assert!(form.fields[2].secret && !form.fields[3].secret);
         assert_eq!(form.fields[4].file, Some(FileWords { choose: "Choose…".into(), none: "No file".into(), replace: None, drop: None }));
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (A box from before these fields: none of them, and the field reads as it did.)
         let name = &form.fields[5];
         assert!(!name.multi && !name.secret && !name.verified && name.shows.is_none() && name.file.is_none());

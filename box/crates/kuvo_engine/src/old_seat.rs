@@ -35,14 +35,14 @@ pub fn bot(note: &Value) -> Option<&str> {
 }
 
 /// Why a seat may not use this tool, for every tool a seat may not use: the work is handed out
-/// after a chat's wrap-up, a chat meets on its own schedule, and the user reads the chat.
+/// after a chat's wrap-up, wake-ups belong to conversations, and the user reads the chat.
 pub fn refusal(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "send_message" | "start_session" => {
             "Not from a group chat: talk it through here; the work is handed out after the wrap-up."
         }
         "schedule_wake_up" | "watch_for_change" | "list_wake_ups" | "cancel_wake_up" => {
-            "Not from a group chat: a chat can meet on a schedule instead (its editor's Meets on a Schedule)."
+            "Wake-ups and watches aren’t available from a group chat."
         }
         "notify_user" => "In a group chat, say it in the chat: the user reads it there.",
         _ => return None,

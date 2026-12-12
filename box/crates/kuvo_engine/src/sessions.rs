@@ -149,27 +149,11 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
             let session: Session = typed(Value::Object(header))?;
             session.check_independent()?;
             let confirm = confirmation::one(&engine, &session).await?;
-            let mut menu = Vec::new();
-            if session.archived() {
-                if !session.archived_by_engine() {
-                    menu.push(json!({"id":"unarchive","label":"Unarchive"}));
-                }
-            } else {
-                menu.push(if session.pinned() {
-                    json!({"id":"unpin","label":"Unpin"})
-                } else {
-                    json!({"id":"pin","label":"Pin"})
-                });
-                menu.push(json!({"id":"rename","label":"Rename"}));
-                if can_move && !fence.held && fence.elsewhere.is_none()
-                    && !source.running_changes().is_some_and(|running| running.borrow().contains(&id))
-                    && crate::start_session::standalone_chat(&engine, &session).await.unwrap_or(false)
-                {
-                    menu.push(json!({"id":"move","label":"Move to Project…"}));
-                }
-                menu.push(json!({"id":"archive","label":"Archive"}));
-            }
-            menu.push(json!({"id":"delete","label":"Delete","destructive":true,"confirm":confirm}));
+            let can_move = !session.archived() && can_move && !fence.held && fence.elsewhere.is_none()
+                && !source.running_changes().is_some_and(|running| running.borrow().contains(&id))
+                && crate::start_session::standalone_chat(&engine, &session).await.unwrap_or(false);
+            let standing = kuvo_protocol::session_menu::Standing { archived: session.archived(), archived_by_engine: session.archived_by_engine(), pinned: session.pinned(), can_move };
+            let menu = kuvo_protocol::session_menu::actions(standing, json!(confirm));
             let mut answer = json!({"session":id,"actions":menu});
             if fence.held {
                 answer["held"] = json!(crate::session_move::MOVING);

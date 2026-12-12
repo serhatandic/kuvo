@@ -66,7 +66,7 @@ use std::{
     time::Duration,
 };
 
-const CLIENT: &str = "Only Kuvo Code on your Mac or iPhone can do this: agents change the Work Queue with their tools.";
+const CLIENT: &str = "Only the Kuvo app can do this. Agents change the Work Queue with their tools.";
 const RECEIPT: ObjectFormat = ObjectFormat::additive("Owned data");
 const CREATION_FIELDS: [&str; 13] = [
     "owner",

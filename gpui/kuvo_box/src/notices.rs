@@ -21,6 +21,7 @@ pub struct SetupTold {
     pub origins: Vec<NoticeOrigin>,
     pub notices: Vec<SetupNotice>,
     /// The bell's own rows, newest first, each worded by the box (#5619): listed as given. None
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from a box from before it.
     #[serde(default)]
     pub bell: Option<Vec<BellRow>>,
@@ -31,6 +32,7 @@ pub struct SetupTold {
     #[serde(default, rename = "unseenCount")]
     pub unseen_count: Option<usize>,
     /// How many rows Clear All takes away (an ask stays until it's answered, an update still at
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// work until it ends). None from a box from before it said so.
     #[serde(default)]
     pub clearable: Option<usize>,
@@ -65,6 +67,7 @@ pub struct BellRow {
     pub title: String,
     #[serde(default)]
     pub detail: String,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
     #[serde(default, rename = "atWords")]
     pub at_words: Option<String>,
@@ -227,12 +230,14 @@ impl Notice {
     }
 
     /// An agent's update: `available` (a version is out) or `updated` (it updated itself); none
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from a box from before it said so.
     pub fn update_kind(&self) -> Option<&str> {
         self.is_update().then(|| self.data.get("update").map(String::as_str)).flatten()
     }
 
     /// Where an agent's update has got to, as its computer says it (`updateState`): `available`,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// `updating`, `updated` or `failed`; none from a box from before it said so. It's the row's
     /// state, whichever client started the update.
     pub fn update_state(&self) -> Option<&str> {
@@ -381,6 +386,7 @@ mod tests {
         let first = &told.notices[0].notice;
         assert_eq!((first.session(), first.quiet(), first.data.get("n")), (Some("ses_1"), true, None));
         assert!(told.notices[1].notice.is_usage() && told.notices[1].by.as_deref() == Some("agent"));
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box from before `telling` says nothing of it: it isn't telling.
         let older: Told = serde_json::from_str(r#"{"notices":[]}"#).unwrap();
         assert!(!older.telling);

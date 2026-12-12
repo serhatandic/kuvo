@@ -47,8 +47,10 @@ pub struct Bots {
     /// Nothing can be made or changed now (503, as with its engine stopped).
     pub stopped: bool,
     /// It keeps New Bot's typed job over a template's and takes a null personality
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
+    pub started_job: Option<(String, String)>,
 }
 
 impl Bots {
@@ -112,6 +114,7 @@ impl Bots {
             unsealed: false,
             stopped: false,
             keeps_job: true,
+            started_job: None,
         }
     }
 
@@ -377,18 +380,25 @@ impl Bots {
             (line, details)
         });
         let template_job = template.map(|template| template["job"].clone());
-        // Your composer gets the typed job (where it's kept), else the template's; otherwise it
-        // writes first.
+        // Start the explicit job once. A replay returns the cached answer above.
         let first = if self.keeps_job && let Some((line, details)) = &typed {
             bot["job"] = json!(line);
             bot["jobDetails"] = json!(details);
-            (!details.is_empty()).then(|| json!(details))
+            if body["startJob"] == true && !details.is_empty() {
+                self.started_job = Some((format!("ses_{short}"), details.clone()));
+                None
+            } else {
+                (!details.is_empty()).then(|| json!(details))
+            }
         } else {
             template_job.or_else(|| typed.map(|(_, details)| details).filter(|details| !details.is_empty()).map(Value::from))
         };
         let made = json!({ "bot": said(&bot), "firstMessage": first.unwrap_or(Value::Null) });
-        // (It lists with what it's doing; what making it answered doesn't say.)
-        bot["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": now });
+        bot["now"] = if self.started_job.is_some() {
+            json!({ "working": 1, "asking": 0, "state": "working", "since": now })
+        } else {
+            json!({ "working": 0, "asking": 0, "state": "idle", "since": now })
+        };
         self.bots.push(bot);
         if let Some(request) = body["request"].as_str() {
             self.made.insert(request.to_owned(), made.clone());

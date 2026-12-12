@@ -487,3 +487,27 @@ fn use_a_saved_password_fills_the_one_picked_and_says_a_refusal(cx: &mut TestApp
     cx.run_until_parked();
     assert!(!shown(cx, "browser-password-prompt"));
 }
+
+#[gpui::test]
+fn passkey_notice_follows_only_the_requesting_page_and_site(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (_view, cx) = open(cx, &stand_in);
+    let visible = |cx: &mut VisualTestContext| cx.debug_bounds("browser-passkey").is_some();
+    stand_in.browser_says("Kuvo.passkeyAsked", json!({"targetId":"Q","host":"example.com"}));
+    cx.run_until_parked();
+    assert!(!visible(cx));
+    stand_in.browser_says("Kuvo.passkeyAsked", json!({"targetId":"P","host":"example.com"}));
+    cx.run_until_parked();
+    assert!(visible(cx));
+    stand_in.browser_says("Kuvo.passkeyCleared", json!({"targetId":"P"}));
+    cx.run_until_parked();
+    assert!(!visible(cx));
+
+    // A late viewer gets the current requests in the greeting.
+    stand_in.browser_says("Kuvo.hello", json!({"passkeys":{"P":"example.com"}}));
+    cx.run_until_parked();
+    assert!(visible(cx));
+    stand_in.browser_pages(json!({"active":"P","pages":[page("P", "https://elsewhere.example/", "Elsewhere")]}));
+    cx.run_until_parked();
+    assert!(!visible(cx));
+}

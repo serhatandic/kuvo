@@ -172,6 +172,7 @@ mod tests {
         .unwrap();
         assert_eq!(outputs.computers[3].state, OutputsState::Failed);
         assert_eq!(outputs.notes().collect::<Vec<_>>(), ["lokum didn’t answer, so its outputs aren’t included.", "mini couldn’t say."]);
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (An older box says nothing of its computers.)
         let older: Outputs = serde_json::from_value(serde_json::json!({ "artifacts": [], "next": null })).unwrap();
         assert!(older.computers.is_empty());

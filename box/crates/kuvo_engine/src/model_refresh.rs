@@ -50,7 +50,7 @@ fn unavailable() -> Refusal {
 fn restart_required() -> Refusal {
     Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        "This engine can't ask for its models again without restarting. Restart it in Settings › Engine.",
+        "OpenCode needs to restart before it can refresh its models.",
     )
 }
 

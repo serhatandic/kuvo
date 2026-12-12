@@ -42,18 +42,7 @@ fn integer(value: &Value) -> Option<i64> {
 fn empty(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
 }
-pub(super) fn host_of(address: &str) -> Option<String> {
-    let url = Url::parse(address).ok()?;
-    if url.scheme() == "file" {
-        return Some("a file on this machine".into());
-    }
-    let host = url.host_str()?;
-    Some(if url.scheme() == "http" {
-        format!("http://{host}")
-    } else {
-        host.into()
-    })
-}
+pub(super) use kuvo_protocol::browser::host_of;
 fn site_of(host: &str) -> &str {
     if host == "a file on this machine" {
         "a file on this Mac"

@@ -236,6 +236,7 @@ mod version_tests {
     use super::*;
 
     #[test]
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     fn route_writers_send_one_current_version_and_read_the_legacy_and_current_versions() {
         let request = Request::get("kuvo/info").header("X-Kuvo-Route-Version", "0").header("other", "value");
         assert_eq!(request.wire_headers().collect::<Vec<_>>(), [("other", "value"), (ROUTE_VERSION_HEADER, "1")]);

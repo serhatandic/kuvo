@@ -1,6 +1,6 @@
 //! New bots made here (`POST kuvo/bots`), as New Bot makes them: the bot's folder, its
 //! conversation marked as its and kept with this computer's default approval, what it's told, and
-//! the template's job for your composer, or else its greeting, so it writes first.
+//! its first turn on the job you entered, or its greeting when there's no job.
 //!
 //! New Bot sent again with the same `request` (a phone's connection dropped and it tried again)
 //! is answered as the first was, while it's being made and for an hour after, rather than made
@@ -222,7 +222,7 @@ impl Bots {
             return no(
                 400,
                 &format!(
-                    "This Mac makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
+                    "This computer makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
                     plain_name_of(given.get("machine"))
                 ),
             );
@@ -361,10 +361,12 @@ impl Bots {
             return no(503, &format!("The bot couldn’t be made: {error}"));
         }
         let session = session.expect("made");
-        // COMPAT(2027-03-11): The explicit field also fills the composer, as a shared job did before. A request
-        // from an older client with only a template still gets its original first message.
-        // Goes when all supported peers, clients and rollback releases use the replacement.
-        let first = match typed {
+        // COMPAT(2027-03-11): Without an explicit start, older clients still get the
+        // template or entered job as a draft. Goes when all supported clients opt in.
+        let start_job = !made_for && primary.is_none() && typed.is_some()
+            && given.get("startJob") == Some(&Value::Bool(true));
+        let mut first = match typed {
+            Some((job, _)) if start_job => Some(if job.details.is_empty() { job.line } else { job.details }),
             Some((_, first)) => Some(first),
             None => template.as_ref().map(|template| {
                 first_message_of(
@@ -380,7 +382,14 @@ impl Bots {
             }),
         }
         .filter(|message| !message.is_empty());
-        if first.is_none() && !made_for {
+        // Start after saving the job and applying this computer's rules. If delivery fails,
+        // keep the unsent draft in the successful create response. Retrying that request
+        // replays the answer without making a second bot or sending twice.
+        if let Some(text) = &first {
+            if start_job && engine.start_job(&session, text).await {
+                first = None;
+            }
+        } else if !made_for {
             kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::Bot);
             engine
                 .agent_synthetic(&session, &kit.greeting, "A new bot's first message")

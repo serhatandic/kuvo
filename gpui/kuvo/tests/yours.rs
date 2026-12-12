@@ -1616,7 +1616,7 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert_eq!(titles, ["General", "Going places", "Writing a message", "Model picker", "Sidebar & sessions", "Work Queue", "Changes & Files"]);
     let rows = |group: &str| groups.iter().find(|each| each.title == group).unwrap().rows.clone();
     let picker = rows("Model picker");
-    assert!(picker.iter().any(|row| row.title == "Choose model 1–9" && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{picker:?}");
+    assert!(picker.iter().any(|row| row.title == "Pick row 1–9" && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{picker:?}");
     assert!(picker.iter().any(|row| row.title == "Previous / next model" && row.keys == Keys::Pair("↑".into(), "↓".into())), "{picker:?}");
     assert!(picker.iter().all(|row| row.place.is_none()), "{picker:?}");
     let writing = rows("Writing a message");
@@ -1628,9 +1628,9 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     }
     assert!(groups.iter().map(|group| group.rows.len()).sum::<usize>() < shortcuts.len());
     // Search keeps only what it finds, within its groups, by what it does, where or its keys.
-    let found = kuvo::settings::keyboard::groups(&shortcuts, "model 3");
+    let found = kuvo::settings::keyboard::groups(&shortcuts, "row 3");
     assert_eq!(found.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), ["Model picker"]);
-    assert!(found[0].rows.iter().all(|row| row.title == "Choose model 1–9"), "{found:?}");
+    assert!(found[0].rows.iter().all(|row| row.title == "Pick row 1–9"), "{found:?}");
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.iter().any(|row| row.title == "Show or hide the sidebar")));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));

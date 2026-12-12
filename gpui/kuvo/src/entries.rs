@@ -113,7 +113,7 @@ impl Entry {
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
             (Entry::Steps { key, .. }, Fold::Group(group)) => key == group,
-            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _) | Fold::Tail(step, n)) => items.iter().any(|(each, at)| each.id == *step && at == n),
+            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
             // (A bot's answer posted to a group chat is a message line, opened by its row.)
             (Entry::Words { key, .. }, Fold::Card(row, _)) => key == row,
             (Entry::Steps { .. } | Entry::Words { .. }, _) => false,
@@ -192,7 +192,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 Some(Entry::Message(Box::new(message)))
             }
             // Its usage limit, in its box's words (a try that ended there again says nothing more).
-            // COMPAT: a box before #5631 says none: the turn's end shows as before.
+            // COMPAT(2027-03-11): a box before #5631 (as the app's stand-in plays it) says none: the turn's end shows as before.
             Message::Idle { id, end: Some(end), .. } if end.limit.as_ref().is_some_and(|limit| limit.again || limit.said.is_some()) => {
                 summarizing = None;
                 let words = limit_words.take();
@@ -204,7 +204,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 summarizing = None;
                 match end {
                     Some(end) => end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, danger: end.tone.as_deref() == Some("danger") }),
-                    // COMPAT: a box before #5615 doesn't word a turn's end. Goes once every box
+                    // COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a turn's end. Goes once every box
                     // says `line` on it.
                     None => old_turn_end(outcome).map(|(line, danger)| Entry::TurnEnd { id: id.clone(), line: line.to_owned(), danger }),
                 }
@@ -228,7 +228,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         // A summary's words while it runs (its row's `workingTitle`), or the conversation's (the
         // box's `workingTitle` as it opens it).
         let title = summarizing.or_else(|| conversation.working_title.clone())
-            // COMPAT: a box before #5615 doesn't word a running turn. Goes once every box opens a
+            // COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a running turn. Goes once every box opens a
             // conversation with `workingTitle`.
             .unwrap_or_else(|| "Working…".to_owned());
         rows.push(Entry::Working { title });
@@ -296,7 +296,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     continue;
                 }
                 // The steps between two blocks of words are one group, where the box doesn't
-                // say: COMPAT: a box before #5615. Left to move (#5636): a step heard as it goes,
+                // say: COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it). Left to move (#5636): a step heard as it goes,
                 // until its page is read again (at once), and a group that may go on from before
                 // its page (`partial`), whose key and count are the page's alone.
                 match *group {
@@ -381,8 +381,6 @@ pub enum Fold {
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
     Said(String, usize),
-    /// A command seen printing as it ran, so opened for it once: closed again, it stays closed.
-    Tail(String, usize),
 }
 
 /// What a command under way has printed so far, as its box streams it (`metadata.output`): none
@@ -405,7 +403,7 @@ impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::Tail(step, _) => step,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
             Fold::Group(row) => row,
         }
     }
@@ -1543,23 +1541,9 @@ fn shown_in_group(folded: bool, key: &str, items: &[(Rc<Step>, usize)], at: usiz
     let (step, n) = &items[at];
     match &step.content[*n] {
         // (A message refused before anything was sent didn't fail: it's no warning, folded.)
-        content @ Content::Tool { state, .. } => {
-            step_failed(content) || (waiting && waiting_at(items) == Some(at)) || (watched(step, *n, open) && (call_status(state).0 || last_watched(items, open) == Some(at)))
-        }
+        content @ Content::Tool { .. } => step_failed(content) || (waiting && waiting_at(items) == Some(at)),
         _ => false,
     }
-}
-
-/// The group's last command opened as it printed: done, it stays under the group's folded line
-/// (no jump as it finishes) until another one prints after it.
-fn last_watched(items: &[(Rc<Step>, usize)], open: &HashSet<Fold>) -> Option<usize> {
-    items.iter().rposition(|(step, n)| watched(step, *n, open))
-}
-
-/// Whether step `n` is a command opened as it printed: it shows under its group's folded line
-/// while it runs (and, the last of them, once it's done).
-fn watched(step: &Step, n: usize, open: &HashSet<Fold>) -> bool {
-    open.contains(&Fold::Tail(step.id.clone(), n)) && open.contains(&Fold::Step(step.id.clone(), n))
 }
 
 /// The step of a group the conversation waits on you for, while it does: its last one under way.
@@ -1576,6 +1560,7 @@ fn group_folds(key: &str, items: &[(Rc<Step>, usize)]) -> bool {
 }
 
 /// The group as its box groups it (#5615), where it read every step in it: whether it folds (its
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// `line`) and the words of that line. None from a box before it, and while a step heard as it
 /// goes hasn't been read yet.
 fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messages::StepGroup> {
@@ -1587,7 +1572,7 @@ fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messag
     told
 }
 
-/// Where the box doesn't say whether a group folds (COMPAT: a box before #5615; left to move,
+/// Where the box doesn't say whether a group folds (COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it); left to move,
 /// #5636: a step not read yet, a group cut by its page): it folds where it holds more than one tool
 /// step (excluding completed `kuvo_show_file` calls, which render directly in the flow without a
 /// step line).
@@ -1654,20 +1639,8 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         .filter_map(|(_, (step, n))| call(&step.content[*n]))
         .collect();
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
-    // (And so while a command opened as it printed shows under it.)
-    let live_under: Vec<&Value> = if opened {
-        Vec::new()
-    } else {
-        items
-            .iter()
-            .filter_map(|(step, n)| match &step.content[*n] {
-                Content::Tool { state, .. } if call_status(state).0 && watched(step, *n, open) => Some(state),
-                _ => None,
-            })
-            .collect()
-    };
-    let shown_under = |call: &Call<'_>| live_under.iter().any(|state| std::ptr::eq(*state, call.state));
-    let under_way = calls.iter().rev().find(|call| call_status(call.state).0 && !shown_under(call)).filter(|_| waits_at.is_none());
+    // (A command printing stays in the line, which says it runs: its output shows once it's opened.)
+    let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
     let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));
     let id = SharedString::from(format!("group-{key}"));
     let leading: AnyElement = if under_way.is_some() || thinking {
@@ -1689,20 +1662,15 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             };
             (pres.label, pres.target, pres.target_mono, rest)
         }
-        // Its line, as its box counts it: while a command you watch runs under it, what it did
-        // before (its finished steps).
+        // Its line, as its box counts it.
         None if told.as_ref().is_some_and(|told| told.line.is_some()) => {
-            let told = told.as_ref().expect("told, above");
-            let line = if live_under.is_empty() { told.line.clone() } else { told.done.clone().or_else(|| told.line.clone()) };
+            let line = told.as_ref().and_then(|told| told.line.clone());
             (SharedString::from(line.unwrap_or_default()), None, false, None)
         }
-        // Where the box doesn't count it, what it did before the command under it, or everything
-        // once it's done: COMPAT: a box before #5615; left to move (#5636): a step heard as it
-        // goes, not read yet, and a group cut by its page.
-        None => {
-            let done: Vec<Call> = calls.iter().filter(|each| !shown_under(each)).cloned().collect();
-            (SharedString::from(summary(if done.is_empty() { &calls } else { &done })), None, false, None)
-        }
+        // Where the box doesn't count it, everything: COMPAT(2027-03-11): a box before #5615 (as
+        // the app's stand-in plays it); left to move (#5636): a step heard as it goes, not read
+        // yet, and a group cut by its page.
+        None => (SharedString::from(summary(&calls)), None, false, None),
     };
     let selector = id.to_string();
     let toggle_group = toggle.clone();
@@ -1803,7 +1771,7 @@ struct Call<'a> {
 }
 
 /// Where the box doesn't count a group's steps (`kuvo_engine`'s `turn_words` does it the same
-/// way): COMPAT: a box before #5615; left to move (#5636): a step heard as it goes, not read yet,
+/// way): COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it); left to move (#5636): a step heard as it goes, not read yet,
 /// and a group cut by its page.
 /// What a group of tool steps did, in a line: each kind once, in the order it first came, counted
 /// ("Read 4 files, ran 2 commands, searched twice"); files counted once however often they were
@@ -2500,7 +2468,7 @@ fn first_line(text: &str) -> String {
     if text.trim().lines().count() > 1 { format!("{line} …") } else { line.to_owned() }
 }
 
-/// COMPAT: a box before #5615 doesn't word a step's error: the engine's words, or ours. Goes once
+/// COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a step's error: the engine's words, or ours. Goes once
 /// every box says `kuvo.stopped`.
 fn error_words(error: &Value) -> String {
     error
@@ -2539,7 +2507,7 @@ fn shell_run(run: &kuvo_box::messages::ShellRun, open: &HashSet<Fold>, toggle: i
         .into_any_element()
 }
 
-/// COMPAT: a box before #5615 doesn't word a turn's end: what a turn that ended so said at its
+/// COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a turn's end: what a turn that ended so said at its
 /// end (one stopped, or one that failed), and whether as a failure. Goes once every box says
 /// `line` on it.
 fn old_turn_end(outcome: &str) -> Option<(&'static str, bool)> {
@@ -2800,6 +2768,7 @@ mod tests {
         assert!(matches!(&later[1], Entry::Steps { items, .. } if items.len() == 2));
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// A turn's end and a running turn say what their box says (#5615); an older box's are worded
     /// as before.
     #[test]
@@ -2817,6 +2786,7 @@ mod tests {
         assert_eq!(ends, [
             &Entry::TurnEnd { id: "i1".into(), line: "Halted by you".into(), danger: false },
             &Entry::TurnEnd { id: "i2".into(), line: "It broke".into(), danger: true },
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (Nothing where its box says nothing; an older box's, as it was worded.)
             &Entry::TurnEnd { id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
         ]);
@@ -2888,6 +2858,7 @@ mod tests {
         assert_eq!((label.as_ref(), target), ("Starting a session", None));
         let (_, label, _) = call_label("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, false);
         assert_eq!(label.as_ref(), "Started a session");
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // From a box before titles: no id either.
         let (_, label, target) = call_label("kuvo-browser_start_session", None, None, &state, false);
         assert_eq!((label.as_ref(), target), ("Used a tool", None));
@@ -3123,6 +3094,7 @@ mod tests {
     }
 
     /// A wake-up its box marked shows as a card of its own (#768): its summary folded, its note
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// whole once opened, never as your words. One an older box didn't mark is drawn as it was.
     #[test]
     fn a_wake_up_is_a_card_with_its_summary_opening_to_its_note() {

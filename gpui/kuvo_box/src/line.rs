@@ -88,6 +88,7 @@ struct State {
     since: Option<Instant>,
     /// Since when it has had no topics.
     empty: Option<Instant>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The box answered the line `404`: it's on a release from before it (mid-update, or catching
     /// up). Asked again as any drop is, and never said to what follows.
     before_the_line: bool,
@@ -466,6 +467,7 @@ impl Line {
                     }
                 }
                 Ok(stream) => {
+                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                     // Turned down whole. A box from before the line (`404`, `405`: still on the
                     // release before, as one is while it switches to the new one) is asked again
                     // as after any drop, and nothing is said to what follows: each keeps what it

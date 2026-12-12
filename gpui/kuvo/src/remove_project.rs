@@ -22,6 +22,7 @@ const FOLDER_LINE: usize = 48;
 
 /// The confirm open for a project: which (its key in the list), what it's called, its folder and
 /// computer as the words say them (`on`: another computer's key), the words of the computer that
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// holds it and its choice (none from an older box, or before they're read), whether those words
 /// couldn't be read (the confirm then asks again), whether the folder is to go too, and whether
 /// the box is removing it or said why it couldn't.
@@ -307,6 +308,7 @@ impl Workspace {
     }
 
     /// The choice of the computer that holds it to delete the folder too: its checkbox, and why
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// it can't be picked now where it can't (an older box's way to say so), the muted line
     /// right under its label.
     fn render_delete_folder(removing: &Removing, cx: &mut Context<Self>) -> Option<AnyElement> {

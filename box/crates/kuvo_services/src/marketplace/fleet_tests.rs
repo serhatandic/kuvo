@@ -1302,21 +1302,16 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     server.abort();
 }
 
-// The setup actors and Marketplace routes are real; the network delivers peer operations but
-// deliberately does not deliver automatic shared replication. This reproduces a member with an
-// old (or absent) Marketplace revision without timing the relay.
-#[tokio::test]
-async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal() {
-    use kuvo_setup::SetupRuntime;
+async fn start_setup(home: &Path, name: &str) -> kuvo_setup::SetupRuntime {
+    kuvo_setup::SetupRuntime::prepare(home, name.into(), false, None).await.unwrap().start(None).unwrap()
+}
+
+async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::SetupRuntime, Arc<Network>) {
     use std::fs;
-    let root = tempfile::tempdir().unwrap();
-    let main_home = root.path().join("Studio");
-    let member_home = root.path().join("Desk");
-    let start = |home: std::path::PathBuf, name: &'static str| async move {
-        SetupRuntime::prepare(&home, name.into(), false, None).await.unwrap().start(None).unwrap()
-    };
-    let main = start(main_home.clone(), "Studio").await;
-    let old_member = start(member_home.clone(), "Desk").await;
+    let main_home = root.join("Studio");
+    let member_home = root.join("Desk");
+    let main = start_setup(&main_home, "Studio").await;
+    let old_member = start_setup(&member_home, "Desk").await;
     let link = |home: &Path| -> Value {
         serde_json::from_slice(&fs::read(home.join("run/link.json")).unwrap()).unwrap()
     };
@@ -1345,7 +1340,7 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
         fs::copy(entry.path(), member_home.join(checkpoints).join(entry.file_name())).unwrap();
     }
     fs::write(member_home.join("run/link.json"), second.to_string()).unwrap();
-    let member = start(member_home.clone(), "Desk").await;
+    let member = start_setup(&member_home, "Desk").await;
     assert!(!member.handle().marketplace_setup().unwrap().main_here);
     let network = Arc::new(Network {
         computers: Default::default(),
@@ -1356,6 +1351,76 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
         removal_reply: Default::default(),
         tokens_sent: Default::default(),
     });
+    (main, member, network)
+}
+
+#[tokio::test]
+async fn marketplace_twenty_full_skills_sync_and_reopen() {
+    use kuvo_setup::marketplace_data::{SKILL_FILE_LIMIT, pack_file};
+
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), Some(main.handle())).await;
+    let mut expected = Vec::new();
+    for index in 0..=20 {
+        let name = format!("fixture-{index}");
+        let mut bytes = format!("---\nname: {name}\ndescription: Fixture {index}\n---\nInstructions\n").into_bytes();
+        bytes.resize(SKILL_FILE_LIMIT, b'a' + index);
+        let skill = InstalledSkill {
+            name: name.clone(), files: vec![pack_file("SKILL.md", &bytes)],
+            source: None, origin: "folder".into(), version: None,
+        };
+        let (status, reply) = studio.save_skill_with_id(skill, None).await;
+        assert_eq!(status, 200, "{name}: {reply}");
+        expected.push((name, bytes));
+        // Start with a member that already has the first installation.
+        if index == 0 || index == 20 {
+            let snapshot = studio.installations.snapshot(None).await.unwrap();
+            let mails = kuvo_peers::work_queue_mails(json!({"acted":{"id":"fixture","status":200,"value":snapshot}}), 1).unwrap();
+            assert!(mails.iter().all(|m| m.encode().len() <= kuvo_wire::mail::MAX_PLAINTEXT));
+            if index == 20 {
+                let mut corrupt = snapshot.clone();
+                corrupt["s"] = json!("A".repeat(86));
+                assert!(member.handle().accept_marketplace_snapshot(corrupt).await.is_err());
+                assert_eq!(member.handle().marketplace_setup().unwrap().sequence, 1);
+            }
+            member.handle().accept_marketplace_snapshot(snapshot).await.unwrap();
+        }
+    }
+    // An over-capacity save must leave the last good revision intact.
+    let refused = studio.installations.save(|mut state| {
+        for i in 21..26 {
+            let mut skill = state.skills[0].clone();
+            skill.name = format!("fixture-{i}");
+            state.skills.push(skill);
+        }
+        Ok(state)
+    }).await;
+    assert!(matches!(refused, SaveOutcome::Done { status: 413, .. }));
+    relay.stop().await;
+    drop((studio, main, member));
+
+    for name in ["Studio", "Desk"] {
+        let home = root.path().join(name);
+        let runtime = start_setup(&home, name).await;
+        let account = home.join("account");
+        let skills = Arc::new(SkillStore::for_home(&home, &account));
+        let store = InstallationsStore::new(&home, &account, Some(runtime.handle()), skills.clone(), ConfigPaths::for_home(&home, false));
+        assert_eq!(store.read().unwrap().skills.len(), expected.len());
+        assert_eq!(store.project_skills(None, &[]), Vec::<String>::new());
+        for (id, bytes) in &expected {
+            assert!(std::fs::read(skills.skills_dir.join(id).join("SKILL.md")).unwrap() == *bytes, "{name}/{id}");
+        }
+    }
+}
+
+// The setup actors and Marketplace routes are real; the network delivers peer operations but
+// deliberately does not deliver automatic shared replication. This reproduces a member with an
+// old (or absent) Marketplace revision without timing the relay.
+#[tokio::test]
+async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
     let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
@@ -1374,7 +1439,7 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     b.installations.accept_snapshot(a.installations.snapshot(None).await.unwrap()).await.unwrap();
     b.reconcile(None, &[]).await;
     assert_eq!(ask(&b, http::Method::GET, "example", None).await.0, 200);
-    let index = member_home.join("box/marketplace/mcp-tools-v1.json");
+    let index = root.path().join("Desk/box/marketplace/mcp-tools-v1.json");
     let catalog = || serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap();
     let connected = catalog();
     assert!(connected["marketplace-example"]["url"].is_string());

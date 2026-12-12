@@ -9,11 +9,8 @@ use std::{
 use serde_json::Value;
 use url::Url;
 
-const KEPT: &str =
-    "The attached files are on disk here (what's in them is in this message already):";
-const OPEN: &str = "Open these attached files with your tools if you need them:";
-const STAYED: &str = "These attached files stayed on the user's Mac (they couldn't be read, or copied to this machine):";
-const UNSENT: &str = " (on the user's Mac: it couldn't be copied to this machine)";
+use kuvo_store::message_files::{ATTACHED_HEADINGS as HEADINGS, UNSENT_SUFFIX as UNSENT};
+
 const PHONE: &str = "The user sent this from Kuvo Code on their iPhone.";
 
 type Map<'a> = dyn FnMut(&str, bool) -> io::Result<Option<PathBuf>> + 'a;
@@ -227,7 +224,7 @@ fn note(
         &text[..end],
         "<attached-files>",
         "</attached-files>",
-        &[KEPT, OPEN, STAYED],
+        &HEADINGS,
     ) else {
         return Ok(());
     };
@@ -235,8 +232,8 @@ fn note(
     let mut lines = Vec::new();
     let mut changed = false;
     for row in text[start..finish].split('\n') {
-        if matches!(row, KEPT | OPEN | STAYED) {
-            stayed = row == STAYED;
+        if HEADINGS.contains(&row) {
+            stayed = HEADINGS[2..].contains(&row);
             lines.push(row.to_owned());
             continue;
         }

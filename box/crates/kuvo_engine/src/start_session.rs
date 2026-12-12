@@ -1769,7 +1769,7 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
             "Its branch couldn't be made.".into()
         } else {
             format!(
-                "A branch starting with “{prefix}” couldn’t be made in this repository. Change the branch prefix in Settings › Git, then try again."
+                "A branch starting with “{prefix}” couldn’t be made in this repository. Change Branch prefix under Projects in this computer’s settings, then try again."
             )
         }));
     };

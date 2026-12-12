@@ -226,6 +226,7 @@ impl ComputersView {
     /// that (wiped); nothing where it allows none.
     pub fn open_removal(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(computer) = self.listed(key) else { return };
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (A rented sandbox is cancelled, never removed: an older box may still offer Remove.)
         if computer.sandbox.is_some() {
             return self.cancel_sandbox(key, cx);

@@ -15,27 +15,28 @@ pub type AskResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Se
 pub enum ExternalCard {
     Vault(VaultCard),
     Reset(PermissionCard),
+    Browser(PermissionCard),
 }
 
 impl ExternalCard {
     pub(crate) fn id(&self) -> &str {
         match self {
             Self::Vault(card) => &card.id,
-            Self::Reset(card) => &card.id,
+            Self::Reset(card) | Self::Browser(card) => &card.id,
         }
     }
 
     pub(crate) fn session(&self) -> &str {
         match self {
             Self::Vault(card) => &card.session,
-            Self::Reset(card) => &card.session,
+            Self::Reset(card) | Self::Browser(card) => &card.session,
         }
     }
 
     pub(crate) fn encode(&self) -> serde_json::Value {
         match self {
             Self::Vault(card) => serde_json::json!(card),
-            Self::Reset(card) => serde_json::json!(card),
+            Self::Reset(card) | Self::Browser(card) => serde_json::json!(card),
         }
     }
 }
@@ -49,6 +50,7 @@ pub struct ExternalAsk {
 pub enum ExternalAskKind {
     Vault,
     Reset,
+    Browser,
 }
 
 #[derive(Clone)]

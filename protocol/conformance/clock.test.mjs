@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 
-const vector = new URL("../../box/crates/kuvo_setup/data/time-zones.txt", import.meta.url);
+const vector = new URL("../../box/crates/kuvo_protocol/data/time-zones.txt", import.meta.url);
 
 test("the clock offers the Intl time zones and hashes the offered IDs", async t => {
   const zones = readFileSync(vector, "utf8").trimEnd().split("\n");

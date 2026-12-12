@@ -80,6 +80,7 @@ pub struct GroupMessage {
     #[serde(default)]
     pub report: Option<String>,
     /// What was pasted in its words (a log, some code), where it is in them: as a session's
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// message has it (`parts::Pasted`). None from a box before.
     #[serde(default, deserialize_with = "readable")]
     pub pasted: Vec<crate::parts::Pasted>,
@@ -293,6 +294,7 @@ impl BoxClient {
     }
 
     /// Writes to a chat: the words (the box there names whoever they name) and what was pasted in
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// them, where it is in them (`parts::pasted_for`); a box before keeps no marks and drops them.
     pub fn write_to_group(&self, group: &str, text: &str, pasted: &[crate::parts::Pasted]) -> Result<()> {
         let mut body = json!({ "text": text });
@@ -385,6 +387,7 @@ mod tests {
     }
 
     /// What was pasted in a message is read as a session's message has it; marks it can't read
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// leave the message, not the chat, and a box before sends none.
     #[test]
     fn a_messages_pasted_parts_are_read_and_a_box_before_sends_none() {

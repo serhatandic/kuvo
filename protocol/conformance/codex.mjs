@@ -38,8 +38,8 @@ if (args[0] === "logout") {
   process.exit(0);
 }
 // Its version (\`codex-version\` in its root), and its own updater: \`update\` waits while
-// \`codex-update-waits\` is there until \`codex-update-go\` is, then fails (\`codex-update-fails\`) or
-// moves its version to \`codex-update-to\`.
+// \`codex-update-waits\` is there until \`codex-update-go\` is, then fails (\`codex-update-fails\`,
+// printing what it holds before "no network") or moves its version to \`codex-update-to\`.
 const own = (name) => path.join(root, name);
 if (args[0] === "--version") {
   heard({ version: true });
@@ -51,7 +51,7 @@ if (args[0] === "update") {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   while (fs.existsSync(own("codex-update-waits")) && !fs.existsSync(own("codex-update-go"))) Atomics.wait(pause, 0, 0, 50);
   if (fs.existsSync(own("codex-update-fails"))) {
-    process.stderr.write("no network\n");
+    process.stderr.write(fs.readFileSync(own("codex-update-fails"), "utf8") + "no network\n");
     process.exit(1);
   }
   if (fs.existsSync(own("codex-update-to"))) {

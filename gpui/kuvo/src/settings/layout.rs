@@ -1,7 +1,7 @@
 //! Where Settings draws each section (the user's pick, 2026-11-29): one sidebar of topics, this
 //! app's own, then your computers by name. A computer's page has tabs, each drawn from one or more
-//! of its box's sections (or what this app still draws itself for it). A box section that's the
-//! same on all your computers is drawn on a topic instead, marked so.
+//! of its box's sections. A box section that's the same on all your computers is drawn on a topic
+//! instead, marked so.
 
 use kuvo_ui::IconName;
 
@@ -45,8 +45,7 @@ pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "acti
 pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp"];
 
 /// The tab that draws `section` (a tab's own id is its own): the one its box names (`given`), else
-/// this table's, for an older box or a section this app draws itself; Advanced for one it can't
-/// place.
+/// this table's (before its sections are read), and Advanced for one it can't place.
 pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
     let advanced = &TABS[TABS.len() - 1];
     if let Some(given) = given {

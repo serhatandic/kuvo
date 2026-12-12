@@ -26,7 +26,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::browser_view::{
-    BrowserViewConnection, BrowserViewError, Command, Dropped, Frame, Go, Input, Mouse, MouseAction, MouseButton, Page, Pages, ViewMessage,
+    BrowserViewConnection, BrowserViewError, Command, Dropped, Frame, Go, Input, Mouse, MouseAction, MouseButton, Page, Pages, PasskeyNotices, ViewMessage,
     Viewport, Wheel,
 };
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
@@ -157,6 +157,7 @@ pub struct BrowserView {
     refocus: bool,
     /// Your own password prompts, for any of the pages (the one shown draws its bubble).
     prompts: Vec<prompts::Shown>,
+    passkeys: PasskeyNotices,
     _reader: Option<Task<()>>,
     _address: Subscription,
 }
@@ -230,6 +231,7 @@ impl BrowserView {
             selects_address: false,
             refocus: false,
             prompts: Vec::new(),
+            passkeys: PasskeyNotices::default(),
             _reader: None,
             _address: watch,
         };
@@ -524,7 +526,8 @@ impl BrowserView {
                 ViewMessage::Prompt(prompt) => self.took_prompt(prompt),
                 ViewMessage::PromptClosed { target_id, id } => self.prompt_closed(&target_id, &id),
                 ViewMessage::PanelTabs(_) => {}
-                ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } | ViewMessage::Other { .. } => {}
+                ViewMessage::Other { method, params } => self.passkeys.receive(&method, &params),
+                ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
             }
         }
         if let Some(decoded) = decoded {
@@ -542,6 +545,7 @@ impl BrowserView {
     }
 
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
+        self.passkeys.retain_pages(&pages);
         self.pages = pages;
         if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
@@ -652,6 +656,7 @@ impl BrowserView {
         self.drawn = None;
         // (Prompts belong to the connection: a new one is offered its own.)
         self.prompts.clear();
+        self.passkeys = PasskeyNotices::default();
         self.viewports.clear();
         if let Some(picture) = self.picture.take() {
             self.retired.push(picture.image);
@@ -1194,7 +1199,11 @@ impl Render for BrowserView {
                 } else {
                     div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()
                 };
+                let passkey = self.page().and_then(|page| self.passkeys.notice(page));
                 root.child(self.bar(cx))
+                    .when_some(passkey, |root, words| {
+                        root.child(div().flex_none().px(space::S3).child(kuvo_ui::Notice::said("browser-passkey", kuvo_ui::Tone::Warning, words))).child(kuvo_ui::Divider::horizontal())
+                    })
                     .when_some(refused, |root, why| {
                         root.child(div().flex_none().px(space::S3).child(kuvo_ui::Notice::said("browser-refused", kuvo_ui::Tone::Error, why))).child(kuvo_ui::Divider::horizontal())
                     })

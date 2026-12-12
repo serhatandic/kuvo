@@ -73,6 +73,7 @@ pub(super) struct Fleet {
     /// Each page handed out: attempt → (app, computer).
     attempts: HashMap<String, (String, String)>,
     flow: Option<Flow>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// A box from before #5571: its rows say the count in words alone, with no dots or picks.
     before_rows: bool,
     /// Computers that refuse a token sent to them, and why (computer → words).
@@ -272,6 +273,7 @@ impl Market {
             if offered > 0 {
                 card["signedIn"]["missing"] = json!(offered);
             }
+            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
             // (Only what can be started from here: not an older computer's, nor another's token.)
             let offer: Vec<&Value> = rows.iter().filter(|row| can(row)).collect();
             let names: Vec<&str> = offer.iter().map(|row| row["name"].as_str().unwrap_or_default()).collect();
@@ -395,6 +397,7 @@ impl Market {
         }
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The box is one from before #5571: rows say the count in words alone.
     pub fn fleet_before_rows(&mut self) {
         if let Some(fleet) = self.fleet.as_mut() {

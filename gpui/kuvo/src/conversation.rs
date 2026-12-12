@@ -1034,11 +1034,12 @@ impl ConversationView {
     }
 
     /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// (A box from before draws only those in the agent's own line there.)
     fn for_next_step(&self, item: &Item) -> bool {
         match item.shown_in.as_deref() {
             Some(shown) => shown == "conversation",
-            // COMPAT: a box before #5616 doesn't say where a waiting message is drawn; left to
+            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't say where a waiting message is drawn; left to
             // move (#5637): one of yours on its way that no box lists yet.
             None if self.edits_in_place() => !item.is_queued() && !item.held,
             None => item.is_for_next_step(),
@@ -1046,6 +1047,7 @@ impl ConversationView {
     }
 
     /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// files in the composer, to save back in its place. A box from before takes it out to send
     /// again, as Edit did.
     pub fn edit_waiting(&mut self, item: String, queued: bool, cx: &mut Context<Self>) {
@@ -1180,7 +1182,7 @@ impl ConversationView {
                         files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
                         files
                     }
-                    // COMPAT: a box before #5557 says only their names. Goes once every box says
+                    // COMPAT(2027-03-11): a box before #5557 (as the app's stand-in plays it) says only their names. Goes once every box says
                     // `attachments`.
                     None => pictures
                         .iter()
@@ -1615,7 +1617,7 @@ impl ConversationView {
                 self.show(rows, revisions);
                 self.edit_sent_read(cx);
                 self.keep_asks_open(cx);
-                self.open_printing();
+                self.note_printing();
                 self.note_sent(cx);
                 self.find_pictures();
                 self.read_pictures(cx);
@@ -2293,28 +2295,13 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// A command that starts printing is opened to what it prints, once: closed, it stays closed
-    /// (and open, it stays open once it's done, at the same height).
-    fn open_printing(&mut self) {
-        let mut changed = Vec::new();
-        self.printing = false;
-        for (ix, entry) in self.entries.iter().enumerate() {
-            let Entry::Steps { items, .. } = entry else { continue };
-            for (step, n) in items {
-                let Content::Tool { name, state, .. } = &step.content[*n] else { continue };
-                if entries::live_output(name, state).is_none() {
-                    continue;
-                }
-                self.printing = true;
-                if self.open.insert(Fold::Tail(step.id.clone(), *n)) {
-                    self.open.insert(Fold::Step(step.id.clone(), *n));
-                    changed.push(ix);
-                }
-            }
-        }
-        for ix in changed {
-            self.list.changed(ix);
-        }
+    /// Whether a command under way is printing. Nothing opens for it: its output shows only once
+    /// you open it (the user, 12-12: "collapsed by default and that's it"), and stays as you leave it.
+    fn note_printing(&mut self) {
+        self.printing = self.entries.iter().any(|entry| match entry {
+            Entry::Steps { items, .. } => items.iter().any(|(step, n)| matches!(&step.content[*n], Content::Tool { name, state, .. } if entries::live_output(name, state).is_some())),
+            _ => false,
+        });
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
@@ -2464,7 +2451,7 @@ impl ConversationView {
         // What's said over the queue now, as its box says it for whether the conversation runs.
         let bar = match &self.queue.bar {
             Some(bar) => bar.now(running).clone(),
-            // COMPAT: a box before #5616 doesn't word a paused queue: held after Stop, it says so
+            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't word a paused queue: held after Stop, it says so
             // and offers Resume while nothing runs. Goes once every box says `bar`.
             None if self.queue.paused && !running => kuvo_box::queue::Offered {
                 line: self.queue.line.is_none().then(|| "Queue paused".to_owned()),
@@ -2693,7 +2680,7 @@ impl ConversationView {
     }
 }
 
-/// What's offered on a waiting message where its box doesn't say: COMPAT: a box before #5616;
+/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it);
 /// left to move (#5637): a message of yours on its way that no box lists yet. Steer while the run
 /// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
 /// held on the box goes as Send Now sends it.

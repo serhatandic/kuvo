@@ -4,6 +4,7 @@
 //! outside a bundle (`cargo run`, the tests) has none and says it doesn't update itself.
 //!
 //! Sparkle's own windows are the update prompt (what's new, the download, Install and Relaunch),
+//! COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 //! as in 0.7. Its settings (automatic checks and downloads, when it last looked) are kept in the
 //! app's defaults, where 0.7 kept them under the same bundle ID; so is "Get beta updates"
 //! ([`super::BETAS_KEY`]), which this delegate turns into the feed's channels.
@@ -108,6 +109,7 @@ fn shown_version(item: &AnyObject) -> String {
     shown.map_or_else(|| "an update".to_owned(), |shown| format!("Kuvo {shown}"))
 }
 
+/// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 /// "Get beta updates", as chosen (in 0.7 or here), else as this version goes.
 fn gets_betas() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();

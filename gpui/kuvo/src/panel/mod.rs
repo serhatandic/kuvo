@@ -991,6 +991,7 @@ impl SidePanel {
     }
 
     /// A new tab's field sends an address or search to its new personal browser tab.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Older computers without personal browser tabs keep their previous file search.
     fn searched(&mut self, event: &kuvo_ui::text_field::TextFieldEvent, cx: &mut Context<Self>) {
         use kuvo_ui::text_field::TextFieldEvent;

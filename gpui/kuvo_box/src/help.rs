@@ -46,6 +46,7 @@ pub struct Highlight {
     /// One of the app's icons, by name, where the release gave one.
     #[serde(default)]
     pub icon: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The heading it's listed under (none from a box before groups, or a release without them).
     #[serde(default)]
     pub group: Option<String>,

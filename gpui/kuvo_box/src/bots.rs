@@ -271,7 +271,7 @@ pub struct NewBot {
     pub request: String,
 }
 
-/// A bot the box made: the bot, and (from a template) its job for your composer, to edit and send.
+/// A bot the box made and any unsent first message for the composer.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Made {
     pub bot: Bot,
@@ -331,6 +331,10 @@ impl NewBot {
             }
             job.insert("details".into(), json!(details));
             body.insert("job".into(), Value::Object(job));
+            // Older boxes ignore this and still return an unsent firstMessage.
+            if keeps_job {
+                body.insert("startJob".into(), json!(true));
+            }
         }
         for (field, value) in [("project", &self.project), ("template", &template.cloned())] {
             if let Some(value) = value {
@@ -586,6 +590,7 @@ impl BoxClient {
     /// The box's bots followed: the list now, and again as they change (made, changed, deleted,
     /// and what each is doing: `bots.now`, its `state` too).
     pub fn follow_bots(&self) -> crate::Follow<crate::follow::Followed<BotsSaid>> {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box from before Bots events can still answer its list.
         crate::follow::follow_lines_filled(self, "kuvo/bots/events".into(), |said| said)
     }

@@ -31,6 +31,7 @@ pub struct Refusal {
     pub title: Option<String>,
     /// Why, as a word a client maps (`{"reason"}`).
     pub reason: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The box hasn't the route at all (`404` with nothing said): perhaps one from before it, but
     /// never said to be (it may be on the same version, its way there refusing): a client may fall
     /// back quietly; only the update gate says a computer is behind ([`Error::NeedsUpdating`]).
@@ -160,6 +161,7 @@ mod tests {
         let said = Refusal::from_answer(409, br#"{"message":"Only the main computer adds.","reason":"mainOnly"}"#);
         assert_eq!((said.message.as_str(), said.reason.as_deref(), said.older_box), ("Only the main computer adds.", Some("mainOnly"), false));
         assert!(Refusal::from_answer(404, b"{}").older_box);
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A route not answered isn't said to be an older computer's: it may be on the same version.
         assert_eq!(Refusal::from_answer(404, b"{}").message, UNSAID);
         let unsupported = Refusal::from_answer(405, b"{}");

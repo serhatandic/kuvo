@@ -713,7 +713,7 @@ pub(super) fn register(
             let caller = call.request.caller;
             if !super::routes::work_queue_client(&caller) {
                 return Err(Refusal::new(StatusCode::FORBIDDEN,
-                    "Only Kuvo Code on your Mac or iPhone can do this: agents change the Work Queue with their tools."));
+                    "Only the Kuvo app can do this. Agents change the Work Queue with their tools."));
             }
             let body = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
             let edit = Edit::parse(&body).map_err(bad)?;
