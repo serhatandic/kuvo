@@ -34,7 +34,7 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
-/// Drafts of the caps Kuvo enforces at a share of a plan: Settings, a conversation's own, and a
+/// The caps Kuvo holds turns at: Settings › Usage, a bot's own on its Activity card, and its
 /// conversation waiting at one (`caps-*`).
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
@@ -1645,14 +1645,16 @@ const SCREENS: &[Screen] = &[
     // sidebar beside it, and a bot at work with its row in Bots; no card, count or line.
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    // Drafts: caps Kuvo enforces at a share of a plan, in Settings › Usage, on a bot's Activity card
-    // and over what waits in its conversation (A: typed in place; B: the meter first).
-    Screen { slug: "caps-a-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
-    Screen { slug: "caps-b-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
-    Screen { slug: "caps-a-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_a_card) },
-    Screen { slug: "caps-b-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_b_card) },
-    Screen { slug: "caps-a-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_a_waiting) },
-    Screen { slug: "caps-b-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(caps_b_waiting) },
+    // Caps Kuvo holds turns at (#5768): typed in Settings › Usage, a bot's own on its Activity card
+    // (its own, following Settings, read off the main computer), and its conversation waiting at
+    // one with three messages, a reset known or not.
+    Screen { slug: "caps-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
+    Screen { slug: "caps-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-follows", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card_compact) },
+    Screen { slug: "caps-card-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
+    Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
@@ -1867,11 +1869,6 @@ fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
     workspace.show_more(&website, cx);
 }
-
-fn caps_a_card(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::card(plan_caps::Draft::A, plan_caps::own(), w, window, cx) }
-fn caps_b_card(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::card(plan_caps::Draft::B, plan_caps::own(), w, window, cx) }
-fn caps_a_waiting(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::waiting(plan_caps::Draft::A, w, window, cx) }
-fn caps_b_waiting(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { plan_caps::waiting(plan_caps::Draft::B, w, window, cx) }
 
 /// The Activity column open right of the chat, from its header button.
 fn open_activity(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
