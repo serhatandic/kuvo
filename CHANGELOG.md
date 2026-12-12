@@ -27,6 +27,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 - Marketplace no longer offers to add an integration you already have, or shows too low an Added count, when you open it just as your main computer answers after a start or a lost connection.
 
+- Subagents that Antigravity starts can use the Work Queue, as the conversation that started them can.
+- A tool of another MCP server that has the same name as one of Kuvo's is no longer taken for Kuvo's own.
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
 - Agents get the Work Queue in shorter pages and can page through long descriptions, notes and history.
 - Codex can pick up session reports and wake-ups while it waits for your answer. Your question stays open.

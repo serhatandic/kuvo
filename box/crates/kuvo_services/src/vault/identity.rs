@@ -341,12 +341,7 @@ impl Reader {
                 for (place, block) in message.content.into_iter().enumerate() {
                     if block.kind.as_deref() != Some("tool")
                         || !block.name.is_some_and(|name| {
-                            tools.iter().any(|tool| {
-                                name == *tool
-                                    || name
-                                        .strip_suffix(tool)
-                                        .is_some_and(|prefix| prefix.ends_with('_'))
-                            })
+                            tools.iter().any(|tool| kuvo_store::own_tools::calls(&name, tool))
                         })
                     {
                         continue;

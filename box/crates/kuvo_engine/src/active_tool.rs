@@ -250,12 +250,7 @@ impl Engine {
         let expected = input.map(kuvo_wire::json::canonical);
         let matches = |block: &Value| {
             block["type"] == "tool"
-                && block["name"].as_str().is_some_and(|given| {
-                    given == name
-                        || given
-                            .strip_suffix(name)
-                            .is_some_and(|outer| outer.ends_with('_'))
-                })
+                && block["name"].as_str().is_some_and(|given| kuvo_store::own_tools::calls(given, name))
                 && matches!(
                     block["state"]["status"].as_str(),
                     Some("running" | "pending")
@@ -437,4 +432,128 @@ fn above(record: &Value) -> Option<&str> {
 
 pub(crate) fn answer_key(input: &Value, text: &str) -> String {
     kuvo_wire::keys::encode(&kuvo_wire::json::digest(&serde_json::json!([input, text])))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}};
+
+    use serde_json::{Map, json};
+    use tokio::sync::watch;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::{AgentCall, AgentSessionRead, AgentSessionSource};
+
+    const LEAD: &str = "ses_lead";
+    const HELPER: &str = "ses_helper";
+    const STRANGER: &str = "ses_stranger";
+
+    /// A conversation, a subagent of its and one of another conversation's, all at work, with the
+    /// steps a test gives them.
+    struct AtWork {
+        rows: Mutex<BTreeMap<String, Vec<Value>>>,
+        running: watch::Sender<Arc<BTreeSet<String>>>,
+    }
+
+    impl AgentSessionSource for AtWork {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            let record = match id {
+                HELPER => json!({ "id": id, "parentID": LEAD, "metadata": { "kuvoSubagent": true } }),
+                STRANGER => json!({ "id": id, "parentID": "ses_another", "metadata": { "kuvoSubagent": true } }),
+                _ => json!({ "id": id, "title": "Lead" }),
+            };
+            Box::pin(async move { Ok(record.as_object().cloned()) })
+        }
+
+        fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
+            Some(self.running.subscribe())
+        }
+
+        fn recent<'a>(&'a self, id: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
+            Box::pin(async move { Ok(self.rows.lock().unwrap().get(id).cloned().unwrap_or_default()) })
+        }
+    }
+
+    struct Bench {
+        agents: Arc<AtWork>,
+        engine: Engine,
+        _home: tempfile::TempDir,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let running = [LEAD, HELPER, STRANGER, "ses_another"].map(str::to_owned).into();
+            let agents = Arc::new(AtWork { rows: Mutex::default(), running: watch::Sender::new(Arc::new(running)) });
+            let home = tempfile::tempdir().unwrap();
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            Self { agents, engine, _home: home }
+        }
+
+        /// `session`'s steps are now these running calls, named so, and no other conversation has any.
+        fn runs(&self, session: &str, names: &[&str]) {
+            let calls: Vec<_> = names
+                .iter()
+                .map(|name| json!({ "type": "tool", "id": format!("call_{name}"), "name": name, "state": { "status": "running", "input": item() } }))
+                .collect();
+            *self.agents.rows.lock().unwrap() = BTreeMap::from([(session.to_owned(), vec![json!({ "type": "assistant", "id": "msg_step", "content": calls })])]);
+        }
+
+        /// Kuvo's own queue_show, called with `input` over the lead's connection.
+        async fn show(&self, input: &Value) -> Option<ActiveTool> {
+            self.engine.queue_active_tool(LEAD, "queue_show", input, Some(&origin()), &CancellationToken::new()).await
+        }
+    }
+
+    fn item() -> Value {
+        json!({ "item": "#5" })
+    }
+
+    fn origin() -> QueueToolOrigin {
+        QueueToolOrigin { session: LEAD.into(), session_bound: true }
+    }
+
+    // (A name that only ended in the tool's was taken as it: with another server's queue_show
+    // running with the same arguments, a call of Kuvo's passed as the conversation's own.)
+    #[tokio::test]
+    async fn another_servers_tool_of_the_same_name_and_arguments_never_stands_for_kuvos() {
+        let bench = Bench::new();
+        for caller in [LEAD, HELPER] {
+            for name in ["kuvo_queue_show", "mcp__kuvo__queue_show", "kuvo-browser_queue_show", "mcp__kuvo-browser__queue_show"] {
+                bench.runs(caller, &[name]);
+                let found = bench.show(&item()).await.unwrap_or_else(|| panic!("{caller}'s {name} was refused"));
+                assert_eq!((found.root.as_str(), found.session.as_str()), (LEAD, caller), "{name}");
+                assert_eq!(found.call, Some(("msg_step".into(), format!("call_{name}"))));
+                assert!(bench.show(&json!({ "item": "#6" })).await.is_none(), "{caller}'s {name} stood for other arguments");
+            }
+            for name in ["other_queue_show", "mcp__other__queue_show", "mcp_other_queue_show", "mcp_kuvo_queue_show", "kuvo_labs_queue_show", "kuvo_integration_other__queue_show"] {
+                bench.runs(caller, &[name]);
+                assert!(bench.show(&item()).await.is_none(), "{caller}'s {name} stood for Kuvo's");
+                // (The Vault's and start_session's way in.)
+                assert!(bench.engine.active_tool(caller, "queue_show", &item()).await.is_none(), "{caller}'s {name}");
+                assert!(bench.engine.active_tool_named(caller, "queue_show").await.is_none(), "{caller}'s {name}");
+            }
+        }
+        // Another conversation's subagent isn't this one's, whatever it runs.
+        bench.runs(STRANGER, &["kuvo_queue_show"]);
+        assert!(bench.show(&item()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn beside_another_servers_the_call_found_is_kuvos_and_ends_with_it() {
+        let bench = Bench::new();
+        for caller in [LEAD, HELPER] {
+            bench.runs(caller, &["other_queue_show", "kuvo_queue_show"]);
+            let found = bench.show(&item()).await.expect("Kuvo's own call");
+            assert_eq!(found.call, Some(("msg_step".into(), "call_kuvo_queue_show".into())));
+            assert!(bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&origin()), &found).await);
+            // Kuvo's ended while it was asked about: the other's, still running, doesn't take its place.
+            bench.runs(caller, &["other_queue_show"]);
+            assert!(!bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&origin()), &found).await);
+        }
+    }
 }
