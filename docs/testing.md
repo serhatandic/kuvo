@@ -134,6 +134,14 @@ Both boxes go with the test, even when it panics or is killed. Build the box fir
 (`scripts/cargo-box.sh build -p kuvo-box`). To give B a browser, set `KUVO_TEST_CHROME_BUILD` to a
 Chrome for Testing build.
 
+- **Another box:** `KUVO_TEST_BOX_BIN` must name a file called exactly `kuvo-box` (`kuvo-box.exe` on
+  Windows), links resolved: the app's client takes a server running under any other name as not
+  running, so the two never connect. Keep copies apart by folder, not by name.
+- **Temp folders:** the boxes' homes are in `/tmp/kc-*` (Windows: the system's temp folder), whatever
+  `TMPDIR` says, and each box gets a `TMPDIR` of its own in there. The test itself keeps your `TMPDIR`,
+  except that `cargo-locked.sh test` and `cargo-box.sh test` swap one inside Kuvo's own folders (as in
+  an agent's shell) for the system's; `heavy.sh` alone doesn't change it.
+
 `TwoComputers::start()` gives `two.b_from_a()` (B as the app on A reaches it), `two.app()` (the app on A), `two.on_b()`, `two.agents("B", …)` (B's scripted agent) and `stop_box`/`start_box`; see the harness.
 
 ```sh
