@@ -1190,6 +1190,14 @@ pub async fn read(ctx: &Context) -> Value {
         ]);
         pause["title"] = json!("Agents’ Access");
         groups.push(pause);
+        // Export: only from the app on this computer, where the file is written.
+        if local_caller && count > 0 {
+            let mut export = group("export", vec![json!({"id":"export","title":"Export Items","kind":"actions",
+                "line":"Save your items to a file in Bitwarden’s format, which other password managers and Kuvo can import.",
+                "actions":[{"id":"export","title":"Export…","sheet":"vault-export"}]})]);
+            export["title"] = json!("Export");
+            groups.push(export);
+        }
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}
             let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|{let at=at.to_zoned(zone.clone());format!("{}, {}",capitalized(&day_words(at.clone(),&now)),at.strftime("%-I:%M %p"))}).unwrap_or_default();
@@ -1569,7 +1577,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let id = text(&at["id"]);
     let form = &action["form"];
     let action = text(&action["id"]);
-    if id == "items" && action == "import" {
+    if (id == "items" && action == "import") || (id == "export" && action == "export") {
         // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
         // Goes when all supported peers, clients and rollback releases use the replacement.
         return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));

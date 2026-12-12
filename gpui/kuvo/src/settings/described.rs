@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, Step, Style, Tone};
 
 /// This app's own sheets a row may offer by name (the Vault's, on its own computer).
-pub const SHEETS: [&str; 3] = ["vault-import", "vault-backup", "vault-restore"];
+pub const SHEETS: [&str; 2] = ["vault-import", "vault-export"];
 
 /// What draws a row whose kind this app has nothing for yet.
 const NEWER: &str = "A newer Kuvo changes this";

@@ -258,7 +258,7 @@ pub struct SettingsView {
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
-    /// The Vault's own sheet open (import, backup, restore), and what it says.
+    /// The Vault's own sheet open (import, export), and what it says.
     vault_sheet: Option<Entity<VaultSheet>>,
     vault_sheet_events: Option<Subscription>,
     /// The fields an address is pasted back in under a flow, by row key.
@@ -2663,22 +2663,22 @@ impl SettingsView {
 
     /// Opens a form the box asked to be filled in: done, the page is the box's answer; a folder
     /// field's Choose… opens the page's picker for it.
-    /// The Vault's own sheet on this computer, by its name. Back Up asks Touch ID first (as showing
-    /// a value does); Restore asks for the file first; nothing opens where either is cancelled.
+    /// The Vault's own sheet on this computer, by its name. Export asks Touch ID first (as showing a
+    /// value does); nothing opens where that's cancelled.
     pub fn open_vault_sheet(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(which) = vault_sheets::Which::of(name) else { return };
         let Some(client) = self.client.clone() else { return };
         match which {
             // (The same check as showing a value: one approval lasts a while; where this computer
             // has no check, it goes on; one that can't ask now says so.)
-            vault_sheets::Which::Backup => {
+            vault_sheets::Which::Export => {
                 use crate::confirm_you::Answer;
                 let seeing = crate::confirm_you::SeeValues::of(cx);
-                let ask = move || seeing.map_or(Answer::NoCheck, |seeing| seeing.check("back up the Vault"));
+                let ask = move || seeing.map_or(Answer::NoCheck, |seeing| seeing.check("export the Vault"));
                 let then = move |this: &mut SettingsView, answer: Answer, cx: &mut Context<SettingsView>| match answer {
-                    Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, None, cx),
+                    Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, cx),
                     Answer::CantAsk => {
-                        this.problem = Some("Couldn’t check that it’s you, so the backup wasn’t started.".into());
+                        this.problem = Some("Couldn’t check that it’s you, so the Vault wasn’t exported.".into());
                         cx.notify();
                     }
                     Answer::No => {}
@@ -2693,29 +2693,14 @@ impl SettingsView {
                 })
                 .detach();
             }
-            vault_sheets::Which::Restore if self.live => {
-                let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
-                cx.spawn(async move |this, cx| {
-                    let Ok(Ok(Some(paths))) = picked.await else { return };
-                    let Some(path) = paths.into_iter().next() else { return };
-                    this.update(cx, |this, cx| this.show_vault_sheet(client, which, Some(path), cx)).ok();
-                })
-                .detach();
-            }
-            _ => self.show_vault_sheet(client, which, None, cx),
+            vault_sheets::Which::Import => self.show_vault_sheet(client, which, cx),
         }
     }
 
-    /// The Vault's sheet shown (a backup to restore already chosen, where it's Restore).
-    pub fn show_vault_sheet(&mut self, client: BoxClient, which: vault_sheets::Which, chosen: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    /// The Vault's sheet shown.
+    pub fn show_vault_sheet(&mut self, client: BoxClient, which: vault_sheets::Which, cx: &mut Context<Self>) {
         let bots = self.vault_bots();
-        let sheet = cx.new(|cx| {
-            let mut sheet = VaultSheet::new(client, self.live, which, bots, cx);
-            if let Some(path) = chosen {
-                sheet.chose_backup(path, cx);
-            }
-            sheet
-        });
+        let sheet = cx.new(|cx| VaultSheet::new(client, self.live, which, bots, cx));
         self.vault_sheet_events = Some(cx.subscribe(&sheet, |this: &mut SettingsView, _, event: &VaultSheetEvent, cx| {
             match event {
                 VaultSheetEvent::Closed => {

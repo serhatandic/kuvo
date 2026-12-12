@@ -45,7 +45,7 @@ pub struct Areas {
     /// `attention_route`: this box has the route (an older one answers 404).
     pub usage_attentions: u32,
     pub attention_route: bool,
-    /// How this computer's backups stand, where its box serves backup status.
+    /// The backup row a computer from before backups to another computer were retired says.
     pub backup: Option<BackupSample>,
     pub usage_refresh_delayed: bool,
     pub usage_refresh_pending: bool,
@@ -201,37 +201,18 @@ pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
     }
 }
 
-/// How this computer's backups stand, as its box says its row (`kuvo/box/backups/status`).
+/// How a computer from before backups to another computer were retired says its backup row
+/// (`kuvo/box/backups/status`, as released boxes still answer it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupSample {
-    /// Backed up at 04:00 today, to studio-mini: nothing to start.
-    Healthy,
-    /// Last backed up yesterday at 04:00: Back Up Now.
-    Due,
-    /// One under way (Back Up Now asked).
-    Running,
-    /// The last try failed: its disk is full.
+    /// The last try failed: Try Again.
     Failed,
-    /// Never set up.
-    Off,
 }
 
-/// Its backup row, as the box words it (`box/crates/kuvo_setup/src/backup/routes.rs`).
-fn backup_row(sample: BackupSample, now: f64) -> Value {
-    // (Today at 04:00 on this computer's clock, else yesterday's where that's still to come.)
-    let seconds = (now / 1000.) as i64;
-    let offset = crate::pasted::utc_offset(seconds);
-    let mut at = (((seconds + offset).div_euclid(86_400) * 86_400 - offset) * 1000 + 4 * 3_600_000) as f64;
-    if at > now {
-        at -= 86_400_000.;
-    }
-    let kept = |at: f64| json!([{ "text": "Backup · " }, { "text": "", "at": at, "as": "day" }, { "text": " (encrypted, on studio-mini)" }]);
+/// Its backup row, as a released box words it.
+fn backup_row(sample: BackupSample) -> Value {
     match sample {
-        BackupSample::Healthy => json!({ "tone": "calm", "words": kept(at) }),
-        BackupSample::Due => json!({ "tone": "calm", "words": kept(at - 86_400_000.), "action": { "id": "now", "label": "Back Up Now" } }),
-        BackupSample::Running => json!({ "tone": "calm", "running": true, "words": [{ "text": "Backing up now…" }] }),
         BackupSample::Failed => json!({ "tone": "warning", "words": [{ "text": "Backup failed · disk full" }], "action": { "id": "now", "label": "Try Again" } }),
-        BackupSample::Off => json!({ "tone": "off", "words": [{ "text": "Backups are off." }] }),
     }
 }
 
@@ -374,11 +355,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             json!({ "data": data })
         }
         "kuvo/box/backups/status" => match areas.backup {
-            Some(sample) => json!({
-                "enabled": sample != BackupSample::Off, "destinationKind": (sample != BackupSample::Off).then_some("computer"),
-                "destinationAvailable": (sample != BackupSample::Off).then_some(true), "lastVerifiedAt": Value::Null,
-                "attention": sample == BackupSample::Failed, "row": backup_row(sample, now),
-            }),
+            Some(sample) => json!({ "enabled": true, "destinationKind": "computer", "destinationAvailable": true, "attention": sample == BackupSample::Failed, "row": backup_row(sample) }),
             None => return None,
         },
         "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": 0 }),

@@ -1079,6 +1079,10 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   assert.ok(!added.text.includes(secret));
   const login=row(added.json,"items").items.find(i=>i.title==="Fixture login");
   assert.ok(login);
+  // Export…: the app's own sheet on this computer, once there's something to export.
+  assert.equal(row(page.json,"export"),undefined);
+  assert.equal(action(row(added.json,"export"),"export").sheet,"vault-export");
+  assert.equal(row(added.json,"backup"),undefined);
   const edit=opening(login,"edit");
   assert.equal(edit.password,"");
   const saved=await perform(ask,"vault",login,"edit",{...edit,username:"other"},header);
