@@ -5886,7 +5886,7 @@ fn main() -> anyhow::Result<()> {
             match screen.slug {
                 "model-picker-claude-code" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
                 "model-picker-accounts-one" => stand_in.claude_accounts(&[("sam@example.com", Some("Max"))]),
-                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
+                "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]),
                 "model-picker-accounts-ten-open" => stand_in.claude_accounts(&[
                     ("sam@example.com", Some("Max")), ("Work", Some("Team")), ("Personal", Some("Pro")), ("Client A", Some("Team")), ("Client B", Some("Pro")),
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),
@@ -7029,7 +7029,7 @@ fn main() -> anyhow::Result<()> {
                         workspace.insights_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("library-") {
-                        workspace.library_sample(screen.slug, NOW, window, cx);
+                        workspace.library_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("market-") {
                         workspace.marketplace_sample(screen.slug.trim_end_matches("-picker"), window, cx);

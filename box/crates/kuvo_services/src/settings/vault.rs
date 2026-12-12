@@ -1229,8 +1229,17 @@ struct Checked {
 struct Check {
     fields: Vec<Value>,
     ready: bool,
+    /// Whether what's missing is said: when a save is refused, and in Edit, where it was taken out.
+    /// An add sheet's empty fields only keep Save off, as their titles already say what goes there.
+    says_missing: bool,
 }
 impl Check {
+    fn missing(&mut self, id: &str, words: &str) {
+        self.ready = false;
+        if self.says_missing {
+            self.say(id, words, "quiet");
+        }
+    }
     fn say(&mut self, id: &str, words: impl Into<String>, tone: &str) {
         self.fields
             .push(json!({"id":id,"words":words.into(),"tone":tone}));
@@ -1250,16 +1259,14 @@ impl Check {
         let secret = text(&typed[id]);
         if secret.is_empty() {
             if required {
-                self.say(
+                self.missing(
                     id,
                     match kind {
                         Kind::Note => "What it says.",
                         Kind::Login => "Its password.",
                         _ => "Its value.",
                     },
-                    "quiet",
                 );
-                self.ready = false;
             }
             return None;
         }
@@ -1285,6 +1292,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
     let mut check = Check {
         fields: vec![],
         ready: true,
+        says_missing: submit || item.is_some(),
     };
     let Some(kind) = item
         .map(|i| i.kind)
@@ -1297,8 +1305,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
     };
     let name = text(&values["name"]).trim();
     if name.is_empty() {
-        check.say("name", "Give it a name.", "quiet");
-        check.ready = false;
+        check.missing("name", "Give it a name.");
     } else if known.items.iter().any(|other| {
         item.is_none_or(|i| i.id != other.id) && other.name.to_lowercase() == name.to_lowercase()
     }) {
@@ -1334,8 +1341,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
             && sites.is_empty()
             && !check.fields.iter().any(|f| f["id"] == "site")
         {
-            check.say("site", "The site it’s for, like github.com.", "quiet");
-            check.ready = false;
+            check.missing("site", "The site it’s for, like github.com.");
         }
     }
     let mut given = json!({"kind":kind_id(kind),"name":name,"sites":sites,"username":if kind==Kind::Login{text(&values["username"]).trim()}else{""}});
@@ -1346,7 +1352,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
         let mut secrets = json!({});
         if values["keySource"] == "generate" && item.is_none() { given["generate"] = json!("ed25519"); }
         else if !private.is_empty() { secrets["private_key"] = json!(private); }
-        else if item.is_none() { check.say("private_key","Paste a private key.","quiet"); check.ready = false; }
+        else if item.is_none() { check.missing("private_key", "Paste a private key."); }
         given["values"] = secrets;
         return Checked { answer: check.answer(), given: check.ready.then_some(given) };
     }
@@ -1446,8 +1452,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
             .or_else(|| file["size"].as_f64());
         if size.is_none() || submit && data.is_none() && item.is_none() {
             if item.is_none() {
-                check.say("file", "Choose the file.", "quiet");
-                check.ready = false;
+                check.missing("file", "Choose the file.");
             }
         } else if size.is_some_and(|s| s > 700_000.0) {
             check.say(

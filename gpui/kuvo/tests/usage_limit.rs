@@ -61,21 +61,21 @@ fn limit_row(detail: &str) -> Vec<(String, Option<String>, Option<String>)> {
 fn with_messages_waiting_it_says_when_it_goes_on_and_counts_down_by_itself(cx: &mut TestAppContext) {
     let (workspace, stand_in, cx) = open(cx, "waiting", 1080.);
     assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
-    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 18 min".to_owned(), None)));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2h 18m".to_owned(), None)));
     assert!(bounds(cx, "queue-limit").is_some(), "the header is over the waiting messages");
     assert!(bounds(cx, "queue-send-all").is_some(), "Send All Now is beside it");
     assert!(bounds(cx, "queue-limit-note").is_none());
 
     // A minute on, the box says the countdown again: the header follows, the conversation stays.
     stand_in.queue_limit("ses_dark", Some(json!({ "since": NOW - 559_000., "resetsAt": NOW + 8_220_000., "goesOn": "reset", "scope": "plan", "account": "Claude Code · Max",
-        "said": { "title": "Usage limit", "account": "Claude Code · Max", "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 17 min" } })));
+        "said": { "title": "Usage limit", "account": "Claude Code · Max", "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 17m" } })));
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     let entries = view.read_with(cx, |view, _| view.entries().len());
     let queue = workspace.read_with(cx, |workspace, _| workspace.client().clone()).queue("ses_dark").expect("the queue");
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.entries().len()), entries);
-    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 17 min".to_owned(), None)));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2h 17m".to_owned(), None)));
     assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
 }
 

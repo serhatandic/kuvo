@@ -304,7 +304,7 @@ fn a_star_set_and_taken_away_at_once_ends_as_shown(cx: &mut TestAppContext) {
 }
 
 // Your accounts with a coding agent (#833): a provider with two or more lists its models once,
-// under a switch between the accounts (by name and plan, as the box names them); a model picked
+// under a switch between the accounts (each by its name, whole, as the box names it); a model picked
 // there runs on the account shown.
 
 /// The app with no conversation open: a new one starts from its composer.
@@ -414,6 +414,80 @@ fn ten_accounts_are_filtered_and_chosen_from_the_keyboard(cx: &mut TestAppContex
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!shown(cx, "model-picker"));
+}
+
+/// Two accounts of one agent on the same plan, told apart only by their logins: the switch
+/// under the agent's mark names each without the agent, and its login is drawn whole.
+#[gpui::test]
+fn two_same_plan_accounts_show_their_whole_logins_in_the_switch(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let logins = ["sam.reyes@studio-example.com", "sam.reyes@example-studio.com"];
+    stand_in.claude_accounts(&[(logins[0], Some("Ultra")), (logins[1], Some("Ultra"))]);
+    let (_, cx) = landing(cx, stand_in.clone());
+    click(cx, "model-chip");
+    click(cx, "model-rail-claude");
+    for (at, login) in logins.iter().enumerate() {
+        if at > 0 {
+            click(cx, "model-account-switch");
+            click(cx, "model-account-claude-code@account1");
+        }
+        let drawn = bounds(cx, "model-account-login").expect("the switch draws its login apart from its plan");
+        let whole = cx.update(|window, _| {
+            let font = gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(kuvo_ui::theme::UI_FONT) };
+            let run = gpui::TextRun { len: login.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line((*login).into(), kuvo_ui::theme::TypeSize::Caption.size(), &[run], None).width
+        });
+        assert!(drawn.size.width + px(0.5) >= whole, "{login} is cut: {drawn:?}, whole {whole:?}");
+        assert!(drawn.right() <= bounds(cx, "model-account-switch").unwrap().right(), "{login} runs past the switch");
+    }
+}
+
+/// The picker's three columns share one header line: under Favourites on the rail, under
+/// the search and under Reasoning, at one height, whatever's shown or searched.
+#[gpui::test]
+fn the_columns_header_lines_are_one(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]);
+    let (_, cx) = landing(cx, stand_in.clone());
+    click(cx, "model-chip");
+    let bottoms = |cx: &mut VisualTestContext| ["model-rail-header", "model-picker-search", "model-reasoning-header"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is drawn")).bottom());
+    let one = |cx: &mut VisualTestContext, state: &str| {
+        let [rail, search, reasoning] = bottoms(cx);
+        assert!(rail == search && search == reasoning, "{state}: rail {rail:?}, search {search:?}, Reasoning {reasoning:?}");
+    };
+    one(cx, "as opened");
+    click(cx, "model-rail-claude");
+    one(cx, "a provider with an account switch shown");
+    click(cx, "model-rail-starred");
+    one(cx, "Favourites shown");
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    one(cx, "searching");
+}
+
+/// A search lists each account's model on two lines: its name, then where it's from, the
+/// account's short name whole on a line of its own (its plan and its login); an API model's line
+/// is its provider.
+#[gpui::test]
+fn a_search_row_says_its_account_whole_on_a_second_line(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Ultra"))]);
+    let (_, cx) = landing(cx, stand_in.clone());
+    click(cx, "model-chip");
+    cx.simulate_input("opus 5.5");
+    cx.run_until_parked();
+    for (row, login) in [("claude-code/opus", "sam@example.com"), ("claude-code@account1/opus", "sam@studio.example")] {
+        let whole = bounds(cx, &format!("model-row-{row}")).unwrap();
+        let plan = bounds(cx, &format!("model-from-{row}-first")).unwrap_or_else(|| panic!("{row} says where it's from on a second line"));
+        let rest = bounds(cx, &format!("model-from-{row}-rest")).unwrap();
+        let shaped = cx.update(|window, _| {
+            let run = gpui::TextRun { len: login.len(), font: gpui::font(kuvo_ui::theme::UI_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(login.into(), kuvo_ui::theme::TypeSize::Caption.size(), &[run], None).width
+        });
+        assert!(plan.top() == rest.top() && plan.right() <= rest.left() + px(0.5), "{row}: its plan is shown, before its login: {plan:?} {rest:?}");
+        assert!(rest.size.width + px(0.5) >= shaped && rest.right() <= whole.right(), "{row}: {login} is whole in its row: {rest:?}, whole {shaped:?}, row {whole:?}");
+        assert!(rest.top() > whole.top() + (whole.size.height / 2.) - px(2.), "{row}: on the row's second line: {rest:?} in {whole:?}");
+    }
 }
 
 /// The switch lines up with the rows' highlight under it: the same left and right edges.

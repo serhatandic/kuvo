@@ -107,9 +107,19 @@ fn a_search_finds_models_across_every_provider(cx: &mut TestAppContext) {
     assert!(!shown(cx, "model-row-openai/gpt-6"), "Anthropic's shown first");
     cx.simulate_input("gpt 6");
     cx.run_until_parked();
-    // OpenAI's through the engine, and Codex's, together.
-    assert!(shown(cx, "model-row-openai/gpt-6") && shown(cx, "model-row-codex-cli/gpt-6-luna"));
-    assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5"));
+    // OpenAI's through the engine, and Codex's, together: each comes into sight going down the
+    // list, whose rows say where they're from on a second line, so fewer fit at once.
+    let wanted = ["model-row-openai/gpt-6", "model-row-codex-cli/gpt-6-luna"];
+    let mut seen = wanted.map(|row| shown(cx, row));
+    for _ in 0..8 {
+        assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5"));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        for (seen, row) in seen.iter_mut().zip(wanted) {
+            *seen |= shown(cx, row);
+        }
+    }
+    assert_eq!(seen, [true, true], "{wanted:?}");
 }
 
 #[gpui::test]

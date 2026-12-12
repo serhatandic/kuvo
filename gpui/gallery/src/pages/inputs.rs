@@ -162,6 +162,11 @@ fn searches(f: &Fields, cx: &App) -> impl IntoElement {
                 div().rounded(kuvo_ui::theme::radius::NAV).bg(c.elevated).border_1().border_color(c.border).child(SearchField::new("in-search-bare", &f.search_bare).bare().accented(true)),
                 cx,
             ),
+            labelled(
+                "Bare header: beside a picker's column titles",
+                div().rounded(kuvo_ui::theme::radius::NAV).bg(c.elevated).border_1().border_color(c.border).child(SearchField::new("in-search-header", &f.search_bare).bare().header()),
+                cx,
+            ),
         ]))
 }
 

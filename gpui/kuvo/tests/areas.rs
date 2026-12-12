@@ -1218,7 +1218,7 @@ fn compact_sidebar_shows_a_scheduled_wake_badge_and_tooltip(cx: &mut TestAppCont
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(bounds(cx, "tooltip-Mira · Wakes in 3 min").is_some());
+    assert!(bounds(cx, "tooltip-Mira · Wakes in 3m").is_some());
 }
 
 #[gpui::test]

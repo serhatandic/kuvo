@@ -1,5 +1,5 @@
 //! Bot wake-up chips and their schedule popover. Timing, notes and active wake turns come from
-//! the bot's computer. Relative dates are formatted here like other times in the app.
+//! the bot's computer, and so do their times, in its words.
 
 use kuvo_ui::Raised as _;
 use gpui::{
@@ -9,7 +9,6 @@ use gpui::{
 };
 use kuvo_box::{
     BoxClient, Follow,
-    areas::Bot,
     follow::Followed,
     wakes::{Cancel, Schedule},
 };
@@ -18,76 +17,11 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use crate::time;
 
 actions!(wakes, [Close]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Close, Some("WakeSchedule"))]);
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Status {
-    pub next: Option<f64>,
-    pub watching: usize,
-    pub paused: bool,
-    pub waking: bool,
-}
-
-impl From<&Bot> for Status {
-    fn from(bot: &Bot) -> Self {
-        Self {
-            next: bot.wakes,
-            watching: bot.watching,
-            paused: bot.paused,
-            waking: bot.now.waking,
-        }
-    }
-}
-
-impl Status {
-    pub fn scheduled(&self, now: f64) -> Option<String> {
-        if self.next.is_none() && self.watching == 0 {
-            return None;
-        }
-        Some(if self.paused {
-            "Wake-ups paused".into()
-        } else if let Some(next) = self.next {
-            if next * 1_000. <= now {
-                "Wake-up due".into()
-            } else {
-                format!("Wakes {}", relative(next, now))
-            }
-        } else {
-            "Watches".into()
-        })
-    }
-
-    pub fn chip_label(&self, now: f64) -> Option<String> {
-        if self.waking {
-            Some("Waking up…".into())
-        } else {
-            self.scheduled(now)
-        }
-    }
-}
-
-fn relative(seconds: f64, now: f64) -> String {
-    let due = seconds * 1_000.;
-    if due <= now {
-        "due now".into()
-    } else {
-        format!("in {}", time::until(due, now))
-    }
-}
-
-fn relative_capitalized(seconds: f64, now: f64) -> String {
-    let due = seconds * 1_000.;
-    if due <= now {
-        "Due now".into()
-    } else {
-        format!("In {}", time::until(due, now))
-    }
 }
 
 fn repeat(every: Option<&str>) -> String {
@@ -126,7 +60,6 @@ pub(crate) struct Source {
     pub session: String,
     pub computer: String,
     pub live: bool,
-    pub now: Option<f64>,
 }
 
 /// How many rows of each group an embedded schedule shows before Show All.
@@ -403,20 +336,20 @@ impl WakeSchedule {
 impl Render for WakeSchedule {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        let now = self.source.now.unwrap_or_else(time::now_ms);
         let mut wake_rows = Vec::new();
         let mut watch_rows = Vec::new();
         if let Some(schedule) = &self.schedule {
             for wake in &schedule.wakes {
-                let timing = if schedule.paused {
-                    "Paused".into()
-                } else {
-                    relative_capitalized(wake.due, now)
+                let every = repeat(wake.every.as_deref());
+                let timing = match &wake.due_words {
+                    _ if schedule.paused => format!("Paused · {every}"),
+                    Some(due) => format!("{every} · {due}"),
+                    None => every,
                 };
                 wake_rows.push(self.row(
                     format!("wake-{}", wake.id),
                     &wake.summary,
-                    format!("{timing} · {}", repeat(wake.every.as_deref())),
+                    timing,
                     false,
                     wake.cancel_key.clone().map(Cancel::Wake),
                     cx,
@@ -426,12 +359,8 @@ impl Render for WakeSchedule {
                 let detail = if schedule.paused {
                     format!("Paused · {}", repeat(Some(&watch.every)))
                 } else {
-                    match watch.next {
-                        Some(next) => format!(
-                            "{} · Next {}",
-                            repeat(Some(&watch.every)),
-                            relative(next, now)
-                        ),
+                    match &watch.next_words {
+                        Some(next) => format!("{} · Next {next}", repeat(Some(&watch.every))),
                         None => format!("{} · First check soon", repeat(Some(&watch.every))),
                     }
                 };
@@ -605,39 +534,5 @@ impl Render for WakeSchedule {
                 )
             })
             .children(confirmation)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wake_labels_distinguish_schedule_from_active_turn() {
-        let now = 1_200_000.;
-        assert_eq!(Status::default().chip_label(now), None);
-        let mut status = Status {
-            next: Some(1_380.),
-            ..Status::default()
-        };
-        assert_eq!(status.chip_label(now).as_deref(), Some("Wakes in 3 min"));
-        assert_eq!(
-            status.chip_label(1_380_000.).as_deref(),
-            Some("Wake-up due")
-        );
-        status.waking = true;
-        assert_eq!(status.chip_label(now).as_deref(), Some("Waking up…"));
-        status.waking = false;
-        status.paused = true;
-        assert_eq!(status.chip_label(now).as_deref(), Some("Wake-ups paused"));
-        assert_eq!(
-            Status {
-                watching: 1,
-                ..Status::default()
-            }
-            .chip_label(now)
-            .as_deref(),
-            Some("Watches")
-        );
     }
 }

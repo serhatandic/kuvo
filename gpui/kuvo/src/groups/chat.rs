@@ -91,11 +91,6 @@ struct Asking {
     _task: Option<Task<()>>,
 }
 
-/// What `asks` this chat's turns ask (`group`), as their box marks them.
-fn of_chat(asks: Asks, group: &str) -> Asks {
-    Asks { asks: asks.asks.into_iter().filter(|ask| ask.group() == Some(group)).collect() }
-}
-
 pub struct GroupChatView {
     client: BoxClient,
     /// What its bots ask you in its turns, each bot's followed while it's on screen.
@@ -130,8 +125,6 @@ pub struct GroupChatView {
     follow_task: Option<Task<()>>,
     tasks: Vec<Task<()>>,
     _composer: Subscription,
-    /// When times are read from (none: the clock).
-    now: Option<f64>,
 }
 
 impl EventEmitter<ChatEvent> for GroupChatView {}
@@ -187,7 +180,6 @@ impl GroupChatView {
             follow_task: None,
             tasks: Vec::new(),
             _composer: subscription,
-            now: None,
         };
         // (The app follows it while it's on screen: `set_shown`.)
         if !live {
@@ -226,7 +218,7 @@ impl GroupChatView {
                 },
                 None => self.client.clone(),
             };
-            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), cx));
+            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), member.computer.as_deref(), cx));
             let (follow, task) = if self.live {
                 let follow = match &member.computer {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
@@ -238,7 +230,7 @@ impl GroupChatView {
                         // (What couldn't be read leaves what was shown: its conversation says why.)
                         let Followed::Now(asks) = update else { continue };
                         let taken = this.update(cx, |_, cx| {
-                            shown.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                            shown.update(cx, |card, cx| card.take_for(asks, Some(&chat), cx));
                             cx.notify();
                         });
                         if taken.is_err() {
@@ -251,7 +243,7 @@ impl GroupChatView {
                 // (Tests and shots: read once, as the chat is.)
                 if let Ok(asks) = answers.asks(&member.session) {
                     let chat = self.id.clone();
-                    card.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                    card.update(cx, |card, cx| card.take_for(asks, Some(&chat), cx));
                 }
                 (None, None)
             };
@@ -688,12 +680,6 @@ pub fn face(id: &str, look: Option<&Look>, size: gpui::Pixels) -> AnyElement {
     }
 }
 
-/// How long ago a message was said: "now", "12m ago", "1d ago".
-fn sent_at(at_ms: f64, now_ms: f64) -> String {
-    let ago = crate::time::ago(at_ms, now_ms);
-    if ago == "now" { "now".into() } else { format!("{ago} ago") }
-}
-
 impl GroupChatView {
     fn row(&self, ix: usize, view: &Entity<GroupChatView>, cx: &App) -> AnyElement {
         let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
@@ -746,7 +732,6 @@ impl GroupChatView {
             (_, Some(_)) => Some((IconName::Check, "Report")),
             _ => None,
         };
-        let now = crate::time::now_ms();
         let selector = format!("author-{}", said.id);
         let name_selector = format!("author-{}-{}", said.id, name);
         let mut head = div()
@@ -760,7 +745,7 @@ impl GroupChatView {
             .child(div().debug_selector(move || name_selector).flex_none().text_ui(TypeSize::Small).medium().text_color(if matches!(author, Author::Gone) { c.text_muted } else { c.text }).child(name.clone()))
             .children(note.map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)))
             .children(kind.map(|(icon, label)| kuvo_ui::Chip::new(("said-kind", ix), label).small().pill().quiet().icon(icon)))
-            .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(sent_at(said.at_ms(), self.now.unwrap_or(now))));
+            .children(said.time_words.clone().map(|when| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(when)));
         // Its face and name open its own conversation, where the box can open it from here.
         if let Some((id, session)) = opens {
             let view = view.clone();
@@ -977,13 +962,6 @@ pub fn faces(group: &Group, size: gpui::Pixels, cx: &App) -> AnyElement {
         }))
         .when(more > 0, |d| d.child(div().pl(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("+{more}"))))
         .into_any_element()
-}
-
-impl GroupChatView {
-    /// When the times are read (shots and tests set it, so they read the same).
-    pub fn set_now(&mut self, now: f64) {
-        self.now = Some(now);
-    }
 }
 
 impl Render for GroupChatView {

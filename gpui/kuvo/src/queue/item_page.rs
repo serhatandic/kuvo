@@ -56,12 +56,17 @@ pub(super) struct Page {
     pub editing_body: bool,
     /// A save refused because the item changed meanwhile: which field's words are kept.
     pub meanwhile: Option<Spot>,
+    /// Which field's words are on their way to be saved, or couldn't be: they stay in it.
+    pub held: Option<Spot>,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
     pub sending: Vec<String>,
     /// Reads again of an item whose computer answers but whose read didn't bring the rest.
     pub rereads: u8,
+    /// When it was last read for its ages, and the moment it's next read for them (ms).
+    pub ages_read: f64,
+    pub ages_due: Option<f64>,
     /// The note being written again in its place (its id), in its own box; and whether its
     /// change is on its way.
     pub note_editing: Option<(String, Entity<Composer>)>,
@@ -78,7 +83,8 @@ pub enum Spot {
 /// One line of an item's activity: something that happened, or a comment with its replies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
-    Happened { at: f64, words: String },
+    /// What happened, at `at`, and when as the box words it ("3h ago").
+    Happened { at: f64, words: String, when: Option<String> },
     /// A comment (`ix`: its place among the item's notes) and its replies.
     Comment { ix: usize, note: Note, replies: Vec<Note> },
 }
@@ -126,7 +132,7 @@ impl QueueView {
             return said
                 .iter()
                 .filter_map(|entry| match (&entry.words, &entry.note) {
-                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone() }),
+                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone(), when: entry.at_words.clone() }),
                     (None, Some(id)) => {
                         let ix = note(id)?;
                         let replies = entry.replies.iter().filter_map(|reply| note(reply)).map(|at| whole.notes[at].clone()).collect();
@@ -140,9 +146,9 @@ impl QueueView {
         // and puts its comments among them. Goes once every box says `activity`.
         let mut entries = Vec::new();
         if whole.item.created.at > 0. {
-            entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)) });
+            entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)), when: whole.item.created.at_words.clone() });
         }
-        entries.extend(whole.events.iter().filter_map(|event| Some(Entry::Happened { at: event.at, words: self.event_words(event, whole)? })));
+        entries.extend(whole.events.iter().filter_map(|event| Some(Entry::Happened { at: event.at, words: self.event_words(event, whole)?, when: event.at_words.clone() })));
         let answered = |note: &Note| note.reply_to.is_some_and(|at| whole.notes.iter().any(|each| each.at == at && each.reply_to.is_none()));
         for (ix, note) in whole.notes.iter().enumerate().filter(|(_, note)| !answered(note)) {
             let replies = whole.notes.iter().filter(|reply| reply.reply_to == Some(note.at) && note.reply_to.is_none()).cloned().collect();
@@ -260,6 +266,8 @@ impl QueueView {
         let Shown::Item(id) = self.shown.clone() else { return };
         let new = self.page.filled.as_deref() != Some(&id);
         if new {
+            // (The last item's next read for its ages isn't this one's.)
+            self.tasks.remove("ages");
             self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), ..Page::default() };
             if let Some(comment) = &self.page.comment {
                 comment.update(cx, |composer, cx| {
@@ -270,13 +278,15 @@ impl QueueView {
         }
         let title = self.item(&id).map(|item| item.title.clone());
         let writing = self.page.writing.map(|(spot, _)| spot);
-        if let Some(title) = title.filter(|_| writing != Some(Spot::Title) && self.page.meanwhile != Some(Spot::Title))
+        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
+        let keeps = |spot: Spot| [writing, meanwhile, held].contains(&Some(spot));
+        if let Some(title) = title.filter(|_| !keeps(Spot::Title))
             && self.title.read(cx).text() != title
         {
             self.title.update(cx, |field, cx| field.set_text(title, cx));
         }
         let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach));
-        if let Some((body, attach)) = whole.filter(|_| writing != Some(Spot::Body) && self.page.meanwhile != Some(Spot::Body)) {
+        if let Some((body, attach)) = whole.filter(|_| !keeps(Spot::Body)) {
             if new || !self.page.editing_body {
                 self.body_composer.update(cx, |composer, cx| {
                     composer.clear_attachments(cx);
@@ -288,6 +298,11 @@ impl QueueView {
                 self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
             }
         }
+    }
+
+    /// Whether something on the page is being written, or a change to an item is on its way.
+    pub(super) fn being_written(&self) -> bool {
+        self.page.writing.is_some() || self.page.editing_body || self.page.meanwhile.is_some() || self.page.held.is_some() || self.page.note_editing.is_some() || !self.busy.is_empty()
     }
 
     /// Notes which field has the keyboard: one it leaves is saved.
@@ -349,6 +364,7 @@ impl QueueView {
                 let title = self.title.read(cx).text().trim().to_owned();
                 if title == whole.item.title.trim() {
                     self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
+                    self.page.held = self.page.held.filter(|kept| *kept != spot);
                     return;
                 }
                 change.title = Some(title);
@@ -360,12 +376,15 @@ impl QueueView {
                 if body == whole.body.trim() && carried.is_empty() {
                     self.page.editing_body = false;
                     self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
+                    self.page.held = self.page.held.filter(|kept| *kept != spot);
                     return;
                 }
                 change.body = Some(body);
                 paths = carried;
             }
         }
+        self.page.held = Some(spot);
+        let saved = change.body.clone().filter(|_| paths.is_empty());
         let pasted = crate::pasted::folder(cx);
         let remote = whole.item.computer.is_some() || whole.told;
         let guarded = base.is_some();
@@ -381,21 +400,35 @@ impl QueueView {
                 match answer {
                     Ok(item) => {
                         this.page.meanwhile = None;
+                        this.page.held = None;
                         if spot == Spot::Body {
                             this.page.editing_body = false;
                             this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+                        }
+                        // (Shown as saved until it's read again, not as it was.)
+                        if let (Some(body), Reading::Ready(shown)) = (saved, &mut this.whole)
+                            && shown.item.id == item.id
+                        {
+                            shown.body = body;
                         }
                         this.took(item, cx);
                     }
                     // Changed meanwhile: said in a line, and what was written stays to save again.
                     Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
                         this.page.meanwhile = Some(spot);
+                        this.page.held = None;
                         if spot == Spot::Body {
                             this.page.editing_body = true;
                         }
-                        this.read(cx);
+                        this.read_newest(cx);
                     }
-                    Err(error) => this.problem = Some(said(&error)),
+                    // Not saved: why is said, and what was written stays in its field.
+                    Err(error) => {
+                        if spot == Spot::Body && this.page.held == Some(spot) {
+                            this.page.editing_body = true;
+                        }
+                        this.problem = Some(said(&error));
+                    }
                 }
             },
             cx,
@@ -509,7 +542,7 @@ impl QueueView {
                     Err(error) if still => {
                         this.problem = Some(said(&error));
                         // (Gone or changed meanwhile, as it may be: read again.)
-                        this.read(cx);
+                        this.read_newest(cx);
                     }
                     Err(_) => {}
                 }
@@ -562,6 +595,7 @@ impl QueueView {
     pub(super) fn item_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Shown::Item(id) = self.shown.clone() else { return div().into_any_element() };
         self.fill_page(cx);
+        self.keep_ages(cx);
         let Some(item) = self.item(&id).cloned() else {
             let (key, words) = match (&self.whole, &self.said) {
                 (Reading::Failed(why), _) => ("item-failed", format!("The item couldn’t be read: {why}")),
@@ -791,7 +825,7 @@ impl QueueView {
         let why = item.can.why.clone().filter(|why| !why.trim().is_empty());
         if let Some(removed) = &item.removed {
             let why = why.unwrap_or_else(|| "It’s kept a while, to bring back.".into());
-            return vec![("item-deleted", IconName::Trash, format!("Deleted {}. {why}", super::ago(removed.at, self.now())))];
+            return vec![("item-deleted", IconName::Trash, match &removed.at_words { Some(when) => format!("Deleted {when}. {why}"), None => format!("Deleted. {why}") })];
         }
         if let Some(handing) = &item.handing {
             return vec![("item-handing", IconName::Clock, why.unwrap_or_else(|| format!("On its way to {}.", handing.name)))];
@@ -970,7 +1004,6 @@ impl QueueView {
                 .child(LoadingLabel::new("item-activity-loading-label", "Loading…").compact())
                 .into_any_element();
         };
-        let now = self.now();
         let entries = self.activity();
         let attach = whole.item.can.attach;
         let can_comment = whole.item.can.edit && !whole.told && item.removed.is_none();
@@ -983,15 +1016,15 @@ impl QueueView {
         };
         for (ix, entry) in entries.into_iter().enumerate() {
             match entry {
-                Entry::Happened { at, words } => {
+                Entry::Happened { words, when, .. } => {
                     let selector = format!("activity-{ix}");
                     run.push(div().debug_selector(move || selector).flex().items_center().gap(space::S2).pl(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
                         .child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small))
-                        .child(div().flex_1().min_w_0().child(format!("{words} · {}", super::ago(at, now)))).into_any_element());
+                        .child(div().flex_1().min_w_0().child(when.map_or_else(|| words.clone(), |when| format!("{words} · {when}")))).into_any_element());
                 }
                 Entry::Comment { ix, note, replies } => {
                     flush(&mut run, &mut drawn);
-                    let card = self.comment_card(ix, &note, &replies, can_comment, attach, now, cx);
+                    let card = self.comment_card(ix, &note, &replies, can_comment, attach, cx);
                     drawn.push(card);
                 }
             }
@@ -1013,7 +1046,7 @@ impl QueueView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn comment_card(&mut self, ix: usize, note: &Note, replies: &[Note], can_reply: bool, attach: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_card(&mut self, ix: usize, note: &Note, replies: &[Note], can_reply: bool, attach: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let editable = self.notes_editable();
         let said = |this: &mut QueueView, key: String, note: &Note, cx: &mut Context<QueueView>| {
@@ -1046,7 +1079,7 @@ impl QueueView {
                 .py(space::S3)
                 .child(div().flex().items_center().gap(space::S2).min_h(px(24.))
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(who(&note.by)))
-                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(super::ago(note.at, now)))
+                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note.at_words.clone().unwrap_or_default()))
                     .children(actions.map(|(_, actions)| actions)))
                 .child(body);
             #[cfg(feature = "shots")]

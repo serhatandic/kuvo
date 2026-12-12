@@ -384,3 +384,162 @@ fn what_was_marked_pasted_stays_marked_in_the_edit(cx: &mut TestAppContext) {
     assert_eq!(asked[0]["text"], format!("Look. {words}"));
     assert_eq!(asked[0]["pasted"], json!([{ "start": 11, "end": 6 + words.len() }]));
 }
+
+/// Recreate the store from the temporary desktop folder each time the window opens.
+fn open_drafts<'a>(cx: &'a mut TestAppContext, folder: &std::path::Path, stand_in: &StandIn, session: &str) -> (Entity<ConversationView>, &'a mut VisualTestContext) {
+    cx.update(|cx| kuvo::unsent::init(folder.to_owned(), None, cx));
+    let (_, view, cx) = open(cx, stand_in.clone(), session);
+    (view, cx)
+}
+
+fn close_drafts(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        kuvo::unsent::write_now(cx).unwrap();
+        window.remove_window();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn sent_edit_drafts_wait_for_edit_and_leave_the_composer_alone(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (view, first) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    let composer = view.read_with(first, |view, cx| view.composer().read(cx).field().clone());
+    composer.update(first, |field, cx| field.set_text("next message", cx));
+    edit(first, "msg_edit");
+    rewrite(first, EDITED);
+    close_drafts(first);
+
+    let (view, again) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    assert!(bounds(again, "edit-sent-card").is_none());
+    assert!(yours(&view, again).contains(&("msg_edit".into(), ASKED.into())));
+    let composer = view.read_with(again, |view, cx| view.composer().read(cx).field().clone());
+    assert_eq!(composer.read_with(again, |field, _| field.text().to_owned()), "next message");
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again), (EDITED.into(), true));
+    click(again, "edit-sent-cancel");
+    close_drafts(again);
+
+    let (view, after) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(after, "msg_edit");
+    assert_eq!(card_words(&view, after).0, ASKED);
+    assert!(asked_edits(&stand_in, HERE).is_empty());
+}
+
+#[gpui::test]
+fn sent_edit_drafts_survive_refusal_and_clear_on_acceptance(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    stand_in.refuse_edits(Some(REFUSED));
+    let (_, first) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(first, "msg_edit");
+    rewrite(first, EDITED);
+    paste(first, &long_paste());
+    click(first, "edit-sent-send");
+    close_drafts(first);
+
+    stand_in.refuse_edits(None);
+    let (view, again) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again).0, format!("{EDITED}{}", long_paste()));
+    assert_eq!(asked_edits(&stand_in, HERE).len(), 1);
+    click(again, "edit-sent-send");
+    let sent = asked_edits(&stand_in, HERE);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["pasted"], json!([{ "start": EDITED.len(), "end": EDITED.len() + long_paste().len() }]));
+    close_drafts(again);
+
+    // Even if the original is shown again before a fresh transcript arrives.
+    let original = StandIn::at(Replies::Never, NOW);
+    with_messages(&original, HERE);
+    let (view, after) = open_drafts(cx, folder.path(), &original, HERE);
+    edit(after, "msg_edit");
+    assert_eq!(card_words(&view, after).0, ASKED);
+}
+
+#[gpui::test]
+fn sent_edit_drafts_never_replace_newer_words_under_the_same_id(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_, first) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(first, "msg_edit");
+    rewrite(first, EDITED);
+    close_drafts(first);
+
+    let mut newer = stand_in.messages_of(HERE).into_iter().find(|message| message["id"] == "msg_edit").unwrap();
+    newer["text"] = json!("A newer version");
+    stand_in.replace_message(HERE, newer.clone());
+    let (view, again) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again).0, "A newer version");
+    rewrite(again, "an unfinished edit");
+    newer["text"] = json!("Changed again while editing");
+    stand_in.replace_message(HERE, newer);
+    let conversation = kuvo::conversation::read_now(&BoxClient::new(stand_in.clone()), HERE).unwrap();
+    view.update(again, |view, cx| view.take(kuvo_box::ConversationUpdate::Conversation(conversation), cx));
+    again.run_until_parked();
+    assert!(bounds(again, "edit-sent-card").is_none());
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again).0, "Changed again while editing");
+    assert!(asked_edits(&stand_in, HERE).is_empty());
+}
+
+#[gpui::test]
+fn sent_edit_drafts_stay_with_one_computer_conversation_and_message(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let there = stand_in.peer_box(THERE).unwrap();
+    with_messages(&there, ON_DEVBOX);
+    with_messages(&there, "ses_invoices");
+    let (_, first) = open_drafts(cx, folder.path(), &stand_in, ON_DEVBOX);
+    edit(first, "msg_edit");
+    rewrite(first, EDITED);
+    close_drafts(first);
+
+    let (view, other) = open_drafts(cx, folder.path(), &stand_in, "ses_invoices");
+    edit(other, "msg_edit");
+    assert_eq!(card_words(&view, other).0, ASKED);
+    close_drafts(other);
+
+    let (view, again) = open_drafts(cx, folder.path(), &stand_in, ON_DEVBOX);
+    edit(again, "msg_first");
+    assert_eq!(card_words(&view, again).0, "Add a dark mode to the settings page.");
+    click(again, "edit-sent-cancel");
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again).0, EDITED);
+    close_drafts(again);
+
+    there.set_elsewhere(false);
+    let (view, local) = open_drafts(cx, folder.path(), &there, ON_DEVBOX);
+    edit(local, "msg_edit");
+    assert_eq!(card_words(&view, local).0, ASKED);
+    assert!(asked_edits(&there, ON_DEVBOX).is_empty());
+}
+
+#[gpui::test]
+fn sent_edit_drafts_remember_removing_all_words_until_escape(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_, first) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(first, "msg_edit");
+    first.simulate_keystrokes("cmd-a backspace");
+    close_drafts(first);
+
+    let (view, again) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(again, "msg_edit");
+    assert_eq!(card_words(&view, again).0, "");
+    again.simulate_keystrokes("escape");
+    close_drafts(again);
+
+    let (view, after) = open_drafts(cx, folder.path(), &stand_in, HERE);
+    edit(after, "msg_edit");
+    assert_eq!(card_words(&view, after).0, ASKED);
+    assert!(asked_edits(&stand_in, HERE).is_empty());
+}

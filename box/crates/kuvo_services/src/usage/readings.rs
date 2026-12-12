@@ -312,11 +312,11 @@ impl Trail {
         trail.notice_pace = Some(trail.pace);
         Some(trail)
     }
-    /// Before first use Codex can give zero with a provisional reset one
+    /// Before first use a maker can give zero with a provisional reset one
     /// full period away. The first use starts the actual window later.
     /// This cannot be an early refill: no allowance was spent in the old
     /// reading. Keep the usual checks for backwards or implausible resets.
-    fn codex_starts_window(&self, next: &Window, now: u64) -> bool {
+    fn unspent_reset_moves_later(&self, next: &Window, now: u64) -> bool {
         let old = &self.current;
         old.used == 0.
             && next.read > old.read
@@ -327,22 +327,41 @@ impl Trail {
                     && next.age_deadline().is_some_and(|end| after <= end.saturating_add(JITTER))
             })
     }
+    /// Antigravity's direct readings move a reset without starting another
+    /// window: by a second or two between answers, and forward for as long as
+    /// the limit is untouched. Bring both to the same reset, then let the
+    /// usual checks decide about the reading itself.
+    fn align_antigravity_reset(&mut self, next: &mut Window, now: u64) {
+        self.normalize_direct_reset(next);
+        if self.current.source == Source::Usage
+            && next.source == Source::Usage
+            && !self.current.expired(next.read)
+            && self.unspent_reset_moves_later(next, now)
+        {
+            self.clear_fired();
+            self.current.resets_at = next.resets_at;
+        }
+    }
 
     pub(super) fn observe_for(
         &mut self,
         provider: &Provider,
-        next: Window,
+        mut next: Window,
         toggles: Option<&BTreeSet<Milestone>>,
         now: u64,
     ) -> Option<Vec<Milestone>> {
         match provider {
             Provider::Claude => self.observe_claude(next, toggles),
-            Provider::Codex if self.codex_starts_window(&next, now) => {
+            Provider::Codex if self.unspent_reset_moves_later(&next, now) => {
                 *self = Self::new(next)?;
                 if toggles.is_none() {
                     self.hide_notice();
                 }
                 Some(vec![])
+            }
+            Provider::Antigravity => {
+                self.align_antigravity_reset(&mut next, now);
+                self.observe_visible(next, toggles)
             }
             _ => self.observe_visible(next, toggles),
         }
@@ -351,8 +370,13 @@ impl Trail {
     pub(super) fn merge_for(&mut self, provider: &Provider, candidate: &Self, now: u64) {
         match provider {
             Provider::Claude => self.merge_claude_accepted(candidate, now),
-            Provider::Codex if self.codex_starts_window(&candidate.current, now) => {
+            Provider::Codex if self.unspent_reset_moves_later(&candidate.current, now) => {
                 *self = candidate.clone();
+            }
+            Provider::Antigravity => {
+                let mut candidate = candidate.clone();
+                self.align_antigravity_reset(&mut candidate.current, now);
+                self.merge_accepted(&candidate, now);
             }
             _ => self.merge_accepted(candidate, now),
         }
@@ -589,7 +613,7 @@ impl Trail {
     /// Turn events are useful when we have no current maker reading, but use
     /// coarser reset timestamps and may report a cached limit. A later direct
     /// read can correct those timestamps in either direction.
-    fn normalize_claude_reset(&self, next: &mut Window) {
+    fn normalize_direct_reset(&self, next: &mut Window) {
         // The maker can vary the fractional seconds of a reset between
         // direct responses. It remains the same window (and notice history).
         if self.current.source == Source::Usage && next.source == Source::Usage
@@ -614,7 +638,7 @@ impl Trail {
     }
     pub(super) fn merge_claude_accepted(&mut self, candidate: &Self, now: u64) {
         let mut candidate = candidate.clone();
-        self.normalize_claude_reset(&mut candidate.current);
+        self.normalize_direct_reset(&mut candidate.current);
         match self.claude_preference(&candidate.current, now) {
             Some(true) => {
                 let mut replacement = candidate.clone();
@@ -630,7 +654,7 @@ impl Trail {
         mut next: Window,
         toggles: Option<&BTreeSet<Milestone>>,
     ) -> Option<Vec<Milestone>> {
-        self.normalize_claude_reset(&mut next);
+        self.normalize_direct_reset(&mut next);
         match self.claude_preference(&next, next.read.max(self.current.read)) {
             Some(false) => None,
             Some(true) => {

@@ -1152,8 +1152,8 @@ impl ComputersView {
             return format!("Connected · the {} you’re on", title.strip_prefix("This ").unwrap_or(&title));
         }
         let words = if computer.title.is_empty() { computer.reach_title(&computer.reach) } else { computer.title.clone() };
-        match (computer.reach.as_str(), computer.last_seen) {
-            ("away", Some(seen)) => format!("{words} · last seen {}", seen_ago(seen as f64, self.now.unwrap_or_else(crate::time::now_ms))),
+        match (computer.reach.as_str(), &computer.last_seen_words) {
+            ("away", Some(seen)) => format!("{words} · last seen {seen}"),
             _ => words,
         }
     }
@@ -1205,13 +1205,12 @@ impl ComputersView {
         }
         // What's at work there, each opening it; on one that's away, what waits for it.
         let away = computer.reach == "away" && !computer.here;
-        let now = self.now.unwrap_or_else(crate::time::now_ms);
         let work: Vec<&kuvo_box::areas::AtWork> = computer.at_work.iter().collect();
         if !work.is_empty() {
             items.push(Item::Group(if away { "Waiting".into() } else { "At Work".into() }));
             let count = work.len();
             items.extend(work.iter().enumerate().map(|(ix, at)| {
-                let ago = at.since.map(|since| crate::time::ago(since as f64, now)).filter(|ago| ago != "now");
+                let ago = at.since_short.clone().filter(|ago| ago != "now");
                 let (title, first) = match (&at.bot, &at.title) {
                     (Some(bot), title) => (bot.clone(), title.clone().or_else(|| at.project.clone())),
                     (None, Some(title)) => (title.clone(), at.agent.clone().or_else(|| at.project.clone())),
@@ -2144,18 +2143,6 @@ pub(crate) fn state_word(computer: &Computer) -> String {
 /// How an away computer stands, in the box's words.
 fn away_words(computer: &Computer) -> String {
     [computer.title.clone(), computer.reach_title("away")].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
-}
-
-/// When an away computer was last heard from: "just now", "5 minutes ago", "3 hours ago".
-fn seen_ago(then: f64, now: f64) -> String {
-    let minutes = ((now - then) / 60_000.).max(0.) as u64;
-    let (count, unit) = match minutes {
-        0 => return "just now".into(),
-        1..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 /// A word with its first letter capitalised (a plan's id where its name isn't read yet).

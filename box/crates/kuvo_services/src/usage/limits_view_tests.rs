@@ -1220,11 +1220,18 @@ fn account_titles_follow_the_plan_and_distinguish_the_login() {
     m.entry.account.login = Some("one@example.test".into());
     let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
     assert_eq!(row["title"], "Claude Code · Max · one@example.test");
+    assert_eq!(row["shortName"], "Max · one@example.test");
     m.entry.facts.plan = Some("Ultra".into());
     let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
     assert_eq!(row["title"], "Claude Code · Ultra · one@example.test");
+    assert_eq!(row["shortName"], "Ultra · one@example.test");
     let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW + 60 * MINUTE);
     assert_eq!(row["title"], "Claude Code · Plan not checked · one@example.test");
+    assert_eq!(row["shortName"], "Plan not checked · one@example.test");
+    m.entry.account.login = None;
+    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW + 60 * MINUTE);
+    assert_eq!(row["title"], "Claude Code · Plan not checked · Terminal account");
+    assert_eq!(row["shortName"], "Plan not checked · Terminal account");
 }
 
 fn max_account(

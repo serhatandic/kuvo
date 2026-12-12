@@ -61,31 +61,16 @@ pub(crate) enum SidebarMark {
     ChangeRefused(String),
 }
 
-fn terse_wake(due_ms: f64, now_ms: f64) -> Option<String> {
-    let ahead = due_ms - now_ms;
-    if !ahead.is_finite() || ahead <= 0. {
-        return None;
-    }
-    let minutes = (ahead / 60_000.).ceil() as u64;
-    if minutes < 60 {
-        Some(format!("{}m", minutes.max(1)))
-    } else if minutes < 24 * 60 {
-        Some(format!("{}h", minutes / 60))
-    } else {
-        Some(format!("{}d", minutes / (24 * 60)))
-    }
-}
-
-
 impl SidebarMark {
-    pub(crate) fn of(bot: &Bot, reached: bool, now: f64) -> Option<Self> {
+    pub(crate) fn of(bot: &Bot, reached: bool) -> Option<Self> {
         if !reached {
             return Some(Self::Offline);
         }
-        Self::of_activity(&bot.now, bot.paused, bot.wakes, now)
+        Self::of_activity(&bot.now, bot.paused, bot.wakes_short.as_deref().zip(bot.wakes_words.as_deref()))
     }
 
-    pub(crate) fn of_activity(activity: &BotNow, paused: bool, wakes: Option<f64>, now: f64) -> Option<Self> {
+    /// `wake`: its next wake as the box words it, short and whole.
+    pub(crate) fn of_activity(activity: &BotNow, paused: bool, wake: Option<(&str, &str)>) -> Option<Self> {
         if activity.asking > 0 || activity.state == BotState::NeedsYou {
             return Some(Self::NeedsYou);
         }
@@ -102,10 +87,9 @@ impl SidebarMark {
         if activity.waking || paused {
             return None;
         }
-        let due = wakes? * 1000.;
-        let when = crate::time::next_wake(due, now)?;
-        let short = terse_wake(due, now)?;
-        Some(Self::Wake { short, tooltip: format!("Wakes {when}") })
+        // (Once due, its box says so and it's no longer ahead.)
+        let (short, words) = wake.filter(|(_, words)| *words != "due now")?;
+        Some(Self::Wake { short: short.to_owned(), tooltip: format!("Wakes {words}") })
     }
 
     pub(crate) fn tooltip(&self, name: &str) -> String {
@@ -593,26 +577,28 @@ mod tests {
     fn wake_badge_uses_next_time_only_when_the_bot_is_available() {
         let mut bot: Bot = serde_json::from_value(serde_json::json!({
             "id": "bot_mira", "session": "ses_mira", "name": "Mira",
-            "look": {"color":"sky","shape":"round","face":"calm"}, "wakes": 180,
+            "look": {"color":"sky","shape":"round","face":"calm"}, "wakes": 180, "wakesShort": "3m", "wakesWords": "in 3m",
         })).unwrap();
-        let wake = SidebarMark::of(&bot, true, 0.).unwrap();
-        assert_eq!(wake, SidebarMark::Wake { short: "3m".into(), tooltip: "Wakes in 3 min".into() });
-        assert_eq!(wake.tooltip(&bot.name), "Mira · Wakes in 3 min");
-        assert_eq!(SidebarMark::of(&bot, false, 0.), Some(SidebarMark::Offline));
-        assert_eq!(SidebarMark::of(&bot, true, 180_000.), None);
+        let wake = SidebarMark::of(&bot, true).unwrap();
+        assert_eq!(wake, SidebarMark::Wake { short: "3m".into(), tooltip: "Wakes in 3m".into() });
+        assert_eq!(wake.tooltip(&bot.name), "Mira · Wakes in 3m");
+        assert_eq!(SidebarMark::of(&bot, false), Some(SidebarMark::Offline));
+        bot.wakes_words = Some("due now".into());
+        assert_eq!(SidebarMark::of(&bot, true), None);
+        bot.wakes_words = Some("in 3m".into());
         bot.paused = true;
-        assert_eq!(SidebarMark::of(&bot, true, 0.), None);
+        assert_eq!(SidebarMark::of(&bot, true), None);
         bot.paused = false;
         bot.now.state = kuvo_box::areas::BotState::Blocked;
-        assert_eq!(SidebarMark::of(&bot, true, 0.), Some(SidebarMark::Blocked));
+        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::Blocked));
         bot.now.state = kuvo_box::areas::BotState::Idle;
         bot.now.waking = true;
         bot.now.working = 1;
-        assert_eq!(SidebarMark::of(&bot, true, 0.), Some(SidebarMark::AtWork));
+        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::AtWork));
         bot.now.asking = 1;
-        assert_eq!(SidebarMark::of(&bot, true, 0.), Some(SidebarMark::NeedsYou));
+        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::NeedsYou));
         bot.now.working = 0;
         bot.now.asking = 0;
-        assert_eq!(SidebarMark::of(&bot, true, 0.), None);
+        assert_eq!(SidebarMark::of(&bot, true), None);
     }
 }

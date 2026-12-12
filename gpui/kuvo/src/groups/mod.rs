@@ -97,7 +97,6 @@ pub struct GroupsView {
     /// this view is on screen (Bots shown, no bot's conversation over it).
     listed: bool,
     on_screen: bool,
-    now: Option<f64>,
     focus: FocusHandle,
     tasks: Vec<Task<()>>,
     /// Where its form is scrolled: kept while it's hidden.
@@ -130,7 +129,7 @@ impl GroupsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> GroupsView {
         let name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
         let purpose = cx.new(|cx| TextField::new(cx).placeholder("Optional"));
-        GroupsView { client, moves: None, this_box: crate::launch::HERE.into(), live, shown: Shown::Nothing, groups: Vec::new(), bots: Vec::new(), chats: HashMap::new(), joinable: Reading::NotYet, name, purpose, form: Form::default(), listed: false, on_screen: false, now: None, focus: cx.focus_handle(), tasks: Vec::new(), form_scroll: gpui::ScrollHandle::new() }
+        GroupsView { client, moves: None, this_box: crate::launch::HERE.into(), live, shown: Shown::Nothing, groups: Vec::new(), bots: Vec::new(), chats: HashMap::new(), joinable: Reading::NotYet, name, purpose, form: Form::default(), listed: false, on_screen: false, focus: cx.focus_handle(), tasks: Vec::new(), form_scroll: gpui::ScrollHandle::new() }
     }
 
     pub fn shown(&self) -> &Shown {
@@ -156,13 +155,6 @@ impl GroupsView {
 
     pub fn name_field(&self) -> &Entity<TextField> {
         &self.name
-    }
-
-    pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
-        self.now = Some(now);
-        for (chat, _) in self.chats.values() {
-            chat.update(cx, |chat, _| chat.set_now(now));
-        }
     }
 
     /// The chats and bots as the box lists them now.
@@ -264,12 +256,9 @@ impl GroupsView {
             return chat.clone();
         }
         let group = self.group(id).cloned();
-        let (client, live, bots, now) = (self.client.clone(), self.live, self.bots.clone(), self.now);
+        let (client, live, bots) = (self.client.clone(), self.live, self.bots.clone());
         let chat = cx.new(|cx| {
             let mut chat = GroupChatView::new(client, id.to_owned(), group.clone(), live, cx);
-            if let Some(now) = now {
-                chat.set_now(now);
-            }
             chat.set_listed(group, bots, cx);
             chat
         });

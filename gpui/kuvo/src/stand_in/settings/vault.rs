@@ -231,17 +231,18 @@ impl Vault {
 
 impl Vault {
     /// What the box says of an add sheet's values as they're typed (its words, not its logic): a
-    /// name and a value are wanted, a file at most about 700 KB and not empty, and Only Some wants
-    /// a bot; a file's name fills an empty name.
-    fn checked_add(values: &Value) -> Value {
+    /// name and a value are wanted (said only when a save is refused, `submit`), a file at most
+    /// about 700 KB and not empty, and Only Some wants a bot; a file's name fills an empty name.
+    fn checked_add(values: &Value, submit: bool) -> Value {
         let mut fields = Vec::new();
+        let mut missing = Vec::new();
         let mut fill = None;
         let named = values["name"].as_str().is_some_and(|name| !name.trim().is_empty());
         let file = &values["file"];
         if !file.is_null() || values.get("file").is_some() {
             let size = file["size"].as_u64().or_else(|| file["data"].as_str().map(|data| (data.len() / 4 * 3) as u64));
             match size {
-                None => fields.push(json!({ "id": "file", "words": "Choose the file.", "tone": "quiet" })),
+                None => missing.push(json!({ "id": "file", "words": "Choose the file.", "tone": "quiet" })),
                 Some(size) if size > 700_000 => fields.push(json!({ "id": "file", "words": "That file is too big for the Vault (at most about 700 KB).", "tone": "warning" })),
                 Some(0) => fields.push(json!({ "id": "file", "words": "That file is empty.", "tone": "warning" })),
                 Some(_) => {}
@@ -251,12 +252,12 @@ impl Vault {
             }
         }
         if !named && fill.is_none() {
-            fields.push(json!({ "id": "name", "words": "Give it a name.", "tone": "quiet" }));
+            missing.push(json!({ "id": "name", "words": "Give it a name.", "tone": "quiet" }));
         }
         for secret in ["value", "text", "password"] {
             if let Some(typed) = values[secret].as_str() {
                 if typed.is_empty() {
-                    fields.push(json!({ "id": secret, "words": if secret == "text" { "What it says." } else { "Its value." }, "tone": "quiet" }));
+                    missing.push(json!({ "id": secret, "words": if secret == "text" { "What it says." } else { "Its value." }, "tone": "quiet" }));
                 } else if typed.chars().count() < 4 {
                     fields.push(json!({ "id": secret, "words": "A value needs at least 4 characters, so Kuvo can hide it in what commands print.", "tone": "warning" }));
                 }
@@ -265,7 +266,10 @@ impl Vault {
         if values["who"] == json!("some") && values["bots"].as_array().is_none_or(Vec::is_empty) {
             fields.push(json!({ "id": "who", "words": "Pick the bots that can use it, or choose Nobody for Now.", "tone": "quiet" }));
         }
-        let ready = fields.is_empty();
+        let ready = fields.is_empty() && missing.is_empty();
+        if submit {
+            fields.extend(missing);
+        }
         let mut checked = json!({ "fields": fields, "ready": ready });
         if let Some(fill) = fill {
             checked["values"] = fill;
@@ -440,7 +444,7 @@ impl Settings {
                     let values = &body["values"];
                     // (The real box's words for what's typed: nothing yet, a value too short, or ready.)
                     if action.starts_with("add-") || (row.starts_with("ask-") && *action == "give") {
-                        return Some((200, Vault::checked_add(values)));
+                        return Some((200, Vault::checked_add(values, false)));
                     }
                     let key = if values["name"].as_str().is_none_or(str::is_empty) { "items/add" } else if values["password"].as_str().is_some_and(|typed| typed.chars().count() < 4) { "items/add/short" } else { "items/add/ready" };
                     return Some((200, if *row == "items" { checks[key].clone() } else { json!({ "fields": [], "ready": true }) }));
@@ -451,7 +455,7 @@ impl Settings {
                 self.vault.sent.push((row.to_string(), action.to_string(), body["values"].clone()));
                 let row = row.to_string();
                 if action.starts_with("add-") || (row.starts_with("ask-") && *action == "give") {
-                    let checked = Vault::checked_add(&body["values"]);
+                    let checked = Vault::checked_add(&body["values"], true);
                     if checked["ready"] != json!(true) {
                         let words = checked["fields"][0]["words"].as_str().unwrap_or("Fill in what it needs first.").to_owned();
                         return Some((400, json!({ "message": words, "fields": checked["fields"] })));

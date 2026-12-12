@@ -40,6 +40,7 @@ pub mod queue;
 pub mod settings;
 pub mod terminals;
 pub mod work_bars;
+mod worded;
 
 use kuvo_box::Result;
 use kuvo_box::transport::{Closer, Request, Response, Socket, SocketMessage, SocketOut, Stream, Transport};
@@ -2472,7 +2473,7 @@ impl StandIn {
                 "note": "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready." })),
             "folder" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
                 "note": "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them." })),
-            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" })),
+            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 18m" })),
         };
         stand_in.pause_queue(session, true);
         stand_in.queue_line(session, Some("You've hit your limit. It resets at 3:11 PM."));
@@ -3519,12 +3520,19 @@ fn claude_accounts(accounts: &[(String, Option<String>)]) -> Vec<(String, Value)
         .enumerate()
         .map(|(ix, (name, plan))| {
             let (provider, id) = if ix == 0 { ("claude-code".to_owned(), "default".to_owned()) } else { (format!("claude-code@account{ix}"), format!("account{ix}")) };
-            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": name });
+            // (Named whole, as the box names them: its agent, its plan as read now, and whose: a
+            // login, or the label you gave one you added.)
+            let whole = format!("Claude Code · {} · {name}", plan.as_deref().unwrap_or("Plan not checked"));
+            let short = whole.split_once(" · ").map_or(whole.as_str(), |(_, short)| short);
+            let mut account = json!({ "agent": "claude", "id": id, "agentName": "Claude Code", "name": whole, "shortName": short });
             if let Some(plan) = plan {
                 account["plan"] = json!(plan);
             }
-            let title = if ix == 0 { "Claude Code".to_owned() } else { format!("Claude Code · {name}") };
-            (provider.clone(), json!({ "id": provider, "name": title, "account": account }))
+            let mut said = json!({ "id": provider, "name": whole, "account": account });
+            if ix > 0 && !name.contains('@') {
+                said["label"] = json!(name);
+            }
+            (provider.clone(), said)
         })
         .collect()
 }
@@ -5215,7 +5223,7 @@ impl Transport for StandIn {
         if let Some(strict) = held {
             contract::request(request, strict);
         }
-        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request));
+        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request)).map(|response| self.worded(request, response));
         if let (Some(strict), Ok(response)) = (held, &answer) {
             contract::answer(request, response, strict);
         }
@@ -5275,9 +5283,13 @@ impl Transport for StandIn {
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
-        let Some(strict) = self.held() else { return self.open_route(request, hold) };
-        contract::request(request, strict);
-        self.open_route(request, hold).map(|stream| contract::stream(request, stream, strict))
+        let held = self.held();
+        if let Some(strict) = held {
+            contract::request(request, strict);
+        }
+        let opened = self.open_route(request, hold).map(|stream| self.worded_lines(request, stream));
+        let Some(strict) = held else { return opened };
+        opened.map(|stream| contract::stream(request, stream, strict))
     }
 
     fn streams(&self) -> bool {
@@ -5290,6 +5302,28 @@ impl Transport for StandIn {
 }
 
 impl StandIn {
+    /// An answer with the words its box puts beside its sizes and times.
+    fn worded(&self, request: &Request, mut response: Response) -> Response {
+        let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
+        if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
+            worded::word(request.route(), &mut value, self.state().made.unwrap_or_else(now_ms));
+            response.body = value.to_string().into_bytes();
+        }
+        response
+    }
+
+    /// A followed route's lines (or events), each with the words its box puts beside its sizes and
+    /// times.
+    fn worded_lines(&self, request: &Request, stream: Stream) -> Stream {
+        let Stream { status, content_type, reader, closer } = stream;
+        if status >= 300 {
+            return Stream { status, content_type, reader, closer };
+        }
+        let (route, now) = (request.route().to_owned(), self.state().made.unwrap_or_else(now_ms));
+        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| worded::word(&route, value, now)));
+        Stream { status, content_type, reader, closer }
+    }
+
     /// A followed route, answered as a box answers it.
     fn open_route(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
         // The one line, carrying the routes below as a box's does.

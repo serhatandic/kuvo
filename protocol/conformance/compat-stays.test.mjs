@@ -65,7 +65,7 @@ test("0.7's first launch finds OpenCode keys and sign-ins and uses a key in nati
     assert.equal(unread.includes("engine"), false);
     // The coding agents are read where they run; none read is said, never taken for none signed in.
     assert.ok(Array.isArray(agents) && (!unread.includes("agents") || agents.length === 0), JSON.stringify(found.json));
-    for (const agent of agents) assert.deepEqual(Object.keys(agent).filter(key => key !== "label").sort(), ["id", "installed", "name", "signedIn"]);
+    for (const agent of agents) assert.deepEqual(Object.keys(agent).filter(key => key !== "label").sort(), ["id", "installed", "name", "shortName", "signedIn"]);
 
     const use = id => ask("POST", "kuvo/accounts/found/use", id === undefined ? {} : { id });
     assert.equal((await use()).status, 400);

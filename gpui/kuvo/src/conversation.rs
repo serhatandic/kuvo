@@ -248,6 +248,8 @@ pub struct ConversationView {
     shown_open: HashMap<String, crate::shown_files::OpenState>,
     /// Fixed clock for shots and tests (none: system clock).
     now: Option<f64>,
+    /// The conversation owner's key, distinct from the window's computer for a peer session.
+    edit_computer: Option<String>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
@@ -322,7 +324,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: HashSet::new(),
-            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
+            asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
@@ -378,6 +380,7 @@ impl ConversationView {
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
             now: None,
+            edit_computer: computer.map(str::to_owned),
             edit_sent: None,
             edit_sent_keys: None,
             import_reminder: None,
@@ -495,20 +498,21 @@ impl ConversationView {
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
             match away.back_at {
-                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::until(back, self.now())),
+                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::relative(back, self.now(), crate::time::Direction::Future).short),
                 Some(_) => format!("{name} is updating · taking longer than last time"),
                 None => format!("{name} is updating"),
             }
         } else {
             match away.last_seen {
-                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, self.now())),
+                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
                 None => format!("{name} isn’t answering"),
             }
         })
     }
 
-    pub fn set_now(&mut self, now: f64) {
+    pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
+        self.bars.update(cx, |bars, _| bars.set_now(now));
     }
 
     fn now(&self) -> f64 {
@@ -590,12 +594,9 @@ impl ConversationView {
         }
     }
 
-    pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.set_wakes(wakes, computer, now, cx));
-    }
-
-    pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.tick_wakes(cx));
+    /// Its wake chip, as the box words it.
+    pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
+        self.bars.update(cx, |bars, cx| bars.set_wakes(label, computer, cx));
     }
 
     pub fn composer(&self) -> &Entity<Composer> {
