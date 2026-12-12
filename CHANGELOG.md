@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Antigravity no longer lists skills an earlier Kuvo release copied in from other tools. Copies you changed, and skills you added yourself, stay.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.

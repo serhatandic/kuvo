@@ -133,6 +133,10 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
       assert.equal(fs.readFileSync(path.join(own, "SKILL.md"), "utf8"), words("native-proof", "mine"));
       return { folder, started: start.pid };
     }, root, true);
+    // The old copy is out of its skills, and kept.
+    const retired = path.join(h.home, "agents", "antigravity", "retired-skills");
+    assert.equal(fs.readFileSync(path.join(retired, "disabled-proof", "SKILL.md"), "utf8"), words("disabled-proof", "two"));
+    assert.equal(fs.existsSync(path.join(retired, "native-proof")), false);
     // A conversation with its own restrictive rules (such as the skill
     // editor's drafting turn) must not empty the shared account profile.
     const restricted = "ses_kuvoSkillRestrictedAgy";
