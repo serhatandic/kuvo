@@ -374,6 +374,11 @@ impl Entry {
         self.known.current().await
     }
 
+    pub(crate) async fn last_account_name(&self) -> Option<String> {
+        let status = self.known.last_sign_in().await?;
+        Some(self.account.display_name(Some(&status)))
+    }
+
     pub async fn credentials_changed(&self) {
         let mut models = self.model_cache.lock().await;
         self.known.reset().await;
