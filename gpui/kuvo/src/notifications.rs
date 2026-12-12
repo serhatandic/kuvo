@@ -169,8 +169,8 @@ pub struct InKuvo {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Words {
     pub detail: String,
-    /// Its button's words, and whether it's the row's main one.
-    pub button: Option<(String, bool)>,
+    /// Its button's words.
+    pub button: Option<String>,
     /// What an update says while it runs, once Update's been clicked here.
     pub busy: Option<String>,
     /// Its button's words after a request from here that failed.
@@ -1033,7 +1033,7 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
 /// A bell row as the box words it, for the bell to draw as given.
 fn said_in_kuvo(row: &BellRow) -> InKuvo {
     let action = row.action.as_ref();
-    // (What its button does; its words and how it looks are the box's.)
+    // (What its button does; its words are the box's.)
     let act = match (row.progress.as_ref().map(|progress| progress.state.as_str()), action.map(|action| action.id.as_str())) {
         (Some("updating"), _) => Act::Update(Updating::Started),
         (Some(_), _) => Act::Update(Updating::Done(String::new())),
@@ -1043,7 +1043,7 @@ fn said_in_kuvo(row: &BellRow) -> InKuvo {
     };
     let words = Words {
         detail: row.detail.clone(),
-        button: action.map(|action| (action.title.clone(), action.primary)),
+        button: action.map(|action| action.title.clone()),
         busy: action.and_then(|action| action.busy.clone()),
         again: action.and_then(|action| action.again.clone()),
         progress: row.progress.as_ref().map(|progress| progress.title.clone()),

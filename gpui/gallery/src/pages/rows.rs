@@ -16,6 +16,11 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("A sidebar, and a card of accounts", body(cx), cx),
             section("Headed cards, dividers and callouts", cards(cx), cx),
+            section("A listed notification", Notice::listed("n-listed", Tone::Info, "Codex 2.0.0 is available")
+                .mark(kuvo_ui::icon::Mark::of_service("codex").unwrap())
+                .detail("Studio")
+                .at(Some("2m ago"))
+                .trailing(Button::new("n-update", "Update").outlined().size(ButtonSize::Row)), cx),
             section("A notice in each tone: stopped, needs you, news, done", tones(cx), cx),
         ],
         cx,
