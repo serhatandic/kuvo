@@ -1037,10 +1037,24 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
 pub enum RingPinOutcome {
     /// Saved: the limits as they are now.
     Saved(Box<UsageSnapshot>),
-    /// Waiting for the main computer: the limits' events say when it's taken.
+    /// Waiting for the main computer: the limits' events say when it's taken, and the receipt of its
+    /// `operation` how it went ([`BoxClient::ring_pin_receipt`]); none where the box named none.
+    Pending { operation: Option<String> },
+    /// The pins changed since the card was read: read it again. With what the box said.
+    Changed(crate::Refusal),
+}
+
+/// How a ring pin that waited for the main computer stands, by its receipt (`data/edits/:operation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RingPinReceipt {
+    /// Not answered yet: it may still be taken.
     Pending,
-    /// The pins changed since the card was read: read it again.
-    Changed,
+    /// The main computer took it.
+    Accepted,
+    /// The main computer didn't take it, and why, where it said.
+    Refused(Option<String>),
+    /// It can't be known: the box has no such receipt, or one this app doesn't know.
+    Unknown,
 }
 
 /// Display-ready plan limits for the Usage page.
@@ -1683,10 +1697,44 @@ impl BoxClient {
                 }
                 Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
             }
-            202 => Ok(RingPinOutcome::Pending),
-            409 => Ok(RingPinOutcome::Changed),
+            202 => {
+                // (Waiting all the same where it can't be read: the limits still say when it's taken.)
+                let answer: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
+                Ok(RingPinOutcome::Pending { operation: answer["data"]["operation"].as_str().filter(|operation| !operation.is_empty()).map(str::to_owned) })
+            }
+            409 => Ok(RingPinOutcome::Changed(crate::error::Refusal::from_answer(409, &response.body))),
             status => Err(Error::Refused(crate::error::Refusal::from_answer(status, &response.body))),
         }
+    }
+
+    /// How a pin that waited (`RingPinOutcome::Pending`) stands now. An error says nothing of the
+    /// pin: ask again.
+    pub fn ring_pin_receipt(&self, operation: &str) -> Result<RingPinReceipt> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            operation: String,
+            status: String,
+            #[serde(default)]
+            message: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            receipt: Receipt,
+        }
+        let receipt = match self.get::<Answer>(&format!("kuvo/data/edits/{}", crate::paths::segment(operation))) {
+            Ok(answer) => answer.receipt,
+            Err(error) if error.status() == Some(404) => return Ok(RingPinReceipt::Unknown),
+            Err(error) => return Err(error),
+        };
+        if receipt.operation != operation {
+            return Err(Error::BadAnswer("The receipt is for another change.".into()));
+        }
+        Ok(match receipt.status.as_str() {
+            "pending" => RingPinReceipt::Pending,
+            "committed" => RingPinReceipt::Accepted,
+            "refresh" | "interrupted" | "capacity" | "deleted" => RingPinReceipt::Refused(receipt.message),
+            _ => RingPinReceipt::Unknown,
+        })
     }
 
     /// A signal to read the latest snapshot, also sent when first connecting to cover missed events.
@@ -1937,5 +1985,72 @@ mod computer_action_tests {
             ComputerRename::Named { name: "Original Box".into() });
         assert!(matches!(client.rename_computer_with_receipt("refused", "Refused"), Err(Error::Refused(_))));
         assert!(matches!(client.hand_over_setup("peer", 2).unwrap(), SetupLeadershipReply::Accepted(position) if position.epoch == 3));
+    }
+}
+
+#[cfg(test)]
+mod ring_pin_tests {
+    use super::*;
+    use crate::transport::{Closer, Response, Stream, Transport};
+    use serde_json::{Value, json};
+
+    /// A box that answers a pin, and the receipt of `op_1`, as given.
+    struct PinBox {
+        pin: (u16, Value),
+        receipt: (u16, Value),
+    }
+
+    impl Transport for PinBox {
+        fn send(&self, request: &Request) -> Result<Response> {
+            let (status, value) = match (request.method.as_str(), request.route()) {
+                ("GET", "kuvo/info") => (200, json!({ "kind": "machine", "name": "Box", "features": crate::gate::REQUIRED })),
+                ("PUT", "kuvo/agents/api/kuvo/limits/ring-pin") => self.pin.clone(),
+                ("GET", "kuvo/data/edits/op_1") => self.receipt.clone(),
+                _ => panic!("unexpected request {request:?}"),
+            };
+            Ok(Response { status, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
+        }
+
+        fn open(&self, _: &Request, _: &dyn Fn(Closer) -> bool) -> Result<Stream> { unreachable!() }
+        fn streams(&self) -> bool { false }
+        fn describe(&self) -> String { "Pin box".into() }
+    }
+
+    fn pinned(status: u16, value: Value) -> Result<RingPinOutcome> {
+        BoxClient::new(PinBox { pin: (status, value), receipt: (500, json!({})) }).set_ring_pin("claude", Some("claude#one"), None)
+    }
+
+    fn receipt(status: u16, value: Value) -> Result<RingPinReceipt> {
+        BoxClient::new(PinBox { pin: (500, json!({})), receipt: (status, value) }).ring_pin_receipt("op_1")
+    }
+
+    #[test]
+    fn a_waiting_pin_keeps_the_operation_its_receipt_is_under() {
+        let waiting = pinned(202, json!({ "data": { "operation": "op_1", "status": "pending", "message": "Saved here." } }));
+        assert!(matches!(waiting, Ok(RingPinOutcome::Pending { operation: Some(operation) }) if operation == "op_1"));
+        assert!(matches!(pinned(202, json!({ "data": {} })), Ok(RingPinOutcome::Pending { operation: None })), "still waiting, with none named");
+        assert!(matches!(pinned(409, json!({ "message": "The ring changed." })), Ok(RingPinOutcome::Changed(said)) if said.message == "The ring changed."));
+    }
+
+    /// Waiting, taken, refused and not known are four answers; a box that can't say just now is none.
+    #[test]
+    fn a_receipt_says_only_whats_known_of_its_pin() {
+        let said = |status: &str, message: Option<&str>| {
+            let mut receipt = json!({ "operation": "op_1", "status": status });
+            if let Some(message) = message {
+                receipt["message"] = json!(message);
+            }
+            json!({ "receipt": receipt, "recovery": {} })
+        };
+        assert_eq!(receipt(200, said("pending", Some("Saved here."))).unwrap(), RingPinReceipt::Pending);
+        assert_eq!(receipt(200, said("committed", None)).unwrap(), RingPinReceipt::Accepted);
+        assert_eq!(receipt(200, said("refresh", None)).unwrap(), RingPinReceipt::Refused(None));
+        assert_eq!(receipt(200, said("interrupted", Some("Try again."))).unwrap(), RingPinReceipt::Refused(Some("Try again.".into())));
+        assert_eq!(receipt(200, said("capacity", Some("Too many."))).unwrap(), RingPinReceipt::Refused(Some("Too many.".into())));
+        assert_eq!(receipt(200, said("a newer word", None)).unwrap(), RingPinReceipt::Unknown);
+        assert_eq!(receipt(404, json!({ "message": "There is no such edit on this computer." })).unwrap(), RingPinReceipt::Unknown);
+        assert!(receipt(503, json!({ "message": "Starting." })).is_err());
+        let other = json!({ "receipt": { "operation": "op_2", "status": "committed" }, "recovery": {} });
+        assert!(receipt(200, other).is_err(), "another change's receipt says nothing of this one");
     }
 }

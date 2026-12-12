@@ -1320,7 +1320,8 @@ What a client must know that the routes don't say.
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
-  pin or read its receipt at `GET kuvo/data/edits/:operation`. On 409, read the card again.
+  pin; only its receipt, at `GET kuvo/data/edits/:operation`, says one was refused. One still
+  `pending` may yet be accepted, however long it's been. On 409, read the card again.
   An absent or signed-out account's stored pin is ignored.
   `selected` is the box's initial row suggestion. Opening another row has no bearing on the
   saved pin. `card.insights`

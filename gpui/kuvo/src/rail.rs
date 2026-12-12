@@ -22,6 +22,10 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
+mod pins;
+pub use pins::PinStands;
+use pins::PinAsked;
+
 use crate::dots::Dot;
 use crate::area::{Area, ShowAccounts, ShowUsage, UsageFilter};
 use crate::time;
@@ -258,7 +262,9 @@ pub struct Rings {
     /// it stays until a reading shows it, or the wait for the main computer runs out.
     pinning: Option<(String, Option<String>)>,
     pin_task: Option<Task<()>>,
-    pin_wait: Option<Task<()>>,
+    /// The last pin asked for, followed until it's known how it went: past the wait above, and
+    /// with its card closed.
+    pin_wait: Option<PinAsked>,
     /// The box's words for a pin it didn't take, at the card's head until the card closes.
     pin_said: Option<String>,
     /// A plan's line drawn as if the pointer were on it (shots).
@@ -456,7 +462,12 @@ impl Rings {
                 let rail = self.rail.as_deref().unwrap_or_default();
                 if self.pinning.as_ref().is_some_and(|(key, row)| rail.iter().any(|item| item.key == *key && item.pinned == *row)) {
                     self.pinning = None;
-                    self.pin_wait = None;
+                    if let Some(asked) = self.pin_wait.as_mut() {
+                        asked.turning = None;
+                    }
+                }
+                if let Some(asked) = self.pin_wait.as_mut() {
+                    asked.limits_read(rail);
                 }
                 self.grey_on_time(cx);
             }
@@ -466,7 +477,42 @@ impl Rings {
                 }
             }
         }
+        self.read_pin_receipt(cx);
         cx.notify();
+    }
+
+    /// How the last pin asked for stands, as far as it's known; none before the first. Not drawn yet.
+    pub fn pin_stands(&self) -> Option<&PinStands> {
+        self.pin_wait.as_ref().map(|asked| &asked.stands)
+    }
+
+    /// Reads how a pin waiting for the main computer stands. The limits' events don't say one was
+    /// refused, so it's read beside the limits each time they are, and as a card opens: no timer of
+    /// its own.
+    fn read_pin_receipt(&mut self, cx: &mut Context<Self>) {
+        let Some(asked) = self.pin_wait.as_mut() else { return };
+        let Some(operation) = asked.receipt_to_read() else { return };
+        let client = self.client.clone();
+        if !self.live {
+            let read = client.ring_pin_receipt(&operation);
+            asked.receipt_read(&operation, read);
+            return;
+        }
+        asked.reading = Some(cx.spawn(async move |this, cx| {
+            let (operation, read) = cx
+                .background_executor()
+                .spawn(async move {
+                    let read = client.ring_pin_receipt(&operation);
+                    (operation, read)
+                })
+                .await;
+            this.update(cx, |this, _| {
+                if let Some(asked) = this.pin_wait.as_mut() {
+                    asked.receipt_read(&operation, read);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Pins `row` to an agent's ring (its rail `key`), or (`None`) lets the box choose again, as of
@@ -477,30 +523,37 @@ impl Rings {
         if self.pin_task.is_some() {
             return;
         }
-        self.pinning = Some((key, row.clone()));
+        self.pinning = Some((key.clone(), row.clone()));
         self.pin_said = None;
+        // (An older pin's wait and its receipt go with it: neither may speak for this one.)
+        self.pin_wait = Some(PinAsked::new(key, row.clone()));
         let based = self.ring_pins_version.clone();
         let client = self.client.clone();
         let after = |this: &mut Rings, done: kuvo_box::Result<RingPinOutcome>, cx: &mut Context<Rings>| {
             this.pin_task = None;
+            if let Some(asked) = this.pin_wait.as_mut() {
+                asked.answered(&done);
+            }
             match done {
                 Ok(RingPinOutcome::Saved(snapshot)) => {
                     this.take(Ok(*snapshot), cx);
                     this.pinning = None;
                 }
-                Ok(RingPinOutcome::Pending) => {
-                    this.pin_wait = Some(cx.spawn(async move |this, cx| {
+                Ok(RingPinOutcome::Pending { .. }) => {
+                    let turning = cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(PIN_WAIT).await;
                         this.update(cx, |this, cx| {
                             this.pinning = None;
-                            this.pin_wait = None;
                             this.read_again(cx);
                         })
                         .ok();
-                    }));
+                    });
+                    if let Some(asked) = this.pin_wait.as_mut() {
+                        asked.turning = Some(turning);
+                    }
                     this.read_again(cx);
                 }
-                Ok(RingPinOutcome::Changed) => {
+                Ok(RingPinOutcome::Changed(_)) => {
                     this.pinning = None;
                     this.read_again(cx);
                 }
@@ -681,6 +734,7 @@ impl Rings {
                 if self.card != Some(ix) {
                     self.card = Some(ix);
                     self.forget_selection();
+                    self.read_pin_receipt(cx);
                 }
                 self.opening = None;
             } else {
@@ -690,6 +744,7 @@ impl Rings {
                         if this.on_ring == Some(ix) {
                             this.card = Some(ix);
                             this.forget_selection();
+                            this.read_pin_receipt(cx);
                             cx.notify();
                         }
                     })
@@ -792,6 +847,7 @@ impl Rings {
         self.on_ring = Some(ix);
         self.card = Some(ix);
         self.forget_selection();
+        self.read_pin_receipt(cx);
         cx.notify();
     }
 

@@ -32,9 +32,14 @@ pub struct Areas {
     /// times they've changed (`ringPinsVersion`).
     pub ring_pins: std::collections::BTreeMap<String, String>,
     pub ring_pins_version: u32,
-    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`).
+    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`) or
+    /// refused (`StandIn::refuse_ring_pin`): those waiting, the oldest first, each with its
+    /// operation, and every one's receipt (`data/edits/:operation`).
     pub ring_pin_held: bool,
-    pub ring_pin_waiting: Option<(String, Option<String>)>,
+    pub ring_pins_waiting: Vec<(String, String, Option<String>)>,
+    pub ring_pin_receipts: std::collections::BTreeMap<String, Value>,
+    /// The next pin is kept as asked, but its answer never arrives.
+    pub ring_pin_answer_lost: bool,
     /// Until when the rings' readings hold (`meter.freshUntil`), where the box says.
     pub meters_fresh_until: Option<f64>,
     /// A box before the rings' `meter` and pins (79e6955c34): its rings drawn from `rows[].rings`.
