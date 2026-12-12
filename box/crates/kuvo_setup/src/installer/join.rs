@@ -485,6 +485,7 @@ async fn join_at(
                                 | SharedKind::SetupTimeZone
                                 | SharedKind::SetupStarredModels
                                 | SharedKind::SetupUsageDisplay
+                                | SharedKind::SetupUsageNotices
                                 | SharedKind::SetupAnalytics
                                 | SharedKind::SetupInstructions
                                 | SharedKind::SetupQueueUse

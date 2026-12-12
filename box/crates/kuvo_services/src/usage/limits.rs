@@ -541,7 +541,7 @@ fn engine_subscription_ended(
     super::plan_facts::latest_go_entitlement(local.into_iter().chain(peer))
         .is_some_and(|entitlement| entitlement.ended)
 }
-type Tell = dyn Fn(Fact) -> bool + Send + Sync;
+type Tell = dyn Fn(Fact, kuvo_setup::usage_notices::Delivery) -> bool + Send + Sync;
 #[derive(Clone)]
 pub struct Service {
     file: PathBuf,

@@ -490,6 +490,7 @@ pub struct UsageSetup {
     pub primary: bool,
     pub sequence: u64,
     pub value: Arc<Value>,
+    pub notices: Arc<Value>,
 }
 
 impl UsageSetup {
@@ -504,6 +505,7 @@ impl UsageSetup {
             primary: setup.role == Role::Primary,
             sequence: entry.map_or(0, |(_, entry)| entry.sequence),
             value: Arc::new(entry.map_or(Value::Null, |(value, _)| value.clone())),
+            notices: Arc::new(link.value(SharedKind::SetupUsageNotices).cloned().unwrap_or_default()),
         })
     }
 }
