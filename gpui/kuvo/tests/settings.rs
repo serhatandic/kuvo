@@ -790,7 +790,8 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Permissions".to_owned()]);
+    // Full Access is a choice both for new sessions under Agents and under Permissions.
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     // Nothing anywhere says so.
