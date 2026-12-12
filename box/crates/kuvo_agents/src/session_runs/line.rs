@@ -1183,7 +1183,12 @@ impl Service {
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
-                let native = live.turn.steer_receipt(&prompt, control.replay_from).await;
+                let mut native = live.turn.steer_receipt(&prompt, control.replay_from).await;
+                // A routine continuation will start a new native turn. Its ID
+                // isn't known until acceptance, so require positive evidence.
+                if input.is_routine() && let Some(receipt) = &mut native {
+                    receipt.turn.clear();
+                }
                 let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
@@ -1227,13 +1232,15 @@ impl Service {
                 receipt = handed.then_some(saved);
             }
             let answer = if handed {
-                live.turn
-                    .steer(prompt, control.replay_from)
-                    .await
-                    .unwrap_or_else(|_| {
-                        // A transport error after handing off is not a refusal.
-                        Steer::InDoubt(receipt.as_ref().expect("saved handoff").receipt.clone().into())
-                    })
+                let result = if input.is_routine() {
+                    live.turn.resume_routine(prompt, control.replay_from).await
+                } else {
+                    live.turn.steer(prompt, control.replay_from).await
+                };
+                result.unwrap_or_else(|_| {
+                    // A transport error after handing off is not a refusal.
+                    Steer::InDoubt(receipt.as_ref().expect("saved handoff").receipt.clone().into())
+                })
             } else {
                 Steer::Declined
             };
@@ -2323,10 +2330,11 @@ impl Service {
     /// under way decides at its end.)
     pub(super) async fn wake(&self, state: &mut State, session: &str) {
         let conversation = state.conversation(session);
-        if !matches!(conversation.doing, Doing::Idle) {
+        if matches!(conversation.doing, Doing::Idle) {
+            conversation.go = true;
+        } else if conversation.between_turns.upgrade().is_none() {
             return;
         }
-        conversation.go = true;
         self.advance(state, session, None).await;
     }
 
@@ -2339,12 +2347,18 @@ impl Service {
         let Ok(_rental) = kuvo_os::rental::enter() else { return; };
         let closing = state.closing;
         let conversation = state.conversation(session);
-        if !matches!(conversation.doing, Doing::Idle) || conversation.retired || closing
-            || conversation.stopped_ahead
-        {
+        if conversation.retired || closing || conversation.stopped_ahead {
             return;
         }
-        if let Some(own) = conversation.own.take() {
+        // An asynchronous question can outlive the native turn. Only routine
+        // news may continue then, through the same checks and batching as idle.
+        let parked = match &conversation.doing {
+            Doing::Idle => None,
+            Doing::Running(live) if conversation.between_turns.upgrade().is_some()
+                && conversation.handing.is_empty() && !conversation.decline_own => Some(live.clone()),
+            _ => return,
+        };
+        if parked.is_none() && let Some(own) = conversation.own.take() {
             self.start_own(state, session, own).await;
             if !matches!(state.conversation(session).doing, Doing::Idle) {
                 return;
@@ -2379,7 +2393,14 @@ impl Service {
             && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
             && input.routine_at().is_some_and(|at| at <= ready))
             .map(|(index, _)| index).next();
-        let index = if conversation.continue_after_exit {
+        let index = if parked.is_some() {
+            if in_turn || line.iter().any(|input| input.steer_receipt.is_some()
+                || input.card_answer.is_some() || input.send_now)
+            {
+                return;
+            }
+            routine_due
+        } else if conversation.continue_after_exit {
             // An uncertain handoff is settled before the next in line goes.
             if line
                 .first()
@@ -2398,7 +2419,7 @@ impl Service {
                 .or_else(|| (ended == Some(true) || conversation.go).then_some(routine_due).flatten())
         };
         // (With nothing to start but one being handed, Send Now waits for it.)
-        if index.is_some() || conversation.handing.is_empty() {
+        if parked.is_none() && (index.is_some() || conversation.handing.is_empty()) {
             conversation.go = false;
         }
         let Some(index) = index else {
@@ -2454,7 +2475,7 @@ impl Service {
         }
         let routine_selected = input.is_routine();
         if routine_selected && !input.routine_approved() {
-            // Only idle, routine-only turns need the small pass. No conversation writer
+            // Routine-only turns need the small pass. No conversation writer
             // or actor is held while the account answers; a user message can go immediately.
             if conversation.routine_judging.is_none() {
                 let news: Vec<_> = line.iter().filter(|other| other.is_routine()
@@ -2475,6 +2496,7 @@ impl Service {
             if !ids.is_empty() {
                 let selected = input.id.clone();
                 let merge_ids = ids.clone();
+                let continuing = parked.is_some();
                 let merged = self.store.edit_line(session, move |line| {
                     let Some(mut aggregate) = line.find(&selected).cloned() else { return (None, false) };
                     let mut aliases = aggregate.routine_aliases().map(str::to_owned).collect::<Vec<_>>();
@@ -2500,8 +2522,12 @@ impl Service {
                     if let Some(original) = original {
                         kuvo["routineOriginalBytes"] = serde_json::json!(original);
                     }
-                    aggregate.keep_for_next();
-                    aggregate.start_state = Some(StartState::Preparing);
+                    // A continuation uses a steer receipt, not startup staging.
+                    // Staging would turn routine news into an ordinary user reply.
+                    if !continuing {
+                        aggregate.keep_for_next();
+                        aggregate.start_state = Some(StartState::Preparing);
+                    }
                     *line.find_mut(&selected).expect("selected input") = aggregate.clone();
                     (Some(aggregate), true)
                 }).await;
@@ -2512,6 +2538,12 @@ impl Service {
                     let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
                 }
             }
+        }
+        if let Some(live) = parked {
+            if input.is_routine() {
+                self.steer_now(state, session, live, input);
+            }
+            return;
         }
         // The preparation owns this input, but the saved line is its durable
         // handoff receipt until the writer records its message. An accepted

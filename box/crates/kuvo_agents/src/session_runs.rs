@@ -153,6 +153,7 @@ enum Command {
     Revoked { session: String },
     /// The first message steered goes now if nothing runs (`Service::wake`).
     Wake { session: String },
+    BetweenTurns { session: String, waiting: std::sync::Weak<()> },
     RoutineAdmitted {
         session: String,
         input: Box<Input>,
@@ -198,6 +199,7 @@ impl Command {
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
+            | Self::BetweenTurns { session, .. }
             | Self::RoutineAdmitted { session, .. }
             | Self::RoutineRetracted { session, .. }
             | Self::RoutineDue { session, .. }
@@ -294,6 +296,7 @@ struct Conversation {
     opencode: bool,
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
+    between_turns: std::sync::Weak<()>,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -414,6 +417,9 @@ impl SessionRuns {
                     return;
                 };
                 let command = match notice {
+                    crate::session::RoutineAdmission::Between { session, waiting } => {
+                        Command::BetweenTurns { session, waiting }
+                    }
                     crate::session::RoutineAdmission::Admitted { session, input } => {
                         Command::RoutineAdmitted {
                             session,
@@ -1542,6 +1548,12 @@ impl Service {
                 }
             }
             Command::Wake { session } => self.wake(state, &session).await,
+            Command::BetweenTurns { session, waiting } => {
+                if waiting.upgrade().is_some() {
+                    state.conversation(&session).between_turns = waiting;
+                    self.wake(state, &session).await;
+                }
+            }
             Command::RoutineAdmitted { session, input } => {
                 if let Some(at) = input.routine_at() {
                     self.arm_routine(state, &session, at);

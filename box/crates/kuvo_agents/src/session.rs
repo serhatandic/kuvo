@@ -49,6 +49,7 @@ pub struct OwnTurns(
 );
 
 pub(crate) enum RoutineAdmission {
+    Between { session: String, waiting: std::sync::Weak<()> },
     Admitted {
         session: String,
         input: crate::inbox::Input,
@@ -87,6 +88,17 @@ impl OwnTurns {
         }
         if let Some(endpoint) = &self.2 {
             endpoint.send_replace(Some(routines));
+        }
+    }
+
+    /// The adapter has finished native work but is keeping a question open.
+    /// Its signal expires as soon as it starts work again or the turn ends.
+    pub(crate) fn between_turns(&self, session: &str, waiting: &Arc<()>) {
+        if let Some(sender) = self.2.as_ref().and_then(|endpoint| endpoint.borrow().clone()) {
+            let _ = sender.send(RoutineAdmission::Between {
+                session: session.into(),
+                waiting: Arc::downgrade(waiting),
+            });
         }
     }
 
@@ -293,6 +305,12 @@ pub trait ActiveTurn: Send + Sync {
     }
 
     fn steer(&self, _prompt: Prompt) -> AdapterCall<'_, Steer> {
+        Box::pin(async { Ok(Steer::Declined) })
+    }
+
+    /// Start a native continuation only while parked on asynchronous questions.
+    /// Never treat routine news as a reply to the person’s card.
+    fn resume_routine(&self, _prompt: Prompt) -> AdapterCall<'_, Steer> {
         Box::pin(async { Ok(Steer::Declined) })
     }
 
