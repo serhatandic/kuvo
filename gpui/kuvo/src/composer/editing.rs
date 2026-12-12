@@ -189,13 +189,16 @@ impl Composer {
                     }));
                 }
                 Err(NotEdited::Busy(said)) => this.set_note(Note { text: said.into(), warning: true }, cx),
-                Err(NotEdited::Stale(now)) => {
+                Err(NotEdited::Stale(now, note)) => {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.revision = now;
                     }
-                    this.set_note(Note { text: "It was changed elsewhere meanwhile. Save again to put yours in its place.".into(), warning: true }, cx);
+                    // COMPAT(2027-03-11): a box before `note` doesn't say what to do with the change; goes with the app's other old-box fallbacks.
+                    let note = note.unwrap_or_else(|| "It was changed elsewhere meanwhile. Save again to put yours in its place.".into());
+                    this.set_note(Note { text: note.into(), warning: true }, cx);
                 }
-                Err(went @ (NotEdited::Delivered(_) | NotEdited::Gone(_))) => this.went_meanwhile(matches!(went, NotEdited::Delivered(_)), cx),
+                Err(NotEdited::Delivered(_, note)) => this.went_meanwhile(true, note, cx),
+                Err(NotEdited::Gone(_, note)) => this.went_meanwhile(false, note, cx),
                 Err(NotEdited::Failed(error)) => this.set_note(Note { text: format!("It couldn’t be saved: {}", kuvo_box::accounts::said(&error)).into(), warning: true }, cx),
             }
             cx.notify();
@@ -203,8 +206,9 @@ impl Composer {
     }
 
     /// The agent took it (or it was taken back elsewhere) before the edit was saved: the change
-    /// stays here, ahead of what was written before, to send as a new message.
-    fn went_meanwhile(&mut self, delivered: bool, cx: &mut Context<Self>) {
+    /// stays here, ahead of what was written before, to send as a new message, as its box's `note`
+    /// says.
+    fn went_meanwhile(&mut self, delivered: bool, note: Option<String>, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.take() else { return };
         self.next_edit = None;
         let Kept { text, attached, quotes, names } = editing.kept;
@@ -212,9 +216,12 @@ impl Composer {
         self.attach_as(attached, names, cx);
         self.set_quotes(quotes, cx);
         self.field.update(cx, |field, cx| field.set_text(ahead_of(&edited, &text), cx));
-        // Left to move (#5637): the box's words for why the change didn't go, with what to do.
-        let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };
-        self.note = Some(Note { text: format!("{said} · Send your change as a new message").into(), warning: false });
+        // COMPAT(2027-03-11): a box before `note` doesn't say what to do with the change; goes with the app's other old-box fallbacks.
+        let note = note.unwrap_or_else(|| {
+            let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };
+            format!("{said} · Send your change as a new message")
+        });
+        self.note = Some(Note { text: note.into(), warning: false });
         self.noted = self.text(cx);
         cx.emit(ComposerEvent::Outgoing);
     }

@@ -297,7 +297,7 @@
     },
     "GET kuvo/info": {
       "area": "box",
-      "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first. `thisComputer`: this computer as its own app's first run names it, and the words while its Kuvo starts or if it couldn't."
+      "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first. `thisComputer`: this computer as its own app's first run names it, and the words while its Kuvo starts or if it couldn't. `sendingOffer`: what's offered on a message of yours on its way, before a list has it (as a listed one's `actions` and `shownIn`); `answerFailed`: what's said, before why, of an answer to an ask that didn't reach its box."
     },
     "GET kuvo/update": {
       "area": "box",
@@ -1509,7 +1509,7 @@
     },
     "POST kuvo/sessions/:id/queue/:item/edit": {
       "area": "sessions",
-      "description": "Save a waiting message's words in its place, from the revision it was opened at. One still being handed to the agent from this box's paused queue is waited for (a bounded while) before the box says it's busy."
+      "description": "Save a waiting message's words in its place, from the revision it was opened at. One still being handed to the agent from this box's paused queue is waited for (a bounded while) before the box says it's busy. Refused because it went, was taken back or was changed meanwhile, `note` is what to say beside the change still held."
     },
     "POST kuvo/sessions/:id/queue/:item/ack": {
       "area": "sessions",

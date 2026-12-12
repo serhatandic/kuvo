@@ -148,6 +148,12 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
     assert_eq!(info.kind, "machine");
     // This computer in the box's words, as the desktop titles it (a machine's here: not "This Mac").
     assert_eq!(info.this_title(), if cfg!(windows) { "This PC" } else { "This computer" });
+    // What the desktop draws before this box can answer, read as it reads it.
+    let offer = info.sending_offer.as_ref().expect("what's offered on a message on its way");
+    assert_eq!(offer.shown_in, "composer");
+    assert_eq!(offer.actions.running.go.as_ref().map(|go| go.id.as_str()), Some("steer"));
+    assert_eq!(offer.actions.idle.go.as_ref().map(|go| go.id.as_str()), Some("now"));
+    assert_eq!(info.answer_failed.as_deref(), Some("The answer didn’t go"));
     assert_eq!(info.name, hostname::get().unwrap().to_string_lossy());
     assert_eq!(info.bridge.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(info.engine, None);
