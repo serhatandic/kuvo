@@ -31,6 +31,10 @@ shares types, rules and test vectors with the desktop.
   is answered in-process; no separate bridge process), services, wake-ups, and OpenCode and browser
   supervision.
 - `hold`: one per agent process, speaking `hold/1`; holders keep agents alive across a resident restart.
+  When only the socket drops, Codex, Cursor and the ACP agents' connection takes the same holder up again
+  for up to five seconds (`kuvo_agents/src/rpc/link.rs`), under the generation it already has, so it never
+  displaces a newer controller. `hold/1` has no receipt for a line: with a request left that no answer or
+  later note shows arrived, it ends as lost instead. Claude Code's own connection doesn't do this yet.
 - `keep`: the keeper. `route`, `route-to`: the SSH entries. `mcp`: the stdio MCP forwarder agents start.
   `fence-exec`: the Linux sandbox shim. Install and uninstall modes.
 

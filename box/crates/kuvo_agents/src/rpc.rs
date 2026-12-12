@@ -6,7 +6,11 @@
 //!
 //! The connection is one task that owns the holder's input and output, so
 //! request IDs, pending answers, acknowledgements and the stderr tail have a
-//! single owner. Adapters hold cheap [`Rpc`] handles.
+//! single owner. Adapters hold cheap [`Rpc`] handles. Below it, [`link`] carries
+//! its frames over the holder's socket and takes the same holder up again when
+//! only that socket went.
+
+mod link;
 
 use kuvo_os::timer_fires::{self, Timer};
 use crate::hold::{AgentProcess, Controller, Metadata, Output};
@@ -147,7 +151,7 @@ impl Default for Options {
 }
 
 /// What the connection asks the holder to do.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Write {
     Line(String),
     Ack(u64),
@@ -205,40 +209,12 @@ const STDERR_TAIL: usize = 8_000;
 impl Rpc {
     /// Speak JSON-RPC with the agent behind `controller`.
     pub fn over(controller: Controller, options: Options) -> (Self, mpsc::Receiver<Incoming>) {
-        let Controller {
-            welcome,
-            cursor,
-            mut input,
-            mut output,
-            ..
-        } = controller;
+        let agent = AgentProcess::capture(&controller.welcome);
+        let early = controller.welcome.stderr.clone();
+        let cursor = controller.cursor;
         let (frames, read) = mpsc::channel(64);
-        tokio::spawn(async move {
-            while let Ok(frame) = output.next().await {
-                if frames.send(frame).await.is_err() {
-                    return;
-                }
-            }
-        });
-        let (writes, mut written) = mpsc::channel::<Write>(64);
-        tokio::spawn(async move {
-            while let Some(write) = written.recv().await {
-                let sent = match write {
-                    Write::Line(line) => input.write(line).await,
-                    Write::Ack(sequence) => input.acknowledge(sequence).await,
-                    Write::Note(meta) => input.note(meta).await,
-                    Write::Prepare(from) => input.prepare(from).await,
-                    Write::Unpin => input.unpin().await,
-                    Write::Signal(signal) => input.signal(&signal).await,
-                    Write::Bye => input.bye().await,
-                };
-                if sent.is_err() {
-                    return;
-                }
-            }
-        });
-        let early = welcome.stderr.clone();
-        let agent = AgentProcess::capture(&welcome);
+        let (writes, written) = mpsc::channel::<Write>(64);
+        link::start(controller, agent.clone(), frames, written);
         let (mut rpc, incoming) = Self::over_frames(read, writes, options, early, cursor);
         rpc.agent = agent;
         (rpc, incoming)
@@ -754,6 +730,10 @@ impl Connection {
         self.ended.send_replace(true);
         let why = closing_words(&self.stderr.borrow(), code);
         self.ordered.clear();
+        // Nothing was reserved for a next resident, so whoever asked stops waiting.
+        if let Some(waiting) = self.preparing.take() {
+            let _ = waiting.send(false);
+        }
         for (_, waiting) in self.pending.drain() {
             let _ = waiting.send(Err(Failure::Closed(why.clone())));
         }

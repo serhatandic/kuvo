@@ -25,6 +25,9 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+#[cfg(all(test, unix))]
+pub(crate) mod stand_in;
+
 const HUNG: Duration = Duration::from_secs(60);
 /// How long output may stay open after the agent itself exited.
 const OUTPUT_AFTER_EXIT: Duration = Duration::from_secs(2);

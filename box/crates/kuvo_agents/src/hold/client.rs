@@ -3,7 +3,7 @@ use super::{
     protocol::{self, Hello, Input, Launch, Metadata, Ready, Spec},
     valid_id,
 };
-use super::{HoldKind, Output, Record, Welcome};
+use super::{AgentProcess, HoldKind, Output, Record, Welcome};
 use kuvo_os::{
     ipc::LocalStream,
     platform::Environment,
@@ -503,6 +503,60 @@ pub struct Controller {
     pub cursor: u64,
     pub input: ControllerInput,
     pub output: ControllerOutput,
+    pub(crate) attachment: Attachment,
+}
+
+/// What it takes to attach again to the same holder after only the connection went.
+pub(crate) struct Attachment {
+    folder: PathBuf,
+    id: String,
+    key: String,
+    pid: u32,
+    child: Option<u32>,
+    generation: u64,
+    legacy_journal: bool,
+}
+
+impl Attachment {
+    /// The holder's record while it's still this controller's to take up: the very process it
+    /// attached to, running the same agent, claimed by no newer controller and not asked to stop.
+    pub(crate) async fn record(&self, agent: &AgentProcess) -> Option<Record> {
+        let (folder, id) = (self.folder.clone(), self.id.clone());
+        let record = tokio::task::spawn_blocking(move || {
+            let stopping = stop_request(&folder, &id).exists();
+            Directory { folder }.record(&id).filter(|_| !stopping)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        (record.key == self.key
+            && record.generation == self.generation
+            && record.child == self.child
+            && agent.is_held_by(&record.identity.process))
+        .then_some(record)
+    }
+
+    /// Attaches under the generation this controller already has. The holder takes that only
+    /// while no newer controller claimed it and none is attached, so this never takes an agent
+    /// from a successor. Everything after `cursor` comes, or it fails: never a part of it.
+    pub(crate) async fn resume(&self, cursor: u64) -> io::Result<Controller> {
+        let controller = connect(
+            &self.folder,
+            &self.id,
+            &self.key,
+            self.pid,
+            self.generation,
+            Some(cursor.min(SAFE_INTEGER) as i64),
+            true,
+            false,
+            self.legacy_journal,
+        )
+        .await?;
+        if controller.cursor != cursor || controller.welcome.child != self.child {
+            return Err(invalid("Not the holder this connection had"));
+        }
+        Ok(controller)
+    }
 }
 
 pub struct ControllerInput {
@@ -651,6 +705,15 @@ async fn connect(
         });
         Ok(Controller {
             holder_id: id.into(),
+            attachment: Attachment {
+                folder: folder.to_owned(),
+                id: id.into(),
+                key: key.into(),
+                pid,
+                child: welcome.child,
+                generation,
+                legacy_journal,
+            },
             welcome,
             cursor,
             input: ControllerInput {
