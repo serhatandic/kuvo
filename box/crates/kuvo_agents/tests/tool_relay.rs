@@ -4,8 +4,8 @@
 use futures_util::{FutureExt, future::BoxFuture};
 use kuvo_agents::{
     tool_relay::{
-        ComputerServer, ComputerServers, RelayTiming, RelayedServer, RelayedTools, ServerHost,
-        ServerKind, ToolRelay, ToolSource, Tools,
+        ComputerServer, ComputerServers, NativeTools, RelayTiming, RelayedServer, RelayedTools,
+        ServerHost, ServerKind, ToolRelay, ToolSource, Tools,
     },
 };
 use serde_json::{Value, json};
@@ -815,5 +815,207 @@ async fn a_command_server_no_connection_uses_stops() {
     }
     assert!(used.elapsed() >= Duration::from_millis(600), "stopped before it was idle: after {:?}", used.elapsed());
     assert_eq!(post(&servers[0], tool_call(2), Some(&connection)).await.0, 404);
+    relay.shutdown().await;
+}
+
+/// Kuvo's own tool server, with no tools of its own: what's listed is the integrations'.
+struct NoTools;
+
+impl NativeTools for NoTools {
+    fn request<'a>(
+        &'a self,
+        _: Option<&'a str>,
+        _: bool,
+        message: Value,
+        _: tokio_util::sync::CancellationToken,
+        _: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    ) -> BoxFuture<'a, Value> {
+        async move { json!({"jsonrpc":"2.0","id":message["id"],"result":{"tools":[]}}) }.boxed()
+    }
+}
+
+/// The integrations connected for each conversation, whose folder is named after it.
+#[derive(Default)]
+struct Connected {
+    servers: Mutex<std::collections::HashMap<PathBuf, ComputerServer>>,
+    blocked: AtomicBool,
+}
+
+impl Connected {
+    fn connect(&self, session: &str, server: &ComputerServer) {
+        self.servers.lock().unwrap().insert(session.into(), server.clone());
+    }
+    fn disconnect(&self, session: &str) {
+        self.servers.lock().unwrap().remove(Path::new(session));
+    }
+}
+
+impl ServerHost for Connected {
+    fn integration_directory<'a>(&'a self, session: &'a str, _: bool) -> BoxFuture<'a, Option<PathBuf>> {
+        async move { Some(session.into()) }.boxed()
+    }
+    fn integrations<'a>(&'a self, directory: &'a Path) -> BoxFuture<'a, ComputerServers> {
+        let servers = self.servers.lock().unwrap().get(directory).cloned().into_iter().collect();
+        async { ComputerServers { servers, key: String::new() } }.boxed()
+    }
+    fn integration_allowed<'a>(&'a self, _: &'a Path, _: &'a str, _: &'a str) -> BoxFuture<'a, bool> {
+        async { !self.blocked.load(Ordering::SeqCst) }.boxed()
+    }
+}
+
+/// A fake integration with one tool, `look`. `lists` says whether it answers its nth request for
+/// its tools (from 1); the count is how many it has had.
+async fn integration(lists: impl Fn(u32) -> bool + Send + Sync + 'static) -> (ComputerServer, Arc<AtomicU32>) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let counted = asked.clone();
+    let port = http_server(move |_, body| {
+        let result = match body["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            Some("tools/list") if !lists(counted.fetch_add(1, Ordering::SeqCst) + 1) => return (503, json!({})),
+            Some("tools/list") => json!({"tools":[{"name":"look","inputSchema":{"type":"object"}}]}),
+            Some("tools/call") => json!({"content":[{"type":"text","text":"looked"}]}),
+            _ => json!({}),
+        };
+        (200, json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+    })
+    .await;
+    (remote("marketplace-notes", port, "t"), asked)
+}
+
+/// A relay that asks an integration again after `again`, then after twice as long each time.
+fn integrations_relay(host: &Arc<Connected>, again: Duration) -> ToolRelay {
+    let relay = ToolRelay::with_host(None, program("said", None), host.clone()).unwrap();
+    relay.set_native(Arc::new(NoTools));
+    relay.set_timing(RelayTiming { list_again: again, ..RelayTiming::default() });
+    relay
+}
+
+/// A conversation's running agent: its connection, and what it's told on its event stream.
+struct Agent {
+    tools: RelayedTools,
+    events: reqwest::Response,
+}
+
+impl Agent {
+    async fn start(relay: &ToolRelay, session: &str) -> Self {
+        let tools = relay.relayed_tools(session, 1).await.unwrap().unwrap();
+        let events = reqwest::Client::builder().no_proxy().build().unwrap()
+            .get(&tools.url).header("Authorization", &tools.authorization).send().await.unwrap();
+        let mut agent = Self { tools, events };
+        assert!(agent.told(Duration::from_secs(10)).await, "a new stream starts with a notification");
+        agent
+    }
+    async fn told(&mut self, within: Duration) -> bool {
+        let Ok(event) = tokio::time::timeout(within, self.events.chunk()).await else { return false };
+        let event = event.unwrap().expect("the event stream stays open");
+        assert_eq!(std::str::from_utf8(&event).unwrap().matches("notifications/tools/list_changed").count(), 1);
+        true
+    }
+    async fn ask(&self, method: &str, params: Value) -> Value {
+        let server = RelayedServer {
+            name: "kuvo".into(),
+            url: self.tools.url.clone(),
+            authorization: self.tools.authorization.clone(),
+            timeout: self.tools.timeout,
+        };
+        post(&server, json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}), None).await.2["result"].clone()
+    }
+    /// Whether its list has the integration's own tool (the generic pair is always there).
+    async fn lists_look(&self) -> bool {
+        let listed = self.ask("tools/list", json!({})).await;
+        let names = listed["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>();
+        assert!(names.contains(&"integration_list"), "{names:?}");
+        names.contains(&"integration_notes__look")
+    }
+}
+
+const SOON: Duration = Duration::from_secs(10);
+/// Long enough for several more tries at the tests' pace.
+const QUIET: Duration = Duration::from_millis(400);
+
+// An integration that can't list its tools for a moment comes back to the conversations that
+// missed it, once each, with nothing else changing.
+#[tokio::test]
+async fn an_integration_that_couldnt_list_its_tools_returns_to_the_agents_that_missed_it() {
+    // The first conversation's list is whole; the next two lists and three tries after fail.
+    let (notes, asked) = integration(|nth| nth == 1 || nth > 6).await;
+    let host = Arc::new(Connected::default());
+    let again = Duration::from_millis(100);
+    let relay = integrations_relay(&host, again);
+    let sessions = ["ses_whole", "ses_one", "ses_two", "ses_unscoped"];
+    sessions[..3].iter().for_each(|session| host.connect(session, &notes));
+    let mut whole = Agent::start(&relay, sessions[0]).await;
+    let mut one = Agent::start(&relay, sessions[1]).await;
+    let mut two = Agent::start(&relay, sessions[2]).await;
+    let mut unscoped = Agent::start(&relay, sessions[3]).await;
+    assert!(whole.lists_look().await);
+    assert!(!unscoped.lists_look().await);
+    let missed = std::time::Instant::now();
+    let (first, second) = tokio::join!(one.lists_look(), two.lists_look());
+    assert!(!first && !second, "neither could be given its tools");
+
+    assert!(one.told(SOON).await, "the agent wasn't told its integration is back");
+    assert!(two.told(SOON).await);
+    assert!(missed.elapsed() >= again * (1 + 2 + 4 + 8), "each try waits twice as long: {:?}", missed.elapsed());
+    assert_eq!(asked.load(Ordering::SeqCst), 7, "both conversations wait on the same tries");
+    assert!(one.lists_look().await && two.lists_look().await);
+
+    let (whole, one, two, unscoped) =
+        tokio::join!(whole.told(QUIET), one.told(QUIET), two.told(QUIET), unscoped.told(QUIET));
+    assert_eq!([whole, one, two, unscoped], [false; 4], "told once, and only those that missed it");
+    assert_eq!(asked.load(Ordering::SeqCst), 9, "not asked again once it answered");
+    relay.shutdown().await;
+}
+
+// One removed meanwhile isn't asked again or announced; one that's back is still under the
+// conversation's blocks.
+#[tokio::test]
+async fn an_integration_taken_away_while_it_couldnt_list_stays_away() {
+    let up = Arc::new(AtomicBool::new(false));
+    let answers = up.clone();
+    let (notes, asked) = integration(move |_| answers.load(Ordering::SeqCst)).await;
+    let host = Arc::new(Connected::default());
+    let relay = integrations_relay(&host, Duration::from_millis(100));
+    host.connect("ses_kept", &notes);
+    host.connect("ses_removed", &notes);
+    let mut kept = Agent::start(&relay, "ses_kept").await;
+    let mut removed = Agent::start(&relay, "ses_removed").await;
+    assert!(!kept.lists_look().await && !removed.lists_look().await);
+    host.disconnect("ses_removed");
+    host.blocked.store(true, Ordering::SeqCst);
+    up.store(true, Ordering::SeqCst);
+    assert!(kept.told(SOON).await);
+    assert!(!removed.told(QUIET).await, "told of an integration it no longer has");
+    assert!(!removed.lists_look().await);
+    let called = kept.ask("tools/call", json!({"name":"integration_notes__look","arguments":{}})).await;
+    assert_eq!(called["isError"], true, "{called}");
+    assert!(kept.lists_look().await);
+
+    // Disconnected everywhere while it fails: nothing asks for it any more.
+    up.store(false, Ordering::SeqCst);
+    assert!(!kept.lists_look().await);
+    host.disconnect("ses_kept");
+    let before = asked.load(Ordering::SeqCst);
+    up.store(true, Ordering::SeqCst);
+    assert!(!kept.told(QUIET).await);
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+    relay.shutdown().await;
+}
+
+// One that answers the relay's tries but fails each agent's list never has the two chase each other.
+#[tokio::test]
+async fn an_integration_that_keeps_failing_is_asked_less_and_less_often() {
+    let (notes, _) = integration(|nth| nth % 2 == 0).await;
+    let host = Arc::new(Connected::default());
+    let again = Duration::from_millis(20);
+    let relay = integrations_relay(&host, again);
+    host.connect("ses_one", &notes);
+    let mut one = Agent::start(&relay, "ses_one").await;
+    let started = std::time::Instant::now();
+    for _ in 0..4 {
+        assert!(!one.lists_look().await);
+        assert!(one.told(SOON).await);
+    }
+    assert!(started.elapsed() >= again * (1 + 2 + 4 + 8), "told again too soon: {:?}", started.elapsed());
     relay.shutdown().await;
 }

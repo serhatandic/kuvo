@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
 - A subagent keeps going, and keeps everything it wrote, when its conversation can't be saved for a moment because something else is using it.
