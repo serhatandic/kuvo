@@ -1429,9 +1429,11 @@ closes the socket.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
-  unacknowledged frames, at 15 fps at most.
-- While an agent works in a page, a viewer can't change the page's size; otherwise the latest view
-  or input sets it. A client asks you before it opens another app's URL. Vectors:
+  unacknowledged frames. Local HTTP viewers get up to 30 fps at display scale (up to 4× and
+  7680 × 4320 pixels). Remote viewers get up to 15 fps.
+- While an agent works in a page, a viewer can't change the page's size. Otherwise the latest local
+  view or input sets it while a local viewer is present, and remote pictures fit that viewport.
+  With only remote viewers the latest view or input sets it. A client asks you before it opens another app's URL. Vectors:
   `vectors/browser-view.json`.
 - Passkeys are unsupported: an explicit passkey request sends `Kuvo.passkeyAsked {targetId, host}`
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;

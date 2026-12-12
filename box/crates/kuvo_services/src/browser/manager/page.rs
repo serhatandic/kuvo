@@ -343,7 +343,7 @@ impl<'a> Context<'a> {
             json!({"working":false,"pages":[],"workers":[]}),
         );
         self.live.publish().await;
-        self.live.dirty(&self.p.target).await;
+        self.live.dirty(&self.p.target);
         self.live.restore_after_idle(&self.p.target).await;
     }
     async fn pause(&mut self) {

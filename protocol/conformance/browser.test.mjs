@@ -329,7 +329,11 @@ async function webPage(t,requests=[]){
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
   const login=`<!doctype html><title>Ask fixture</title><h1>Sign-in fixture</h1><button style="position:fixed;left:20px;top:10px;width:120px;height:32px;z-index:9" onclick="navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Use passkey</button><p id=passkey></p><button onclick="navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Look for passkeys quietly</button><label>Username <input autocomplete=username name=username></label><label>Password <input type=password autocomplete=current-password name=password></label><button onclick="document.getElementById('done').textContent='Sign-in entered'">Submit sign-in</button><p id=done></p><label>One-time code <input autocomplete=one-time-code name=code oninput="document.getElementById('codeDone').textContent='Code entered'"></label><p id=codeDone></p>`;
-  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/pictures"){
+    res.setHeader("content-type","text/html");
+    res.end('<title>Browser fixture</title><h1>Fixture</h1><script>let i=0;function tick(){document.querySelector("h1").textContent="Frame "+i++;requestAnimationFrame(tick)}tick()</script>');
+    return;
+  }if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -337,6 +341,151 @@ async function webPage(t,requests=[]){
 // The Chrome executable is a read-only fixture. The profile, downloads,
 // temporary files and every user setting it sees live in the scratch home.
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
+// Hold one screenshot on the way to real Chrome until the fixture has seen all
+// three inputs. A viewer that serializes them behind capture hits the fixture’s one-second deadline.
+async function pictureFixture(t, animated = false) {
+  const fs = await import("node:fs");
+  const {write, until} = await import("./adapter.mjs");
+  const {computer, relay} = await bench(t);
+  const box = await computer("Pictures", undefined, () => ({KUVO_BROWSER_IDLE:"1"}));
+  const build = path.join(box.home, "browser", "current");
+  const log = path.join(box.home, "browser", "home", "pictures.jsonl");
+  const chrome = fs.realpathSync(chromeBuild);
+  write(path.join(build,"chromium-version"), fs.readFileSync(path.join(chrome,"chromium-version")));
+  write(path.join(build,"chrome"), `#!${process.execPath}
+const fs = require("node:fs");
+const child = require("node:child_process").spawn(${JSON.stringify(path.join(chrome,"chrome"))}, process.argv.slice(2), {stdio:["ignore","inherit","inherit","pipe",4]});
+child.on("exit", code => process.exit(code ?? 1));
+let pending = "", held, inputs = 0;
+function release() {
+  if (!held) return;
+  fs.appendFileSync("pictures.jsonl", JSON.stringify({method:"released",inputs})+"\\n");
+  child.stdio[3].write(held+"\\0");
+  held = null;
+}
+const stream = fs.createReadStream(null, {fd:3,encoding:"utf8"});
+stream.on("end", () => child.stdio[3].end());
+stream.on("data", chunk => {
+  const parts = (pending + chunk).split("\\0");
+  pending = parts.pop();
+  for (const part of parts) {
+    const {method, params} = JSON.parse(part);
+    if (method === "Page.captureScreenshot" || method.startsWith("Input.")) {
+      fs.appendFileSync("pictures.jsonl", JSON.stringify({method,params,at:performance.now()})+"\\n");
+      if (method.startsWith("Input.")) inputs++;
+      else if (inputs === 0 && !held && fs.existsSync("hold")) { held = part; setTimeout(release, 1000); continue; }
+    }
+    child.stdio[3].write(part+"\\0");
+    if (inputs >= 3) release();
+  }
+});
+`);
+  fs.chmodSync(path.join(build,"chrome"), 0o755);
+  const record = await box.start().ready();
+  const view = await openView(record, true);
+  t.after(() => view.close());
+  const targetId = (await view.until(m => m.method === "Kuvo.pages" && m.params.pages.length)).params.pages[0].targetId;
+  const url = await webPage(t) + (animated ? "/pictures" : "");
+  view.send({id:1,method:"Kuvo.go",params:{targetId,input:url}});
+  assert.ok((await view.until(m => m.id === 1)).result);
+  await view.until(m => m.method === "Kuvo.pages" && m.params.pages.some(p => p.title === "Browser fixture"));
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").trim().split("\n").map(JSON.parse) : [];
+  return {box, relay, record, view, targetId, calls, until, hold:() => write(path.join(path.dirname(log),"hold"),"1")};
+}
+
+const pictureCases = {timeout:60000, skip:!chromeBuild || process.platform === "win32"};
+test("clicks, keys and wheel reach Chrome while a picture is pending", pictureCases, async t => {
+  const {view,targetId,calls,until,hold} = await pictureFixture(t,true);
+  hold();
+  view.send({method:"Kuvo.view",params:{targetId,width:400,height:240,scale:2}});
+  await until(() => calls().length, "No capture");
+  const start = performance.now();
+  for (const [id,params] of [
+    [2,{kind:"mouse",type:"mousePressed",x:10,y:10,button:"left",clickCount:1}],
+    [3,{kind:"key",type:"keyDown",key:"a",code:"KeyA"}],
+    [4,{kind:"wheel",x:10,y:10,deltaX:0,deltaY:50}],
+  ]) view.send({id,method:"Kuvo.input",params:{targetId,...params}});
+  for (const id of [2,3,4]) assert.ok((await view.until(m => m.id === id)).result);
+  t.diagnostic("Input batch acknowledged in "+Math.round(performance.now()-start)+" ms");
+  assert.equal(calls().find(c => c.method === "released").inputs, 3);
+  assert.deepEqual(calls().slice(0,4).map(c => c.method), ["Page.captureScreenshot","Input.dispatchMouseEvent","Input.dispatchKeyEvent","Input.dispatchMouseEvent"]);
+  await view.until(m => m.binary);
+});
+
+function dimensions(binary) {
+  const n = binary.readUInt32BE();
+  const {width,height,frameId} = JSON.parse(binary.subarray(4,4+n)).params;
+  const jpeg = binary.subarray(4+n);
+  const sof = jpeg.indexOf(Buffer.from("ffc0","hex"));
+  assert.ok(sof > 0);
+  assert.deepEqual([jpeg.readUInt16BE(sof+7),jpeg.readUInt16BE(sof+5)], [width,height]);
+  return {width,height,frameId};
+}
+test("local browser pictures match the display on both sides of 600 points", pictureCases, async t => {
+  const {view,targetId,calls} = await pictureFixture(t);
+  const sizes = [];
+  const panels = [[400,2],[600,2],[601,2],[1200,2],[500,1.25],[480,3]];
+  for (const [width,scale] of panels) {
+    view.send({id:width,method:"Kuvo.view",params:{targetId,width,height:240,scale}});
+    assert.ok((await view.until(m => m.id === width)).result);
+    const picture = dimensions((await view.until(m => m.binary)).binary);
+    sizes.push([picture.width,picture.height,calls().at(-1).params.quality]);
+    view.send({method:"Kuvo.frameAck",params:{frameId:picture.frameId}});
+  }
+  t.diagnostic(JSON.stringify(sizes));
+  assert.deepEqual(sizes, panels.map(([w,scale]) => [w*scale,240*scale,88]));
+});
+test("relay browser pictures keep their size and frame limit alongside a local viewer", pictureCases, async t => {
+  const {box,relay,record,view,targetId,calls} = await pictureFixture(t,true);
+  const {relayDesktop} = await import("./paired.mjs");
+  const desktop = await relayDesktop(t,relay,box,box.connect(record),Buffer.alloc(32,91),401,"Viewer");
+  const remote = await desktop.socket("kuvo/browser/view");
+  assert.equal(remote.status,101);
+  t.after(() => remote.close());
+  const send = message => remote.send(JSON.stringify(message)+"\n");
+  async function resize(width,height) {
+    send({id:width,method:"Kuvo.view",params:{targetId,width,height,scale:2,maxFps:60}});
+    for (;;) {
+      const message = await remote.next();
+      assert.ok(!message.end);
+      if (message.text && JSON.parse(message.text).id === width) {
+        assert.ok(JSON.parse(message.text).result);
+        return;
+      }
+    }
+  }
+  async function frame() {
+    for (;;) {
+      const message = await remote.next();
+      assert.ok(!message.end);
+      if (message.binary) {
+        const picture = dimensions(message.binary);
+        send({method:"Kuvo.frameAck",params:{frameId:picture.frameId}});
+        return [picture.width,picture.height];
+      }
+    }
+  }
+  for (const width of [400,600,601,1200]) {
+    await resize(width,240);
+    const scale = width <= 600 ? 1 : 2;
+    assert.deepEqual(await frame(),[width*scale,240*scale]);
+    assert.equal(calls().at(-1).params.quality,width <= 600 ? 50 : 75);
+  }
+  for (let i = 0; i < 4; i++) await frame();
+  const times = calls().slice(-5).map(c => c.at);
+  t.diagnostic("Four relay intervals in "+Math.round(times[4]-times[0])+" ms");
+  assert.ok(times[4]-times[0] >= 4000/15);
+  view.send({id:2,method:"Kuvo.view",params:{targetId,width:600,height:240,scale:2}});
+  assert.ok((await view.until(m => m.id === 2)).result);
+  await resize(400,160);
+  assert.deepEqual(await frame(),[400,160]);
+  for (let i = 0; i < 3; i++) {
+    const picture = dimensions((await view.until(m => m.binary)).binary);
+    assert.deepEqual([picture.width,picture.height],[1200,480]);
+    view.send({method:"Kuvo.frameAck",params:{frameId:picture.frameId}});
+  }
+});
+
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t);const fs=await import("node:fs");const {write,until}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);

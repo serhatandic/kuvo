@@ -15,7 +15,10 @@ use std::{
     collections::{HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -25,7 +28,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const FRAME_POLICY: &str = include_str!("../../../../../resources/browser/frame-policy.js");
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
@@ -76,6 +78,12 @@ impl Default for Size {
         }
     }
 }
+pub(super) struct ViewerSize {
+    pub target: String,
+    size: Size,
+    local: bool,
+    used: Instant,
+}
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct ViewKey {
     target: String,
@@ -83,23 +91,28 @@ pub(super) struct ViewKey {
     height: u32,
     scale: u32,
     quality: u32,
+    local: bool,
 }
 #[derive(Clone)]
 struct View {
     key: ViewKey,
-    zoom: f64,
     fps: f64,
-    class: Arc<Mutex<Capture>>,
+    class: Arc<Capture>,
     last: Option<String>,
     inflight: HashSet<u64>,
     last_sent: Option<Instant>,
 }
 pub(super) struct Capture {
+    // Input must be able to request another picture while Chrome is still
+    // taking this one. Only other captures wait on the same class.
+    dirty: AtomicBool,
+    state: Mutex<CaptureState>,
+}
+struct CaptureState {
     next: Instant,
     floor: Instant,
     last: Option<Arc<Picture>>,
-    dirty: bool,
-    policy_id: String,
+    quiet: u32,
 }
 struct Picture {
     jpeg: Vec<u8>,
@@ -113,15 +126,31 @@ fn finite(value: &Value, default: f64, min: f64, max: f64) -> f64 {
     value.as_f64().unwrap_or(default).clamp(min, max)
 }
 impl Living {
-    async fn resize(&self, p: &Page, size: Size, by: &str) -> io::Result<()> {
+    async fn resize(&self, p: &Page, by: &str) -> io::Result<()> {
         let _gate = self.resize_gate.lock().await;
-        let previous = self.tabs.lock().await.sizes.get(&p.target).copied();
-        if previous == Some(size) {
+        let tabs = self.tabs.lock().await;
+        let size = if by == "viewer" {
+            if tabs.working.contains_key(&p.target) {
+                return Ok(());
+            }
+            // Chrome has one viewport per page. Other viewers fit that
+            // viewport into their own frame using capture's clip scale.
+            let Some(viewer) = tabs
+                .viewer_sizes
+                .values()
+                .filter(|v| v.target == p.target)
+                .max_by_key(|v| (v.local, v.used))
+            else {
+                return Ok(());
+            };
+            viewer.size
+        } else {
+            Size::default()
+        };
+        if tabs.sizes.get(&p.target) == Some(&size) {
             return Ok(());
         }
-        if by == "viewer" && self.tabs.lock().await.working.contains_key(&p.target) {
-            return Ok(());
-        }
+        drop(tabs);
         self.pipe.call("Emulation.setDeviceMetricsOverride",json!({"width":size.width,"height":size.height,"deviceScaleFactor":size.scale,"mobile":false}),Some(&p.session)).await?;
         self.pipe
             .call(
@@ -135,18 +164,14 @@ impl Living {
         Ok(())
     }
     pub(super) async fn agent_size(&self, p: &Page) {
-        let _ = self.resize(p, Size::default(), "agent").await;
+        let _ = self.resize(p, "agent").await;
     }
     pub(super) async fn restore_after_idle(self: &Arc<Self>, target: &str) {
         let mut tabs = self.tabs.lock().await;
         if let Some(old) = tabs.restores.remove(target) {
             old.cancel();
         }
-        if !tabs
-            .viewer_sizes
-            .values()
-            .any(|(page, _, _)| page == target)
-        {
+        if !tabs.viewer_sizes.values().any(|v| v.target == target) {
             return;
         }
         let token = self.pipe.stopping().child_token();
@@ -165,59 +190,57 @@ impl Living {
             if token.is_cancelled() {
                 return;
             }
-            let size = live
-                .tabs
-                .lock()
-                .await
-                .viewer_sizes
-                .values()
-                .filter(|(page, _, _)| page == &target)
-                .max_by_key(|(_, _, at)| *at)
-                .map(|(_, size, _)| *size);
-            if let Some(size) = size
-                && let Ok(page) = live.attach(&target).await
+            if let Ok(page) = live.attach(&target).await
                 && !token.is_cancelled()
             {
-                let _ = live.resize(&page, size, "viewer").await;
-                live.dirty(&target).await;
+                let _ = live.resize(&page, "viewer").await;
+                live.dirty(&target);
             }
         });
     }
-    fn class(&self, key: &ViewKey) -> Arc<Mutex<Capture>> {
+    fn class(&self, key: &ViewKey) -> Arc<Capture> {
         let mut classes = self.captures.lock().unwrap_or_else(|e| e.into_inner());
         classes.retain(|_, class| class.strong_count() > 0);
         if let Some(class) = classes.get(key).and_then(Weak::upgrade) {
             return class;
         }
-        let class = Arc::new(Mutex::new(Capture {
-            next: Instant::now(),
-            floor: Instant::now(),
-            last: None,
-            dirty: true,
-            policy_id: id(),
-        }));
+        let class = Arc::new(Capture {
+            dirty: AtomicBool::new(true),
+            state: Mutex::new(CaptureState {
+                next: Instant::now(),
+                floor: Instant::now(),
+                last: None,
+                quiet: 0,
+            }),
+        });
         classes.insert(key.clone(), Arc::downgrade(&class));
         class
     }
-    pub(super) async fn dirty(&self, target: &str) {
-        let classes: Vec<_> = self
+    pub(super) fn dirty(&self, target: &str) {
+        for class in self
             .captures
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|(key, _)| key.target == target)
             .filter_map(|(_, class)| class.upgrade())
-            .collect();
-        for class in classes {
-            class.lock().await.dirty = true;
+        {
+            class.dirty.store(true, Ordering::Relaxed);
         }
         self.changed.notify_waiters();
     }
     async fn capture(&self, view: &View) -> io::Result<(Option<Arc<Picture>>, Instant)> {
-        let mut class = view.class.lock().await;
-        let due = if class.dirty { class.floor } else { class.next };
+        let mut class = view.class.state.lock().await;
+        let due = if view.class.dirty.load(Ordering::Relaxed) {
+            class.floor
+        } else {
+            class.next
+        };
         if due > Instant::now() {
             return Ok((class.last.clone(), due));
+        }
+        if view.class.dirty.swap(false, Ordering::Relaxed) {
+            class.quiet = 0;
         }
         let target = &view.key.target;
         let p = self.attach(target).await?;
@@ -232,7 +255,12 @@ impl Living {
         let scale = (view.key.width as f64 / size.width as f64)
             .min(view.key.height as f64 / size.height as f64)
             * (view.key.scale as f64 / 100.0);
-        let scale = scale.min(size.scale);
+        let scale =
+            if view.key.local && (view.key.width, view.key.height) == (size.width, size.height) {
+                size.scale
+            } else {
+                scale.min(size.scale)
+            };
         let metrics = self
             .pipe
             .call("Page.getLayoutMetrics", json!({}), Some(&p.session))
@@ -251,38 +279,13 @@ impl Living {
         digest.update(x.to_le_bytes());
         digest.update(y.to_le_bytes());
         let digest = hex::encode(digest.finalize());
-        let now = kuvo_store::now_ms();
-        // The shared frame policy itself runs in an isolated Chrome world;
-        // ask its monotone due() clock for the next deadline, rather than polling.
-        let key = json!(class.policy_id);
-        let hash = json!(digest);
-        let fps = view.fps;
-        let source = FRAME_POLICY.replacen("export function", "function", 1);
-        let expression = format!(
-            "(function(){{ {source}\nconst all=globalThis.__kuvoPolicies??=Object.create(null);const policy=all[{key}]??=framePolicy();if ({dirty}) policy.dirty();const changed=policy.captured({hash},{now},{fps});let lo={now},hi={now}+2000;while(hi-lo>1){{const mid=Math.floor((lo+hi)/2);if(policy.due(mid))hi=mid;else lo=mid;}}return {{changed,next:hi}};}})()",
-            dirty = class.dirty
-        );
-        let tree = self
-            .pipe
-            .call("Page.getFrameTree", json!({}), Some(&p.session))
-            .await?;
-        let frame = tree["frameTree"]["frame"]["id"].clone();
-        let context = self
-            .pipe
-            .call(
-                "Page.createIsolatedWorld",
-                json!({"frameId":frame,"worldName":"kuvo-view"}),
-                Some(&p.session),
-            )
-            .await?;
-        let evaluated=self.pipe.call("Runtime.evaluate",json!({"expression":expression,"returnByValue":true,"contextId":context["executionContextId"]}),Some(&p.session)).await?;
-        let deadline = evaluated["result"]["value"]["next"]
-            .as_i64()
-            .unwrap_or(now + 1000);
-        class.floor = Instant::now() + Duration::from_secs_f64(1.0 / view.fps);
-        class.next = Instant::now() + Duration::from_millis((deadline - now).clamp(1, 2000) as u64);
-        class.dirty = false;
+        // Same idle backoff as frame-policy.js in older keepers, without
+        // three extra DevTools calls per picture or a document-bound clock.
+        let now = Instant::now();
+        class.floor = now + Duration::from_secs_f64(1.0 / view.fps);
         if class.last.as_ref().is_none_or(|last| last.digest != digest) {
+            class.quiet = 0;
+            class.next = class.floor;
             class.last = Some(Arc::new(Picture {
                 jpeg: data,
                 digest,
@@ -291,8 +294,16 @@ impl Living {
                 x,
                 y,
             }));
+        } else {
+            class.quiet = (class.quiet + 1).min(4);
+            class.next = now + Duration::from_millis(125 << class.quiet);
         }
-        Ok((class.last.clone(), class.next))
+        let next = if view.class.dirty.load(Ordering::Relaxed) {
+            class.floor
+        } else {
+            class.next
+        };
+        Ok((class.last.clone(), next))
     }
 }
 impl Browser {
@@ -396,6 +407,7 @@ async fn serve(
     };
     send(&socket, hello).await?;
     send(&socket, event("Kuvo.pages", live.page_facts().await)).await?;
+    let local = matches!(request.caller.transport(), Transport::Http { .. });
     let panel = prompts::client(&request).then(|| Panel {
         request,
         vault: browser
@@ -415,12 +427,12 @@ async fn serve(
     let mut queue = VecDeque::<Value>::new();
     let mut actions = JoinSet::new();
     let mut captures = JoinSet::new();
+    let mut sending_input = false;
     loop {
-        // A screenshot and isolated-world capture can span a document change.
-        // Finish that short capture before sending input or navigation; in
-        // particular, don't queue a new capture behind a modal page dialog.
+        // Preserve command order, but let input reach Chrome during capture.
+        // Navigation and view changes still wait for a stable document.
         if actions.is_empty()
-            && captures.is_empty()
+            && (captures.is_empty() || queue.front().is_some_and(|m| m["method"] == "Kuvo.input"))
             && let Some(message) = queue.pop_front()
         {
             let live = live.clone();
@@ -428,6 +440,7 @@ async fn serve(
             let connection = connection.clone();
             let mut working_view = view.clone();
             let panel = panel.clone();
+            sending_input = message["method"] == "Kuvo.input";
             let replaces = message["method"] == "Kuvo.view";
             actions.spawn(async move {
                 let result = command(
@@ -436,6 +449,7 @@ async fn serve(
                     &connection,
                     &message,
                     &mut working_view,
+                    local,
                     panel.as_ref(),
                 )
                 .await;
@@ -480,7 +494,7 @@ async fn serve(
                     let urgent=matches!(method,"Kuvo.frameAck"|"Kuvo.frameDropped"|"Kuvo.dialogAnswer"|"Kuvo.pages")
                         || method=="Kuvo.go"&&message["params"]["stop"]==true;
                     if urgent {
-                        let result=command(live,&socket.send,&connection,&message,&mut view,None).await;
+                        let result=command(live,&socket.send,&connection,&message,&mut view,local,None).await;
                         reply(&socket,&message,result).await?;
                         next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                     } else {
@@ -496,6 +510,7 @@ async fn serve(
                 }
             },
             completed=actions.join_next(),if !actions.is_empty()=>{
+                sending_input = false;
                 if let Some(Ok((message,replaces,working_view,result)))=completed {
                     if replaces&&result.is_ok(){
                         revision+=1;
@@ -512,7 +527,7 @@ async fn serve(
                 if value["method"]=="Kuvo.pages" && panel.is_some() && view.is_some() { prompt_due=true; }
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
             },Err(broadcast::error::RecvError::Lagged(_))=>{prompt_due=panel.is_some()&&view.is_some();send(&socket,event("Kuvo.pages",live.page_facts().await)).await?;},Err(_)=>break Ok(())},
-            ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()&&actions.is_empty()&&queue.is_empty()=>{
+            ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()&&(sending_input || (actions.is_empty()&&queue.is_empty()))=>{
                 let Some(viewing)=view.as_ref()else{next=None;continue;};
                 if viewing.inflight.len()>=2{next=None;continue;}
                 if let Some(last)=viewing.last_sent{let due=last+Duration::from_secs_f64(1.0/viewing.fps);if due>Instant::now(){next=Some(due);continue;}}
@@ -529,7 +544,8 @@ async fn serve(
                 let Some(viewing)=view.as_mut()else{continue;};
                 match captured{
                     Some(Ok((generation,Ok((picture,deadline))))) if generation==revision=>{
-                        next=Some(deadline);
+                        // A wake-up during capture takes precedence over idle backoff.
+                        next.get_or_insert(deadline);
                         if viewing.inflight.len()<2 && let Some(picture)=picture&&viewing.last.as_deref()!=Some(&picture.digest){
                             frame_id+=1;let frame=frame_message(json!({"targetId":viewing.key.target,"frameId":frame_id,"width":picture.width,"height":picture.height,"scrollX":picture.x,"scrollY":picture.y}),&picture.jpeg);
                             if relay&&picture.jpeg.len()>59000{if viewing.key.scale>100 {viewing.key.scale=(viewing.key.scale*80/100).max(100);}else{viewing.key.quality=viewing.key.quality.saturating_sub(10).max(20);}viewing.class=live.class(&viewing.key);viewing.last=None;next=Some(Instant::now()+Duration::from_millis(100));}
@@ -570,7 +586,7 @@ impl Drop for Viewer {
             let released_view = tabs
                 .viewer_sizes
                 .remove(&connection)
-                .map(|(target, _, _)| target);
+                .map(|viewer| viewer.target);
             let held: Vec<_> = tabs
                 .held
                 .iter()
@@ -681,6 +697,7 @@ async fn command(
     connection: &str,
     message: &Value,
     view: &mut Option<View>,
+    local: bool,
     panel: Option<&Panel>,
 ) -> io::Result<Value> {
     let name = text(&message["method"]);
@@ -763,7 +780,7 @@ async fn command(
             {
                 view.inflight.remove(&id);
                 if name == "Kuvo.frameDropped" {
-                    if text(&params["reason"]) == "oversize" {
+                    if !local && text(&params["reason"]) == "oversize" {
                         if view.key.scale > 100 {
                             view.key.scale = (view.key.scale * 80 / 100).max(100);
                         } else {
@@ -785,8 +802,8 @@ async fn command(
             let Some(target) = params["targetId"].as_str() else {
                 *view = None;
                 let old = live.tabs.lock().await.viewer_sizes.remove(connection);
-                if let Some((target, _, _)) = old {
-                    live.restore_after_idle(&target).await;
+                if let Some(old) = old {
+                    live.restore_after_idle(&old.target).await;
                 }
                 return Ok(json!({}));
             };
@@ -796,7 +813,12 @@ async fn command(
             let height = finite(&params["height"], 800., 100., 2160.).round() as u32;
             let mut scale = finite(&params["scale"], 1., 1., 2.);
             let mut quality = finite(&params["quality"], 75., 20., 90.).round() as u32;
-            if width <= 600 {
+            if local {
+                // Stay within the desktop decoder's 7680 × 4320 limit.
+                let limit = (7680. / width as f64).min(4320. / height as f64).min(4.);
+                scale = finite(&params["scale"], 1., 1., limit);
+                quality = 88;
+            } else if width <= 600 {
                 scale = 1.;
                 quality = quality.min(50);
             }
@@ -807,30 +829,41 @@ async fn command(
                 scale,
                 zoom,
             };
-            let old = live
-                .tabs
-                .lock()
-                .await
-                .viewer_sizes
-                .insert(connection.into(), (target.into(), size, Instant::now()));
-            if let Some((old, _, _)) = old
-                && old != target
+            let old = live.tabs.lock().await.viewer_sizes.insert(
+                connection.into(),
+                ViewerSize {
+                    target: target.into(),
+                    size,
+                    local,
+                    used: Instant::now(),
+                },
+            );
+            if let Some(old) = old
+                && old.target != target
             {
-                live.restore_after_idle(&old).await;
+                live.restore_after_idle(&old.target).await;
             }
-            live.resize(&p, size, "viewer").await?;
+            live.resize(&p, "viewer").await?;
+            let actual = live.tabs.lock().await.sizes.get(target).copied();
+            if let Some(actual) = actual.filter(|s| *s != size) {
+                socket.send(encode(event("Kuvo.viewport",json!({"targetId":target,"width":actual.width,"height":actual.height,"scale":actual.scale,"zoom":actual.zoom})))).await.map_err(|_| bad("The browser view closed."))?;
+            }
             let key = ViewKey {
                 target: target.into(),
                 width,
                 height,
                 scale: (scale * 100.).round() as u32,
                 quality,
+                local,
             };
             let class = live.class(&key);
             *view = Some(View {
                 key,
-                zoom,
-                fps: finite(&params["maxFps"], 15., 1., 15.),
+                fps: if local {
+                    finite(&params["maxFps"], 30., 1., 30.)
+                } else {
+                    finite(&params["maxFps"], 15., 1., 15.)
+                },
                 class,
                 last: None,
                 inflight: HashSet::new(),
@@ -978,22 +1011,11 @@ async fn command(
             live.navigation_state(&p).await;
         }
         "Kuvo.input" => {
-            if let Some(view) = view.as_ref().filter(|v| v.key.target == target) {
-                if let Some((_, _, at)) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
-                    *at = Instant::now();
+            if view.as_ref().is_some_and(|v| v.key.target == target) {
+                if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
+                    viewer.used = Instant::now();
                 }
-                let _ = live
-                    .resize(
-                        &p,
-                        Size {
-                            width: view.key.width,
-                            height: view.key.height,
-                            scale: view.key.scale as f64 / 100.0,
-                            zoom: view.zoom,
-                        },
-                        "viewer",
-                    )
-                    .await;
+                let _ = live.resize(&p, "viewer").await;
             }
             let kind = text(&params["kind"]);
             let method = match kind {
@@ -1133,6 +1155,6 @@ async fn command(
         }
         _ => return Err(bad("Unknown view command.")),
     }
-    live.dirty(&target).await;
+    live.dirty(&target);
     Ok(json!({}))
 }
