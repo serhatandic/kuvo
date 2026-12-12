@@ -113,16 +113,19 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
   const id = "ses_kuvoSkillAgy";
   try {
     const root = setup(h);
-    // An earlier release's projection: the same native profile with its copy record.
+    // An earlier release's copy record. It lists folders it copied and ones it found and left, so
+    // neither is claimed, also with the same files as the source.
     const oldProfile = path.join(h.home, "agents", "antigravity", "profile", "config", "skills");
-    skill(oldProfile, "disabled-proof", "two");
+    const listed = path.join(h.env.HOME, ".claude", "skills", "synced");
+    skill(listed, "listed-proof", "same");
+    skill(oldProfile, "listed-proof", "same");
+    write(path.join(oldProfile, "listed-proof", ".env"), "KEY=made-up");
     skill(oldProfile, "native-proof", "mine");
-    write(path.join(oldProfile, ".kuvo-code"), JSON.stringify({
-      "disabled-proof": path.join(root, "disabled-proof") + "\0" + "2:90:1",
-      // A legacy record could include a pre-existing same-name folder that
-      // the old copier skipped. It must not be claimed just from that record.
+    const record = JSON.stringify({
+      "listed-proof": path.join(listed, "listed-proof") + "\0" + "2:72:1",
       "native-proof": path.join(root, "disabled-proof") + "\0" + "2:90:1",
-    }));
+    });
+    write(path.join(oldProfile, ".kuvo-code"), record);
     h.seed(id, providers.agy);
     for (const text of ["First", "Second"]) h.script(text, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }]);
     let own;
@@ -131,6 +134,10 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
       const folder = path.join(start.env.GEMINI_HOME, "config", "skills");
       if (!own) own = path.join(folder, "native-proof");
       assert.equal(fs.readFileSync(path.join(own, "SKILL.md"), "utf8"), words("native-proof", "mine"));
+      const same = path.join(folder, "listed-proof");
+      assert.equal(fs.readFileSync(path.join(same, "SKILL.md"), "utf8"), words("listed-proof", "same"));
+      assert.deepEqual(fs.readdirSync(same).sort(), [".env", "SKILL.md", "scripts"]);
+      assert.equal(fs.readFileSync(path.join(folder, ".kuvo-code"), "utf8"), record);
       return { folder, started: start.pid };
     }, root, true);
     // A conversation with its own restrictive rules (such as the skill
