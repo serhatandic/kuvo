@@ -333,7 +333,7 @@ fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut Te
     // The next paste still applies the existing one-week cleanup.
     kuvo::pasted::save(&image, &pasted, now + Duration::from_secs(8 * 24 * 3600)).unwrap();
     assert!(!path.exists());
-    let mut app = open(cx, folder.path());
+    let app = open(cx, folder.path());
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
     assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
     landing.update(app.cx, |composer, cx| composer.send(cx));
