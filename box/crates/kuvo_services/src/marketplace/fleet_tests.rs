@@ -2094,6 +2094,128 @@ async fn two_different_older_skills_of_one_name_are_both_kept_and_an_identical_o
     server.abort();
 }
 
+/// Removing a shared skill takes the copies of it, one edited on its computer too (its edits are
+/// in Recently Deleted). A computer's own different skill by that name stays, listed and used
+/// there, and is deleted and restored there alone.
+#[tokio::test]
+async fn removing_a_shared_skill_leaves_a_computers_own_different_one() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, studio_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (lab, _, lab_relay) = computer(root.path(), "Lab", network, client, None).await;
+    let shared = older(&studio, "kept-notes", "Notes from the commits");
+    let had = tree(&shared);
+    older(&studio, "kept-tone", "Plain words");
+    // Desk's is identical, so it becomes the shared one; its copy of the other is edited there.
+    let identical = older(&desk, "kept-notes", "Notes from the commits");
+    assert!(!studio.share_legacy_skills().await);
+    assert_eq!(studio.installations.read().unwrap().skills.len(), 2);
+    assert_eq!(delivered(&studio, &desk).await, Vec::<String>::new());
+    assert!(identical.join(MARKETPLACE_SKILL).exists());
+    let edited = desk.skills.skills_dir.join("kept-tone");
+    std::fs::write(edited.join("SKILL.md"), "---\nname: kept-tone\ndescription: Edited here\n---\n").unwrap();
+    // Lab's is different, with a file of its own. So is one whose folder has another name.
+    let own = older(&lab, "kept-notes", "Notes from the tickets");
+    std::fs::write(own.join("example.txt"), "Only on Lab.").unwrap();
+    let renamed = lab.skills.skills_dir.join("my-tone");
+    std::fs::create_dir_all(&renamed).unwrap();
+    std::fs::write(renamed.join("SKILL.md"), "---\nname: kept-tone\ndescription: Lab's tone\n---\n").unwrap();
+    let (own_had, renamed_had) = (tree(&own), tree(&renamed));
+    assert_eq!(delivered(&studio, &lab).await, ["A skill named kept-notes is already installed on this computer."]);
+
+    for name in ["kept-notes", "kept-tone"] {
+        let path = format!("kuvo/marketplace/skills/{name}");
+        let (_, page) = ask_at(&studio, http::Method::GET, &path, None).await;
+        let (status, answer) = ask_at(&studio, http::Method::DELETE, &path, Some(json!({"was": page["revision"]}))).await;
+        assert_eq!((status, answer["problems"].clone()), (200, json!([])), "{answer}");
+    }
+    let archived = |svc: &MarketplaceService, name: &str| {
+        svc.skills.skill_trash_entries().into_iter().find(|entry| entry["folder"] == name)
+            .map(|entry| svc.skills.trash_dir.join(entry["id"].as_str().unwrap()))
+    };
+    // (Twice: the same list again, as after a restart, changes nothing more.)
+    for _ in 0..2 {
+        assert_eq!(delivered(&studio, &desk).await, Vec::<String>::new());
+        assert_eq!(delivered(&studio, &lab).await, Vec::<String>::new());
+    }
+    assert!(!shared.exists() && !identical.exists() && !edited.exists());
+    let mut gone = tree(&archived(&desk, "kept-notes").expect("Desk's copy is in Recently Deleted"));
+    assert!(gone.remove(MARKETPLACE_SKILL).is_some());
+    assert_eq!(gone, had);
+    let edits = std::fs::read_to_string(archived(&desk, "kept-tone").unwrap().join("SKILL.md")).unwrap();
+    assert!(edits.contains("Edited here"));
+    let off = |svc: &MarketplaceService| kuvo_store::skills::removed(&svc.home).into_iter().collect::<Vec<_>>();
+    assert_eq!(off(&desk), ["kept-notes", "kept-tone"]);
+
+    // Lab's own stay as they were, for its agents and in its list, and aren't shared.
+    assert_eq!((tree(&own), tree(&renamed)), (own_had.clone(), renamed_had));
+    assert!(!lab.skills.skills_dir.join("kept-tone").exists(), "only the shared copy went");
+    assert_eq!(archived(&lab, "kept-notes"), None);
+    assert_eq!(off(&lab), Vec::<String>::new());
+    assert_eq!(row(&lab, "kept-notes").await["detail"], "Only on Lab");
+    assert!(!lab.share_legacy_skills().await);
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+
+    // Deleted on Lab: to its own Recently Deleted, and back from it, changing nothing shared.
+    let state = lab.installations.read().unwrap();
+    let path = "kuvo/marketplace/skills/kept-notes";
+    let (status, page) = ask_at(&lab, http::Method::GET, path, None).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(ask_at(&lab, http::Method::DELETE, path, Some(json!({"was": "an older one"}))).await.0, 409);
+    assert_eq!(tree(&own), own_had);
+    assert_eq!(ask_at(&lab, http::Method::DELETE, path, Some(json!({"was": page["revision"]}))).await.0, 200);
+    let away = archived(&lab, "kept-notes").expect("in Lab's Recently Deleted");
+    assert!(!own.exists());
+    assert_eq!(tree(&away), own_had);
+    assert_eq!(off(&lab), ["kept-notes"]);
+    let id = away.file_name().unwrap().to_str().unwrap();
+    let (status, answer) = ask_at(&lab, http::Method::POST, "kuvo/marketplace/skills/restore", Some(json!({"id": id}))).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(tree(&own), own_had);
+    assert_eq!(off(&lab), Vec::<String>::new());
+    assert_eq!(lab.installations.read().unwrap(), state);
+    for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
+    server.abort();
+}
+
+/// What an older version left: a removal with no word of a shared skill still goes by name (to
+/// Recently Deleted), and one already archived by name stays there.
+#[tokio::test]
+async fn an_older_removal_without_a_shared_skill_goes_by_name_and_its_archives_stay() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, client, server) = provider().await;
+    let (lab, _, relay) = computer(root.path(), "Lab", network(false), client, None).await;
+    let local = older(&lab, "local-notes", "Deleted where it was");
+    let local_had = tree(&local);
+    let key = |n: u8| format!("00000000-0000-0000-0000-00000000000{n}");
+    let id = format!("kept-notes-{}", now_secs());
+    let away = lab.skills.trash_dir.join(&id);
+    std::fs::create_dir_all(&away).unwrap();
+    std::fs::write(away.join("SKILL.md"), "---\nname: kept-notes\ndescription: Lab's own\n---\n").unwrap();
+    let away_had = tree(&away);
+    let record = json!({"name": "kept-notes", "key": key(2), "folder": lab.skills.skills_dir.join("kept-notes"), "managed": false});
+    std::fs::write(lab.skills.trash_record_path(&id), record.to_string()).unwrap();
+    let list = lab.home.join("box/marketplace/standalone-v1.json");
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(&list, json!({"format": 1, "apps": [], "skills": [], "removedSkills": [
+        {"name": "local-notes", "key": key(1)},
+        {"name": "kept-notes", "key": key(2), "managed": {"origin": "created"}},
+    ]}).to_string()).unwrap();
+
+    assert_eq!(lab.reconcile(None, &[]).await, Vec::<String>::new());
+    assert!(!local.exists());
+    let entries = lab.skills.skill_trash_entries();
+    let gone = entries.iter().find(|entry| entry["folder"] == "local-notes").expect("in Recently Deleted");
+    assert_eq!(tree(&lab.skills.trash_dir.join(gone["id"].as_str().unwrap())), local_had);
+    assert_eq!(tree(&away), away_had);
+    assert!(lab.skills.trash_record_path(&id).exists());
+    assert_eq!(entries.len(), 2);
+    relay.stop().await;
+    server.abort();
+}
+
 /// One deleted on a computer from its own skills (to Recently Deleted there) isn't brought back
 /// to it by another computer's copy of it.
 #[tokio::test]
