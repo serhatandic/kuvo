@@ -260,11 +260,24 @@
     ]
   },
   {
+    "question": "Where can I browse bots in Marketplace?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Bots"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
     "question": "Where can I browse agents in Marketplace?",
     "path": [
       "Sidebar",
       "Marketplace",
-      "Agents"
+      "Bots"
     ],
     "platforms": [
       "mac",
