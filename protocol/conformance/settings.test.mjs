@@ -1465,9 +1465,11 @@ test("This Computer offers to stop Kuvo on a Mac, saying what stops and what sta
     const state=row(page.json,"state");
     return [state,state.actions.find(action=>action.id==="stop")];
   };
-  // Asked from elsewhere: it's stopped on the Mac itself.
+  // Asked from elsewhere: Kuvo Helper offers Stop even with no desktop app open.
   const [elsewhere,far]=await stopOf({});
-  assert.match(far.can.why,/itself\.$/);
+  assert.equal(far.title,"Stop Kuvo…");
+  assert.equal(far.confirm,undefined);
+  assert.match(far.can.why,/menu bar and choose “Stop Kuvo on this Mac…”\.$/);
   const denied=await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision});
   assert.equal(denied.status,403,denied.text);
   assert.equal(denied.json.message,far.can.why);
