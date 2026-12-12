@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Help explains how to install Kuvo on macOS, Windows and Linux, find bots in the Marketplace and manage wake-ups and watches in a bot’s conversation.
+
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 

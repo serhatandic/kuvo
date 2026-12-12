@@ -1,25 +1,18 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
 
 ## Make a bot
 
-Open **Bots** (⌃1) and click **+**. In **New Bot**:
+Click **+** beside **Bots** in the sidebar to open **New Bot**. Enter a **Name** and describe the job under **What should it help with?** Include when to work and what to report.
 
-- **Name**: what it's called, here and in group chats.
-- **Job**: what it does, in a line.
-- **Instructions**: what to do, when to do it, and what to report.
-- **Personality** and **Model**: how it talks, and what it thinks with.
-- **Computer**: the computer it lives and works on.
-- **Works in**: a folder of its own, or one of your projects.
+For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside **Suggestions** when available.
 
-Click **Create Bot**. For one that's set up already, click **Browse Agents** to pick a ready-made one in the Marketplace.
-
-<!-- picture: a bot's page with its wake-ups and recent sessions -->
+Choose the model, personality and computer, then click **Create Bot**.
 
 ## Memory
 
@@ -29,17 +22,17 @@ A bot keeps what it learns in a memory, in its own folder on its computer, so it
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.
 
-Its page shows what's scheduled under **Wake-ups & Watches**. Click one to see when it's next due, or to cancel it. Times follow the time zone in **Settings › General › Clock**.
+On the bot's page, click **Open bot chat**. In the conversation, click **Activity**. When there's a schedule, expand **Wake-ups & Watches** to see it. You can cancel a wake-up or remove a watch there. If the section is hidden, open **Settings › Appearance** and turn it on under **Activity Card**. Times follow the time zone in **Settings › General › Clock**.
 
 ## A bot's sessions
 
-Each time a bot works, it does so in a session of its own. Its page lists its **Recent sessions**. Open one to read it or reply, or click **New Session** to give it something now.
+To give a bot a new task, select its name in **Bots** and send a message in its conversation. If you're on the bot's settings page, click **Open bot chat** first. To see work it has done, click **Bot Settings** and open a session under **Recent Sessions** on the bot's page.
 
 ## Group chats
 
 A group chat brings a few bots together to talk something through.
 
-1. In **Bots**, click **New Group**.
+1. In **Bots**, click **+** beside **Group Chats** to open **New Group**.
 2. Give it a **Name**, say **What it's for**, and pick its bots.
 3. Click **Create Group**.
 

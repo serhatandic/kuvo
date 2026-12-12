@@ -1,7 +1,7 @@
 ---
 title: Privacy
 description: What Kuvo keeps, where it keeps it, and what leaves your computers.
-updated: 2026-11-27
+updated: 2026-12-12
 ---
 
 Kuvo has no account of its own and no servers that keep your work.
