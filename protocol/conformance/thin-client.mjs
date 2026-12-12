@@ -131,7 +131,8 @@ export const draw = {
   /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */
   workQueue: list => ({ empty: list.empty, badge: list.counts?.badge }),
   computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
-  bot: bot => ({ name: bot.name, state: bot.now?.state }),
+  /** A bot's row (what it's doing, else its job; its mark) and its model, as its box words them. */
+  bot: bot => ({ name: bot.name, state: bot.now?.state, line: bot.line?.words ?? bot.job, mark: bot.mark?.words, model: bot.modelWords }),
   /**
    * A conversation's Activity, from its one feed as the box sends it (#5196): the dot on its button
    * (`atWork`, the box's one rule: never a bot's other sessions, #5606), each session at work under

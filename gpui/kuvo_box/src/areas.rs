@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 
+use crate::bot_words;
 use crate::client::BoxClient;
 use crate::error::{Error, Result};
 use crate::paths::segment;
@@ -226,6 +227,48 @@ pub enum BotState {
     Asleep,
 }
 
+impl BotState {
+    /// The box's word for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BotState::Idle => "idle",
+            BotState::Working => "working",
+            BotState::Thinking => "thinking",
+            BotState::NeedsYou => "needsYou",
+            BotState::Blocked => "blocked",
+            BotState::Done => "done",
+            BotState::Asleep => "asleep",
+        }
+    }
+}
+
+impl BotNow {
+    /// As a row is worded from it.
+    pub fn doing(&self) -> bot_words::Doing<'_> {
+        bot_words::Doing {
+            state: self.state.name(),
+            working: self.working as u64,
+            asking: self.asking as u64,
+            waking: self.waking,
+            blocked_by: self.blocked_by.as_deref(),
+            finished: self.finished,
+        }
+    }
+}
+
+impl Bot {
+    /// The facts its row is worded from.
+    pub fn row(&self) -> bot_words::Row<'_> {
+        bot_words::Row {
+            doing: Some(self.now.doing()),
+            paused: self.paused,
+            unfinished: self.unfinished,
+            wake: self.wakes_short.as_deref().zip(self.wakes_words.as_deref()),
+            there: None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for BotState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         Ok(match Option::<String>::deserialize(deserializer)?.as_deref() {
@@ -272,6 +315,16 @@ pub struct Bot {
     /// What it's doing now.
     #[serde(default)]
     pub now: BotNow,
+    /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
+    /// box from before it worded them.
+    #[serde(default, deserialize_with = "lenient")]
+    pub line: Option<bot_words::Line>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub mark: Option<bot_words::Mark>,
+    /// Its model and effort in its box's words ("Opus 5.5 · High"). None: not known there yet, or
+    /// a box from before it worded them.
+    #[serde(default, rename = "modelWords")]
+    pub model_words: Option<String>,
     /// All of its job (`job` is its line).
     #[serde(default, rename = "jobDetails")]
     pub job_details: String,

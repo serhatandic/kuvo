@@ -74,6 +74,9 @@ test("each computer lists the bots the other told it of, with their look, job an
   assert.equal(farThere.computer, "Studio");
   assert.ok(["mac", "machine"].includes(farThere.kind), farThere.kind);
   assert.equal(farThere.away, undefined);
+  // (Worded here, whatever Studio runs: idle, so where it lives and no mark.)
+  assert.match(farThere.line?.words ?? "", /^(On Studio|Last active .+ · Studio)$/, JSON.stringify(farThere));
+  assert.equal(farThere.mark, undefined, JSON.stringify(farThere));
   assert.deepEqual(farThere.deletes.map(line => line.what), ["conversation", "folder", "wakes", "groups", "sessions"]);
   assert.match(farThere.deletes[1].words, /^Its folder, with its memory and what it made there, goes to (the Trash|Kuvo Code’s trash folder) on Studio\.$/);
   assert.equal(farThere.deletes[2].words, "Its wake-ups and watches are cancelled.");

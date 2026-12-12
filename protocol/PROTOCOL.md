@@ -673,6 +673,11 @@ failure `line`; a computer's `title`, `detail` and `notice`; account and service
 values (`reach`, `working`, `state`), never on the words. A write that sends `was` gets `409` if
 the session changed since it was read.
 
+A bot's row (`kuvo/bots`) is drawn as sent, one on another computer too. `line.waiting` is the part
+of `line.words` drawn as waiting on you; with `line.waking`, a client that can't hear the box shows
+`line.kept` (none: the job). `mark.kind` is open: none is drawn for one a client doesn't know. A
+refused change with `reason: "explained"` says all there is to say in its `message`: shown alone.
+
 A conversation's page says what a client would otherwise word or count (#5615). A turn's end
 (`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
 that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's tool steps and
