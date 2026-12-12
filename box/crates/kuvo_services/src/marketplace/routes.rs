@@ -1107,7 +1107,8 @@ impl MarketplaceService {
             if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
             let skills = self.skills.clone();
             return match tokio::task::spawn_blocking(move || skills.trash_own(&f.folder)).await {
-                Ok(Ok(())) => (200, json!({ "problems": self.project_skills(&state, &[]) })),
+                // (The list as it is now: it can have changed while the move waited for the lock.)
+                Ok(Ok(())) => (200, json!({ "problems": self.installations.project_skills(None, &[]) })),
                 Ok(Err(e)) => no(e.status, &e.message),
                 Err(e) => no(502, &e.to_string()),
             };
@@ -1146,8 +1147,9 @@ impl MarketplaceService {
         }
         match self.skills.restore_trashed(id).await {
             Ok(_) => {
-                // (Its name may be a removed shared skill's: this computer's agents have it again.)
-                if let Ok(state) = self.read_state() { self.project_skills(&state, &[]); }
+                // (Its name may be a removed shared skill's: this computer's agents have it again.
+                // The list is read under the lock, as it is now.)
+                self.installations.project_skills(None, &[]);
                 (200, json!({}))
             }
             Err((status, body)) => (status.as_u16(), body),
