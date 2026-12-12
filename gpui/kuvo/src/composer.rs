@@ -604,7 +604,8 @@ impl Composer {
     fn write_again(&mut self, written: Written, cx: &mut Context<Self>) {
         let Written { words, pasted, files, names, quotes } = written;
         self.put_text(words, pasted.into_iter().map(|(from, to)| from..to).collect(), false, cx);
-        self.attach_as(files.into_iter().filter(|file| file.exists()), names, cx);
+        // A drive can be away. Keep every reference in place until Send or removal.
+        self.attach_as(files, names, cx);
         self.set_quotes(quotes.into_iter().map(|(text, response)| Quote { text, response }).collect(), cx);
         cx.notify();
     }
@@ -1768,7 +1769,7 @@ impl Composer {
                     cx,
                     move || {
                         // (Its files read first: one that can't go starts nothing.)
-                        draft.files = names::named_files(kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted))?, &paths, &names);
+                        draft.files = message_files(&paths, &names, here, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
                         let sent = (!client.advertises(kuvo_box::queue::DELIVERY_FEATURE))
                             .then(|| client.send_draft(&started.session, &draft, None).map_err(|error| error.to_string()));
@@ -1923,8 +1924,8 @@ impl Composer {
         let work = move || {
             let mut draft = draft;
             if carried.get().is_none() {
-                let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(NotNow::Refused)?;
-                let _ = carried.set(names::named_files(files, &paths, &names));
+                let files = message_files(&paths, &names, here, &pasted).map_err(NotNow::Refused)?;
+                let _ = carried.set(files);
             }
             draft.files = carried.get().cloned().unwrap_or_default();
             let quote = |words: &str| quoting::message(&quotes, words);
@@ -2420,15 +2421,17 @@ impl Composer {
     /// send; one already here isn't added twice. The pictures' names among them are in the words
     /// already.
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
-        self.attach_as(paths, Vec::new(), cx);
+        self.attach_as(paths.into_iter().filter(|path| !path.is_dir()), Vec::new(), cx);
     }
 
-    /// The same, each under the name its words already write it as (`names`), where it's free.
+    /// Restore previously attached files under their saved names, even when a path
+    /// no longer resolves to a file. Send checks that it can still be read.
     pub(crate) fn attach_as(&mut self, paths: impl IntoIterator<Item = PathBuf>, names: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
+        self.sync_names();
         self.wanted.extend(names);
         let mut added = Vec::new();
         for path in paths {
-            if !path.is_dir() && !self.attached.contains(&path) {
+            if !self.attached.contains(&path) {
                 self.attached.push(path.clone());
                 added.push(path);
             }
@@ -3345,6 +3348,22 @@ fn mentioned(text: &str, name: &str) -> bool {
         let after = text[at + name.len()..].chars().next();
         after.is_none_or(|c| !c.is_alphanumeric())
     })
+}
+
+/// Runs off the window thread before starting a conversation or sending a message.
+/// Local paths go as references, so check them here. The existing byte transfer
+/// checks pasted pictures and files going to another computer.
+fn message_files(paths: &[PathBuf], names: &[(PathBuf, String)], here: bool, pasted: &Path) -> Result<Vec<File>, String> {
+    if here {
+        for path in paths.iter().filter(|path| !path.starts_with(pasted)) {
+            if !path.is_file() || std::fs::File::open(path).is_err() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Err(format!("“{name}” couldn’t be read."));
+            }
+        }
+    }
+    let files = kuvo_box::parts::carried(paths, here, &|path| path.starts_with(pasted))?;
+    Ok(names::named_files(files, paths, names))
 }
 
 /// A `file://` path's escapes decoded.
