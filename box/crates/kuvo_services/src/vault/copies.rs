@@ -694,21 +694,27 @@ impl Fleet {
         Ok(())
     }
 
+    /// Refuses while a computer in the setup said it lacks one of `features`, naming each such one.
+    fn all_have(&self, features: &[&str]) -> Result<()> {
+        let view = self.peers.view();
+        let behind: Vec<&str> = view
+            .roster
+            .members
+            .iter()
+            .filter(|peer| features.iter().any(|feature| view.lacks(&peer.key, feature)))
+            .map(|peer| peer.name.as_str())
+            .collect();
+        if behind.is_empty() {
+            return Ok(());
+        }
+        Err(Error::refused(409, needs_update(&behind)))
+    }
+
     /// Only the current main decides the canonical item and its name. The
     /// proposal's previous revision is checked before writing either store.
     fn capable_setup(&self, setup: &VaultSetup) -> Result<()> {
         let view = self.peers.view();
-        if view
-            .roster
-            .members
-            .iter()
-            .any(|peer| view.lacks(&peer.key, FEATURE) || view.lacks(&peer.key, "vault.grants-default") || view.lacks(&peer.key, "vault.pause-setup"))
-        {
-            return Err(Error::refused(
-                409,
-                "Update the other computers before changing the setup-wide vault.",
-            ));
-        }
+        self.all_have(&[FEATURE, "vault.grants-default", "vault.pause-setup"])?;
         if !setup.main_here {
             let host = self.main(setup)?;
             if !view.relay_connected || view.standing(host.key, self.peers.now()).away() {
@@ -1764,6 +1770,27 @@ impl Fleet {
     }
 }
 
+/// Why the Vault can't change yet, wherever the item would be kept: the computers named run a Kuvo
+/// Code that can't follow the change.
+fn needs_update(names: &[&str]) -> String {
+    let mut each: Vec<&str> = Vec::new();
+    for name in names.iter().copied().filter(|name| !name.trim().is_empty()) {
+        if !each.contains(&name) {
+            each.push(name);
+        }
+    }
+    match each.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!(
+            "{} and {last} need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.",
+            rest.join(", ")
+        ),
+        _ => format!(
+            "{} needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.",
+            each.first().unwrap_or(&"Another computer")
+        ),
+    }
+}
+
 /// Stay off the async executor while Keychain or disk writes run: on the vault's own thread
 /// (`Resident::block`). What the work reads is moved there or shared, never another plaintext
 /// clone; see `lend`.
@@ -1786,4 +1813,20 @@ async fn lend<S: Send + 'static, T: Send + 'static>(
             Ok((lent, done))
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_update;
+
+    /// The computers that hold the Vault back are named, and nobody is sent to update them.
+    #[test]
+    fn a_vault_held_back_by_older_computers_names_them_and_says_they_update_by_themselves() {
+        assert_eq!(needs_update(&["Lab"]), "Lab needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.");
+        assert_eq!(needs_update(&["Lab", "Desk"]), "Lab and Desk need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.");
+        assert_eq!(needs_update(&["Lab", "Desk", "devbox"]), "Lab, Desk and devbox need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.");
+        // One listed twice while its setup is restored is one computer; one with no name is still said.
+        assert_eq!(needs_update(&["Lab", "Lab"]), needs_update(&["Lab"]));
+        assert_eq!(needs_update(&[""]), "Another computer needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.");
+    }
 }
