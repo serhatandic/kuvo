@@ -226,7 +226,8 @@ test("the model picker offers models that run and chooses a supported starting m
   ];
   const agents = await agentKnowledge(record);
   assert.deepEqual(answer.json, {
-    models: offered, providers: [{ id: "opencode", name: "OpenCode Zen" }], starred: [],
+    models: offered, providers: [{ id: "opencode", name: "OpenCode Zen",
+      group: { id: "opencode", name: "OpenCode", heading: "OpenCode Zen · through OpenCode" } }], starred: [],
     ...agents.fields, known: { engine: true, agents: agents.known }, starting: { ...ready, variant: "high" },
   });
   const defaults = await request(record, "GET", route + "?for=defaults");
@@ -266,7 +267,7 @@ test("the picker distinguishes free access from zero pricing and supplies an unn
   assert.deepEqual(answer.json.providers, [
     { id: "github-copilot", name: "GitHub Copilot" }, { id: "anthropic", name: "Anthropic" },
     { id: "opencode", name: "OpenCode Zen" }, { id: "private-gateway", name: "private-gateway" },
-  ]);
+  ].map(provider => ({ ...provider, group: { id: "opencode", name: "OpenCode", heading: `${provider.name} · through OpenCode` } })));
   here.engine.models.length = 0;
   here.engine.models.push({ providerID: "unavailable", id: "only", name: "Unavailable" });
   here.engine.integrations.push({ id: "unavailable", methods: [{ type: "key" }], connections: [] });

@@ -270,10 +270,7 @@ impl StandIn {
         let thinking = self.inside(Request::get("kuvo/settings/new-sessions"));
         let thinking = rows(&thinking).find(|row| row["id"] == "thinking").and_then(|row| row["value"].as_str()).filter(|level| *level != kuvo_protocol::settings_pages::new_sessions::AUTOMATIC).map(kuvo_protocol::settings_pages::new_sessions::thinking_title);
         let offered = offered.unwrap_or(Value::Null);
-        let choices: Vec<Value> = offered["models"].as_array().into_iter().flatten().filter_map(|model| {
-            let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);
-            Some(json!({ "id": format!("{provider}/{id}"), "title": model["name"].as_str().unwrap_or(id), "model": { "providerID": provider, "id": id } }))
-        }).collect();
+        let choices = kuvo_protocol::settings_pages::model_choices(&offered);
         let settings: [(&str, &[&str], &str, &str, &str); 3] = [
             ("new-model", &["model"], "Model for new sessions", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
             ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),

@@ -1,0 +1,149 @@
+use super::*;
+
+async fn picker_answer(models: Vec<Value>) -> Value {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let list = LocalSessions::start(engine.clone());
+    let accounts = vec![
+        json!({"id":"openai","name":"OpenAI"}),
+        json!({"id":"google","name":"Google"}),
+    ];
+    kept::keep(
+        home.path(),
+        &kept::Raw {
+            providers: accounts.clone(),
+            accounts,
+            models,
+            fallback: Some(Value::Null),
+        },
+    );
+    engine.offered_here(&list, None, false).await.unwrap()
+}
+
+fn model(name: &str, released: i64) -> Value {
+    json!({"providerID":"openai", "id":name.to_lowercase().replace(' ', "-"),
+           "name":name, "time":{"released":released}})
+}
+
+fn names(answer: &Value) -> Vec<&str> {
+    answer["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn providers_keep_their_own_identity_under_opencode() {
+    let answer = picker_answer(vec![
+        json!({"providerID":"google","id":"gemini"}),
+        model("GPT", 1),
+    ])
+    .await;
+    let providers = answer["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 2);
+    for (provider, (id, name)) in providers
+        .iter()
+        .zip([("openai", "OpenAI"), ("google", "Google")])
+    {
+        assert_eq!(provider["id"], id);
+        assert_eq!(
+            provider["group"],
+            json!({"id":"opencode","name":"OpenCode","heading":format!("{name} · through OpenCode")})
+        );
+    }
+}
+
+#[tokio::test]
+async fn general_models_precede_specialties_even_when_only_the_family_identifies_them() {
+    let mut specialized = model("Shield", 7);
+    specialized["family"] = json!("llama-safety");
+    let answer = picker_answer(vec![
+        model("GPT Healthcare Fast", 9),
+        model("GPT Healthcare", 8),
+        specialized,
+        model("GPT Cyber", 6),
+        model("Translation", 5),
+        model("GPT 5", 1),
+        model("GPT 6", 2),
+    ])
+    .await;
+    assert_eq!(
+        names(&answer),
+        [
+            "GPT 6",
+            "GPT 5",
+            "GPT Healthcare",
+            "GPT Healthcare Fast",
+            "Shield",
+            "GPT Cyber",
+            "Translation"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_speed_stays_with_its_base_even_when_it_was_released_later() {
+    let answer = picker_answer(vec![
+        model("Sol Ultrafast", 7),
+        model("Sol Flex", 6),
+        model("Sol Fast", 5),
+        model("Astra", 4),
+        model("Sol", 3),
+        model("Luna", 2),
+    ])
+    .await;
+    assert_eq!(
+        names(&answer),
+        [
+            "Astra",
+            "Sol",
+            "Sol Fast",
+            "Sol Flex",
+            "Sol Ultrafast",
+            "Luna"
+        ]
+    );
+}
+
+#[test]
+fn agent_lists_keep_speeds_together_and_specialties_last_without_release_dates() {
+    let account = crate::ModelAccount {
+        provider: "codex-cli".into(),
+        kind: "codex".into(),
+        id: "default".into(),
+        name: "Codex".into(),
+        short_name: "Codex".into(),
+        label: None,
+        signed_in_as: None,
+        plan: None,
+        installed: true,
+        signed_in: true,
+        complete: true,
+        removed: false,
+    };
+    let models = ["GPT-6 Cyber", "GPT-5", "GPT-6 Fast", "GPT-6"].map(|name| crate::AgentModel {
+        provider: account.provider.clone(),
+        id: name.into(),
+        name: name.into(),
+        aliases: vec![],
+        efforts: vec![],
+        default_effort: None,
+        speeds: vec![],
+        hidden: false,
+        retiring: false,
+        provisional: false,
+    });
+    let catalog = crate::AgentCatalog {
+        accounts: vec![account],
+        models: models.into(),
+        unavailable: vec![],
+        generations: Default::default(),
+    };
+    let rows = catalog.models().collect::<Vec<_>>();
+    assert_eq!(
+        names(&json!({"models":rows})),
+        ["GPT-6", "GPT-6 Fast", "GPT-5", "GPT-6 Cyber"]
+    );
+}
