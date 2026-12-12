@@ -8,7 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - If an agent’s process stops just as Kuvo updates, its turn now goes on after the update instead of ending as interrupted.
 
-- If Codex stops and starts again partway through a turn, your answer to one approval or question is never used for a different one.
+- If Codex, Grok or Antigravity stops and starts again partway through a turn, your answer to one approval or question is never used for a different one.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
