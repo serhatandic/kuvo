@@ -65,6 +65,9 @@ impl WorkBars {
     /// `session`'s mode as the box shows it, with this computer's (`here`).
     pub fn shown(&self, session: &str, here: &Here) -> Value {
         let picked = self.approvals.get(session).cloned().unwrap_or_else(|| here.default.clone());
+        if picked == "fullAccess" && !here.full_access {
+            return json!({ "approval": picked, "effective": "askFirst", "held": { "reason": "fullAccessOff", "why": approval::FULL_ACCESS_OFF }, "stored": true, "plan": false, "options": approval::options(false) });
+        }
         json!({ "approval": picked, "effective": picked, "stored": true, "plan": false, "options": approval::options(here.full_access) })
     }
 

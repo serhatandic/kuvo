@@ -2974,7 +2974,7 @@ impl ConversationView {
             };
             match in_place {
                 Some(in_place) => {
-                    // (Full Access picked on the row's mode chip is asked over what's in its place.)
+                    // (Full Access picked in the model card is asked over what's in its place.)
                     over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
                     let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                     div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
