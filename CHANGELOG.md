@@ -26,6 +26,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 - You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
+- The usage ring no longer shows an account as having room when one of its limits has reset and hasn't been read since. It stays grey until that limit is read again.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 
