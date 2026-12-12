@@ -901,7 +901,10 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
                 .child(kuvo_ui::Meter::new(meter.share).color(color))
-                .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
+                .children(resets.map(|resets| {
+                    let selector = format!("{key}-window-{ix}-{resets}");
+                    div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)
+                }))
         }))
         .into_any_element()
 }

@@ -62,6 +62,9 @@ pub(super) struct Page {
     pub sending: Vec<String>,
     /// Reads again of an item whose computer answers but whose read didn't bring the rest.
     pub rereads: u8,
+    /// When it was last read for its ages, and the moment it's next read for them (ms).
+    pub ages_read: f64,
+    pub ages_due: Option<f64>,
     /// The note being written again in its place (its id), in its own box; and whether its
     /// change is on its way.
     pub note_editing: Option<(String, Entity<Composer>)>,
@@ -261,6 +264,8 @@ impl QueueView {
         let Shown::Item(id) = self.shown.clone() else { return };
         let new = self.page.filled.as_deref() != Some(&id);
         if new {
+            // (The last item's next read for its ages isn't this one's.)
+            self.tasks.remove("ages");
             self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), ..Page::default() };
             if let Some(comment) = &self.page.comment {
                 comment.update(cx, |composer, cx| {
@@ -289,6 +294,11 @@ impl QueueView {
                 self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
             }
         }
+    }
+
+    /// Whether something on the page is being written, or a change to an item is on its way.
+    pub(super) fn being_written(&self) -> bool {
+        self.page.writing.is_some() || self.page.editing_body || self.page.meanwhile.is_some() || self.page.note_editing.is_some() || !self.busy.is_empty()
     }
 
     /// Notes which field has the keyboard: one it leaves is saved.
@@ -394,7 +404,7 @@ impl QueueView {
                         if spot == Spot::Body {
                             this.page.editing_body = true;
                         }
-                        this.read(cx);
+                        this.read_newest(cx);
                     }
                     Err(error) => this.problem = Some(said(&error)),
                 }
@@ -510,7 +520,7 @@ impl QueueView {
                     Err(error) if still => {
                         this.problem = Some(said(&error));
                         // (Gone or changed meanwhile, as it may be: read again.)
-                        this.read(cx);
+                        this.read_newest(cx);
                     }
                     Err(_) => {}
                 }
@@ -563,6 +573,7 @@ impl QueueView {
     pub(super) fn item_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Shown::Item(id) = self.shown.clone() else { return div().into_any_element() };
         self.fill_page(cx);
+        self.keep_ages(cx);
         let Some(item) = self.item(&id).cloned() else {
             let (key, words) = match (&self.whole, &self.said) {
                 (Reading::Failed(why), _) => ("item-failed", format!("The item couldn’t be read: {why}")),

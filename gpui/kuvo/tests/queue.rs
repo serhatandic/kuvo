@@ -1552,7 +1552,10 @@ mod live {
         let (host, cx) = cx.add_window_view(|_, cx| Host { page: cx.new(|cx| QueueView::new(client, true, cx)) });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.simulate_resize(size(px(1280.), px(1600.)));
-        page.update(cx, |page, cx| page.set_said(Reading::Ready(said), cx));
+        page.update(cx, |page, cx| {
+            page.set_now(NOW);
+            page.set_said(Reading::Ready(said), cx);
+        });
         cx.run_until_parked();
         (page, cx)
     }
@@ -1586,8 +1589,9 @@ mod live {
         assert!(shown(cx, "queue-head") && shown(cx, "queue-search") && shown(cx, "queue-new"));
     }
 
-    /// The box words an open item's ages as they change, on the list it sends again then: the item
-    /// is read again with them, never left saying "5h ago" for hours.
+    /// A box from before `wordsChangeAt` words an open item's ages as they change on the list alone,
+    /// which it sends again then: the item is read again with them, never left saying "5h ago" for
+    /// hours.
     #[gpui::test]
     fn an_open_items_ages_are_read_again_when_the_box_words_them_anew(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1677,6 +1681,144 @@ mod live {
         let item = item_said(&stand_in, "wqi_234");
         assert_eq!((item["priority"].as_str(), item["due"].as_str(), item["status"].as_str()), (Some("high"), Some("2026-12-01"), Some("backlog")));
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").last(), Some(&json!({ "status": "backlog", "due": "2026-12-01" })));
+    }
+
+    const OPEN: &str = "kuvo/work-queue/items/wqi_231";
+
+    /// wqi_231 open, its first age changing 20 seconds from now.
+    fn aging<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<QueueView>, &'a mut VisualTestContext) {
+        stand_in.work_item_fixture("wqi_231", json!({ "wordsChangeAt": NOW + 20_000. }), None);
+        let (page, cx) = host(cx, stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        cx.run_until_parked();
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 1, "read as it opened");
+        (page, cx)
+    }
+
+    /// The clock comes to `at` ms after the item was opened.
+    fn comes_to(page: &Entity<QueueView>, cx: &mut VisualTestContext, at: f64) {
+        page.update(cx, |page, _| page.set_now(NOW + at));
+        cx.executor().advance_clock(std::time::Duration::from_secs(60));
+        cx.run_until_parked();
+    }
+
+    /// A comment's age changes while the item's last update reads as it did, so the list brings
+    /// nothing new: the item alone is read again, once, at the moment the box named.
+    #[gpui::test]
+    fn an_open_item_is_read_again_when_the_first_of_its_ages_changes(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = aging(cx, &stand_in);
+        let lists = stand_in.seen_at("GET", "kuvo/work-queue").len();
+        comes_to(&page, cx, 19_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 1, "no age has changed yet");
+        stand_in.work_item_fixture("wqi_231", json!({ "wordsChangeAt": NOW + 3_600_000. }), None);
+        comes_to(&page, cx, 20_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2, "read again as it changed");
+        comes_to(&page, cx, 600_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2, "not again before the next change");
+        comes_to(&page, cx, 3_600_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 3);
+        assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").len(), lists, "the whole list is never read for it");
+        // Back on the list, nothing is read for an item that isn't open.
+        page.update(cx, |page, cx| page.show(None, cx));
+        cx.run_until_parked();
+        comes_to(&page, cx, 7_200_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 3);
+    }
+
+    /// The description being written, and the item it's written over, stay through a read for ages,
+    /// also where the item was changed elsewhere meanwhile.
+    #[gpui::test]
+    fn a_read_for_ages_leaves_what_is_being_written(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = aging(cx, &stand_in);
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        cx.simulate_input("My words");
+        let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
+        assert!(written.contains("My words"));
+        let before = page.read_with(cx, |page, _| page.whole().cloned()).expect("the item");
+        stand_in.work_item_fixture("wqi_231", json!({ "body": "Changed elsewhere", "updated": { "at": NOW + 10_000., "by": { "user": true } } }), None);
+        comes_to(&page, cx, 20_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2);
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.item_fields().1.read(cx).text(), written);
+            assert_eq!(page.whole(), Some(&before));
+        });
+        assert!(bodies(&stand_in, "PATCH", OPEN).is_empty(), "nothing saved by itself");
+    }
+
+    /// The list as the box sends it again with the ages of `wqi_231` worded anew.
+    fn aged_list(stand_in: &StandIn) -> kuvo_box::work_queue::QueueSaid {
+        let mut list = BoxClient::new(stand_in.clone()).work_queue_view().expect("the stand-in's queue");
+        let row = list.items.iter_mut().find(|item| item.id == "wqi_231").expect("its row");
+        row.updated.at_words = Some("6h ago".into());
+        row.updated.at_short = Some("6h".into());
+        list
+    }
+
+    /// Where the box names the moment, that's the one read: the list coming with new ages isn't
+    /// another.
+    #[gpui::test]
+    fn an_open_item_with_its_moment_named_isnt_read_for_the_lists_ages_too(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = aging(cx, &stand_in);
+        let list = aged_list(&stand_in);
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(list), cx));
+        cx.run_until_parked();
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 1, "the list alone reads nothing");
+        stand_in.work_item_fixture("wqi_231", json!({ "wordsChangeAt": NOW + 3_600_000. }), None);
+        comes_to(&page, cx, 20_000.);
+        assert_eq!(stand_in.seen_at("GET", OPEN).len(), 2, "once, at its moment");
+    }
+
+    /// However the open item comes to be read again (its area shown again, an older box's list
+    /// wording its ages anew, its computer not bringing the rest at first), what's being written
+    /// and the item it's written over stay; saving then says it changed, and keeps the words.
+    #[gpui::test]
+    fn every_read_again_leaves_what_is_being_written(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        let aged = aged_list(&stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        cx.simulate_input("My words");
+        let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
+        assert!(written.contains("My words"));
+        let before = page.read_with(cx, |page, _| page.whole().cloned()).expect("the item");
+        let stays = |cx: &mut VisualTestContext, read: usize, how: &str| {
+            assert_eq!(stand_in.seen_at("GET", OPEN).len(), read, "{how}: read again");
+            page.read_with(cx, |page, cx| {
+                assert_eq!(page.item_fields().1.read(cx).text(), written, "{how}");
+                assert_eq!(page.whole(), Some(&before), "{how}");
+            });
+        };
+        stand_in.work_item_fixture("wqi_231", json!({ "body": "Changed elsewhere", "updated": { "at": NOW + 10_000., "by": { "user": true } } }), None);
+        page.update(cx, |page, cx| page.read(cx));
+        cx.run_until_parked();
+        stays(cx, 2, "its area shown again");
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(aged), cx));
+        cx.run_until_parked();
+        stays(cx, 3, "an older box's list");
+        stand_in.work_item_fixture("wqi_231", json!({ "partial": true }), None);
+        page.update(cx, |page, cx| page.read(cx));
+        cx.run_until_parked();
+        stays(cx, 4, "without the rest");
+        stand_in.work_item_fixture("wqi_231", json!({ "partial": null }), None);
+        cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+        cx.run_until_parked();
+        stays(cx, 5, "with the rest, a moment later");
+        assert!(bodies(&stand_in, "PATCH", OPEN).is_empty(), "nothing saved by itself");
+        // Saved over it: refused, said, and what's there now is read, the words still in their field.
+        keys(cx, "cmd-enter");
+        cx.run_until_parked();
+        assert!(shown(cx, "item-meanwhile"));
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.item_fields().1.read(cx).text(), written);
+            assert_eq!(page.whole().map(|whole| whole.body.as_str()), Some("Changed elsewhere"));
+        });
     }
 
     #[gpui::test]
