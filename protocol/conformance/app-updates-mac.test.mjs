@@ -383,22 +383,27 @@ test("where only an administrator may change the Mac's app, a version that doesn
   if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o755);
 });
 
-test("a Mac app put by another account where this one may change the folder isn't updated from this account, and says why", { skip: skip || REAL_ADMIN && "not with a real administrator", timeout: 300000 }, async t => {
+test("an account that can replace a read-only Mac app updates it without an administrator", { skip: skip || APPLICATIONS || REAL_ADMIN, timeout: 300000 }, async t => {
   const pc = await macComputer(t);
   const old = await pc.open();
-  // (Its folders read-only to this account, in a folder it may change: as another account's install.)
-  const contents = ["", "Contents", "Contents/MacOS", "Contents/Resources"].map(part => path.join(pc.app, part));
-  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o555);
-  t.after(() => { for (const folder of contents.reverse()) try { fs.chmodSync(folder, 0o755); } catch {} });
-  pc.offerMac("0.8.1");
-  pc.look();
-  const box = await pc.on("0.8.1");
-  await until(async () => /another account/.test((await pc.app_(box))?.said ?? ""), () => `it should say why\n${pc.log()}`, 60000);
-  assert.ok(pc.read("updater.json")?.includes('"updates":false'), "Sparkle updates it while Macs cross over");
-  pc.ask(old, "close");
-  await pc.gone(old);
-  assert.equal(pc.at(), "0.8.0");
-  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o755);
+  // Read-only stands in for another account's bundle. Keep its descriptor through the swap.
+  const original = fs.openSync(pc.app, "r");
+  try {
+    fs.fchmodSync(original, 0o555);
+    pc.offerMac("0.8.1");
+    pc.look();
+    await pc.on("0.8.1");
+    await pc.ready("0.8.1");
+    assert.equal(JSON.parse(pc.read("updater.json")).administrator, false);
+    pc.ask(old, "restart");
+    await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open without a password\n${pc.log()}`, 60000);
+    await pc.settled("0.8.1 should stay");
+    assert.equal(pc.at(), "0.8.1");
+    assert.ok(!fs.existsSync(path.join(pc.made, "admin.log")));
+  } finally {
+    fs.fchmodSync(original, 0o755);
+    fs.closeSync(original);
+  }
 });
 
 test("a new version not signed as the app is, or for a newer macOS, isn't used", { skip, timeout: 300000 }, async t => {

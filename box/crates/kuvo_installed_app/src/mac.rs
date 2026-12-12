@@ -11,6 +11,7 @@
 //!     placed                   the versions this put at the bundle's place last (one, or the two of a swap)
 //!     versions/v_0.8.1/bundle  a version's bundle that isn't where the app is (not named `.app`: macOS
 //!                              passes it over, and never opens it for Kuvo)
+//!     versions/v_0.8.1/shared  identity of a bundle kept beside the app during a same-folder exchange
 //!     updater.json             what the updater says to the app: whether it updates it here, and how
 //!     sparkle                  the app that opened last updates with Sparkle (its version before this)
 //! ```
@@ -24,6 +25,7 @@
 use std::{
     fs, io,
     io::Write as _,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -149,7 +151,7 @@ impl App {
         // (Kept in the versions, or beside the app by an administrator's swap, which goes back to it.)
         let beside = self.bundle().and_then(|bundle| Some(bundle.parent()?.join(KEPT).join(format!("v_{version}"))));
         let (info, bundle) = here.or_else(|| {
-            [Some(self.kept_bundle(version)), beside].into_iter().flatten().find_map(|kept| Some((Info::of(&kept).filter(|info| info.version == version)?, kept)))
+            [Some(self.kept_bundle(version)), self.bundle().and_then(|bundle| self.shared_bundle(&bundle, version)), beside].into_iter().flatten().find_map(|kept| Some((Info::of(&kept).filter(|info| info.version == version)?, kept)))
         })?;
         Some(info.program(&bundle)).filter(|program| program.is_file())
     }
@@ -254,10 +256,15 @@ impl App {
             return Ok(true);
         }
         // (Never over what this didn't put there, or a build to try: it's taken as what opens instead.)
-        if !self.placed().contains(&info.version) || !updates_itself(&bundle) || !self.mac_running().is_empty() {
+        if self.sparkle() || self.spot() != Spot::Writable || !self.placed().contains(&info.version) || !updates_itself(&bundle) || !self.mac_running().is_empty() {
             return Ok(false);
         }
         let new = self.kept_bundle(&want);
+        if !new.try_exists()? && self.shared_bundle(&bundle, &want).is_some() {
+            self.note_placed(&[&info.version, &want])?;
+            self.exchange_beside(&bundle, &info, &want, None)?;
+            return Ok(true);
+        }
         if Info::of(&new).is_none_or(|kept| kept.version != want || kept.id != info.id) {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("Kuvo {want} isn’t ready to be put in place")));
         }
@@ -266,6 +273,10 @@ impl App {
             versions::discard(&displaced)?;
         }
         self.note_placed(&[&info.version, &want])?;
+        if !writable(&bundle) {
+            self.exchange_beside(&bundle, &info, &want, Some(&new))?;
+            return Ok(true);
+        }
         swap(&bundle, &new)?;
         fs::rename(self.version_folder(&want), &displaced)?;
         let _ = fs::remove_file(displaced.join(versions::MADE_FROM));
@@ -286,17 +297,123 @@ pub fn spot(bundle: &Path, versions: &Path) -> Spot {
     if read_only(parent) {
         return Spot::Not("Kuvo is opened from a disk that can’t be changed, so it can’t update itself. Move it to Applications and open it from there.".into());
     }
-    use std::os::unix::fs::MetadataExt as _;
     let near = versions.ancestors().find_map(|folder| fs::metadata(folder).ok());
     if fs::metadata(parent).ok().zip(near).is_none_or(|(there, here)| there.dev() != here.dev()) {
         return Spot::Not("Kuvo is on another disk than your home folder, so it can’t update itself. Move it to Applications.".into());
     }
     match (writable(parent), writable(bundle)) {
         (true, true) => Spot::Writable,
+        (true, false) if can_exchange(bundle, parent) => Spot::Writable,
         // (Only where the account can't change the folder either: else it could put another bundle there,
         // or rename what an administrator keeps, between the question and what's run.)
         (false, _) => Spot::Administrator,
         (true, false) => Spot::Not("Kuvo was put in Applications by another account, so it can’t update itself from this one. Update it from that account, or move it to Applications from this one.".into()),
+    }
+}
+
+// MARK: A bundle another account put in Applications
+
+// macOS allows exchanging two directories in the same folder without write access
+// to the directories themselves. Moving one across folders would change its "..".
+// Ask about the actual rename rights too (Darwin sys/unistd.h).
+fn can_exchange(bundle: &Path, parent: &Path) -> bool {
+    const DELETE_OK: i32 = 1 << 12;
+    const APPEND_OK: i32 = 1 << 13;
+    parent.ends_with("Applications")
+        && fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir() && m.mode() & 0o002 == 0)
+        && fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir())
+        && access(parent, APPEND_OK)
+        && access(bundle, DELETE_OK)
+}
+
+// Keep only the identity of each bundle in its version folder. The sibling's name
+// alone is never evidence that it's ours. In particular, neither the administrator's
+// directory nor a symlink or a replacement with the right Info.plist will do.
+const SHARED: &str = "shared";
+
+fn identity(bundle: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(bundle)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other("expected an app directory"));
+    }
+    Ok(format!("{}-{}-{}", meta.dev(), meta.ino(), meta.uid()))
+}
+
+impl App {
+    fn shared_bundle(&self, bundle: &Path, version: &str) -> Option<PathBuf> {
+        let note = fs::read_to_string(self.version_folder(version).join(SHARED)).ok()?;
+        let (key, expected) = note.split_once(' ')?;
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            return None;
+        }
+        let other = bundle.with_file_name(format!(".kuvo-{key}"));
+        (identity(&other).ok()? == expected).then_some(other)
+    }
+
+    fn exchange_beside(&self, bundle: &Path, at: &Info, want: &str, ready: Option<&Path>) -> io::Result<()> {
+        let parent = bundle.parent().unwrap();
+        let original = identity(bundle)?;
+        if !can_exchange(bundle, parent) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if let Some(ready) = ready {
+            if fs::symlink_metadata(ready)?.uid() != effective_uid() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let key = identity(ready)?;
+            let other = bundle.with_file_name(format!(".kuvo-{key}"));
+            // Record both sides before moving anything. After either atomic rename
+            // the version in question can be found by its original identity.
+            for (version, id) in [(want, &key), (&at.version[..], &original)] {
+                let folder = self.version_folder(version);
+                write_whole(&folder.join(SHARED), &format!("{key} {id}"))?;
+                sync(&folder);
+            }
+            sync(&self.versions());
+            rename(ready, &other, libc::RENAME_EXCL)?;
+        }
+        let changed = || io::Error::other("the apps in Applications changed during the update");
+        let other = self.shared_bundle(bundle, want).ok_or_else(changed)?;
+        if Info::of(&other).is_none_or(|info| info.version != want || info.id != at.id) {
+            return Err(changed());
+        }
+        // After an interrupted move the live app must still be the exact directory
+        // recorded for rollback. Another copy of the same release isn't enough.
+        let staged = identity(&other)?;
+        let forward = other == bundle.with_file_name(format!(".kuvo-{staged}"));
+        if forward {
+            let recorded = fs::read_to_string(self.version_folder(&at.version).join(SHARED))?;
+            if recorded != format!("{staged} {original}") {
+                return Err(changed());
+            }
+            verify(bundle, &other).map_err(io::Error::other)?;
+        }
+        // Check the actual replacement in the shared folder, also on recovery and
+        // on the way back. Never delete or change permissions on what's left there.
+        verify(&other, bundle).map_err(io::Error::other)?;
+        if !self.mac_running().is_empty()
+            || identity(bundle)? != original
+            || Info::of(bundle).as_ref() != Some(at)
+            || self.shared_bundle(bundle, want).as_ref() != Some(&other)
+        {
+            return Err(changed());
+        }
+        swap(bundle, &other)?;
+        // After rollback reclaim only the candidate we moved out of our own
+        // version folder. No recursive removal, overwrite or chmod in Applications.
+        if !forward
+            && other == bundle.with_file_name(format!(".kuvo-{original}"))
+            && self.shared_bundle(bundle, &at.version).as_ref() == Some(&other)
+            && fs::symlink_metadata(&other).is_ok_and(|m| m.uid() == effective_uid())
+        {
+            let _ = rename(&other, &self.kept_bundle(&at.version), libc::RENAME_EXCL);
+        }
+        let _ = fs::remove_file(self.version_folder(want).join(versions::MADE_FROM));
+        self.note_placed(&[want])?;
+        if writable(bundle) {
+            touch(bundle);
+        }
+        Ok(())
     }
 }
 
@@ -388,7 +505,7 @@ pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &(dyn Fn(&[String])
 
 fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> i32 {
     // (Where only an administrator may change it, they're asked now, as a person pressed Restart.)
-    let for_admin = (app.says().is_some_and(|says| says.administrator) || app.spot() == Spot::Administrator).then(|| {
+    let for_admin = (app.spot() == Spot::Administrator).then(|| {
         let (have, want) = (Info::of(bundle)?.version, app.current()?);
         (have != want).then_some(())?;
         let _ = app.note_placed(&[&have, &want]);
@@ -493,8 +610,7 @@ pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
     // (Only this very app's: the program that runs is its own, from the bundle the account can't change.)
     let own = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.parent()?.to_owned())).and_then(|own| Info::of(&own));
     let Some(first) = Info::of(&bundle).filter(|info| (info.version == *have || info.version == *want) && own.as_ref().is_some_and(|own| own.id == info.id)) else { return 2 };
-    // SAFETY: a plain call.
-    let me = unsafe { libc::geteuid() };
+    let me = effective_uid();
     // (Never where the app in place isn't signed by a team: then nothing says a bundle is Kuvo's. Only a
     // test runs this as an account of its own.)
     if me == 0 && team(&bundle).is_none() {
@@ -588,6 +704,11 @@ fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &st
     Ok(())
 }
 
+fn effective_uid() -> u32 {
+    // SAFETY: a plain call.
+    unsafe { libc::geteuid() }
+}
+
 fn unsafe_getegid() -> u32 {
     // SAFETY: a plain call.
     unsafe { libc::getegid() }
@@ -650,11 +771,15 @@ fn older(one: &str, other: &str) -> bool {
 
 /// Swaps two folders in one step: each is where the other was.
 pub fn swap(one: &Path, other: &Path) -> io::Result<()> {
+    rename(one, other, libc::RENAME_SWAP)
+}
+
+fn rename(one: &Path, other: &Path, flags: libc::c_uint) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
     let (one_c, other_c) = (c(one)?, c(other)?);
     // SAFETY: two paths, as renamex_np takes them.
-    if unsafe { libc::renamex_np(one_c.as_ptr(), other_c.as_ptr(), libc::RENAME_SWAP) } != 0 {
+    if unsafe { libc::renamex_np(one_c.as_ptr(), other_c.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
     for folder in [one.parent(), other.parent()].into_iter().flatten() {
@@ -673,10 +798,14 @@ fn touch(bundle: &Path) {
 }
 
 fn writable(path: &Path) -> bool {
+    access(path, libc::W_OK)
+}
+
+fn access(path: &Path, mode: i32) -> bool {
     use std::os::unix::ffi::OsStrExt as _;
     std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| {
         // SAFETY: a path, as access takes it.
-        unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+        unsafe { libc::access(path.as_ptr(), mode) == 0 }
     })
 }
 
@@ -776,8 +905,142 @@ mod tests {
         assert!(older("15.7", "26.0") && !older("26.0", "26") && !older("26.1", "26.0"));
     }
 
-    /// An administrator is asked only where the account can't change the folder the app is in; an app another
-    /// account put in a folder this one can change isn't updated from it.
+    // A read-only bundle stands in for one installed by a different account. Both
+    // programs are inert copies of the test binary, signed ad hoc without an identity.
+    struct ReadOnlyFixture(fs::File);
+
+    impl Drop for ReadOnlyFixture {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+            self.0.set_permissions(fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn shared_install(root: &Path) -> (App, PathBuf, ReadOnlyFixture) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let app = App::mac(root.join("app"));
+        let plist = PLIST.replace("26.0", "13.0");
+        let there = bundle(&root.join("Applications"), &plist);
+        let next = bundle(root, &plist.replace("0.8.1", "0.8.2"));
+        for path in [&there, &next] {
+            fs::copy(std::env::current_exe().unwrap(), path.join("Contents/MacOS/kuvo")).unwrap();
+            assert!(std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(path).status().unwrap().success());
+        }
+        fs::set_permissions(&there, fs::Permissions::from_mode(0o555)).unwrap();
+        app.note_bundle(&there).unwrap();
+        assert!(app.adopt().unwrap());
+        fs::create_dir_all(app.version_folder("0.8.2")).unwrap();
+        fs::rename(next, app.kept_bundle("0.8.2")).unwrap();
+        app.select("0.8.2", Some("0.8.1")).unwrap();
+        let fixture = ReadOnlyFixture(fs::File::open(&there).unwrap());
+        (app, there, fixture)
+    }
+
+    #[test]
+    fn a_shared_install_updates_and_goes_back_without_an_administrator() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        let original = fs::metadata(&there).unwrap().ino();
+        assert_eq!(app.spot(), Spot::Writable);
+        assert!(app.put_in_place().unwrap());
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.2");
+        let restarted = App::mac(app.folder());
+        assert!(restarted.adopt().unwrap());
+        restarted.select("0.8.1", None).unwrap();
+        assert!(restarted.put_in_place().unwrap());
+        assert_eq!(fs::metadata(&there).unwrap().ino(), original);
+        assert!(!writable(&there));
+        assert_eq!(Info::of(&app.kept_bundle("0.8.2")).unwrap().version, "0.8.2");
+    }
+
+    #[test]
+    fn a_shared_install_recovers_either_side_of_the_exchange() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        assert!(app.put_in_place().unwrap());
+        let other = app.program("0.8.1").unwrap().ancestors().nth(3).unwrap().to_owned();
+        // Power lost after moving the candidate beside the old app, before exchanging them.
+        swap(&there, &other).unwrap();
+        app.note_placed(&["0.8.1", "0.8.2"]).unwrap();
+        let restarted = App::mac(app.folder());
+        assert!(restarted.adopt().unwrap());
+        assert!(restarted.put_in_place().unwrap());
+        assert_eq!(restarted.bundle_info().unwrap().version, "0.8.2");
+        // Power lost after exchanging them, before recording completion.
+        app.note_placed(&["0.8.1", "0.8.2"]).unwrap();
+        let restarted = App::mac(app.folder());
+        assert!(restarted.adopt().unwrap());
+        restarted.select("0.8.1", None).unwrap();
+        assert!(restarted.put_in_place().unwrap());
+        assert_eq!(restarted.bundle_info().unwrap().version, "0.8.1");
+    }
+
+    #[test]
+    fn a_shared_install_wont_resume_over_a_different_copy_of_the_same_release() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        assert!(app.put_in_place().unwrap());
+        let other = app.program("0.8.1").unwrap().ancestors().nth(3).unwrap().to_owned();
+        swap(&there, &other).unwrap();
+        app.note_placed(&["0.8.1", "0.8.2"]).unwrap();
+        let original = there.with_extension("original");
+        fs::rename(&there, &original).unwrap();
+        assert!(std::process::Command::new("/usr/bin/ditto").arg(&original).arg(&there).status().unwrap().success());
+        let copy = ReadOnlyFixture(fs::File::open(&there).unwrap());
+        assert!(app.adopt().unwrap());
+        assert!(app.put_in_place().is_err());
+        assert_eq!(fs::metadata(&there).unwrap().ino(), copy.0.metadata().unwrap().ino());
+    }
+
+    #[test]
+    fn a_shared_install_requires_a_valid_rollback_before_it_updates() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        fs::write(there.join("Contents/MacOS/kuvo"), "damaged").unwrap();
+        assert!(app.put_in_place().is_err());
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.1");
+    }
+
+    #[test]
+    fn a_shared_install_never_overwrites_a_neighbor_or_uses_a_substitute_for_rollback() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        let key = identity(&app.kept_bundle("0.8.2")).unwrap();
+        let neighbor = there.with_file_name(format!(".kuvo-{key}"));
+        fs::write(&neighbor, "someone else's file").unwrap();
+        assert_eq!(app.put_in_place().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&neighbor).unwrap(), "someone else's file");
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.1");
+        fs::remove_file(&neighbor).unwrap();
+        assert!(app.put_in_place().unwrap());
+        app.select("0.8.1", None).unwrap();
+        let moved = neighbor.with_extension("moved");
+        fs::rename(&neighbor, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &neighbor).unwrap();
+        assert!(app.put_in_place().is_err());
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.2");
+        fs::remove_file(&neighbor).unwrap();
+        fs::rename(&moved, &neighbor).unwrap();
+        fs::write(neighbor.join("Contents/MacOS/kuvo"), "changed").unwrap();
+        assert!(app.put_in_place().is_err());
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.2");
+    }
+
+    #[test]
+    fn a_shared_install_leaves_sparkle_and_unsupported_locations_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        app.note_sparkle(true).unwrap();
+        assert!(!app.put_in_place().unwrap());
+        app.note_sparkle(false).unwrap();
+        fs::set_permissions(there.parent().unwrap(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(app.spot(), Spot::Not(_)));
+        assert!(!app.put_in_place().unwrap());
+        assert_eq!(app.bundle_info().unwrap().version, "0.8.1");
+        assert!(app.kept_bundle("0.8.2").exists());
+    }
+
     #[test]
     fn an_administrator_is_asked_only_where_the_apps_folder_is_closed_to_the_account() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -788,7 +1051,9 @@ mod tests {
         let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(spot(&there, &versions), Spot::Writable);
         mode(&there, 0o555);
-        assert!(matches!(spot(&there, &versions), Spot::Not(why) if why.contains("another account")));
+        assert_eq!(spot(&there, &versions), Spot::Writable);
+        mode(there.parent().unwrap(), 0o777);
+        assert!(matches!(spot(&there, &versions), Spot::Not(_)));
         mode(there.parent().unwrap(), 0o555);
         assert_eq!(spot(&there, &versions), Spot::Administrator);
         mode(there.parent().unwrap(), 0o755);
