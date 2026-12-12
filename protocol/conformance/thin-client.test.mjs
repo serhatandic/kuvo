@@ -295,17 +295,23 @@ describe("a client with no rules of its own", () => {
     // Usage: Refresh, and once Codex has been read its card says what to show.
     const refreshed = await client.refreshLimits();
     assert.equal(refreshed.status, 200, refreshed.text);
-    const card = await until(async () => {
-      const limits = (await client.limits()).json?.data;
-      const row = limits?.rows?.find(each => each.service === "codex");
-      return row?.card?.lines?.length && row.card;
+    const limits = await until(async () => {
+      const data = (await client.limits()).json?.data;
+      return data?.rows?.find(each => each.service === "codex")?.card?.lines?.length && data;
     }, async () => `Codex's card never filled in: ${JSON.stringify((await client.limits()).json?.data?.rows)}`, 45000, 250);
-    const drawn = draw.usageCard(card);
+    const drawn = draw.usageCard(limits.rows.find(each => each.service === "codex").card);
     assert.equal(drawn.title, "Codex · Plan not checked · you@example.test");
-    // (Each reset is a time the box gives, written out by no client's rule here: #5624.)
-    assert.deepEqual(drawn.lines.map(each => [each.title, each.words, each.times]),
-      [["5-hour", "60% left · resets ", [{ at: (reset - 2 * 86400) * 1000, as: "time" }]],
-        ["Weekly", "15% left · resets ", [{ at: reset * 1000, as: "time" }]]]);
+    // Each reset in the box's words, in its time zone (UTC here): the day and time, within a week.
+    const said = at => {
+      const [, day, time] = /^(\w{3}), .* (\d\d:\d\d):\d\d GMT$/.exec(new Date(at * 1000).toUTCString());
+      return `${day} ${time}`;
+    };
+    const [five, week] = [said(reset - 2 * 86400), said(reset)];
+    assert.deepEqual(drawn.lines.map(each => [each.title, each.words]),
+      [["5-hour", `60% left · resets ${five}`], ["Weekly", `15% left · resets ${week}`]]);
+    assert.equal(drawn.lines[1].resets, week);
+    // When to read them again: the box says when the first of its words changes.
+    assert.ok(limits.wordsChangeAt > Date.now() - 60000, String(limits.wordsChangeAt));
   });
 
   test("lists the computers, and reads this computer's page", { timeout: 60000 }, async () => {
@@ -498,7 +504,6 @@ describe("a client with no rules of its own", () => {
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
-    ["shows a usage card's reset times in the box's words", "#5624"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
     ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
   ]) test.todo(`${what} (${item})`);

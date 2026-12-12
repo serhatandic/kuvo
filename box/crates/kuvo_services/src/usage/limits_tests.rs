@@ -380,6 +380,31 @@ mod notice_and_peer_tests {
     }
 
     #[tokio::test]
+    async fn a_cards_resets_are_worded_in_your_time_zone_with_their_next_change() {
+        let (home, service, codex) = codex_fixture().await;
+        std::fs::create_dir_all(home.path().join("wakes")).unwrap();
+        std::fs::write(home.path().join("wakes/timezone"), "Asia/Tokyo").unwrap();
+        // START is Friday 17:00 in Tokyo.
+        let window = |id: &str, minutes, resets| Window {
+            id: id.into(), minutes: Some(minutes), resets_at: Some(resets), source: Source::Usage, ..weekly(START, 0.2)
+        };
+        let (five, week) = (START + 130 * MIN, START + 4 * 24 * 60 * MIN);
+        service.observe(codex, vec![window("primary", 300, five), window("secondary", 10080, week)], START).unwrap();
+        let answer = service.answer(START + 30_000);
+        let data = &answer["data"];
+        let resets = |window: &str| data["rows"][0]["card"]["lines"].as_array().unwrap().iter()
+            .find(|line| line["window"] == window).unwrap()["resets"].clone();
+        assert_eq!(resets("primary"), serde_json::json!({"text":"","at":five,"as":"in","tone":"muted",
+            "words":"2h 9m","wordsChangeAt":START + MIN + 1}));
+        assert_eq!((&resets("secondary")["words"], &resets("secondary")["at"]), (&"Tue 17:00".into(), &week.into()));
+        // The first to change anywhere on the cards: when they were read.
+        assert_eq!(data["rows"][0]["card"]["updated"][0]["words"], "Updated just now");
+        assert_eq!(data["wordsChangeAt"], START + MIN);
+        // Read again then, the words have moved on.
+        assert_eq!(service.answer(START + MIN)["data"]["rows"][0]["card"]["updated"][0]["words"], "Updated 1m ago");
+    }
+
+    #[tokio::test]
     async fn codex_prolite_turn_starts_the_week_after_an_idle_read() {
         let (_home, service, codex) = codex_fixture().await;
         let idle = Window { id: "secondary".into(), source: Source::Usage, ..weekly(START, 0.) };

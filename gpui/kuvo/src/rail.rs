@@ -52,6 +52,8 @@ pub const ATTEND_EVERY: Duration = Duration::from_secs(5 * 60);
 /// tick must take by the clock to say it did.
 const WAKE_TICK: Duration = Duration::from_secs(30);
 const WAKE_SLEPT: Duration = Duration::from_secs(60);
+/// A card's words are read again no more often than this, however many of them change by the clock.
+const WORDS_APART: Duration = Duration::from_secs(15);
 /// How the rings show while the coding agents restart: the last readings, quieter.
 const UPDATING_OPACITY: f32 = 0.5;
 /// How long the pointer rests on a ring before its card opens (one already open moves at once).
@@ -303,6 +305,10 @@ pub struct Rings {
     /// Redraws the rings when the next one's reading stops being current (its `freshUntil`), so it
     /// greys then, with or without word from the box.
     greying: Option<Task<()>>,
+    /// When the first of the cards' words changes, as the box said (`wordsChangeAt`), and the read
+    /// waiting for it while a card is open: the moment it was set for, and its timer.
+    words_change_at: Option<f64>,
+    wording: Option<(f64, Task<()>)>,
     /// The last read asked for on attention (`limits/attention`), and the one under way; watching
     /// for this computer waking from sleep.
     attended: Option<std::time::Instant>,
@@ -312,7 +318,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -403,6 +409,24 @@ impl Rings {
         });
     }
 
+    /// Reads the limits again when the first of the cards' words changes, as the box says, while a
+    /// card is open to show them. Asked for as it's drawn.
+    fn keep_words(&mut self, cx: &mut Context<Self>) {
+        let Some(due) = self.words_change_at.filter(|_| self.live && self.card.is_some()) else {
+            self.wording = None;
+            return;
+        };
+        if self.wording.as_ref().is_some_and(|(set, _)| *set == due) {
+            return;
+        }
+        let wait = Duration::from_millis((due - self.now()).max(0.).ceil() as u64).max(WORDS_APART);
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.read_again(cx)).ok();
+        });
+        self.wording = Some((due, timer));
+    }
+
     /// Reads the accounts now, off this thread, and schedules a fallback if no event comes.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
         if !self.live {
@@ -451,6 +475,7 @@ impl Rings {
                 self.rail = snapshot.rail;
                 self.box_reading = snapshot.refresh_pending;
                 self.ring_pins_version = snapshot.ring_pins_version;
+                self.words_change_at = snapshot.words_change_at;
                 self.agents = None;
                 // (A pin that's in the reading is done.)
                 let rail = self.rail.as_deref().unwrap_or_default();
@@ -850,6 +875,7 @@ impl Render for Rings {
             self.closing = None;
         }
         let card = self.card;
+        self.keep_words(cx);
         // An open card keeps the plan it opened at, the ring's then: pinning another to the ring
         // (or the box choosing another) doesn't change what's being read.
         if self.selected.is_none()
@@ -1297,7 +1323,14 @@ fn tone_color(tone: CardTone, cx: &App) -> Option<Hsla> {
 }
 
 /// A word as written here: its text, then its moment in this computer's time.
+///
+/// The box's words whole, where it sends them. Once a countdown or an age has changed since, it's
+/// counted on from its moment by the same rule until the box is read again.
 pub(crate) fn written(word: &CardWord, now: f64) -> String {
+    let passed = word.words_change_at.is_some_and(|at| now >= at);
+    if let Some(words) = word.words.as_ref().filter(|_| !passed || !matches!(word.written_as.as_deref(), Some("in" | "ago"))) {
+        return words.clone();
+    }
     match word.at {
         Some(at) if word.written_as.as_deref() == Some("date") => format!("{}{}", word.text, time::date(at, now)),
         Some(at) if word.written_as.as_deref() == Some("in") => format!("{}{}", word.text, time::relative(at, now, time::Direction::Future).short),

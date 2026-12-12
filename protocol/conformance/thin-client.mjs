@@ -106,15 +106,15 @@ export const draw = {
     actions: (row.actions ?? []).map(action => action.label),
   }),
   /**
-   * A usage card: its title, and each window's words as the box gives them. A reset is a time the
-   * box doesn't write out (`at`, `as`): drawn as that time, not in words of the client's (#5624).
+   * A usage card: its title, and each window's words as the box gives them: a piece that names a
+   * moment whole (`words`), the rest their `text`; and its reset as a row's last column says it.
    */
   usageCard: card => ({
     title: card.title, name: card.name, note: card.note,
     lines: card.lines.map(each => ({
       title: each.title,
-      words: each.words.map(piece => piece.text).join(""),
-      times: each.words.filter(piece => piece.at !== undefined).map(piece => ({ at: piece.at, as: piece.as })),
+      words: each.words.map(piece => piece.words ?? piece.text).join(""),
+      resets: each.resets?.words,
     })),
   }),
   /**

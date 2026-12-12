@@ -1481,6 +1481,11 @@ impl StandIn {
         }
     }
 
+    /// Its cards say every moment whole from now on, as `time`, until `changes_at` (ms since 1970).
+    pub fn set_usage_words(&self, time: &str, changes_at: f64) {
+        self.state().areas.usage_words = Some((time.to_owned(), changes_at));
+    }
+
     /// Pins wait for the main computer (`limits/ring-pin` answers 202) until `take_ring_pin`.
     pub fn hold_ring_pins(&self) {
         self.state().areas.ring_pin_held = true;

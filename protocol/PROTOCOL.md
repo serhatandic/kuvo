@@ -1205,7 +1205,9 @@ What a client must know that the routes don't say.
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
-  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`.
+  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with
+  `wordsChangeAt` (Unix ms), when `resetWords` next read otherwise: a followed page or tab comes
+  again then, and a client that doesn't follow reads it again.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
@@ -1327,8 +1329,13 @@ What a client must know that the routes don't say.
   (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
   the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
   expired (a client opens its own Accounts; the tooltip names the computers holding the account);
-  `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
-  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
+  `lines[].resets` is the reset written short, how long from now ("2h 10m", "12d") under a day or
+  from six days, else its day and time ("Sat 08:00"). Every piece that names a moment has it
+  finished, in the user's time zone: draw its `words` ("resets Sat 08:00") in place of its `text`.
+  `data.wordsChangeAt` (Unix ms) is when the first of them reads otherwise: read the limits again
+  then while they're on screen. Each piece's own `wordsChangeAt` says when it does. An older box
+  sends `text`, `at` and `as` alone (`in`, `ago`, `time` or `date`), for the client to write; they
+  stay for older clients. `card.updated` (a shared
   item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
   `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
   where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
