@@ -822,6 +822,17 @@ fn no_standby_is_shown_or_chosen(cx: &mut TestAppContext) {
 /// own box, never through this Mac.
 #[gpui::test]
 fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mut TestAppContext) {
+    // Whole tabs are read on their own threads, outside the window's clock.
+    fn wait_for_tab(cx: &mut VisualTestContext, ready: impl Fn(&mut VisualTestContext) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ready(cx) {
+            assert!(std::time::Instant::now() < deadline, "waited for devbox's Settings tab");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, _, cx) = open(cx, stand_in.clone());
@@ -830,10 +841,11 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     click(cx, "computer-settings");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "settings-tabs") && shown(cx, "settings-computer-key_devbox"));
-    assert!(!devbox.seen_at("GET", "kuvo/settings/computer").is_empty(), "read on devbox");
-    assert!(stand_in.seen_at("GET", "kuvo/settings/computer").is_empty(), "never through this Mac");
+    let overview = "kuvo/settings/tabs/overview";
+    wait_for_tab(cx, |_| !devbox.seen_at("GET", overview).is_empty());
+    assert!(stand_in.seen_at("GET", overview).is_empty(), "never through this Mac");
     click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example"), "devbox's own");
+    wait_for_tab(cx, |cx| shown(cx, "row-never-staging.example"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
     // The Settings button, from elsewhere, opens Settings as it was left.
     click(cx, "rail-sessions");
