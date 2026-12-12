@@ -452,7 +452,7 @@ pub enum Content {
     /// `wake_at`: when a wake-up a `schedule_wake_up` step scheduled is due, in milliseconds since
     /// the epoch, as its box says it (`wakeAt`). Each none for any other step, and from a box
     /// before it said it.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64> },
+    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64> },
     Other { kind: String, raw: Value },
 }
 
@@ -547,6 +547,7 @@ impl<'de> Deserialize<'de> for Content {
                 id: raw.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
                 name: tool_name(raw.get("name").and_then(Value::as_str).unwrap_or("")).to_owned(),
                 state: raw.get("state").cloned().unwrap_or(Value::Null),
+                integration: raw.get("integration").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned),
                 title: raw.get("title").and_then(Value::as_str).filter(|title| !title.trim().is_empty()).map(str::to_owned),
                 doing: raw.get("doing").and_then(Value::as_str).filter(|doing| !doing.trim().is_empty()).map(str::to_owned),
                 failure: raw.get("failure").cloned().and_then(|failure| serde_json::from_value::<Failure>(failure).ok()).filter(|failure| !failure.line.trim().is_empty()),
@@ -1111,7 +1112,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
                 });
                 step.take_groups(data);
             }

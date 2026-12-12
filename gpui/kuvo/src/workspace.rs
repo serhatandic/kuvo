@@ -625,10 +625,7 @@ impl Workspace {
                         this.area_picked(&view, window, cx);
                     }
                 }
-                Go::Integration(id, computer) => {
-                    this.marketplace.update(cx, |view, cx| view.open_integration(id, computer.as_deref(), window, cx));
-                    this.show_area(Area::Marketplace, window, cx);
-                }
+                Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }
                 Go::ReadComputers => {
                     if this._computers_follow.is_none() {
@@ -693,6 +690,7 @@ impl Workspace {
                 }
             }
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
+            PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
             PanelEvent::Accounts { session, computer } => this.open_accounts(session, computer.as_deref(), window, cx),
         }));
         let mut workspace = Workspace {
@@ -2198,7 +2196,7 @@ impl Workspace {
         // (Not a bot's own, as far as the box has said yet: a bot's opens in Bots, above.)
         self.wire_bars(&view, None, cx);
         self.wire_wakes(&view, session, cx);
-        self.wire_shown_files(&view, cx);
+        self.wire_conversation(&view, window, cx);
         let rentals = self.rentals();
         let workspace = cx.entity().downgrade();
         let show_plans: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -2270,9 +2268,16 @@ impl Workspace {
         })
     }
 
-    /// Gives a conversation this window's computer key (for remote shown-file downloads) and a
-    /// preview callback that opens text files in the side panel.
-    fn wire_shown_files(&self, view: &Entity<ConversationView>, cx: &mut Context<Self>) {
+    fn open_integration(&mut self, id: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.marketplace.update(cx, |view, cx| view.open_integration(id, computer, window, cx));
+        self.show_area(Area::Marketplace, window, cx);
+    }
+
+    /// Open an integration or a file from a conversation in this window.
+    fn wire_conversation(&self, view: &Entity<ConversationView>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenIntegration, window, cx| {
+            this.open_integration(&open.id, Some(&open.computer), window, cx);
+        }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();
         let preview = std::rc::Rc::new(move |path: &str, window: &mut Window, cx: &mut App| {
@@ -2420,7 +2425,7 @@ impl Workspace {
             let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer.clone(), live, cx));
             self.wire_bars(&view, Some(bot.to_owned()), cx);
             self.wire_wakes(&view, session, cx);
-            self.wire_shown_files(&view, cx);
+            self.wire_conversation(&view, window, cx);
             self._bot_reading = Some(self.follow_reading(&view, session, cx));
             #[cfg(feature = "stand-in")]
             if !self.live {

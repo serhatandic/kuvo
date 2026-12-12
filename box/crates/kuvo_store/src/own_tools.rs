@@ -119,6 +119,16 @@ pub fn named(tool: &str) -> String {
     format!("{SERVER}_{tool}")
 }
 
+/// The integration a step calls a tool of, by its id: named in the step's tool
+/// (`kuvo_integration_linear__search`), or in what `integration_call` was given.
+pub fn integration<'a>(name: &'a str, input: &'a serde_json::Value) -> Option<&'a str> {
+    let id = match tool(name)? {
+        "integration_call" => input["integration"].as_str()?.trim(),
+        named => named.strip_prefix("integration_")?.split_once("__")?.0,
+    };
+    (!id.is_empty()).then_some(id)
+}
+
 /// Whether `name` is Kuvo's own `tool`, by either name.
 pub fn is(name: &str, tool: &str) -> bool {
     self::tool(name) == Some(tool)
@@ -158,6 +168,17 @@ mod tests {
             assert!(!calls(name, "queue_show"), "{name}");
         }
         assert!(calls("kuvo_kuvo_help", "kuvo_help") && calls("kuvo_help", "kuvo_help"));
+    }
+
+    #[test]
+    fn a_step_names_the_integration_it_calls() {
+        let none = serde_json::json!({});
+        let given = serde_json::json!({"integration":"linear","tool":"search","arguments":{}});
+        assert_eq!(integration("kuvo_integration_mcp-cloudflare-com__docs", &none), Some("mcp-cloudflare-com"));
+        assert_eq!(integration("mcp__kuvo__integration_call", &given), Some("linear"));
+        for (name, input) in [("kuvo_integration_call", &none), ("kuvo_integration_list", &given), ("kuvo_queue_show", &given), ("other_integration_call", &given)] {
+            assert_eq!(integration(name, input), None, "{name}");
+        }
     }
 
     #[test]
