@@ -48,32 +48,43 @@ impl Permission {
             Self::FullDiskAccess => "fullDiskAccess",
         }
     }
+    /// The System Settings pane it's allowed in.
+    fn settings(self) -> &'static str {
+        match self {
+            Self::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            Self::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Self::FullDiskAccess => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+            }
+        }
+    }
     fn row(self, allowed: Option<bool>, put_off: bool) -> Row {
-        let (id, name, line, settings) = match self {
+        let (id, name, line) = match self {
             Self::ScreenRecording => (
                 WireId::ScreenRecording,
                 "Screen Recording",
                 "For agents that look at the screen.",
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
             ),
             Self::Accessibility => (
                 WireId::Accessibility,
                 "Accessibility",
                 "For agents that click and type in other apps.",
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             ),
             Self::FullDiskAccess => (
                 WireId::FullDiskAccess,
                 "Files",
                 "For agents that work with your files anywhere on this Mac.",
-                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
             ),
         };
         Row {
             id,
             name: name.into(),
             line: line.into(),
-            settings: settings.into(),
+            settings: self.settings().into(),
             allowed: nullable(allowed),
             asks: allowed == Some(false) && !put_off,
             by_hand: true,
@@ -82,6 +93,30 @@ impl Permission {
         }
     }
 }
+pub use kuvo_protocol::settings_pages::computer::AtScreen;
+
+/// This Mac's screen, as Kuvo opens a System Settings pane on it: the one seam to macOS.
+pub trait Screen: Send + Sync {
+    /// Who is at the screen; none where it can't be told.
+    fn at_screen(&self) -> Option<AtScreen>;
+    /// Opens one of System Settings' own addresses (`x-apple.systempreferences:…`) here.
+    fn open(&self, address: &str) -> std::io::Result<()>;
+}
+
+/// This Mac's own screen.
+pub fn screen() -> Arc<dyn Screen> {
+    Arc::new(platform::OwnScreen)
+}
+
+/// The System Settings pane each permission is allowed in, by its id (`fullDiskAccess`): only
+/// these, never an address someone sends.
+pub fn pane(id: &str) -> Option<&'static str> {
+    Permission::ALL
+        .into_iter()
+        .find(|permission| permission.name() == id)
+        .map(Permission::settings)
+}
+
 fn nullable<T>(value: Option<T>) -> Nullable<T> {
     value.map_or(Nullable::Null(Null), Nullable::Value)
 }
@@ -346,6 +381,35 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
 mod platform {
     use super::*;
     use kuvo_os::{platform::Account, process::ProcessIdentity};
+
+    pub(super) struct OwnScreen;
+    impl Screen for OwnScreen {
+        fn at_screen(&self) -> Option<AtScreen> {
+            use std::os::unix::fs::MetadataExt;
+            // (The console belongs to whoever is at the screen; root, at the login window.)
+            let owner = fs::metadata("/dev/console").ok()?.uid();
+            Some(if owner == 0 {
+                AtScreen::Nobody
+            } else if Some(owner) == kuvo_os::platform::user_id() {
+                AtScreen::You
+            } else {
+                AtScreen::Someone
+            })
+        }
+        fn open(&self, address: &str) -> std::io::Result<()> {
+            let opened = std::process::Command::new("/usr/bin/open")
+                .arg(address)
+                .stdin(std::process::Stdio::null())
+                .output()?;
+            if opened.status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(
+                    String::from_utf8_lossy(&opened.stderr).trim().to_owned(),
+                ))
+            }
+        }
+    }
     fn process(pid: u32) -> Option<(ProcessIdentity, String)> {
         if pid <= 1 {
             return None;
@@ -434,6 +498,18 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
+    pub(super) struct OwnScreen;
+    impl Screen for OwnScreen {
+        fn at_screen(&self) -> Option<AtScreen> {
+            None
+        }
+        fn open(&self, _: &str) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "only a Mac has System Settings",
+            ))
+        }
+    }
     pub(super) fn wrote_it(_: u32, _: f64) -> bool {
         false
     }

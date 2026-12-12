@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A Mac’s Overview now shows the last saved device setting or says when it’s unknown. Check Computers to see which computers are connected.
+- Open System Settings for a Mac's Files, Screen Recording or Accessibility now works from your other computers, even when that Mac has no Kuvo window open. It opens the pane on that Mac's own screen and tells you what to turn on there, which you can do at the Mac or through Screen Sharing. If nobody is signed in on that Mac's screen, it says so instead.
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
 
