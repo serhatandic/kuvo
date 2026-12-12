@@ -1,7 +1,7 @@
 //! Redact inside the vault before command output crosses a tool boundary.
 use std::collections::HashSet;
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -120,7 +120,10 @@ fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> O
         return Some(text);
     }
     let text = Zeroizing::new(text);
+    // (Never the DFA it would choose for a few forms: building that takes the square of a long value
+    // that repeats itself, so a big file could hold its command for minutes.)
     let finder = AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
         .match_kind(MatchKind::LeftmostLongest)
         .build(forms.iter().map(|(form, _)| form.as_bytes()))
         .ok()?;
