@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- Marketplace checks for new integrations, skills and bots daily and when you open it. You can keep browsing offline, and what you’ve added stays in place.
 
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
 

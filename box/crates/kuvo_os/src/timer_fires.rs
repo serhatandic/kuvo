@@ -52,6 +52,7 @@ timers! {
     LibraryPeerCopy => "library.peer-copy",
     LibraryFollow => "library.follow",
     ArtifactsFollow => "artifacts.follow",
+    MarketplaceCatalog => "marketplace.catalog",
     MarketplaceRecovery => "marketplace.recovery",
     SessionInventoryRecovery => "sessions.inventory-recovery",
     EngineReconnect => "engine.reconnect",

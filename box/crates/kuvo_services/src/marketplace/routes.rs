@@ -380,6 +380,7 @@ impl MarketplaceService {
         };
         let list = self.settled_list_state().await;
         let known = list.confirmed();
+        let checking_catalog = self.catalog.page_read();
         let cat = self.catalog.catalog();
         let mut app_list = state.apps.clone();
         for a in cat.apps.iter().filter(|a| a.auth != "broker").cloned() {
@@ -517,7 +518,7 @@ impl MarketplaceService {
         });
         answer["listState"] = json!(list.id());
         if !known { unconfirmed_areas(&mut answer, &list); }
-        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).min() { answer["readAgainIn"] = json!(ms); }
+        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).chain(checking_catalog.then_some(1000)).min() { answer["readAgainIn"] = json!(ms); }
         (200, answer)
     }
 
