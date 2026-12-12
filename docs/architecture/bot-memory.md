@@ -49,8 +49,20 @@ failed says it again with the next. One made while the bot is at work counts as 
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
 Codex's memories (`features.memories`, `memories.use_memories` and `memories.generate_memories`
-false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor and
-Antigravity have no switch, and OpenCode keeps no memory of its own.
+false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor has no
+switch, Antigravity no documented one (below), and OpenCode keeps no memory of its own.
+
+### Antigravity's own memory
+
+Kuvo doesn't disable Antigravity's own memory, for bots or anyone else: `agy` 1.5.27 has no
+documented control for it. Neither Google's command reference with its settings list
+(https://antigravity.google/docs/cli/reference.md) nor the settings schema
+(https://antigravity.google/schemas/v1/settings.json) lists a memory or knowledge switch. Whether
+that memory runs for a given account under `agy acp` isn't known.
+
+It's apart from the bot's memory: a bot on Antigravity gets and writes its `MEMORY.md` as with any
+agent. Anything `agy` keeps itself is in its profile, which every conversation on that account
+shares, so it could carry between bots and ordinary sessions.
 
 ## Bringing over what Claude Code saved
 
