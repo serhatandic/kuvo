@@ -598,6 +598,16 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// The caps it holds turns at, as its usage settings keep them (it advertises them then).
+    pub fn set_caps(&self, caps: Option<settings::Caps>) {
+        self.state().settings.caps = caps;
+    }
+
+    /// The caps as kept now.
+    pub fn caps(&self) -> Option<settings::Caps> {
+        self.state().settings.caps.clone()
+    }
+
     /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
     pub fn set_usage_groups(&self, groups: Vec<Value>) {
         self.state().settings.usage_groups = groups;
@@ -4153,6 +4163,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
+                if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

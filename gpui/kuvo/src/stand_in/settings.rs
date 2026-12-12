@@ -77,6 +77,9 @@ pub struct Settings {
     more_sections: Vec<(Value, Value)>,
     /// Groups a test put after Usage's Notices (the caps the box draws there), as the box sends them.
     pub usage_groups: Vec<Value>,
+    /// The caps it holds turns at (`pauseCaps`: `default`, `conversations`), once a test gives it
+    /// some; it advertises `usage.pause-caps` then.
+    pub caps: Option<Caps>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
@@ -320,6 +323,7 @@ impl Default for Settings {
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             usage_groups: Vec::new(),
+            caps: None,
             activity_card: BTreeMap::new(),
             activity_older: false,
             rented: false,
@@ -850,6 +854,18 @@ impl Settings {
                 }
                 (200, self.browser.clone())
             }
+            ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
+                let conversation = query("conversation").unwrap_or_default();
+                (200, self.caps.as_ref().map(|caps| caps.answer(&conversation)).unwrap_or_default())
+            }
+            ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
+                let conversation = query("conversation").unwrap_or_default();
+                let caps = self.caps.as_mut()?;
+                match caps.change(&conversation, body) {
+                    Ok(()) => (200, caps.answer(&conversation)),
+                    Err((status, message)) => (status, json!({ "message": message })),
+                }
+            }
             ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => (200, self.usage_answer(&[])),
             ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => {
                 // (The notices are one part with a version; each archive choice stands alone.)
@@ -1345,3 +1361,73 @@ mod tests {
         }
     }
 }
+
+/// The caps a box holds turns at, as its usage settings keep them (`pauseCaps`), and what it says
+/// of one conversation's (`conversationCaps`), as the box words them (`kuvo_services::usage::caps`).
+#[derive(Debug, Clone)]
+pub struct Caps {
+    /// Settings' default for each window (none: off).
+    pub default: (Option<u8>, Option<u8>),
+    /// Each conversation's own, by its id (none: it follows; 0: off).
+    pub conversations: BTreeMap<String, (Option<u8>, Option<u8>)>,
+    pub version: u32,
+    /// Why they can't be changed from here, where they can't.
+    pub why_not: Option<String>,
+}
+
+impl Caps {
+    pub fn new(default: (Option<u8>, Option<u8>)) -> Self {
+        Caps { default, conversations: BTreeMap::new(), version: 1, why_not: None }
+    }
+
+    fn answer(&self, conversation: &str) -> Value {
+        let own = self.conversations.get(conversation).copied().unwrap_or_default();
+        let unit = json!({ "name": "%", "factor": 1, "decimals": 0, "rounding": "nearest" });
+        let can = self.why_not.as_ref().map_or(json!(true), |why| json!({ "why": why }));
+        let rows: Vec<Value> = [("session", "5-hour limit", own.0, self.default.0), ("weekly", "Weekly limit", own.1, self.default.1)].into_iter().map(|(window, title, cap, default)| {
+            let value = match cap { Some(0) => "Off".to_owned(), Some(p) => p.to_string(), None => String::new() };
+            let placeholder = match default.filter(|p| *p > 0) { Some(p) => format!("{p}% · Settings"), None => "Off · Settings".to_owned() };
+            json!({ "id": format!("cap-conversation-{window}"), "window": window, "title": title, "kind": "text", "unit": unit, "value": value, "placeholder": placeholder, "can": can, "based": self.version })
+        }).collect();
+        let mine = own.0.is_some() || own.1.is_some();
+        let whose = mine.then(|| if conversation.starts_with("bot_") { "This bot’s own" } else { "This session’s own" });
+        json!({ "data": { "versions": { "pauseCaps": self.version }, "conversationCaps": {
+            "id": conversation, "rows": rows, "can": can, "based": self.version, "own": whose, "follow": whose.map(|_| "Follow Settings"),
+            "note": "An account’s cap, or the cap of the bot or session that started this one on the same plan, can pause it sooner.",
+        } } })
+    }
+
+    fn change(&mut self, conversation: &str, body: &Value) -> Result<(), (u16, &'static str)> {
+        if self.why_not.is_some() {
+            return Err((403, "Change your setup’s usage settings on its main computer."));
+        }
+        if body["based"] != json!(self.version) {
+            return Err((409, "Usage caps changed. Read them again."));
+        }
+        let own = self.conversations.entry(conversation.to_owned()).or_default();
+        if body["follow"] == json!(true) {
+            *own = (None, None);
+        } else {
+            let typed = body["value"].as_str().ok_or((400, REFUSED))?.trim();
+            let typed = typed.strip_suffix('%').unwrap_or(typed).trim();
+            let value = if typed.is_empty() { None } else if typed.eq_ignore_ascii_case("off") { Some(0) } else { Some(typed.parse::<u8>().ok().filter(|p| *p <= 100).ok_or((400, REFUSED))?) };
+            match body["window"].as_str() {
+                Some("session") => own.0 = value,
+                Some("weekly") => own.1 = value,
+                _ => return Err((400, "Choose the window to cap.")),
+            }
+        }
+        if *own == (None, None) {
+            self.conversations.remove(conversation);
+        }
+        self.version += 1;
+        Ok(())
+    }
+
+    /// One conversation's own, as kept now.
+    pub fn own(&self, conversation: &str) -> (Option<u8>, Option<u8>) {
+        self.conversations.get(conversation).copied().unwrap_or_default()
+    }
+}
+
+const REFUSED: &str = "Enter a whole percentage from 0 to 100, such as 65.";

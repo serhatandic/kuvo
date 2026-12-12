@@ -54,10 +54,6 @@ impl Render for LimitHeader {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let Some(said) = self.said.clone() else { return div().into_any_element() };
-        #[cfg(feature = "shots")]
-        if let Some(draft) = cx.try_global::<LimitDraft>() {
-            return (draft.0)(cx);
-        }
         let send_all = self.send_all.clone();
         let go = self.go.clone();
         div()
@@ -99,11 +95,3 @@ impl Render for LimitHeader {
             .into_any_element()
     }
 }
-
-/// Shots only: a draft drawn in place of the line over what waits, so a draft is pictured in the
-/// whole window without the conversation using it (`bin/shots/plan_caps.rs`).
-#[cfg(feature = "shots")]
-pub struct LimitDraft(pub Rc<dyn Fn(&App) -> gpui::AnyElement>);
-
-#[cfg(feature = "shots")]
-impl gpui::Global for LimitDraft {}
