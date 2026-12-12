@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
+
 - Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
 
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.

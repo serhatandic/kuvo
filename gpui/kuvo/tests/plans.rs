@@ -211,6 +211,37 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_ci-runner".to_owned()]);
 }
 
+#[gpui::test]
+fn settings_account_heads_the_first_card_and_uses_row_buttons_in_each_state(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+
+    let check = |cx: &mut VisualTestContext, title: &str, row: &str, buttons: &[&str]| {
+        for button in buttons {
+            let button_bounds = bounds(cx, button).unwrap_or_else(|| panic!("missing {button}"));
+            assert_eq!(button_bounds.size.height, kuvo_ui::button::ButtonSize::Row.height(), "{button}");
+        }
+        let heading = bounds(cx, &format!("account-heading-{title}")).unwrap_or_else(|| panic!("missing {title}"));
+        assert!(heading.bottom() <= bounds(cx, row).unwrap().top(), "{title} belongs above {row}");
+    };
+    check(cx, "Sign In or Sign Up", "account-signed-out", &["account-sign-up", "account-sign-in", "account-see-plans"]);
+
+    let refresh = |cx: &mut VisualTestContext, cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+        cx.run_until_parked();
+    };
+    refresh(cx, Cloud::signed_in(Vec::new(), Licence::None));
+    check(cx, "Signed In As", "account-who", &["account-sign-out", "account-sandboxes-plans", "account-licence-plans", "account-billing-open"]);
+    refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
+    check(cx, "Signed In As", "account-who", &["account-licence-cancel"]);
+    refresh(cx, Cloud::signed_in(three(), Licence::Included));
+    check(cx, "Signed In As", "account-who", &["account-add-sandbox"]);
+}
+
 /// Settings › Account: who's signed in, each sandbox with its plan and renewal, the licence and
 /// invoices in the browser; a licence bought on its own is cancelled after asking; Sign Out signs
 /// the setup out.
