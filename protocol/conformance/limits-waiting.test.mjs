@@ -155,7 +155,7 @@ for (const [name, agent] of Object.entries(agents)) {
       assert.equal(stopped.limit.said.title, "Usage limit");
       assert.match(stopped.limit.said.status, /^Goes on (at|tomorrow at) \d\d:\d\d$/);
       assert.match(stopped.limit.said.row, /^goes on (at|tomorrow at) \d\d:\d\d$/);
-      assert.match(stopped.limit.said.countdown, /^in \d+ min$/);
+      assert.match(stopped.limit.said.countdown, /^in \d+m$/);
       // The person writes as they always do (Enter steers), another agent writes, the person again.
       assert.deepEqual(await send(id, "msg_limitFirst", "First, the tests."), { waits: true, line: stopped.line });
       await letter(id, "Second, from another agent.");
@@ -395,7 +395,7 @@ describe("Antigravity at a Gemini limit it doesn't put a time to", () => {
     assert.equal(stopped.limit.scope, "model");
     assert.equal(Math.floor(stopped.limit.resetsAt / 1000), Math.floor(reset / 1000), JSON.stringify(stopped.limit));
     assert.match(stopped.limit.said.status, /^Goes on (at|tomorrow at) \d\d:\d\d$/);
-    assert.match(stopped.limit.said.countdown, /^in \d+ min$/);
+    assert.match(stopped.limit.said.countdown, /^in \d+m$/);
     assert.ok(http.methods.includes("RetrieveUserQuotaSummary") && http.methods.includes("GetUserStatus"), http.methods.join());
     // What's sent meanwhile waits, and goes by itself at the reset, not before.
     const answer = await request(box.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_geminiNext", words: "Then the docs.", delivery: "steer" }, headers, 45000);

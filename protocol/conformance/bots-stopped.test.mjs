@@ -1,6 +1,6 @@
 // When a bot shows it stopped (PROTOCOL.md, "What a bot is doing now"; #5678): only for its own
 // conversation, whose last turn stopped on an error or a limit and that hasn't run since. A
-// session it started that failed shows on that session's row and leaves the bot done; at work, a
+// session it started that failed shows on that session's row and leaves the bot idle; at work, a
 // retry too, beats stopped; and a turn that ran again leaves it stopped no longer, read or not.
 // Real: the resident, a bot made through it, its coding agent's turns and the session list.
 // Claude Code's stand-in.
@@ -156,13 +156,14 @@ test("another computer shows a bot as stopped only as its own computer does, and
   const said = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   const send = (session, words) => main("POST", `kuvo/sessions/${session}/send`, { id: `msg_${words.replace(/\W/g, "")}`, words, delivery: "steer" }, headers);
 
-  // A session it started fails: its row says so; the bot is done, here and there.
+  // A session it started fails: its row says so; the bot stays idle, here and there.
   studio.agents.script("Break the build", [said("Trying."), { error: { code: -32603, message: "Something broke." } }]);
   assert.equal((await send(work, "Break the build")).status, 200);
   await until(async () => (seen.row = (await main("GET", "kuvo/sessions/list", undefined, headers)).json?.sessions?.[work])?.blocked === "error", told("Its row never said it stopped"), 30000, 100);
   if (leadIsThis) {
-    await until(async () => (await here())?.state === "done", told("Studio didn't show Far done"), 30000, 100);
-    await until(async () => (await there())?.state === "done", told("Lab didn't show Far done"), 60000, 250);
+    const idleAfterFailure = now => now?.state === "idle" && now.finished >= seen.row.updated;
+    await until(async () => idleAfterFailure(await here()), told("Studio didn't show Far idle after the failure"), 30000, 100);
+    await until(async () => idleAfterFailure(await there()), told("Lab didn't show Far idle after the failure"), 60000, 250);
   }
 
   // Its own conversation at work: at work here and there, whatever Studio's box ranks first.

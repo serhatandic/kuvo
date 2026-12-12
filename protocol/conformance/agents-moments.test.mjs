@@ -80,15 +80,15 @@ test("the same failure is told once, through a restart too, and a different one,
     return failed?.length >= count && failed;
   }, () => `Not ${count} failures told.\n${claude.log()}`, 30000, 100);
 
-  await turn("First try", "Something broke.");
+  await turn("First try", "Something broke unexpectedly.");
   assert.equal((await told(1)).length, 1);
   await claude.stop();
   await claude.start();
-  await turn("Second try", "Something broke.");
+  await turn("Second try", "Something broke unexpectedly.");
   await turn("Third try", "The tests crashed.");
   const failures = await told(2);
   assert.equal(failures.length, 2, JSON.stringify(failures));
-  assert.match(failures[0], /Something broke/);
+  assert.match(failures[0], /Something broke unexpectedly/);
   assert.match(failures[1], /The tests crashed/);
   await turn("Fourth try");
   await turn("Fifth try", "The tests crashed.");

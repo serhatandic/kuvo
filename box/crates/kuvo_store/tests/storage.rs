@@ -495,6 +495,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("primaryBotReceipt", "the native fresh-setup primary bot receipt is local link state"),
     ("setupSubagents", "the shared subagent library came after the TypeScript box was frozen"),
     ("setupQueueUse", "the setup-wide default for Work Queue use came after the TypeScript box was frozen"),
+    ("setupUsageNotices", "shared usage notice preferences came after the TypeScript box was frozen"),
     (
         "setupAnalytics",
         "the analytics switch, first-launch note and setup ID came after the TypeScript box was frozen",
