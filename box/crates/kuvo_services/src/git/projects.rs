@@ -441,10 +441,17 @@ impl ProjectNames {
     }
 }
 
-/// `GET kuvo/projects`: `{projects, worktrees}`.
+/// `GET kuvo/projects`: `{projects, worktrees}`, each project with the name to show for it
+/// (`displayName`) beside the one it's kept with, if it has one.
 pub(crate) fn listed(box_home: &Path, linked: &LinkedTrees) -> Result<Value, Unsupported> {
-    let projects = read_projects(box_home)?;
+    let mut projects = read_projects(box_home)?;
     let worktrees = filed_projects(&projects, worktree_projects(box_home, linked)?);
+    for project in &mut projects {
+        let folder = directory(project).to_owned();
+        let name = project.get("name").and_then(Value::as_str);
+        let shown = kuvo_store::projects::project_name(name, &folder).unwrap_or(&folder).to_owned();
+        project.insert("displayName".into(), Value::String(shown));
+    }
     Ok(serde_json::json!({ "projects": projects, "worktrees": worktrees }))
 }
 

@@ -5,6 +5,15 @@ use serde_json::Value;
 
 pub use crate::settings_pages::file_size;
 
+/// What a session is called while it has no title of its own.
+pub const UNTITLED_SESSION: &str = "New Session";
+
+/// A session's name as everyone shows it: its title, or the words for one that has none. The title
+/// itself stays what it is (none), so it can still be named, by someone or by itself.
+pub fn session_title(title: Option<&str>) -> &str {
+    title.filter(|title| !title.trim().is_empty()).unwrap_or(UNTITLED_SESSION)
+}
+
 const MINUTE: f64 = 60_000.;
 const HOUR: f64 = 60. * MINUTE;
 const DAY: f64 = 24. * HOUR;
@@ -184,6 +193,14 @@ pub fn size_fields(row: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_without_a_title_is_still_called_something() {
+        assert_eq!(session_title(Some("Fix the sign-up form")), "Fix the sign-up form");
+        for none in [None, Some(""), Some("  ")] {
+            assert_eq!(session_title(none), "New Session");
+        }
+    }
 
     #[test]
     fn words_accompany_only_known_raw_values() {

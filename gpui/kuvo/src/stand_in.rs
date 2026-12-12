@@ -108,6 +108,8 @@ struct State {
     setup_lists_behind: bool,
     /// Test fixture: the computer names the unread targets in the merged list.
     names_unread_targets: bool,
+    /// Its lists say neither what to call a row nor Chats and Pinned, as a box's before it did.
+    older_lists: bool,
     delivery_enabled: bool,
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
@@ -402,6 +404,12 @@ impl StandIn {
         self.state().names_unread_targets = true;
     }
 
+    /// Its lists leave a client to name what has no title or name, and to put Chats in order, as a
+    /// box's did before it said them.
+    pub fn lists_as_before(&self) {
+        self.state().older_lists = true;
+    }
+
     /// The local box accepts sends even when their owner isn't reachable.
     pub fn enable_delivery(&self) {
         self.state().delivery_enabled = true;
@@ -567,6 +575,9 @@ impl StandIn {
                     target
                 }).collect();
             listing["unreadSessions"] = json!(targets);
+        }
+        if !self.state().older_lists {
+            say_shown(&mut listing, 'm');
         }
         listing
     }
@@ -3001,6 +3012,49 @@ fn shown_of(cursor: &str) -> Option<(usize, u32)> {
     Some((shown.parse().ok()?, step.parse().ok()?))
 }
 
+/// Chats or Pinned (`list`) of a list's sessions as the box cuts it: pinned first, then the newest,
+/// "Show more" adding all the rest. `from` begins its cursor: `s` a box's own list, `m` the setup's.
+fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
+    let pinned = |facts: &Value| facts["pinned"] == json!(true);
+    let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
+    let holds = |facts: &Value| match list {
+        "chats" => facts["kind"] == "chat",
+        _ => pinned(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")),
+    };
+    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(_, facts)| facts["archived"] != json!(true) && holds(facts)).collect();
+    rows.sort_by(|a, b| pinned(b.1).cmp(&pinned(a.1)).then_with(|| updated(b.1).total_cmp(&updated(a.1))).then_with(|| a.0.cmp(b.0)));
+    let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
+    let mut said = json!({ "shown": ids, "total": rows.len() });
+    if let Some(newest) = rows.iter().map(|(_, facts)| updated(facts)).max_by(f64::total_cmp) {
+        said["updated"] = json!(newest);
+    }
+    if rows.len() > shown {
+        said["more"] = json!({ "cursor": format!("{from}5000.0"), "count": rows.len() - shown });
+    }
+    said
+}
+
+/// A list with what to call each of its rows, and Chats and Pinned, as the box says them beside it.
+fn say_shown(listing: &mut Value, from: char) {
+    for facts in listing["sessions"].as_object_mut().into_iter().flat_map(|rows| rows.values_mut()) {
+        if facts["displayTitle"].is_null() {
+            let title = facts["title"].as_str().filter(|title| !title.trim().is_empty()).unwrap_or("New Session").to_owned();
+            facts["displayTitle"] = json!(title);
+        }
+    }
+    for (directory, facts) in listing["projects"].as_object_mut().into_iter().flatten() {
+        if facts["displayName"].is_null() {
+            let named = facts["name"].as_str().or_else(|| directory.rsplit('/').next());
+            let name = named.filter(|name| !name.is_empty()).unwrap_or(directory).to_owned();
+            facts["displayName"] = json!(name);
+        }
+    }
+    for list in ["chats", "pinned"] {
+        let cut = cut_list(&listing["sessions"], list, 6, from);
+        listing[list] = cut;
+    }
+}
+
 impl State {
     /// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
     /// you, then newest; "Show more" adding 10, then twice as many each time.
@@ -3058,7 +3112,11 @@ impl State {
                 facts["unread"] = unread.clone();
             }
         }
-        json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups })
+        let mut said = json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups });
+        if !self.older_lists {
+            say_shown(&mut said, 's');
+        }
+        said
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -4318,7 +4376,24 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", "list"]) => answer(200, state.line(true)),
             ("GET", ["kuvo", "sessions", "page"]) => {
                 let project = query(path, "project").map(decoded).unwrap_or_default();
-                match query(path, "cursor").map(decoded).as_deref().and_then(shown_of) {
+                let cursor = query(path, "cursor").map(decoded);
+                // (Chats and Pinned: of this box's list, or the setup's, as the cursor says.)
+                if matches!(project.as_str(), "chats" | "pinned") {
+                    let cursor = cursor.unwrap_or_default();
+                    let setup = cursor.starts_with('m');
+                    let Some((shown, _)) = shown_of(&cursor.replacen('m', "s", 1)) else {
+                        return answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." }));
+                    };
+                    let listing = if setup {
+                        drop(state);
+                        self.merged_sessions()
+                    } else {
+                        state.line(true)
+                    };
+                    let list = cut_list(&listing["sessions"], &project, shown, if setup { 'm' } else { 's' });
+                    return answer(200, json!({ "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"] }));
+                }
+                match cursor.as_deref().and_then(shown_of) {
                     Some((shown, step)) => answer(200, state.page(&project, shown, step)),
                     None => answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." })),
                 }
