@@ -938,6 +938,58 @@ fn a_computer_that_is_signed_in_offers_signing_in_again_or_out(cx: &mut TestAppC
     assert_eq!(row(&words(&workspace, cx), "here-key").words, "Not signed in");
 }
 
+/// An integration's sheet opened for one computer's sign-in, as a row elsewhere in the app opens it.
+fn open_for(workspace: &Entity<Workspace>, cx: &mut Cx, asked: &[(&str, &str)]) {
+    let marketplace = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());
+    marketplace.update_in(cx, |view, window, cx| {
+        for (id, computer) in asked {
+            view.open_integration(id, Some(computer), window, cx);
+        }
+    });
+}
+
+fn focused(words: &kuvo::marketplace::SheetWords) -> Vec<&str> {
+    words.rows.iter().filter(|row| row.focus).map(|row| row.computer.as_str()).collect()
+}
+
+/// The sheet opened for one computer, then for another before the first was read: whichever answer
+/// comes last, it stays the integration and the computer asked for last. (Each run has the answers
+/// come in another order.)
+#[gpui::test(iterations = 20)]
+fn a_late_answer_never_changes_the_integration_or_computer_a_sheet_is_for(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_fleet(cx, Layout::Three);
+    click(cx, "rail-marketplace");
+    for (earlier, last) in [(("notion", "mini-key"), ("linear", "hetzner-key")), (("linear", "mini-key"), ("linear", "hetzner-key"))] {
+        open_for(&workspace, cx, &[earlier, last]);
+        cx.run_until_parked();
+        let said = words(&workspace, cx);
+        assert_eq!((said.name.as_str(), focused(&said)), ("Linear", vec!["hetzner-key"]), "after {earlier:?}");
+    }
+}
+
+/// A sign-in under way for one computer: asked for again it goes on, and the sheet opened for
+/// another computer ends it, so its answer never lands there.
+#[gpui::test]
+fn a_sign_in_goes_on_for_its_own_computer_and_ends_as_the_sheet_opens_for_another(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    click(cx, "rail-marketplace");
+    open_for(&workspace, cx, &[("linear", "mini-key")]);
+    cx.run_until_parked();
+    click(cx, "market-signin-mini-key-sign-in");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in"), vec![json!({ "computer": "mini-key" })]);
+    assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/linear/")));
+    open_for(&workspace, cx, &[("linear", "mini-key")]);
+    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/linear/cancel").is_empty(), "its page is still open in the browser");
+    assert!(shown(cx, "market-signin-cancel-mini-key"));
+    open_for(&workspace, cx, &[("linear", "hetzner-key")]);
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/linear/cancel").len(), 1);
+    follow(cx);
+    assert_eq!(focused(&words(&workspace, cx)), ["hetzner-key"]);
+    assert!(shown(cx, "market-signin-hetzner-key-sign-in") && !shown(cx, "market-signin-page"));
+}
+
 #[gpui::test]
 fn sign_in_on_all_goes_through_the_computers_in_turn_with_the_boxs_progress(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
