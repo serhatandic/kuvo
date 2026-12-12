@@ -51,7 +51,7 @@ engine marker `@ENGINE@` where the packager expects it.
 Read [the testing guide](docs/testing.md) and run focused checks for the area you change and its callers:
 
 - Desktop: `../scripts/cargo-locked.sh` from `gpui/`, with the package and test filter. Builds,
-  tests, checks, Clippy and shots all take the one Rust slot, wherever the checkout is; use
+  test compilation, checks, Clippy and shots all take the one Rust slot, wherever the checkout is; use
   `scripts/heavy.sh rust <command>` for several steps in the same slot. Use the Cargo wrapper
   inside that slot too, to share compilation work without sharing runnable binaries.
 - Rust box: `scripts/cargo-box.sh` runs Cargo in `box/` with its pinned toolchain and its own
@@ -72,6 +72,17 @@ Shared development and test builds omit debug info to fit more builds in the cac
 assertions and overflow checks stay on. For source locations in backtraces or a debugger,
 prefix the wrapper command with `CARGO_PROFILE_DEV_DEBUG=2`, or use `CARGO_PROFILE_TEST_DEBUG=2`
 for tests alone. Switching settings can recompile dependencies.
+
+On the Mac, with Node 24 on the path, the wrappers release the Rust slot before running
+selected test targets (for example `--lib`, `--test peers` or `--tests`). Cargo hands each
+invocation to a runner that saves the binary and its libraries in a temporary folder. The
+existing two `box` slots limit execution across both workspaces. Each run keeps Cargo's
+package directory, arguments and environment. Nextest uses a temporary archive for
+`nextest run` with ordinary build and test filters. Both phases have the Rust time limit.
+The original command stays in the Rust slot for calls that can include doctests (including
+no target selection), custom runners, cross builds, explicit output directories, Cargo
+message formats and unrecognized nextest options. An enclosing `heavy.sh rust` or
+`heavy.sh rust-box` command always keeps its own slot until it finishes.
 
 Before and after a shared build its lane prunes its intermediate cache if it exceeds 16 GiB
 (desktop) or 20 GiB (box), or disk space is below 20 GiB; it refuses to start if pruning cannot
