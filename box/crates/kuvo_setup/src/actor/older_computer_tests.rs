@@ -2,6 +2,7 @@
 //! has, and it must not cost the updated ones theirs if it takes the lead.
 use super::{marketplace_replication_tests::pair, *};
 use crate::{
+    actor::write_link,
     marketplace_data::{Installations, pack_file, removal_for},
     model::{Entry, Link},
 };
@@ -270,6 +271,7 @@ async fn updated_computers_keep_larger_skills_and_settings_under_an_older_main()
         save(&mut main, all.clone());
     }
     member.link.shared = main.link.shared.clone();
+    write_link(&member.files, &member.link, member.kind).unwrap();
     let (mut member, task) = member.owner(None).unwrap();
     // The main's key signs what an older version of it would: its own list, always included.
     let own = main.identity.as_ref().unwrap();
@@ -357,7 +359,8 @@ async fn a_computer_gets_the_skills_it_lacks_once_it_can_read_them() {
     );
 
     // It updates, with the list the older version left.
-    member.link.shared = old.shared;
+    member.link.shared = old.shared.clone();
+    write_link(&member.files, &member.link, member.kind).unwrap();
     let (mut member, member_task) = member.owner(None).unwrap();
     let available = |member: &Owner| {
         says(json!({
