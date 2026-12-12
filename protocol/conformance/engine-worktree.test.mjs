@@ -235,6 +235,12 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
     message: "Their messages and undo snapshots go too. The worktree they were in is deleted too, with changes that weren’t committed. The changes kept to restore their worktree go too. This can’t be undone.",
     label: "Delete",
   });
+  // Each one's own words too, where they're asked for: those its menu says, and only those here counted.
+  const each = await request(record, "POST", "kuvo/sessions/deletes",
+    { sessions: ["ses_live", "ses_goneTree", "ses_missing"], each: true }, headers);
+  assert.equal(each.status, 200, each.text);
+  assert.equal(each.json.title, "Delete 2 sessions?");
+  assert.deepEqual(each.json.each, { ses_live: await confirm("ses_live"), ses_goneTree: await confirm("ses_goneTree") });
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: [] }, headers)).status, 400);
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: ["ses_missing", "ses_hiddenRun"] }, headers)).status, 404);
 

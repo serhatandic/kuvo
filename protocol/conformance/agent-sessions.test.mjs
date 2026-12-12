@@ -214,8 +214,9 @@ test("Storage's Clean Up deletes the archived sessions with their size, and leav
       }, "Storage didn't measure the archived sessions.");
       assert.equal(archived.title, "2 archived sessions");
       assert.ok(Number.parseFloat(archived.aside) >= 600, archived.aside);
-      assert.equal(archived.actions[0].confirm.title, "Delete 2 archived sessions?");
-      assert.match(archived.actions[0].confirm.body, /for good\. The files in your projects stay\.$/);
+      // Asked first in the words deleting them has everywhere.
+      assert.deepEqual(archived.actions[0].confirm, { title: "Delete 2 sessions?",
+        body: "Their messages and undo snapshots go too. This can’t be undone.", button: "Delete" });
       const deleted = await ask("POST", `kuvo/settings/storage/${archived.id}/delete-archived`, { was: archived.revision });
       assert.equal(deleted.status, 200, deleted.text);
       const kept = id => existsSync(path.join(home, "agents", "sessions", id));

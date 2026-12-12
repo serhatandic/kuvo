@@ -1357,6 +1357,43 @@ mod live {
         (host, cx)
     }
 
+    /// Storage read again by itself under an open question, with more to delete than it asks about:
+    /// Delete and Remove send the revision they asked from, so the box refuses and nothing that
+    /// wasn't said goes; asked again, it's about what's there now.
+    #[gpui::test]
+    fn storage_confirms_only_what_it_asked_about_when_the_page_changes_under_the_question(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        describe_storage(&stand_in, 2, 2);
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        view.update(cx, |view, cx| view.set_place("Storage", cx));
+        park(cx);
+        for (row, button, route, one, now, asks) in [
+            ("row-archived-sessions", "row-archived-sessions-delete", DELETE_ARCHIVED, "Delete 2 sessions?", "3 archived sessions", "Delete 3 sessions?"),
+            ("row-worktrees-safe", "row-worktrees-safe-remove", "kuvo/settings/storage/worktrees-safe/remove-safe", "Remove 2 worktrees?", "3 worktrees safe to remove", "Remove 3 worktrees?"),
+        ] {
+            describe_storage(&stand_in, 2, 2);
+            advance(cx, 11);
+            let asked = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.confirm_words()).map(|(title, ..)| title);
+            click(cx, button);
+            assert_eq!(asked(cx).as_deref(), Some(one));
+            describe_storage(&stand_in, 3, 3);
+            advance(cx, 11);
+            assert_eq!(view.read_with(cx, |view, _| view.row_title(row)).as_deref(), Some(now), "read again under the question");
+            assert_eq!(asked(cx).as_deref(), Some(one), "the question stays as it was asked");
+            click(cx, "confirm-go");
+            assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("It changed since you read it."));
+            click(cx, button);
+            assert_eq!(asked(cx).as_deref(), Some(asks));
+            click(cx, "confirm-go");
+            let sent = bodies(&stand_in, "POST", route);
+            assert_eq!(sent.len(), 2);
+            assert_ne!(sent[0]["was"], sent[1]["was"], "first from the page it asked on, then from the one there now");
+            assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)), None);
+        }
+    }
+
     fn outdated_agent(stand_in: &StandIn) {
         stand_in.set_agent_metadata("claude-code", json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true }));
     }
@@ -2748,10 +2785,95 @@ fn storage_shows_its_parts_and_cleans_up_worktrees_and_archived_sessions_in_plac
     let archived = view.read_with(cx, |view, _| (view.row_title("row-archived-sessions"), view.row_aside("row-archived-sessions")));
     assert_eq!((archived.0.as_deref(), archived.1.as_deref()), (Some("23 archived sessions"), Some("310 MB")));
     click(cx, "row-archived-sessions-delete");
-    let (title, _, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Delete… asks first");
-    assert_eq!((title.as_str(), button.as_str()), ("Delete 23 archived sessions?", "Delete"));
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Delete… asks first");
+    assert_eq!((title.as_str(), button.as_str()), ("Delete 23 sessions?", "Delete"));
+    // The saved changes that go with them, said before anything's deleted.
+    assert!(body.contains("The changes kept to restore their worktrees go too."), "{body}");
     click(cx, "confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/storage/archived-sessions/delete-archived").len(), 1);
+}
+
+/// Storage described on `stand_in`'s computer with this many archived sessions and worktrees safe
+/// to remove, each row asking about that many.
+fn describe_storage(stand_in: &StandIn, archived: usize, trees: usize) {
+    let (section, mut page) = kuvo::stand_in::settings::described_pages(false).into_iter().find(|(section, _)| section["id"] == "storage").expect("Storage");
+    for group in page["groups"].as_array_mut().expect("groups") {
+        for row in group["rows"].as_array_mut().expect("rows") {
+            let (count, one, title, asks) = match row["id"].as_str() {
+                Some("archived-sessions") => (archived, "ses_archived", format!("{archived} archived sessions"), format!("Delete {archived} sessions?")),
+                Some("worktrees-safe") => (trees, "/trees/", format!("{trees} worktrees safe to remove"), format!("Remove {trees} worktrees?")),
+                _ => continue,
+            };
+            row["value"] = json!((1..=count).map(|n| json!({ "id": format!("{one}{n}") })).collect::<Vec<_>>());
+            row["title"] = json!(title);
+            row["actions"][0]["confirm"]["title"] = json!(asks);
+        }
+    }
+    stand_in.add_settings_section(section, page);
+}
+
+const DELETE_ARCHIVED: &str = "kuvo/settings/storage/archived-sessions/delete-archived";
+
+/// devbox's Storage, its Delete… for two archived sessions asking first; this Mac has Storage too.
+fn asking_on_devbox(cx: &mut TestAppContext) -> (StandIn, StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    describe_storage(&stand_in, 5, 2);
+    describe_storage(&devbox, 2, 2);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "storage");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-storage");
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    click(cx, "row-archived-sessions-delete");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()).expect("asks first").0, "Delete 2 sessions?");
+    (stand_in, devbox, workspace, cx)
+}
+
+/// Another computer picked with the question open: it goes with the page it was about, and
+/// neither computer is asked for anything.
+#[gpui::test]
+fn storage_question_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    let view = settings(&workspace, cx);
+    let here = workspace.read_with(cx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.iter().find(|computer| computer.here).map(|computer| computer.key.clone()),
+        _ => None,
+    });
+    view.update(cx, |view, cx| view.set_place(&format!("box/{}/storage", here.expect("this Mac")), cx));
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
+    assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none() && !shown(cx, "confirm-go"));
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty() && devbox.seen_at("POST", DELETE_ARCHIVED).is_empty());
+}
+
+/// The computer removed with the question open: the window's own settings show, never with the
+/// other's question over them.
+#[gpui::test]
+fn storage_question_goes_when_its_computer_is_removed(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    stand_in.computers_alone();
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
+    assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none() && !shown(cx, "confirm-go"));
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty() && devbox.seen_at("POST", DELETE_ARCHIVED).is_empty());
+}
+
+/// Confirmed after a third was archived there: sent to that computer alone, refused, and the line
+/// names it.
+#[gpui::test]
+fn storage_confirmed_on_another_computers_old_page_is_refused_by_that_computer(cx: &mut TestAppContext) {
+    let (stand_in, devbox, workspace, cx) = asking_on_devbox(cx);
+    describe_storage(&devbox, 3, 2);
+    click(cx, "confirm-go");
+    assert_eq!(devbox.seen_at("POST", DELETE_ARCHIVED).len(), 1);
+    assert!(stand_in.seen_at("POST", DELETE_ARCHIVED).is_empty(), "never this Mac's");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("Updated from devbox — check and try again"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-archived-sessions")).as_deref(), Some("3 archived sessions"));
 }
 
 /// Storage as it's first measured: the sizes Clean Up would free say they're being measured,

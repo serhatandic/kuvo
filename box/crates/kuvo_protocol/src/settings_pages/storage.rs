@@ -67,9 +67,9 @@ pub struct Read {
     pub made: Result<Made, String>,
     /// Clean Up's age.
     pub days: u64,
-    /// The sessions older than it, each as read (`id`, `was`), or why they couldn't be read, in
-    /// words; none where they weren't read (a search).
-    pub old: Option<Result<Vec<Value>, String>>,
+    /// The sessions older than it, or why they couldn't be read, in words; none where they weren't
+    /// read (a search).
+    pub old: Option<Result<Sessions, String>>,
     /// Sessions' own worktrees, or why they couldn't be read, in words; none where they weren't
     /// read (a search).
     pub trees: Option<Result<Trees, String>>,
@@ -100,11 +100,21 @@ pub struct Trees {
     pub ready: bool,
 }
 
+/// Sessions a row deletes, and what deleting them takes, as they were read.
+#[derive(Clone, Debug, Default)]
+pub struct Sessions {
+    /// Each as read (`id`, and `was` with its own warning), sent back as it is: one changed since
+    /// is left.
+    pub each: Vec<Value>,
+    /// What deleting them all asks first (`kuvo/sessions/deletes`: `title`, `message`, `label`),
+    /// the saved changes that go with them said.
+    pub asks: Value,
+}
+
 /// The archived sessions.
 #[derive(Clone, Debug, Default)]
 pub struct Archived {
-    /// Each as read (`id`, `was`).
-    pub sessions: Vec<Value>,
+    pub sessions: Sessions,
     /// What they take, as last measured; none where one wasn't measured yet.
     pub bytes: Option<u64>,
 }
@@ -212,17 +222,20 @@ fn trees_row(read: &Trees, measuring: bool, where_: &str) -> Value {
 }
 
 /// The archived sessions, with Delete… for all of them. (Unarchiving one is in the sidebar's Archived.)
-fn archived_row(read: &Archived, measuring: bool, where_: &str) -> Value {
-    let n = read.sessions.len();
+/// Asked first in the words deleting them has everywhere, what was saved of their worktrees said.
+fn archived_row(read: &Archived, measuring: bool) -> Value {
+    let Sessions { each, asks } = &read.sessions;
+    let n = each.len();
     let words = format!("{n} archived {}", if n == 1 { "session" } else { "sessions" });
     let mut row = json!({"id":"archived-sessions","title":if n == 0 { "No archived sessions".to_owned() } else { words.clone() },
-        "line":"To keep one, unarchive it from Archived in the sidebar first.","kind":"actions","value":read.sessions,
+        "line":"To keep one, unarchive it from Archived in the sidebar first.","kind":"actions","value":each,
         "actions":[{"id":"delete-archived","title":"Delete…","style":"destructive","can":if n == 0 { json!({"why":"None now."}) } else { json!(true) },
-            "confirm":{"title":format!("Delete {words}?"),"body":format!("Their conversations, wake-ups and watches go from {where_}, for good. The files in your projects stay."),"button":"Delete"}}]});
+            "confirm":{"title":asks["title"],"body":asks["message"],"button":asks["label"]}}]});
     if n > 0 {
         row["aside"] = json!(size_words(read.bytes, measuring));
     } else {
         row["line"] = json!("Archive a session from its menu to put it away.");
+        row["actions"][0].as_object_mut().expect("an action").remove("confirm");
     }
     row
 }
@@ -316,14 +329,15 @@ pub fn page(read: &Read) -> Value {
         "choices":AGES.iter().map(|(days, words)| json!({"id":days.to_string(),"title":words})).collect::<Vec<_>>()})];
     match &read.old {
         None => {}
-        Some(Ok(old)) => {
+        Some(Ok(Sessions { each: old, asks })) => {
             let words = sessions_words(old.len());
             let mut row = json!({"id":"old-sessions","title":if old.is_empty() { format!("No sessions older than {since}") } else { format!("{words} not used in {since}") },
                 "line":"Pinned sessions, bots’ sessions and ones at work always stay.","kind":"actions","value":old,
                 "actions":[{"id":"clean-up","title":"Delete…","style":"destructive","can":true,
-                    "confirm":{"title":format!("Delete {words} not used in {since}?"),"body":format!("Their conversations, wake-ups and watches go from {where_}, for good. Pinned sessions, bots’ sessions, ones at work and the files in your projects stay."),"button":"Delete"}}]});
+                    "confirm":{"title":format!("Delete {words} not used in {since}?"),"body":format!("{} Pinned sessions, bots’ sessions, ones at work and the files in your projects stay.", asks["message"].as_str().unwrap_or_default()),"button":"Delete"}}]});
             if old.is_empty() {
                 row["actions"][0]["can"] = json!({"why":format!("None older than {since}.")});
+                row["actions"][0].as_object_mut().expect("an action").remove("confirm");
             }
             clean.push(row);
         }
@@ -336,7 +350,7 @@ pub fn page(read: &Read) -> Value {
     }
     match &read.archived {
         None => {}
-        Some(Ok(archived)) => clean.push(archived_row(archived, read.measuring, &where_)),
+        Some(Ok(archived)) => clean.push(archived_row(archived, read.measuring)),
         Some(Err(words)) => clean.push(json!({"id":"archived-sessions","title":"Archived sessions","line":words,"kind":"status","tone":"warning"})),
     }
     let logs = read.logs;
@@ -373,7 +387,7 @@ mod tests {
             outside: Vec::new(),
             made: Ok(Made { copies: 1_200_000_000, budget: 1_000_000_000, older: 805_000_000, low: None }),
             days: AGE,
-            old: Some(Ok(Vec::new())),
+            old: Some(Ok(Sessions::default())),
             trees: Some(Ok(Trees {
                 trees: vec![
                     tree("a", measured.then_some(3_000_000_000), true),
@@ -382,7 +396,13 @@ mod tests {
                 ],
                 ready: true,
             })),
-            archived: Some(Ok(Archived { sessions: vec![json!({"id": "ses_a", "was": {"updated": 1, "archived": true}})], bytes: measured.then_some(310_000_000) })),
+            archived: Some(Ok(Archived {
+                sessions: Sessions {
+                    each: vec![json!({"id": "ses_a", "was": {"updated": 1, "archived": true, "running": false}})],
+                    asks: json!({"title": "Delete “Earlier work”?", "message": "The changes kept to restore its worktree are deleted too.", "label": "Delete"}),
+                },
+                bytes: measured.then_some(310_000_000),
+            })),
             logs: 0,
             library_limit: 5_000_000_000,
         }
@@ -424,9 +444,20 @@ mod tests {
         let archived = row(&page, "archived-sessions");
         assert_eq!(archived["title"], "1 archived session");
         assert_eq!(archived["aside"], "310 MB");
-        assert_eq!(archived["actions"][0]["confirm"]["title"], "Delete 1 archived session?");
+        // Asked first in the words deleting them has everywhere, the saved changes that go said.
+        assert_eq!(archived["actions"][0]["confirm"], json!({"title": "Delete “Earlier work”?", "body": "The changes kept to restore its worktree are deleted too.", "button": "Delete"}));
         assert!(page["groups"].as_array().unwrap().iter().all(|g| g["id"] != "manage"));
         assert!(!page.to_string().contains("\"section\""), "no row opens another section");
+    }
+
+    /// Old sessions' saved changes are said before they're deleted too; with none, nothing is asked.
+    #[test]
+    fn old_sessions_say_what_goes_with_them() {
+        let mut some = read(true);
+        some.old = Some(Ok(Sessions { each: vec![json!({"id": "ses_old", "was": {}})], asks: json!({"title": "Delete “Old”?", "message": "Its worktree and changes that weren’t committed are deleted too.", "label": "Delete"}) }));
+        let body = row(&page(&some), "old-sessions")["actions"][0]["confirm"]["body"].as_str().unwrap().to_owned();
+        assert!(body.starts_with("Its worktree and changes that weren’t committed are deleted too. Pinned sessions"), "{body}");
+        assert!(row(&page(&read(true)), "old-sessions")["actions"][0].get("confirm").is_none());
     }
 
     /// While it's first measured, the meter has no title: Measuring… beside Refresh says it. Once

@@ -166,7 +166,13 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         total: 10_240_000_000,
         parts: vec![part("sessions", "Sessions", 1_210_000_000), part("worktrees", "Worktrees", 5_630_000_000), part("made", "Outputs", 1_210_000_000), part("browser", "Browser", 300_000_000), part("library", "Library", 640_000_000), part("logs", "Logs", 47_000_000), other],
     };
-    let old: Vec<Value> = (1..=12).map(|n| json!({ "id": format!("ses_old{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": false } })).collect();
+    // Sessions Clean Up deletes, each as read with its own warning; the archived ones' worktrees
+    // were removed with changes kept to restore them, so what's asked first says those go too.
+    let sessions = |name: &str, count: usize, archived: bool, message: &str| storage::Sessions {
+        each: (1..=count).map(|n| json!({ "id": format!("{name}{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": archived, "running": false, "confirm": { "title": "Delete “Fix settings”?", "message": "This can’t be undone.", "label": "Delete" } } })).collect(),
+        asks: json!({ "title": format!("Delete {count} sessions?"), "message": message, "label": "Delete" }),
+    };
+    let old = sessions("ses_old", 12, false, "Their messages and undo snapshots go too. This can’t be undone.");
     // Sessions' worktrees: nine safe to remove, five in use or not merged yet; sizes once measured.
     let trees = (0..14)
         .map(|n| storage::Tree {
@@ -175,7 +181,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
             safe: n < 9,
         })
         .collect();
-    let archived_sessions = (1..=23).map(|n| json!({ "id": format!("ses_archived{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": true } })).collect();
+    let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
     let storage = storage::page(&storage::Read {
         computer: "This Mac".into(),
         measured: (!measuring).then_some(measured),

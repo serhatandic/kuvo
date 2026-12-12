@@ -233,7 +233,8 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     "Say which sessions (sessions, their ids).",
                 ));
             }
-            let confirm = confirmation::many(&engine, ids).await?;
+            let each = given.get("each") == Some(&json!(true));
+            let confirm = confirmation::many(&engine, ids, each).await?;
             Ok(RouteReply::json::<200>(typed(json!(confirm))?))
         }
     });
@@ -275,7 +276,8 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                 session.check_independent()?;
                 if given.contains_key("was") {
                     let confirm = confirmation::one(&engine, &session).await?;
-                    check_was(&given, &session, Some(confirm))?;
+                    let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
+                    check_was(&given, &session, Some((confirm, running)))?;
                 }
                 // (Its side chats first: stopped partway, it's still there to delete again, and
                 // none is left without it.)
@@ -343,7 +345,7 @@ fn cancelled(action: &str) -> Refusal {
 fn check_was(
     given: &Map<String, Value>,
     session: &Session,
-    confirm: Option<confirmation::Confirmation>,
+    confirm: Option<(confirmation::Confirmation, bool)>,
 ) -> Result<(), Refusal> {
     let Some(was) = given.get("was") else {
         return Ok(());
@@ -352,8 +354,12 @@ fn check_was(
     if let Some(updated) = session.time.updated {
         expected["updated"] = json!(updated);
     }
-    if let Some(confirm) = confirm {
+    if let Some((confirm, running)) = confirm {
         expected["confirm"] = json!(confirm);
+        // (Only where the client read whether it was at work: Storage's Clean Up leaves those.)
+        if was.get("running").is_some() {
+            expected["running"] = json!(running);
+        }
         if *was == expected {
             return Ok(());
         }

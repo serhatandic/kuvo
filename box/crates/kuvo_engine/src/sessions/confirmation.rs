@@ -1,6 +1,6 @@
 //! Describe the effect of removing sessions before a client proceeds.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
 use http::StatusCode;
 use kuvo_server::Refusal;
@@ -21,6 +21,18 @@ pub(super) struct Confirmation {
     message: String,
     label: &'static str,
 }
+
+/// What deleting several sessions asks first, and each one's own words where they were asked for.
+#[derive(Serialize)]
+pub(super) struct Several {
+    #[serde(flatten)]
+    all: Confirmation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    each: Option<BTreeMap<String, Confirmation>>,
+}
+
+/// Whether each worktree has nothing uncommitted, asked of git once for one answer.
+type Clean = BTreeMap<String, bool>;
 
 #[derive(Default)]
 struct Worktrees {
@@ -45,10 +57,12 @@ pub(super) async fn one(engine: &Engine, session: &Session) -> Result<Confirmati
         Some(_) => agent_rows(engine).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    Ok(describe(&[session], 1, &rows, &records).await)
+    Ok(describe(&[session], 1, &rows, &records, &mut Clean::new()).await)
 }
 
-pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>) -> Result<Confirmation, Refusal> {
+/// What deleting the sessions `ids` takes with them. `each`: each one's own words too, as `one`
+/// says them and from the same reading, and only those still here are counted.
+pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -> Result<Several, Refusal> {
     let rows = agent_rows(engine)
         .await
         .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering."))?;
@@ -67,7 +81,17 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>) -> Result<Con
         return Err(Refusal::new(StatusCode::NOT_FOUND, "None of them is here."));
     }
     let records = records(engine).await?;
-    Ok(describe(&deleting, count, &rows, &records).await)
+    let mut clean = Clean::new();
+    let mut own = None;
+    if each {
+        count = deleting.len();
+        let mut words = BTreeMap::new();
+        for session in &deleting {
+            words.insert(session.id.clone(), describe(&[*session], 1, &rows, &records, &mut clean).await);
+        }
+        own = Some(words);
+    }
+    Ok(Several { all: describe(&deleting, count, &rows, &records, &mut clean).await, each: own })
 }
 
 async fn records(engine: &Engine) -> Result<Records, Refusal> {
@@ -81,6 +105,7 @@ async fn describe(
     count: usize,
     rows: &[Observed],
     records: &Records,
+    clean: &mut Clean,
 ) -> Confirmation {
     let asked = deleting
         .iter()
@@ -119,12 +144,19 @@ async fn describe(
                 }
                 worktrees.live += 1;
                 if others.count() == 0 && !worktrees.uncommitted {
-                    let clean = crate::start_session::git(
-                        Path::new(&tree.root),
-                        &["status", "--porcelain", "--untracked-files=normal"],
-                    )
-                    .await
-                    .is_some_and(|status| status.is_empty());
+                    let clean = match clean.get(&tree.root) {
+                        Some(clean) => *clean,
+                        None => {
+                            let found = crate::start_session::git(
+                                Path::new(&tree.root),
+                                &["status", "--porcelain", "--untracked-files=normal"],
+                            )
+                            .await
+                            .is_some_and(|status| status.is_empty());
+                            clean.insert(tree.root.clone(), found);
+                            found
+                        }
+                    };
                     worktrees.uncommitted = !clean || there.clone().any(|row| row.running);
                 }
             }

@@ -507,7 +507,8 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
         (None, None) if let Some(sheet) = action.sheet.as_deref().filter(|sheet| SHEETS.contains(sheet)) => Some(Act::Sheet(sheet.to_owned())),
         (None, None) => Some(match &action.form {
             Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: form.clone().into() },
-            None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
+            // (Held to the revision it's drawn from, what it asks first with it.)
+            None => Act::Do { at: At { revision: action.was.clone().unwrap_or_else(|| described.revision.clone()), ..At::of(drawing.section, described) }, action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
     Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive") }

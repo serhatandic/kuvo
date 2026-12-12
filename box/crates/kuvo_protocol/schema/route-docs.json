@@ -1253,7 +1253,7 @@
     },
     "POST kuvo/sessions/deletes": {
       "area": "sessions",
-      "description": "Delete All's question for several sessions, in the box's words; then DELETE each."
+      "description": "Delete All's question for several sessions, in the box's words; then DELETE each. `each: true` adds each one's own words (`each`, by id), to send back in its `was`, and counts only those still here."
     },
     "GET kuvo/sessions/:id/actions": {
       "area": "sessions",
@@ -1276,7 +1276,7 @@
     },
     "DELETE kuvo/sessions/:id": {
       "area": "sessions",
-      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done."
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived`, its menu's `confirm`, and `running` where read), one changed since is left (409)."
     },
     "POST kuvo/sessions": {
       "area": "sessions",
