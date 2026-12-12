@@ -92,11 +92,15 @@ impl Writer {
                         // by the agent or inferred from a remote computer's version.
                         fields.remove("_kuvoLifecycle");
                         fields.remove("_kuvoTurnComputer");
+                        fields.remove("_kuvoTurn");
                         let enabled = kuvo_store::queue_preferences::enabled(&home);
                         if matches!(name, "queue_add" | "queue_update") && args["working"] == true && !caller.seat
                             && enabled && engine.queue_session_enabled(&caller.root).await
                         {
                             args["_kuvoTurnComputer"] = writer.here_computer();
+                            if let Some(turn) = engine.queue_turn(&caller.root).await {
+                                args["_kuvoTurn"] = turn.into();
+                            }
                         }
                         match writer.run_tool(name, args, caller, operation.as_ref().map(|op| op.id.clone()), &engine, enabled).await {
                             Ok(answer) => answer,

@@ -272,11 +272,20 @@ fn previous_status(item: &Item) -> Option<&'static str> {
     }
 }
 
+/// Whether a recorded turn is the one `args` speak of: on the same computer, and begun by the same
+/// message. A turn right behind another has no idle between them, so only its id tells them apart.
+/// One without an id counts as the same.
+fn is_turn(recorded: &Value, args: &Value) -> bool {
+    recorded["running"] == true && recorded["computer"] == args["_kuvoTurnComputer"]
+        && (recorded["turn"].is_null() || args["_kuvoTurn"].is_null() || recorded["turn"] == args["_kuvoTurn"])
+}
+
+/// `args`: the lifecycle write's own, naming its computer and turn.
 pub(super) fn activity_status<'a>(
     item: &'a Item,
     session: &str,
     activity: Activity,
-    computer: &Value,
+    args: &Value,
     other_work: bool,
 ) -> Option<&'a str> {
     if item.removed.is_some() {
@@ -285,7 +294,7 @@ pub(super) fn activity_status<'a>(
     let link = item.sessions.iter().find(|link| link["session"] == session)?;
     let on_it = crate::queue::view::on_it(item, link);
     let active = link["activeTurn"]["running"] == true;
-    let this_turn = active && link["activeTurn"]["computer"] == *computer;
+    let this_turn = is_turn(&link["activeTurn"], args);
     // A link isn't necessarily work on this item. An idle only clears a turn
     // recorded by this computer, not a later turn on a different computer.
     if !matches!(activity, Activity::Answered | Activity::Idle) && !on_it {
@@ -368,8 +377,10 @@ impl StartLink {
     /// active turn belonging here but not taken up needs its usual idle write.
     /// Also follow queue writes: a member's read copy may arrive after startup.
     /// Do not continually send the same idle while an offline write waits.
-    pub(crate) async fn recover_turns(&self, settled: &mut HashSet<(String, String, i64)>) {
-        if self.0.store.wait_ready().await.is_err() { return; }
+    /// True where an agent the last box stopped is still on its way out: look again soon, since
+    /// its turn won't go on here and nothing says when it's gone.
+    pub(crate) async fn recover_turns(&self, settled: &mut HashSet<(String, String, i64)>) -> bool {
+        if self.0.store.wait_ready().await.is_err() { return false; }
         let writer = self.0.clone();
         let computer = writer.here_computer();
         let Ok(candidates) = blocking(move || {
@@ -381,11 +392,13 @@ impl StartLink {
                     .filter_map(move |link| Some((item.id.clone(), link["session"].as_str()?.to_owned(),
                         link["activeTurn"]["at"].as_i64()?)))
             }).collect::<HashSet<_>>())
-        }).await else { return; };
+        }).await else { return false; };
         settled.retain(|turn| candidates.contains(turn));
         let live = self.0.engine.running_sessions();
-        if candidates.difference(settled).all(|(_, session, _)| live.contains(session)) { return; }
-        let Ok(running) = self.0.engine.recovered_queue_turns().await else { return; };
+        if candidates.difference(settled).all(|(_, session, _)| live.contains(session)) { return false; }
+        let Ok(running) = self.0.engine.recovered_queue_turns().await else { return false; };
+        let leaving = candidates.difference(settled)
+            .any(|(_, session, _)| running.contains(session) && !live.contains(session));
         let sessions = candidates.difference(settled)
             .filter(|(_, session, _)| !running.contains(session))
             .map(|(_, session, _)| session.clone()).collect::<HashSet<_>>();
@@ -399,6 +412,7 @@ impl StartLink {
             }
         }
         settled.extend(candidates.into_iter().filter(|(_, session, _)| handled.contains(session)));
+        leaving
     }
 
     pub(crate) async fn session_idle(&self, session: &str) {
@@ -423,6 +437,15 @@ impl StartLink {
 
     /// Use the ordinary queue write path, including forwarding and the offline outbox.
     pub(crate) async fn session_activity(&self, session: &str, title: &str, activity: Activity) -> bool {
+        let turn = match activity {
+            Activity::Started => self.0.engine.queue_turn(session).await,
+            _ => None,
+        };
+        self.turn_activity(session, title, activity, turn.as_deref()).await
+    }
+
+    /// `turn`: the id of the turn that started, where it's known.
+    pub(crate) async fn turn_activity(&self, session: &str, title: &str, activity: Activity, turn: Option<&str>) -> bool {
         let writer = &self.0;
         if writer.store.wait_ready().await.is_err() { return false; }
         let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
@@ -434,8 +457,11 @@ impl StartLink {
         {
             return false;
         }
-        let computer = writer.here_computer();
-        let source = computer.clone();
+        let mut written = json!({"_kuvoLifecycle":activity.phase(),"_kuvoTurnComputer":writer.here_computer()});
+        if let Some(turn) = turn {
+            written["_kuvoTurn"] = turn.into();
+        }
+        let source = written.clone();
         let store = writer.store.clone();
         let session_id = session.to_owned();
         let Ok(items) = blocking(move || {
@@ -467,7 +493,9 @@ impl StartLink {
                 directory: None,
                 call: None,
             };
-            let arguments = json!({"item":id,"status":status,"_kuvoLifecycle":activity.phase(),"_kuvoTurnComputer":computer});
+            let mut arguments = written.clone();
+            arguments["item"] = id.into();
+            arguments["status"] = status.into();
             accepted &= writer.run_tool("queue_update", arguments, caller, None, &writer.engine, true)
                 .await.is_ok_and(|answer| answer["isError"] != true);
         }
@@ -509,25 +537,27 @@ pub(super) fn mark_first_turn(row: &mut Value, session: &str) {
 /// Record a running turn on the authority, so another session's idle cannot
 /// mistake a late session list or read copy for proof that everyone stopped.
 /// Taking the item up again in the same turn leaves its record as it is.
-pub(super) fn record_turn(row: &mut Value, session: &str, computer: &Value, active: bool, now: i64) {
+pub(super) fn record_turn(row: &mut Value, session: &str, args: &Value, active: bool, now: i64) {
     if let Some(link) = row["sessions"].as_array_mut()
         .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
     {
-        let known = &link["activeTurn"];
-        if active && known["running"] == true && known["computer"] == *computer {
+        if active && is_turn(&link["activeTurn"], args) {
             return;
         }
-        link["activeTurn"] = json!({"computer":computer,"running":active,"at":now});
+        link["activeTurn"] = json!({"computer":args["_kuvoTurnComputer"],"running":active,"at":now});
+        if active && args["_kuvoTurn"].is_string() {
+            link["activeTurn"]["turn"] = args["_kuvoTurn"].clone();
+        }
     }
 }
 
 /// A new item taken up without a chosen status would otherwise start in Todo.
 /// Keep that default in its history, just as for a previously saved Todo.
 pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_start: bool, now: i64) {
-    if let Some(computer) = args.get("_kuvoTurnComputer")
+    if args.get("_kuvoTurnComputer").is_some()
         && let Some(session) = who["session"].as_str()
     {
-        record_turn(row, session, computer, true, now);
+        record_turn(row, session, args, true, now);
         if auto_start {
             append_event(row, json!({"at":now,"by":who,"kind":"moved","from":"todo","to":"in-progress"}));
             remember_start(row, "todo", &who["session"], now);

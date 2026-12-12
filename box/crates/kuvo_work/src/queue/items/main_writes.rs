@@ -498,6 +498,7 @@ impl Writer {
                 // The ordinary tool is still a write on the agent's behalf;
                 // only its automatic turn receipt requires the current owner.
                 args.remove("_kuvoTurnComputer");
+                args.remove("_kuvoTurn");
             }
         }
         // (Its conversations are on the computer that sent it: their links say so.)

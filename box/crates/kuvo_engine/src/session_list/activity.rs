@@ -41,6 +41,12 @@ impl crate::Engine {
             .ok_or_else(|| std::io::Error::other("The coding agents aren't running."))?;
         source.active_turns().await
     }
+
+    /// The turn under way in a conversation here, by the id of what began it: what tells a turn
+    /// right behind another from the same one said again. None where it can't be said.
+    pub async fn queue_turn(&self, session: &str) -> Option<String> {
+        self.agent_sessions.get()?.current_turn(session).await.ok()?
+    }
 }
 
 impl LocalSessions {

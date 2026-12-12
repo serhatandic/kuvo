@@ -2461,6 +2461,44 @@ test("linked turns restore the previous status and keep explicit decisions and p
   await lab.agents.finishTurn(barrier);
 });
 
+test("a turn queued behind another starts work again, and restores what the user chose meanwhile", { timeout: 65000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const session = "ses_QueueBackToBack", next = "queued-behind", gate = next + "-done";
+  lab.agents.seed(session, { title: "Worker" });
+  lab.agents.script(next, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Next." } } }, { until: gate }]);
+  const stamp = { at: 1, by: { user: true } };
+  const [moved, kept] = ["wqi_" + "m".repeat(20), "wqi_" + "k".repeat(20)];
+  const rows = [moved, kept].map((id, i) => ({ id, owner: "usr_you", title: id, number: i + 1, order: i + 1,
+    status: "todo", created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1, onIt: true }] }));
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: rows }));
+  const ask = await connectQueue(lab, await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const statuses = () => Promise.all([moved, kept].map(async id => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item.status));
+  const reach = (wanted, message) => until(async () => (await statuses()).join() === wanted.join(), message);
+  const choose = async (id, status) => {
+    const answer = await ask("PATCH", "kuvo/work-queue/items/" + id, { status }, app);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  await lab.agents.holdTurn(session);
+  await reach(["in-progress", "in-progress"], "The first turn didn't start the items");
+  // The next turn is already in line, so the session is never idle between the two.
+  const queued = await ask("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_behind", text: next, delivery: "queue" }, app);
+  assert.equal(queued.status, 200, queued.text);
+  await choose(moved, "waiting");
+  assert.deepEqual(await statuses(), ["waiting", "in-progress"]);
+  await lab.agents.finishTurn(session);
+  await reach(["in-progress", "in-progress"], "The turn behind it didn't start the moved item again");
+  // What's chosen during that turn stays; the rest goes back when nothing follows.
+  await choose(kept, "backlog");
+  lab.agents.go(gate);
+  await reach(["waiting", "backlog"], "The last turn's end didn't restore the status the user chose before it");
+  const item = (await ask("GET", "kuvo/work-queue/items/" + moved)).json.item;
+  assert.deepEqual(item.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]),
+    [["todo", "in-progress"], ["in-progress", "waiting"], ["waiting", "in-progress"], ["in-progress", "waiting"]]);
+});
+
 test("taking up an existing item is automatic, but explicitly reaffirming In progress is not", { timeout: 65000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
@@ -2706,6 +2744,47 @@ test("a box restart restores work whose running session is gone", { timeout: 650
   ask = await connectQueue(lab, await lab.start().ready());
   await until(async () => (await read()).status === "waiting", "Restart didn't settle the lost turn");
   assert.deepEqual((await read()).progress, item.progress);
+});
+
+for (const [name, crash] of [
+  ["a turn that goes on through a box restart isn't a new start for what the user chose", true],
+  ["a turn the box's own stop ended is settled once its agent has gone, with no other change", false],
+]) test(name, { timeout: 65000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const session = "ses_QueueRestartSurvivor";
+  lab.agents.seed(session, { title: "Author" });
+  const stamp = { at: 1, by: { user: true } };
+  const [chosen, left] = ["wqi_" + "c".repeat(20), "wqi_" + "l".repeat(20)];
+  const rows = [chosen, left].map((id, i) => ({ id, owner: "usr_you", title: id, number: i + 1, order: i + 1,
+    status: "todo", created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1, onIt: true }] }));
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: rows }));
+  const resident = lab.start();
+  let ask = await connectQueue(lab, await resident.ready());
+  const read = async id => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  await lab.agents.holdTurn(session);
+  await until(async () => (await Promise.all([chosen, left].map(read))).every(item => item.status === "in-progress"), "The turn didn't start the items");
+  const answer = await ask("PATCH", "kuvo/work-queue/items/" + chosen, { status: "waiting" }, { "x-kuvo-from": "app" });
+  assert.equal(answer.status, 200, answer.text);
+  if (crash) {
+    // Its agent works on while the box is away, and the next box takes the turn up.
+    resident.child.kill("SIGKILL");
+    await resident.exited;
+  } else {
+    // The agent is told to stop, and takes a few seconds to go.
+    await resident.stop();
+  }
+  ask = await connectQueue(lab, await lab.start().ready());
+  if (crash) {
+    await until(async () => session in (await ask("GET", "kuvo/agents/api/session/active")).json.data, "The next box didn't take the turn up");
+    assert.equal((await read(left)).status, "in-progress");
+    await lab.agents.finishTurn(session);
+  }
+  await until(async () => (await read(left)).status === "todo", "The turn's end didn't restore Todo after the restart", 20000);
+  const moves = item => item.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]);
+  assert.deepEqual(moves(await read(chosen)), [["todo", "in-progress"], ["in-progress", "waiting"]]);
+  assert.deepEqual(moves(await read(left)), [["todo", "in-progress"], ["in-progress", "todo"]]);
 });
 
 // #5568: with automatic status changes on, a handed item moved whenever the session it was handed

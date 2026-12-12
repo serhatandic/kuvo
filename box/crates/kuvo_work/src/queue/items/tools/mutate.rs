@@ -115,7 +115,7 @@ impl Writer {
                 let expected = activity.filter(|_| args.get("_kuvoTurnComputer").is_none()
                     || writer.turn_from_owner(&caller.root, &args["_kuvoTurnComputer"]))
                     .and_then(|activity| activity_status(item, &caller.root, activity,
-                        &args["_kuvoTurnComputer"], writer.other_work(item, &caller.root)));
+                        &args, writer.other_work(item, &caller.root)));
                 let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
                 if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
                     || expected.is_none()
@@ -147,13 +147,13 @@ impl Writer {
                     Some(Activity::Started | Activity::LegacyStarted) => {
                         mark_first_turn(row, &caller.root);
                         if matches!(activity, Some(Activity::Started)) {
-                            record_turn(row, &caller.root, &args["_kuvoTurnComputer"], true, now);
+                            record_turn(row, &caller.root, &args, true, now);
                             if matches!(item.status.as_str(), "todo" | "backlog" | "waiting") {
                                 remember_start(row, &item.status, &actor["session"], now);
                             }
                         }
                     }
-                    Some(Activity::Idle) => record_turn(row, &caller.root, &args["_kuvoTurnComputer"], false, now),
+                    Some(Activity::Idle) => record_turn(row, &caller.root, &args, false, now),
                     Some(Activity::Asked | Activity::Answered) => {
                         let mut asking = automatic_asks(item);
                         if matches!(activity, Some(Activity::Asked)) {
@@ -177,8 +177,8 @@ impl Writer {
                     if args["working"] == true && !caller.seat {
                         let joined = writer.link_session(row, &caller.root, now);
                         mark_on_it(row, &caller.root);
-                        if let Some(computer) = args.get("_kuvoTurnComputer") {
-                            record_turn(row, &caller.root, computer, true, now);
+                        if args.get("_kuvoTurnComputer").is_some() {
+                            record_turn(row, &caller.root, &args, true, now);
                         }
                         if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
                             row["status"] = "in-progress".into();
