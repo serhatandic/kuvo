@@ -15,12 +15,25 @@ pub enum Devices {
     Added,
 }
 
+/// Who is at a Mac's screen, as macOS says (the owner of its console).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtScreen {
+    /// This account: what Kuvo opens shows on the screen.
+    You,
+    /// Nobody: the Mac is at its login window.
+    Nobody,
+    /// Another account: what Kuvo opens stays out of sight, in this account's session.
+    Someone,
+}
+
 /// What the page is made from: the computer's title as the page names it ("This Mac") and its name,
 /// whether it's a Mac and the page is asked for on it, whether Kuvo runs there (none: not read)
 /// and whether agents are at work (none: not known), its update (`kuvo/update`'s answer; null:
 /// not read) and whether it's the setup's main computer, your devices, whether coding agents
 /// update themselves, how it's kept awake (`kuvo/work/settings`; none: not read) and what macOS
-/// allows its helper (`kuvo/box/permissions`; none: not read).
+/// allows its helper (`kuvo/box/permissions`; none: not read). Asked from another computer, who is
+/// at the Mac's screen (none: not known) and the permissions whose System Settings pane was opened
+/// there just now: the Mac opens a pane on its own screen.
 pub struct Computer<'a> {
     pub title: &'a str,
     pub name: &'a str,
@@ -34,11 +47,13 @@ pub struct Computer<'a> {
     pub agents_update: bool,
     pub work: Option<&'a Value>,
     pub permissions: Option<&'a Value>,
+    pub screen: Option<AtScreen>,
+    pub opened: &'a [String],
 }
 
 /// The page.
 pub fn page(computer: &Computer) -> Value {
-    let Computer { title, name, mac, here, running, working, update, main, devices, agents_update, work, permissions } = *computer;
+    let Computer { title, name, mac, here, running, working, update, main, devices, agents_update, work, permissions, screen, opened } = *computer;
     let where_ = in_words(title);
     let stops = match working {
         Some(true) => format!("Agents are at work on {where_} now: what they’re doing stops."),
@@ -93,7 +108,7 @@ pub fn page(computer: &Computer) -> Value {
     groups.push(titled("agents", "Coding Agents", vec![json!({ "id": "agents-update", "title": "Update coding agents automatically", "kind": "switch", "value": agents_update, "can": true,
         "line": "Off: each agent keeps its version until you update it in Accounts. On: agents update themselves as they run." })]));
     if let Some(permissions) = permissions.filter(|permissions| permissions["applies"] == true) {
-        groups.push(allows(permissions, name, here));
+        groups.push(allows(permissions, name, here, screen, opened));
     }
     made("computer", title, groups)
 }
@@ -133,8 +148,10 @@ fn devices_row(devices: Devices, name: &str, where_: &str) -> Value {
     }
 }
 
-/// What macOS allows the helper, as `kuvo/box/permissions` says it.
-fn allows(permissions: &Value, name: &str, here: bool) -> Value {
+/// What macOS allows the helper, as `kuvo/box/permissions` says it. One not allowed opens its
+/// System Settings pane: the app on the Mac opens it itself; asked from anywhere else, the Mac
+/// opens it on its own screen, and the row says what's left to do there.
+fn allows(permissions: &Value, name: &str, here: bool, screen: Option<AtScreen>, opened: &[String]) -> Value {
     let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
     let rows = permissions["list"].as_array().into_iter().flatten().map(|each| {
         let id = each["id"].as_str().unwrap_or_default();
@@ -144,16 +161,24 @@ fn allows(permissions: &Value, name: &str, here: bool) -> Value {
             row["tone"] = json!("warning");
             row["kind"] = json!("actions");
             row["value"] = json!("Not allowed");
-            row["line"] = json!(match id {
+            let not = match id {
                 "screenRecording" => "Not allowed. Agents can’t look at the screen.",
                 "accessibility" => "Not allowed. Agents can’t click or type in other apps.",
                 "fullDiskAccess" => "Not allowed. Agents may be blocked from opening protected files.",
                 _ => line,
+            };
+            // (Who is at the screen now comes first: an earlier open says nothing once they've gone.)
+            row["line"] = json!(match screen {
+                _ if here => not.to_owned(),
+                Some(AtScreen::Nobody) => format!("{not} {}", nobody_at(name)),
+                Some(AtScreen::Someone) => format!("{not} {}", someone_at(name)),
+                Some(AtScreen::You) if opened.iter().any(|each| each == id) => format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id)),
+                Some(AtScreen::You) | None => not.to_owned(),
             });
             row["actions"] = json!([if here {
                 json!({ "id": format!("open-{id}"), "title": "Open System Settings", "opens": each["settings"] })
             } else {
-                json!({ "id": format!("open-{id}"), "title": "Open System Settings", "can": { "why": format!("Open it on {name} itself.") } })
+                json!({ "id": format!("open-{id}"), "title": "Open System Settings", "busyWords": "Opening System Settings…" })
             }]);
         } else if each["allowed"] != true {
             row["value"] = json!("Not known yet");
@@ -164,4 +189,34 @@ fn allows(permissions: &Value, name: &str, here: bool) -> Value {
     let mut card = titled("macos", format!("What macOS Allows {helper}"), rows);
     card["note"] = json!(format!("{helper} is the program your agents run under. Only you allow these, in System Settings."));
     card
+}
+
+/// Nobody is at `name`'s screen to open System Settings on, and how to go on.
+pub fn nobody_at(name: &str) -> String {
+    format!("Nobody is signed in on {name}’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.")
+}
+
+/// Another account is at `name`'s screen, and how to go on.
+pub fn someone_at(name: &str) -> String {
+    format!("Another account is using {name}’s screen, so System Settings can’t open there for you. Switch to yours on its screen or through Screen Sharing first.")
+}
+
+/// Who is at `name`'s screen couldn't be told, so nothing was opened: where to find the pane for
+/// `id` there.
+pub fn screen_unknown(name: &str, id: &str) -> String {
+    format!("Kuvo couldn’t tell who is signed in on {name}’s screen, so System Settings didn’t open there. Open it there, on its screen or through Screen Sharing, at Privacy & Security › {}.", pane_words(id))
+}
+
+/// macOS didn't open the pane for `id` on `name`: where to find it there.
+pub fn not_opened(name: &str, id: &str) -> String {
+    format!("System Settings couldn’t open on {name}. Open it there, on its screen or through Screen Sharing, at Privacy & Security › {}.", pane_words(id))
+}
+
+/// Where in Privacy & Security a permission is, in macOS's words.
+fn pane_words(id: &str) -> &'static str {
+    match id {
+        "screenRecording" => "Screen Recording",
+        "accessibility" => "Accessibility",
+        _ => "Full Disk Access",
+    }
 }

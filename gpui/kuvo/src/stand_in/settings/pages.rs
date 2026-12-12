@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
-use kuvo_protocol::settings_pages::computer::{self, Computer, Devices};
+use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer, Devices};
 use kuvo_protocol::settings_pages::{advanced, browser, instructions, new_sessions, sections};
 use serde_json::{Value, json};
 
@@ -151,6 +151,11 @@ impl Settings {
                 if offered["form"].get("revision").unwrap_or(&at["revision"]) != &body["was"] {
                     return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
+                if id.starts_with("allows-") && action.starts_with("open-") && self.computer.nobody_at_screen {
+                    // (A refused retry leaves no earlier open to be said.)
+                    self.computer.opened_panes.retain(|opened| Some(opened.as_str()) != action.strip_prefix("open-"));
+                    return Some(refused(409, &computer::nobody_at(name)));
+                }
                 self.act(id, action);
                 (200, self.page(section, name, here)?)
             }
@@ -204,6 +209,9 @@ impl Settings {
             agents_update: at.agents_update,
             work: Some(&work),
             permissions: Some(&permissions),
+            // (Asked from elsewhere, that Mac opens a pane on its own screen.)
+            screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
+            opened: &at.opened_panes,
         }))
     }
 
@@ -405,6 +413,11 @@ impl Settings {
             && let Some(never) = self.browser["never"].as_array_mut()
         {
             never.retain(|each| each != &json!(host));
+        }
+        if let (Some(permission), Some(opened)) = (id.strip_prefix("allows-"), action.strip_prefix("open-"))
+            && permission == opened
+        {
+            self.computer.opened_panes.push(opened.into());
         }
         match (id, action) {
             ("state", "restart") => self.computer.restarted += 1,

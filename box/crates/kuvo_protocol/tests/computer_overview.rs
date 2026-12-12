@@ -16,6 +16,8 @@ fn state(here: bool, running: Option<bool>) -> Value {
         agents_update: false,
         work: None,
         permissions: None,
+        screen: None,
+        opened: &[],
     });
     page["groups"][0]["rows"][0].clone()
 }
