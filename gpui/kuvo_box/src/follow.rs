@@ -398,21 +398,15 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     }
     // The list as last taken, and whether the next good line is handed on even if unchanged.
     let listing = Arc::new(Mutex::new((Listing::new(), true)));
-    // (Where the box can say only what changed, only that comes: not every session again.)
-    let route_for = |merged, changes| match (merged, changes) {
-        (true, true) => sessions::MERGED_SESSIONS_CHANGES_ROUTE.into(),
-        // COMPAT(2027-03-11): a box before #5346 says the whole merged list on every line, as the
-        // app's stand-in plays it. Goes once every box and the stand-in say
-        // `line.merged-sessions.changes`.
-        (true, false) => sessions::MERGED_SESSIONS_ROUTE.into(),
-        (false, _) => sessions::events_route(None),
-    };
-    let route = route_for(client.advertised(sessions::MERGED_SESSIONS), client.advertised(sessions::MERGED_SESSIONS_CHANGES));
+    // (Only what changed comes, not every session again. A box from before `changes=rows` reads
+    // the route without it and says the whole list on every line, each `full`: taken whole.)
+    let route_for = |merged| if merged { sessions::MERGED_SESSIONS_CHANGES_ROUTE.into() } else { sessions::events_route(None) };
+    let route = route_for(client.advertised(sessions::MERGED_SESSIONS));
     let unconfirmed = client.gate() == Gate::Unknown;
     let box_ = client.clone();
     let theirs = latest.clone();
     let watch = client.line().watch_negotiated(route, unconfirmed, move || {
-        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS), info.has(sessions::MERGED_SESSIONS_CHANGES)))
+        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS)))
     }, move |said| {
         let mut now = listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match said {

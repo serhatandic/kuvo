@@ -262,7 +262,7 @@ fn session_list_picks_up_peer_sessions_after_reconnect(status: u16, initial_info
     assert_eq!(first.sidebar().chats, ["ses_here"]);
 
     // The next connection can read the capabilities of the box that now answers.
-    box_.state().session_info = Some((200, json!({ "kind": "mac", "name": "Mac mini", "features": ["line.merged-sessions"] })));
+    box_.state().session_info = Some((200, json!({ "kind": "mac", "name": "Mac mini", "features": ["line.merged-sessions", "line.merged-sessions.changes"] })));
     box_.restart();
     let ListUpdate::Listing(next) = follow.next_blocking().unwrap() else { panic!("the list after reconnect") };
     assert_eq!(next.sidebar().chats, ["ses_peer", "ses_here"]);
@@ -299,6 +299,30 @@ fn the_merged_list_takes_only_the_sessions_changed_where_its_box_says_only_those
     let ListUpdate::Listing(left) = follow.next_blocking().unwrap() else { panic!("the list without it") };
     assert_eq!(left.sidebar().chats, ["ses_here"]);
     assert_eq!(left.facts("ses_here").unwrap().title.as_deref(), Some("Renamed"));
+    follow.stop();
+    box_.drop_stream();
+}
+
+/// A box from before `changes=rows` is asked the same route: it reads it without the query and
+/// says the whole merged list on every line, each `full`, so one left out is gone from the list.
+#[test]
+fn the_merged_list_from_a_box_before_row_changes_is_taken_whole_on_every_line() {
+    let box_ = StandIn::default();
+    box_.state().session_info = Some((200, json!({ "kind": "mac", "name": "Mac mini", "features": ["line.merged-sessions"] })));
+    let client = BoxClient::new(box_.clone());
+    let follow = client.follow_sessions(at_once());
+    let ListUpdate::Listing(first) = follow.next_blocking().unwrap() else { panic!("the merged list") };
+    assert_eq!(first.sidebar().chats, ["ses_peer", "ses_here"]);
+    let route = kuvo_box::sessions::MERGED_SESSIONS_CHANGES_ROUTE;
+    assert!(box_.state().names.contains_key(route), "{:?}", box_.state().names);
+
+    // The whole list again, without the other computer's: it's gone, not kept from before.
+    box_.push(route, json!({ "at": "line-0", "full": true, "archivedGroups": [], "sessions": {
+        "ses_here": { "kind": "chat", "directory": "/chats", "created": 1, "updated": 3, "title": "Renamed" },
+    } }));
+    let ListUpdate::Listing(whole) = follow.next_blocking().unwrap() else { panic!("the whole list") };
+    assert_eq!(whole.sidebar().chats, ["ses_here"]);
+    assert_eq!(whole.facts("ses_here").unwrap().title.as_deref(), Some("Renamed"));
     follow.stop();
     box_.drop_stream();
 }
