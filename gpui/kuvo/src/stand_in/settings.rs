@@ -1199,8 +1199,8 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         ("notInstalled", _) => format!("Not installed on {computer}"),
         ("ended", _) => "Sign-in ended".into(),
         ("problem", Some(first)) => first.3.clone(),
-        ("unchecked", _) => "Couldn’t check just now".into(),
-        ("signedIn", Some(_)) if agents && meta["unchecked"] == true => "Couldn’t check just now".into(),
+        ("unchecked", _) => "Couldn’t check the sign-in just now".into(),
+        ("signedIn", Some(_)) if agents && meta["unchecked"] == true => "Couldn’t check the sign-in just now".into(),
         // (The box's whole name for a coding agent's sign-in: its plan as read now, and whose.)
         // (Its short name where the box offers one: the row's title already says the agent.)
         ("signedIn", Some(_)) if agents && meta["accountShortName"].is_string() => text(&meta["accountShortName"]),

@@ -739,7 +739,6 @@ impl AccountRows {
                 "accountID": entry.account.id,
                 "accountLabel": entry.account.label,
                 "lastAccountName": last_name,
-                "lastAccountShortName": last_name.as_deref().map(short_account_name),
                 "accountName": name,
                 "accountShortName": short_account_name(&name),
                 "plan": plan,

@@ -412,14 +412,15 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
         Standing::Problem => in_use.map(|said| said.trouble.clone()).unwrap_or_default(),
-        Standing::Unchecked => match meta.get("lastAccountShortName").or_else(|| meta.get("lastAccountName")).and_then(Value::as_str) {
-            Some(last) => format!("Last seen · {last}. Couldn’t check just now."),
-            None => "Couldn’t check just now".into(),
+        // What wasn't checked, then who it was last (`lastAccountName`: the login or key alone).
+        Standing::Unchecked => match meta.get("lastAccountName").and_then(Value::as_str) {
+            Some(last) => format!("Couldn’t check the sign-in · last known: {last}"),
+            None => "Couldn’t check the sign-in just now".into(),
         },
         Standing::SignedIn => {
             let said = in_use.expect("signed in with one");
             if agents && flag("unchecked") {
-                "Couldn’t check just now".into()
+                "Couldn’t check the sign-in just now".into()
             } else if agents && meta.contains_key("accountShortName") {
                 words_of("accountShortName")
             } else if agents && meta.contains_key("accountName") {
@@ -826,17 +827,17 @@ mod tests {
         };
         assert_eq!(line(&account), "Ultra · sam@example.test");
         account["metadata"]["unchecked"] = json!(true);
-        assert_eq!(line(&account), "Couldn’t check just now");
+        assert_eq!(line(&account), "Couldn’t check the sign-in just now");
         account["metadata"]["unchecked"] = json!(false);
         account["metadata"].as_object_mut().unwrap().remove("accountShortName");
         assert_eq!(line(&account), "Claude Code · Ultra · sam@example.test");
-        // One last seen, not read this time: short too, its row already says the agent.
+        // Not read this time: what wasn't checked, then only who it was last, said once.
         account["connections"] = json!([]);
         account["metadata"]["unchecked"] = json!(true);
-        account["metadata"]["lastAccountName"] = json!("Claude Code · Plan not checked · sam@example.test");
-        assert_eq!(line(&account), "Last seen · Claude Code · Plan not checked · sam@example.test. Couldn’t check just now.");
-        account["metadata"]["lastAccountShortName"] = json!("Plan not checked · sam@example.test");
-        assert_eq!(line(&account), "Last seen · Plan not checked · sam@example.test. Couldn’t check just now.");
+        account["metadata"]["accountShortName"] = json!("Plan not checked · Terminal account");
+        assert_eq!(line(&account), "Couldn’t check the sign-in just now");
+        account["metadata"]["lastAccountName"] = json!("sam@example.test · Work");
+        assert_eq!(line(&account), "Couldn’t check the sign-in · last known: sam@example.test · Work");
     }
 
     #[test]

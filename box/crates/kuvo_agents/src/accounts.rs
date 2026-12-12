@@ -185,6 +185,15 @@ pub fn short_account_name(full: &str) -> &str {
     full.split_once(" · ").map_or(full, |(_, short)| short)
 }
 
+/// The login or key a confirmed sign-in names, unless it only repeats the agent or its plan.
+fn shown_login(status: Option<&crate::account_check::AccountStatus>) -> Option<&str> {
+    status.filter(|s| s.signed_in && !s.unchecked)
+        .and_then(|s| s.label.as_deref())
+        // Older adapter labels combine a login with its locally cached plan.
+        .map(|s| s.split(" · ").next().unwrap_or(s))
+        .filter(|s| !matches!(*s, "Claude plan" | "ChatGPT" | "Claude Code" | "Cursor account" | "Google account" | "grok.com") && !s.starts_with("ChatGPT "))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Account {
     pub kind: AgentKind,
@@ -211,12 +220,22 @@ impl Account {
                 format!("{base} · {}", self.label.as_deref().unwrap_or(&self.id))
             };
         }
-        let who = status.filter(|s| s.signed_in && !s.unchecked)
-            .and_then(|s| s.label.as_deref())
-            // Older adapter labels combine a login with its locally cached plan.
-            .map(|s| s.split(" · ").next().unwrap_or(s))
-            .filter(|s| !matches!(*s, "Claude plan" | "ChatGPT" | "Claude Code" | "Cursor account" | "Google account" | "grok.com") && !s.starts_with("ChatGPT "));
-        display_account(base, None, who, self.label.as_deref(), &self.id)
+        display_account(base, None, shown_login(status), self.label.as_deref(), &self.id)
+    }
+
+    /// Who it was signed in as, for a line under its agent's name: the login or key, and the name
+    /// it was given. Neither the agent's name, the plan nor the slot; `None` with nothing to tell.
+    pub fn last_known(&self, status: &crate::account_check::AccountStatus) -> Option<String> {
+        if self.kind == AgentKind::OpenCode {
+            return None;
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        for part in [shown_login(Some(status)), self.label.as_deref()].into_iter().flatten().map(str::trim) {
+            if !part.is_empty() && !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     pub fn provider(&self) -> Provider {
