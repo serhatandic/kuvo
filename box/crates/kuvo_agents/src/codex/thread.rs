@@ -102,6 +102,7 @@ enum Command {
     PrepareChildren(Reply<()>),
     Start(Box<TurnInput>, Arc<dyn TurnSink>, Reply<()>),
     Steer(String, Prompt, Reply<Steer>),
+    ResumeRoutine(String, Prompt, Reply<Steer>),
     Interrupt(String, Reply<()>),
     Resolve(SteerReceipt, Reply<Option<bool>>),
     ChildRoute(String, Reply<Option<String>>),
@@ -159,6 +160,7 @@ impl Conversation {
                 shared,
                 holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
                 relay,
+                own_turns: context.own_turns,
                 session: context.session_id,
                 directory: context.directory,
                 state: context.state,
@@ -308,6 +310,10 @@ impl ActiveTurn for Turn {
         )
     }
 
+    fn resume_routine(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
+        Box::pin(self.conversation.send(|reply| Command::ResumeRoutine(self.id.clone(), prompt, reply)))
+    }
+
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         Box::pin(
             self.conversation
@@ -345,6 +351,11 @@ struct Active {
     from: Option<u64>,
     /// The native turn ended, and its questions are still open.
     between: bool,
+    routine_window: Option<Arc<()>>,
+    /// This native turn started with routine news while a card was open.
+    routine: bool,
+    /// Earlier cards to recover from the holder without replaying prior work.
+    replay_cards: HashSet<String>,
     stopping: bool,
     stopped_asking: bool,
     problem: Option<String>,
@@ -502,6 +513,7 @@ enum Settled {
 }
 
 struct Actor {
+    own_turns: crate::session::OwnTurns,
     shared: Arc<Shared>,
     relay: Option<ToolRelay>,
     holder: Holder,
@@ -654,7 +666,11 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Command::Steer(turn, prompt, reply) => {
-                let result = self.steer(&turn, prompt).await;
+                let result = self.steer(&turn, prompt, false).await;
+                let _ = reply.send(result);
+            }
+            Command::ResumeRoutine(turn, prompt, reply) => {
+                let result = self.steer(&turn, prompt, true).await;
                 let _ = reply.send(result);
             }
             Command::Interrupt(turn, reply) => {
@@ -1097,6 +1113,9 @@ impl Actor {
             turn: None,
             from: None,
             between: false,
+            routine_window: None,
+            routine: false,
+            replay_cards: HashSet::new(),
             stopping: false,
             stopped_asking: false,
             problem: None,
@@ -1121,7 +1140,7 @@ impl Actor {
             prompt
         });
         self.active = Some(active);
-        self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))))
+        self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), false)
             .await
     }
 
@@ -1129,6 +1148,7 @@ impl Actor {
     async fn native_turn(
         &mut self,
         message: Option<(String, Vec<PromptFile>, Option<String>)>,
+        routine: bool,
     ) -> io::Result<()> {
         let server = self.server.clone().ok_or_else(stopped)?;
         let native = self.native.clone().ok_or_else(stopped)?;
@@ -1138,11 +1158,13 @@ impl Actor {
         let active = self.active.as_mut().ok_or_else(stopped)?;
         active.turn = None;
         active.between = false;
+        active.routine_window = None;
+        active.routine = routine;
         let start = active.input.clone();
-        let answer_message = message
+        let continuation = message
             .as_ref()
             .and_then(|(_, _, id)| id.as_ref())
-            .filter(|id| id.starts_with("msg_ask_"))
+            .filter(|id| routine || id.starts_with("msg_ask_"))
             .cloned();
         let request = match message {
             None => ("thread/compact/start", json!({ "threadId": native })),
@@ -1183,14 +1205,26 @@ impl Actor {
             "session":self.session,"from":from,"turn":active.id,
             "state":{"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
         }));
+        let previous = server.turn_note(&native);
+        if !self.cards.is_empty() && let (Some(note), Some(old)) = (&mut turn_note, &previous) {
+            // A handover must still replay the questions, even after this
+            // continuation. Keep only their IDs alongside the native cursor.
+            note["from"] = old["from"].clone();
+            note["state"]["nativeFrom"] = json!(from);
+            note["state"]["openCards"] = json!(self.cards.keys().collect::<Vec<_>>());
+        }
         if let Some(note) = &turn_note {
             // Starting a new native turn to deliver a card answer changes the
             // replay boundary. Keep the old one until native acceptance is
             // known; otherwise a crash before turn/start would lose its card.
-            let pending = answer_message.as_ref().and_then(|message| {
-                let mut previous = server.turn_note(&native)?;
-                previous["state"]["pendingAnswer"] = json!({"message":message,"from":from});
-                Some(previous)
+            let pending = continuation.as_ref().and_then(|message| {
+                let mut prior = previous.clone()?;
+                let mut pending = json!({"message":message,"from":from});
+                if let Some(cards) = note["state"].get("openCards") {
+                    pending["openCards"] = cards.clone();
+                }
+                prior["state"]["pendingAnswer"] = pending;
+                Some(prior)
             });
             server
                 .note_turn(&native, Some(pending.unwrap_or_else(|| note.clone())))
@@ -1227,6 +1261,25 @@ impl Actor {
                     }
                 }
                 Ok(())
+            }
+            Err(error @ Failure::TookTooLong(_)) if routine => {
+                // A late native start can still arrive. Keep both the card and
+                // the uncertain receipt until we have evidence of acceptance.
+                if let Some(active) = self.active.as_mut() {
+                    active.lane.notice(error.to_string());
+                }
+                self.flush().await
+            }
+            Err(error @ Failure::Refused(_)) if routine => {
+                // The news stays queued until the next turn. A refusal cannot
+                // answer or dismiss the outstanding question.
+                server.note_turn(&native, previous).await;
+                if let Some(active) = self.active.as_mut() {
+                    active.between = true;
+                    active.lane.notice(error.to_string());
+                    active.lane.end_step(None);
+                }
+                self.flush().await
             }
             Err(error) => {
                 if !compact {
@@ -1322,10 +1375,17 @@ impl Actor {
                 )
                 .await?;
             if let Some(turn) = answer_turn(&history["thread"], &message) {
-                note.from = from;
                 if let Some(state) = note.state.as_mut().and_then(Value::as_object_mut) {
                     state.insert("codexTurn".into(), json!(turn));
-                    state.remove("pendingAnswer");
+                    let pending = state.remove("pendingAnswer").unwrap_or_default();
+                    if let Some(cards) = pending.get("openCards") {
+                        state.insert("openCards".into(), cards.clone());
+                        state.insert("nativeFrom".into(), json!(from));
+                    } else {
+                        state.remove("openCards");
+                        state.remove("nativeFrom");
+                        note.from = from;
+                    }
                 }
                 server
                     .note_turn(&native, Some(serde_json::to_value(&note)?))
@@ -1350,8 +1410,12 @@ impl Actor {
             spawning: Vec::new(),
             input: start,
             turn,
-            from: Some(note.from),
+            from: Some(note.state.as_ref().and_then(|s| s["nativeFrom"].as_u64()).unwrap_or(note.from)),
+            replay_cards: note.state.as_ref().and_then(|s| s["openCards"].as_array())
+                .into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
             between: false,
+            routine_window: None,
+            routine: note.state.as_ref().is_some_and(|s| s["openCards"].is_array()),
             stopping: false,
             stopped_asking: false,
             problem: None,
@@ -1902,6 +1966,13 @@ impl Actor {
     /// Between native turns with questions open: once they're settled, an answer no turn took
     /// starts the next, and with none the turn is over.
     async fn settle_between(&mut self) -> io::Result<()> {
+        if !self.cards.is_empty() && self.retries.is_empty() && self.answers.is_empty()
+            && self.asks.values().all(|ask| ask.child.is_some())
+            && let Some(active) = self.active.as_mut().filter(|a| a.between && !a.stopping)
+        {
+            let waiting = active.routine_window.get_or_insert_with(|| Arc::new(()));
+            self.own_turns.between_turns(&self.session, waiting);
+        }
         if !self.cards.is_empty() || !self.retries.is_empty() {
             return Ok(());
         }
@@ -1924,7 +1995,7 @@ impl Actor {
             .collect::<Vec<_>>()
             .join("\n\n");
         let files = said.into_iter().flat_map(|each| each.files).collect();
-        self.native_turn(Some((text, files, message))).await
+        self.native_turn(Some((text, files, message)), false).await
     }
 
     async fn spawn_item(&mut self, method: &str, params: &Value, sequence: u64) -> io::Result<()> {
@@ -2348,13 +2419,19 @@ impl Actor {
             return Ok(());
         };
         // Taken up from its holder: what came before its own turn began isn't this turn's.
-        if active.from.is_some_and(|from| sequence <= from) {
-            return Ok(());
+        let replay_card = active.from.is_some_and(|from| sequence <= from);
+        if replay_card {
+            let id = params["item"]["id"].as_str().unwrap_or("question");
+            if method != "item/completed" || params["item"]["type"] != "agentMessage"
+                || !active.replay_cards.remove(&format!("codex-question-{id}"))
+            {
+                return Ok(());
+            }
         }
         let turn = params["turnId"]
             .as_str()
             .or_else(|| params["turn"]["id"].as_str());
-        if let (Some(mine), Some(turn)) = (&active.turn, turn)
+        if !replay_card && let (Some(mine), Some(turn)) = (&active.turn, turn)
             && mine != turn
         {
             return Ok(());
@@ -2400,6 +2477,7 @@ impl Actor {
                 }
             }
         }
+        if replay_card { return Ok(()); }
         if matches!(method, "item/started" | "item/completed") {
             self.spawn_item(method, params, sequence).await?;
             self.answers_on_item(method, &params["item"]).await?;
@@ -2422,6 +2500,7 @@ impl Actor {
                     }
                 }
                 active.between = false;
+                active.routine_window = None;
                 Ok(())
             }
             "thread/tokenUsage/updated" => {
@@ -2525,6 +2604,20 @@ impl Actor {
         } else {
             Outcome::Succeeded
         };
+        if active.routine && !self.cards.is_empty() && !active.stopping
+            && let Outcome::Failed(error) = &outcome
+        {
+            // This failure belongs to the news, not to the earlier question.
+            // Leave the card answerable without retrying the failed turn.
+            active.lane.notice(error.message.clone());
+            active.problem = None;
+            active.limit = None;
+            active.between = true;
+            active.turn = None;
+            self.flush().await?;
+            self.note_background().await;
+            return Ok(());
+        }
         // Its questions outlive the native turn that asked them: one still open is waited for, and
         // an answer no turn took starts the next.
         if matches!(outcome, Outcome::Succeeded)
@@ -2698,17 +2791,28 @@ impl Actor {
     }
 
     /// Your message, into the turn under way (Codex's turn/steer): it answers its questions too.
-    async fn steer(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
+    async fn steer(&mut self, turn: &str, prompt: Prompt, routine: bool) -> io::Result<Steer> {
         let Some(active) = self.active.as_ref().filter(|active| active.id == turn) else {
             return Ok(Steer::Declined);
         };
         if active.stopping {
             return Ok(Steer::Declined);
         }
+        if active.routine && !active.between && active.turn.is_none() {
+            return Ok(Steer::Declined);
+        }
         let between = active.between;
         let native_turn = active.turn.clone();
         let active_id = active.id.clone();
-        let card_answer = prompt.id.starts_with("msg_ask_");
+        // A person's answer can race the queue. Never steer routine news into
+        // work in progress or let it take the ordinary message path that closes cards.
+        if routine && (!between || active.routine_window.is_none() || self.cards.is_empty()
+            || self.asks.values().any(|ask| ask.child.is_none())
+            || !self.retries.is_empty() || !self.answers.is_empty() || prompt.card_answer.is_some())
+        {
+            return Ok(Steer::Declined);
+        }
+        let card_answer = !routine && prompt.id.starts_with("msg_ask_");
         let matching_card = card_answer
             .then(|| {
                 self.cards
@@ -2756,7 +2860,7 @@ impl Actor {
         // Between native turns, waiting on its questions: your message is the answer, and starts
         // the next.
         if between || native_turn.is_none() {
-            if card_answer && between {
+            if (card_answer || routine) && between {
                 if prompt.card_answer == Some(CardAnswer::DismissedWithoutReason) {
                     if let Some(stable) = matching_card {
                         self.close_card(&stable).await;
@@ -2773,15 +2877,18 @@ impl Actor {
                 };
                 let receipt = SteerReceipt {
                     thread,
-                    turn: prior.clone(),
+                    turn: if routine { String::new() } else { prior.clone() },
                     message: prompt.id.clone(),
                     holder: Some(holder),
                 };
                 if let Some(stable) = matching_card {
                     self.close_card(&stable).await;
                 }
-                self.native_turn(Some((prompt.text, prompt.files, Some(prompt.id))))
+                self.native_turn(Some((prompt.text, prompt.files, Some(prompt.id))), routine)
                     .await?;
+                if routine && self.active.as_ref().is_some_and(|active| active.between) {
+                    return Ok(Steer::Declined);
+                }
                 return Ok(
                     if self
                         .active
@@ -2896,6 +3003,11 @@ impl Actor {
         let thread = &answer["thread"];
         if thread["id"].as_str() != Some(&receipt.thread) {
             return Ok(None);
+        }
+        if receipt.turn.is_empty() {
+            // A continuation starts a different native turn. Only its own
+            // client ID proves acceptance, never the previous turn's end.
+            return Ok(answer_turn(thread, &receipt.message).map(|_| true));
         }
         if receipt.message.starts_with("msg_ask_") {
             if answer_turn(thread, &receipt.message).is_some() {

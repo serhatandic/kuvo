@@ -364,6 +364,34 @@ function resident(fixture = {}) {
 const item = (method, value) => [method, { item: value }];
 const id_of = (words) => words.replace(/\W+/g, "-");
 
+for (const beforeAck of [true, false]) test(`a pending Codex question survives a restart ${beforeAck ? "before" : "after"} routine news is acknowledged`, { timeout: 60000 }, async () => {
+  const id = "ses_waitingForColour";
+  await withCodex({}, async codex => {
+    codex.script("Choose a colour", [
+      item("item/completed", { type: "agentMessage", id: "colour", text: "Waiting.", questions: [{ title: "Which colour?", options: ["Blue", "Red"] }] }),
+    ]);
+    await codex.prompt(id, "Choose a colour");
+    const form = await until(async () => (await codex.forms(id))[0], "No question.");
+    const news = "[Session finished] Build succeeded";
+    if (beforeAck) codex.script(news, [{ ackAfterFile: "ack-report" }]);
+    await codex.prompt(id, news, {
+      delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_build"] } } },
+    });
+    const reported = () => codex.sent("turn/start").filter(m => m.params.input[0].text === news);
+    const recorded = async () => (await codex.rows(id)).some(row => row.type === "user" && row.text === news);
+    await until(beforeAck ? () => reported().length : recorded, "Report didn't arrive.", 15000);
+    await codex.crash();
+    if (beforeAck) codex.go("ack-report");
+    await codex.start();
+    await until(async () => (await codex.forms(id)).some(card => card.id === form.id), "Question didn't return.", 15000);
+    await until(recorded, "The accepted report wasn't recovered.", 15000);
+    assert.equal((await codex.replyForm(id, form.id, { q0: "Red" })).status, 200);
+    const rows = await codex.idles(id);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "Red").length, 1);
+    assert.equal(reported().length, 1);
+  }, codex => codex.seed(id));
+});
+
 describe("Codex as its own installer lays it out", { skip: process.platform === "win32" && "Its installer's links are Unix's." }, () => {
   // 11-29: Kuvo ran a copy of `bin/codex` alone, and every command failed for want of the
   // `codex-code-mode-host` beside it.
@@ -730,6 +758,44 @@ describe("Codex, more of what it does", () => {
     assert.deepEqual(box.codex.sent("turn/start").filter((message) => message.params.threadId === thread).map((message) => message.params.input[0].text.split("\n")[0]), [`go ${id}`, "Yes"]);
   });
 
+  test("a routine wake reaches Codex between turns without answering its open question", { timeout: 60000 }, async () => {
+    const { id, folder } = await box.begin([
+      item("item/completed", { type: "agentMessage", id: "q1", text: "Waiting.", questions: [{ title: "Which colour?", options: ["Blue", "Red"] }] }),
+      { until: "finish-before-wake" },
+    ]);
+    const form = await until(async () => (await box.codex.forms(id))[0], "No question.");
+    const home = path.join(box.codex.home, "wakes", id);
+    write(path.join(home, "session"), id);
+    write(path.join(home, "directory"), folder);
+    write(path.join(home, "via"), "bridge");
+    const wake = "Inspect the unrelated build result";
+    const thread = box.codex.agentState(id).codexThread;
+    const heard = (method, text = wake) => box.codex.sent(method).filter(m => m.params.threadId === thread && m.params.input[0].text.includes(text));
+    const report = "The unrelated tests passed";
+    await box.codex.prompt(id, `[Session finished] "Tests" (ses_worker)\n${report}`, {
+      delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_worker"] } } },
+    });
+    write(path.join(home, "wakes", Math.floor(Date.now() / 1000) - 5 + "-Build1"), wake);
+    const agent = path.join(box.codex.home, "agents/sessions", id, "agent.json");
+    await until(() => {
+      const { inbox = [] } = JSON.parse(fs.readFileSync(agent, "utf8"));
+      return [wake, report].every(text => inbox.some(input => input.text.includes(text) && input.metadata.kuvo.routineAt <= Date.now()));
+    }, "The wake and report did not both queue.", 15000);
+    assert.equal(heard("turn/steer").length, 0);
+    assert.equal(heard("turn/start", report).length, 0);
+    assert.equal((await box.codex.forms(id))[0]?.id, form.id, "before finishing");
+    box.codex.go("finish-before-wake");
+    await until(() => heard("turn/start").length, "The pending question stranded the wake.", 10000);
+    await until(async () => (await box.codex.rows(id)).some(row => row.type === "user" && row.text.includes(wake)), "Wake wasn't recorded.");
+    assert.equal((await box.codex.forms(id))[0]?.id, form.id);
+    assert.equal((await box.codex.replyForm(id, form.id, { q0: "Blue" })).status, 200);
+    const rows = await box.codex.idles(id);
+    assert.equal(heard("turn/start").length, 1);
+    assert.deepEqual(heard("turn/start", report), heard("turn/start"));
+    assert.equal(rows.filter(row => row.type === "user" && row.text.includes(wake)).length, 1);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "Blue").length, 1);
+  });
+
   test("its form question (request_user_input) is a form whose answers reach it", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
       { ask: ["item/tool/requestUserInput", { itemId: "q1", questions: [{ id: "db", header: "Database", question: "Which one?", options: [{ label: "Postgres", description: "A server" }, { label: "SQLite" }] }] }] },
@@ -832,6 +898,21 @@ describe("Codex's cards, modes, context and summaries", () => {
     assert.deepEqual(await box.codex.forms(id), []);
     const thread = box.codex.agentState(id).codexThread;
     assert.equal(box.codex.sent("turn/steer").filter((each) => each.params.threadId === thread).length, 0);
+  });
+
+  test("a failed routine continuation leaves the original question answerable", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([asking("q1")]);
+    const form = await until(async () => (await box.codex.forms(id))[0], "No question.");
+    const news = "[Session finished] Pending build result";
+    box.codex.script(news, [{ end: { status: "failed", error: { message: "Routine run failed." } } }]);
+    await box.codex.prompt(id, news, {
+      delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_build"] } } },
+    });
+    await until(async () => JSON.stringify(await box.codex.rows(id)).includes("Routine run failed."), "Missing failure.", 15000);
+    assert.equal((await box.codex.forms(id))[0]?.id, form.id);
+    assert.equal((await box.codex.replyForm(id, form.id, { q0: "B" })).status, 200);
+    const rows = await box.codex.idles(id);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "B").length, 1);
   });
 
   test("its turn fails with its card up: the card goes, and the failure is what you see", { timeout: 60000 }, async () => {
