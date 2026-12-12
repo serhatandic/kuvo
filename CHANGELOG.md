@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
 
 - In Settings › Advanced, Show Logs opens recent Kuvo logs from the selected computer. Save a Copy… saves them on the computer you’re using.

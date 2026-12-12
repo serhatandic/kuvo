@@ -821,6 +821,73 @@ fn after_an_answer_in_your_own_words_the_next_card_has_the_keyboard(cx: &mut Tes
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once" })));
 }
 
+fn three_questions() -> StandIn {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut form = kuvo::stand_in::cms_question();
+    for (key, question, multiple) in [("q1", "Which drafts?", true), ("q2", "When?", false)] {
+        let mut next = form["questions"][0].clone();
+        next["key"] = json!(key);
+        next["question"] = json!(question);
+        next["multiple"] = json!(multiple);
+        next["required"] = json!(!multiple);
+        form["questions"].as_array_mut().unwrap().push(next);
+    }
+    stand_in.set_asks("ses_cms", vec![form]);
+    stand_in
+}
+
+#[gpui::test]
+fn jumping_to_the_last_question_cannot_bypass_a_required_answer(cx: &mut TestAppContext) {
+    let stand_in = three_questions();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_cms", cx);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+
+    click(cx, "ask-question-2");
+    click(cx, "ask-option-0");
+    click(cx, "ask-next");
+    assert!(answers().is_empty());
+
+    click(cx, "ask-words");
+    cx.simulate_keystrokes("a l l");
+    click(cx, "ask-next");
+    click(cx, "ask-option-0");
+    click(cx, "ask-question-0");
+    click(cx, "ask-words");
+    cx.simulate_keystrokes("space u r l s");
+    click(cx, "ask-next");
+    click(cx, "ask-skip");
+    assert!(answers().is_empty());
+    click(cx, "ask-next");
+    let sent = answers();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all urls", "q2": "redirect" } })));
+}
+
+#[gpui::test]
+fn revisit_questions_edit_the_first_and_send_all_three_once(cx: &mut TestAppContext) {
+    let stand_in = three_questions();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_cms", cx);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+
+    click(cx, "ask-option-0");
+    click(cx, "ask-option-1");
+    click(cx, "ask-words");
+    cx.simulate_keystrokes("m o r e");
+    click(cx, "ask-next");
+    click(cx, "ask-words");
+    cx.simulate_keystrokes("m a y");
+    click(cx, "ask-question-0");
+    click(cx, "ask-option-1");
+    click(cx, "ask-next");
+    assert!(answers().is_empty());
+    click(cx, "ask-next");
+    let sent = answers();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "keep", "q1": ["keep", "more"], "q2": "may" } })));
+}
+
 #[gpui::test]
 fn after_a_question_answered_in_your_own_words_the_next_one_takes_its_keys(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
