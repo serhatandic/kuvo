@@ -211,7 +211,7 @@ impl Writer {
             staged,
             context,
             Value::Object((*item.saved).clone()),
-            |row, _| revise(row),
+            revise,
         )
     }
 
@@ -222,10 +222,7 @@ impl Writer {
         staged: &Staged,
         context: ChangeContext<'_>,
         mut row: Value,
-        revise: impl FnOnce(
-            &mut Value,
-            &mut std::collections::BTreeMap<String, Document>,
-        ) -> Result<(), Refusal>,
+        revise: impl FnOnce(&mut Value) -> Result<(), Refusal>,
     ) -> Result<Value, Refusal> {
         let ChangeContext {
             all,
@@ -484,7 +481,7 @@ impl Writer {
             row["updated"] = json!({"at":now,"by":who});
             moving::note_hand(&mut row, &item.owner, destination, who, now);
             if !status::closed(new_status) {
-                self.link_session(all, &mut documents, &mut row, destination, who, now)?;
+                self.link_session(&mut row, destination, now);
             }
         }
         let removed = take_files(
@@ -512,7 +509,7 @@ impl Writer {
                 append_event(&mut row, event);
             }
         }
-        revise(&mut row, &mut documents)?;
+        revise(&mut row)?;
         let parsed = Item::read(destination, &row).expect("changed queue item");
         let before = Index::read(item);
         if parsed.body != item.body || parsed.notes != item.notes || before.is_none() {

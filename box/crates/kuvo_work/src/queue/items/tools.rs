@@ -391,9 +391,8 @@ impl Writer {
             if let Some(assignee) = assignee(&args, &Assignees::read(&writer.store))? {
                 row["assignee"] = assignee;
             }
-            let mut docs = std::collections::BTreeMap::new();
             if working {
-                writer.link_session(&all, &mut docs, &mut row, &caller.root, &who, now)?;
+                writer.link_session(&mut row, &caller.root, now);
                 super::session_links::mark_on_it(&mut row, &caller.root);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
@@ -415,12 +414,10 @@ impl Writer {
             }
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
-            writer.document(&mut docs, &owner, now)?.items.push(row);
+            let mut document = writer.read_owner(&owner, now)?;
+            document.items.push(row);
             published.commit();
-            docs.remove(&owner).expect("new item's queue").save(&writer.store).map_err(storage_refusal)?;
-            for document in docs.into_values() {
-                document.save(&writer.store).map_err(storage_refusal)?;
-            }
+            document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
             Ok((answer, id))
         }).await.map_err(internal)?
