@@ -1,11 +1,10 @@
 use super::*;
 use crate::{SetupRuntime, actor::write_link, installer::credentials, marketplace_data};
 
-#[tokio::test]
-async fn marketplace_library_survives_multipart_replication_and_a_new_main_checkpoint() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("member");
-    let mut main = SetupRuntime::prepare(&root.path().join("main"), "Main".into(), false, None)
+/// A main and a member of its setup, each with its own identity.
+pub(super) async fn pair(root: &std::path::Path) -> (crate::PreparedSetup, crate::PreparedSetup) {
+    let home = root.join("member");
+    let mut main = SetupRuntime::prepare(&root.join("main"), "Main".into(), false, None)
         .await
         .unwrap();
     let mut member = SetupRuntime::prepare(&home, "Desk".into(), false, None)
@@ -29,7 +28,14 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
         }
     }
     write_link(&member.files, &member.link, member.kind).unwrap();
+    (main, member)
+}
 
+#[tokio::test]
+async fn marketplace_library_survives_multipart_replication_and_a_new_main_checkpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("member");
+    let (mut main, member) = pair(root.path()).await;
     let (mut member, member_task) = member.owner(None).unwrap();
     let kind = SharedKind::MarketplaceInstallations;
     let file =
