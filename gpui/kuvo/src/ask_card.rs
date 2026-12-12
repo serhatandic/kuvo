@@ -115,6 +115,28 @@ fn grant_reason(choice: &Choice) -> String {
     chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or(words)
 }
 
+/// Keep editable text separate from option values until the whole card is answered.
+#[derive(Default)]
+struct QuestionDraft {
+    picked: Vec<String>,
+    written: String,
+}
+
+impl QuestionDraft {
+    fn answered(&self) -> bool {
+        !self.picked.is_empty() || !self.written.trim().is_empty()
+    }
+
+    fn values(&self) -> Vec<String> {
+        let mut values = self.picked.clone();
+        let text = self.written.trim();
+        if !text.is_empty() && !values.iter().any(|value| value == text) {
+            values.push(text.to_owned());
+        }
+        values
+    }
+}
+
 pub struct AskCard {
     client: BoxClient,
     session: String,
@@ -125,7 +147,7 @@ pub struct AskCard {
     place: AskPlace,
     /// A question's: which of its questions shows, and what's picked for each (by its key).
     question: usize,
-    picked: HashMap<String, Vec<String>>,
+    drafts: HashMap<String, QuestionDraft>,
     /// The line for your own words: a permission's "Tell It What to Do Instead…", or a question's
     /// own answer. Open while it shows.
     words: Entity<TextField>,
@@ -171,7 +193,18 @@ impl AskCard {
             }
             // (Typing in its own line, which takes the keyboard only once it's clicked or Instead
             // opens it, isn't counted: as the Mac's `KeysTyped` leaves out the card's own line.)
-            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Changed => {
+                if let Some(asked) = this.shown_question() {
+                    let multiple = asked.multiple;
+                    let key = asked.key.clone();
+                    let draft = this.drafts.entry(key).or_default();
+                    draft.written = this.words.read(cx).text().to_owned();
+                    if !multiple && !draft.written.trim().is_empty() {
+                        draft.picked.clear();
+                    }
+                }
+                cx.notify();
+            }
         });
         AskCard {
             client,
@@ -180,7 +213,7 @@ impl AskCard {
             as_told: true,
             place: AskPlace::default(),
             question: 0,
-            picked: HashMap::new(),
+            drafts: HashMap::new(),
             words,
             instead: false,
             whole_command: None,
@@ -244,7 +277,7 @@ impl AskCard {
         self.moved_on();
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
-        self.picked.clear();
+        self.drafts.clear();
         self.instead = false;
         self.failed = None;
         self.words.update(cx, |field, cx| field.set_text("", cx));
@@ -367,82 +400,100 @@ impl AskCard {
         }));
     }
 
-    /// A question's choice picked: one that takes several toggles it; one that takes one moves on.
-    pub fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
-        let Some(asked) = self.shown_question().cloned() else { return };
-        let Some(option) = asked.options.get(at) else { return };
-        let picked = self.picked.entry(asked.key.clone()).or_default();
-        if asked.multiple {
-            if let Some(was) = picked.iter().position(|value| value == &option.value) {
-                picked.remove(was);
-            } else {
-                picked.push(option.value.clone());
-            }
-            cx.notify();
-        } else {
-            *picked = vec![option.value.clone()];
-            self.words.update(cx, |field, cx| field.set_text("", cx));
-            self.next_question(cx);
-        }
-    }
-
-    /// The next question, or (after the last) the answers sent.
-    pub fn next_question(&mut self, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown().cloned() else { return };
-        // Your own words take a single answer's place, and join a list of several.
-        if let Some(asked) = question.questions.get(self.question) {
-            let written = self.words.read(cx).text().trim().to_owned();
-            if !written.is_empty() {
-                let picked = self.picked.entry(asked.key.clone()).or_default();
-                if asked.multiple {
-                    picked.push(written);
-                } else {
-                    *picked = vec![written];
-                }
-            }
-        }
-        self.words.update(cx, |field, cx| field.set_text("", cx));
-        if self.question + 1 < question.questions.len() {
-            self.question += 1;
-            self.moved_on();
-            self.quiet_since = Some(cx.background_executor().now());
-            cx.notify();
+    /// Navigation only switches the field and keyboard focus. It never answers the ask.
+    pub fn show_question(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(asked) = question.questions.get(index) else { return };
+        if index == self.question || self.answering.is_some() {
             return;
         }
-        self.send_questions(&question, cx);
+        let written = self.drafts.get(&asked.key).map(|draft| draft.written.clone()).unwrap_or_default();
+        self.question = index;
+        self.words.update(cx, |field, cx| field.set_text(written, cx));
+        self.moved_on();
+        self.quiet_since = Some(cx.background_executor().now());
+        cx.notify();
     }
 
-    /// Skips the question shown; skipping them all puts the ask away unanswered.
-    pub fn skip(&mut self, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown().cloned() else { return };
-        if let Some(asked) = question.questions.get(self.question) {
-            self.picked.remove(&asked.key);
+    /// A single choice advances. On the last page of a set, leave the choice editable
+    /// until Answer (the numbered keyboard shortcut still answers directly).
+    pub fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.pick_option(at, false, cx);
+    }
+
+    fn pick_option(&mut self, at: usize, shortcut: bool, cx: &mut Context<Self>) {
+        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(asked) = question.questions.get(self.question) else { return };
+        let Some(option) = asked.options.get(at) else { return };
+        if self.answering.is_some() {
+            return;
         }
-        self.words.update(cx, |field, cx| field.set_text("", cx));
-        if self.question + 1 < question.questions.len() {
-            self.question += 1;
-            self.moved_on();
-            self.quiet_since = Some(cx.background_executor().now());
-            cx.notify();
+        let multiple = asked.multiple;
+        let advance = shortcut || question.questions.len() == 1 || self.question + 1 < question.questions.len();
+        let value = option.value.clone();
+        let draft = self.drafts.entry(asked.key.clone()).or_default();
+        if multiple {
+            if let Some(was) = draft.picked.iter().position(|picked| picked == &value) {
+                draft.picked.remove(was);
+            } else {
+                draft.picked.push(value);
+            }
         } else {
-            self.send_questions(&question, cx);
+            draft.picked = vec![value];
+            draft.written.clear();
+            self.words.update(cx, |field, cx| field.set_text("", cx));
+            if advance {
+                self.next_question(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn next_question(&mut self, cx: &mut Context<Self>) {
+        if self.can_go() {
+            self.advance(cx);
         }
     }
 
-    fn send_questions(&mut self, question: &Question, cx: &mut Context<Self>) {
-        let answers: Vec<(String, Vec<String>, bool)> = question
-            .questions
-            .iter()
-            .filter_map(|asked| self.picked.get(&asked.key).filter(|picked| !picked.is_empty()).map(|picked| (asked.key.clone(), picked.clone(), asked.multiple)))
-            .collect();
+    /// Skipping clears just this answer. Skipping them all dismisses the ask.
+    pub fn skip(&mut self, cx: &mut Context<Self>) {
+        let Some(asked) = self.shown_question() else { return };
+        if asked.required || self.answering.is_some() {
+            return;
+        }
+        let key = asked.key.clone();
+        self.drafts.remove(&key);
+        self.words.update(cx, |field, cx| field.set_text("", cx));
+        self.advance(cx);
+    }
+
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        let Some(Ask::Question(question)) = self.shown() else { return };
+        if self.question + 1 < question.questions.len() {
+            return self.show_question(self.question + 1, cx);
+        }
+        // A jump may have passed a required question, or an edit emptied it.
+        if let Some(index) = self.missing_required(question) {
+            return self.show_question(index, cx);
+        }
+        let answers: Vec<_> = question.questions.iter().filter_map(|asked| {
+            let draft = self.drafts.get(&asked.key).filter(|draft| draft.answered())?;
+            Some((asked.key.clone(), draft.values(), asked.multiple))
+        }).collect();
         let answer = if answers.is_empty() { Answer::dismiss() } else { Answer::questions(answers) };
         self.answer(answer, cx);
     }
 
-    /// Whether the question shown has an answer to send: something picked or written.
-    fn can_go(&self, cx: &App) -> bool {
-        let Some(asked) = self.shown_question() else { return false };
-        self.picked.get(&asked.key).is_some_and(|picked| !picked.is_empty()) || !self.words.read(cx).text().trim().is_empty()
+    fn missing_required(&self, question: &Question) -> Option<usize> {
+        question.questions.iter().position(|asked| asked.required && !self.answered_question(&asked.key))
+    }
+
+    fn answered_question(&self, key: &str) -> bool {
+        self.drafts.get(key).is_some_and(QuestionDraft::answered)
+    }
+
+    fn can_go(&self) -> bool {
+        self.shown_question().is_some_and(|asked| self.answered_question(&asked.key))
     }
 
     /// The card's own focus, its line's included: where the keyboard is while it's on the card.
@@ -475,7 +526,7 @@ impl AskCard {
             if !words.is_empty() {
                 self.answer(Answer::permission("instead", Some(words)), cx);
             }
-        } else if self.shown_question().is_some() && self.can_go(cx) {
+        } else if self.shown_question().is_some() && self.can_go() {
             self.next_question(cx);
         }
     }
@@ -528,10 +579,10 @@ impl AskCard {
                 self.choose(digit.parse::<usize>().unwrap_or(1) - 1, window, cx);
             }
             (Some(Ask::Question(_)), digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() && digit != "0" => {
-                self.pick(digit.parse::<usize>().unwrap_or(1) - 1, cx);
+                self.pick_option(digit.parse::<usize>().unwrap_or(1) - 1, true, cx);
             }
             // (Only as the button would: something picked or written.)
-            (Some(Ask::Question(_)), "enter") if self.can_go(cx) => self.next_question(cx),
+            (Some(Ask::Question(_)), "enter") if self.can_go() => self.next_question(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -725,10 +776,29 @@ impl AskCard {
             None => (question.questions.len() > 1).then(|| format!("Question {} of {}", self.question + 1, question.questions.len())),
         };
         if let Some(of) = of {
-            parts.push(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(of).into_any_element());
+            let mut pager = div().flex().items_center().flex_wrap().gap(space::S1)
+                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(of));
+            if question.questions.len() > 1 {
+                for (index, page) in question.questions.iter().enumerate() {
+                    let answered = self.answered_question(&page.key);
+                    let number = index + 1;
+                    let state = if answered { "Answered" } else { "Unanswered" };
+                    let mut button = Button::new(SharedString::from(format!("ask-question-{index}")), number.to_string())
+                        .size(ButtonSize::Small)
+                        .selected(index == self.question)
+                        .tooltip(format!("Question {number} · {state}"))
+                        .disabled(self.answering.is_some())
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_question(index, cx)));
+                    if answered {
+                        button = button.icon(IconName::Check);
+                    }
+                    pager = pager.child(button);
+                }
+            }
+            parts.push(pager.into_any_element());
         }
         parts.push(div().text_ui(TypeSize::Body).text_color(c.text).child(asked.question.clone()).into_any_element());
-        let picked = self.picked.get(&asked.key).cloned().unwrap_or_default();
+        let picked = self.drafts.get(&asked.key).map(|draft| draft.picked.as_slice()).unwrap_or_default();
         let rows: Vec<AnyElement> = asked
             .options
             .iter()
@@ -738,7 +808,8 @@ impl AskCard {
                     Some(description) if !description.is_empty() => format!("{} · {description}", option.label),
                     _ => option.label.clone(),
                 };
-                let checked = asked.multiple.then(|| picked.contains(&option.value));
+                let selected = picked.contains(&option.value);
+                let checked = (asked.multiple || selected).then_some(selected);
                 let row = AnswerRow { id: SharedString::from(format!("ask-option-{at}")), number: at + 1, title, named: None, after: None, checked, help: None };
                 self.answer_row(row, move |this, _, cx| this.pick(at, cx), cx)
             })
@@ -749,8 +820,8 @@ impl AskCard {
             self.words.update(cx, |field, _| field.set_placeholder(placeholder));
             parts.push(kuvo_ui::TextInput::new(&self.words).selector("ask-words").into_any_element());
         }
-        let last = self.question + 1 >= question.questions.len();
-        let can_go = self.can_go(cx);
+        let last = self.question + 1 >= question.questions.len() && self.missing_required(question).is_none_or(|i| i == self.question);
+        let can_go = self.can_go();
         parts.push(
             div()
                 .flex()

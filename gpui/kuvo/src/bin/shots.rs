@@ -712,6 +712,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-back", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[("msg_s2", 2), ("msg_s5", 2), ("msg_s5", 4)], search: None, walks: 0, attach: &[], panel: None },
@@ -5940,6 +5942,30 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
+            if matches!(screen.slug, "questions" | "questions-back") {
+                use serde_json::json;
+                let mut form = kuvo::stand_in::cms_question();
+                form["questions"].as_array_mut().unwrap().extend([
+                    json!({
+                        "key": "q1", "title": "Drafts", "question": "Which drafts should move?",
+                        "options": [
+                            {"value": "review", "label": "In review", "description": null},
+                            {"value": "ready", "label": "Ready to publish", "description": null}
+                        ],
+                        "multiple": true, "custom": true, "required": false
+                    }),
+                    json!({
+                        "key": "q2", "title": "Launch", "question": "When should the new blog go live?",
+                        "options": [
+                            {"value": "now", "label": "As soon as the posts move", "description": null},
+                            {"value": "review", "label": "After I review the preview", "description": null},
+                            {"value": "monday", "label": "Next Monday", "description": null}
+                        ],
+                        "multiple": false, "custom": true, "required": true
+                    })
+                ]);
+                stand_in.set_asks("ses_cms", vec![form]);
+            }
             // The rate limits' conversation waits on a permission; another one waits behind it.
             let mut second = kuvo::stand_in::redis_permission();
             second["id"] = serde_json::json!("per_push");
@@ -6882,6 +6908,17 @@ fn main() -> anyhow::Result<()> {
                         workspace.open_read_at_once(session, window, cx);
                     }
                     if let Some(view) = workspace.conversation() {
+                        if matches!(screen.slug, "questions" | "questions-back") {
+                            let card = view.read(cx).asks().clone();
+                            card.update(cx, |card, cx| {
+                                card.pick(0, cx);
+                                card.pick(1, cx);
+                                card.next_question(cx);
+                                if screen.slug == "questions-back" {
+                                    card.show_question(0, cx);
+                                }
+                            });
+                        }
                         for (step, n) in screen.opens {
                             view.update(cx, |view, cx| view.open_step(step, *n, cx));
                         }

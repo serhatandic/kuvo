@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+
 - When a sign-in takes too long to check, Accounts shows the last known account without offering changes. Other accounts stay available while Kuvo checks again.
 
 - Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
