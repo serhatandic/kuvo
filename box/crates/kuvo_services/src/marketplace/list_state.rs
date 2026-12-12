@@ -164,7 +164,7 @@ impl MarketplaceService {
         else { return Ok(()) };
         let (status, value) = tokio::time::timeout(wait, self.peers.forward(&main.key, PeerAct {
             method: "GET".into(), item: "installation-snapshot".into(),
-            body: json!({"sequence": setup.sequence}),
+            body: json!({"sequence": setup.sequence, "largeSkills": true}),
         })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
         if status != 200 { return Err((status, value)); }
         if !value.is_null() {
@@ -196,6 +196,8 @@ impl MarketplaceService {
         if !start { return; }
         let answered = self.ask_main(CHECK_WAIT).await.is_ok();
         self.list.with(|c| { c.checking = false; c.unanswered = !answered; });
+        // (A main back from an update can now keep what an older version of it couldn't.)
+        if answered { self.return_kept_skills().await; }
     }
 
     /// Keeps the list confirmed by itself: checks it after a start, a wake or a lost main, and

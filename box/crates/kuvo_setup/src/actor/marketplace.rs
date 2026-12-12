@@ -1,12 +1,14 @@
 //! Setup-wide Marketplace installations (`SharedKind::MarketplaceInstallations`) read/save helper.
 
+use std::cmp::Ordering;
+
 use serde_json::{Value, json};
 use kuvo_wire::{documents::{self, Kind}, keys::encode};
 
 use super::{Command, Owner, Response, SetupHandle};
 use crate::{
-    Error, Receipt, SharedKind,
-    model::{Entry, Link, Role},
+    Error, Receipt, SharedKind, marketplace_data,
+    model::{Entry, Identity, Link, Role, Shared},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,16 +20,114 @@ pub struct MarketplaceSetup {
     pub sign: String,
     pub sequence: u64,
     pub value: Option<Value>,
+    /// Skills this member kept though the main's own list lacks them: it ran an older version.
+    pub kept: Vec<String>,
 }
+
+/// Names of those skills, in the link file while they wait to be back in the main's list.
+const KEPT: &str = "marketplaceKept";
+const KIND: SharedKind = SharedKind::MarketplaceInstallations;
 
 // Libraries up to this size were shared by released computers on every heartbeat.
 pub(super) fn fits_legacy(entry: &Entry) -> bool {
     serde_json::to_vec(&entry.value).is_ok_and(|v| v.len() <= 110 * 1024)
+        && !crate::marketplace_data::needs_large_skills(&entry.value)
 }
 
 impl Link {
+    /// The library as a computer on an older version can keep it, where it can't keep all of it.
+    pub(crate) fn marketplace_for_older_computers(&self) -> Option<Entry> {
+        let entry = self.shared.get(&KIND)?;
+        Some(Entry {
+            sequence: entry.sequence,
+            value: marketplace_data::for_older_computers(&entry.value)?,
+            offline_edits: entry.offline_edits.clone(),
+        })
+    }
+
+    /// The revision a member tells its main it has. A copy that lacks skills counts as behind,
+    /// so the main sends the whole one as soon as this computer can read it.
+    pub(super) fn marketplace_reported(&self) -> u64 {
+        self.shared.get(&KIND).map_or(0, |entry| {
+            entry.sequence.saturating_sub(u64::from(marketplace_data::lacks_skills(&entry.value)))
+        })
+    }
+
+    /// What a copy with `sequence` known to its reader needs of the library, if anything.
+    pub(super) fn marketplace_copy(&self, sequence: Option<u64>) -> Option<Entry> {
+        let entry = self.shared.get(&KIND)?;
+        if fits_legacy(entry) || sequence.is_some_and(|known| known < entry.sequence) {
+            return Some(entry.clone());
+        }
+        // Not known to read larger skills: older, away, or not heard from yet.
+        sequence.is_none().then(|| self.marketplace_for_older_computers()).flatten().filter(fits_legacy)
+    }
+
+    /// Whether that copy has skills an older computer can't read.
+    pub(super) fn marketplace_copy_is_large(&self, sequence: Option<u64>) -> bool {
+        sequence.is_some_and(|known| known < self.marketplace_sequence())
+            && self.shared.get(&KIND).is_some_and(|entry| marketplace_data::needs_large_skills(&entry.value))
+    }
+
+    /// Settles the library a main sent with the one here, before the rest is taken. A missing,
+    /// older or partial one never replaces it, nor holds up the other settings. A newer one is
+    /// taken, with the skills here its writer couldn't have had. Says whether it is to be taken.
+    pub(super) fn take_marketplace(&self, incoming: &mut Shared, checkpoint: bool) -> Option<Vec<String>> {
+        let given = incoming.get_mut(&KIND)?;
+        let Some(ours) = self.shared.get(&KIND) else { return Some(Vec::new()) };
+        let partial = marketplace_data::lacks_skills(&given.value);
+        let take = match given.sequence.cmp(&ours.sequence) {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => !partial && given.value != ours.value
+                && (checkpoint || marketplace_data::lacks_skills(&ours.value)),
+        };
+        if take {
+            return Some(marketplace_data::keep_unknown_skills(&ours.value, &mut given.value));
+        }
+        incoming.remove(&KIND);
+        None
+    }
+
+    pub(super) fn note_kept_skills(&mut self, kept: Vec<String>) {
+        if kept.is_empty() {
+            self.extra.shift_remove(KEPT);
+        } else {
+            self.extra.insert(KEPT.into(), json!(kept));
+        }
+    }
+
+    fn kept_skills(&self) -> Vec<String> {
+        // (A partial copy is completed by the main, so it has nothing to give back.)
+        if self.shared.get(&KIND).is_none_or(|entry| marketplace_data::lacks_skills(&entry.value)) {
+            return Vec::new();
+        }
+        self.extra.get(KEPT).cloned().and_then(|names| serde_json::from_value(names).ok()).unwrap_or_default()
+    }
+
+    /// Once this computer leads, what it kept is the setup's: a new revision takes it to the
+    /// members whose list has the same revision without it.
+    pub(super) fn share_kept_skills(&mut self, own: &Identity) -> Result<bool, Error> {
+        if self.kept_skills().is_empty() {
+            return Ok(false);
+        }
+        let value = self.shared[&KIND].value.clone();
+        self.put(own, KIND, value, None, None)?;
+        self.note_kept_skills(Vec::new());
+        Ok(true)
+    }
+
     pub(super) fn marketplace_sequence(&self) -> u64 {
         self.shared.get(&SharedKind::MarketplaceInstallations).map_or(0, |entry| entry.sequence)
+    }
+
+    pub(super) fn marketplace_peer_sequence(&self, message: &Value) -> Option<u64> {
+        let sequence = message["marketplaceSequence"].as_u64()?;
+        if message["largeSkills"] != true && self.shared.get(&SharedKind::MarketplaceInstallations)
+            .is_some_and(|e| crate::marketplace_data::needs_large_skills(&e.value)) {
+            return None;
+        }
+        Some(sequence)
     }
 
     pub(super) fn marketplace_ready(&self, sequence: Option<u64>) -> bool {
@@ -36,29 +136,20 @@ impl Link {
             None => self.shared.get(&SharedKind::MarketplaceInstallations).is_none_or(fits_legacy),
         }
     }
-
-    // An automatic takeover can race a save or come from an older release.
-    // A missing or older revision is never evidence that a skill was removed.
-    pub(super) fn keep_newer_marketplace(&self, incoming: &mut crate::model::Shared) {
-        let kind = SharedKind::MarketplaceInstallations;
-        if let Some(previous) = self.shared.get(&kind)
-            && incoming.get(&kind).is_none_or(|entry| entry.sequence < previous.sequence)
-        {
-            incoming.insert(kind, previous.clone());
-        }
-    }
 }
 
 pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
     let setup = link.setup().ok()?;
+    let main_here = setup.role == Role::Primary;
     Some(MarketplaceSetup {
-        main_here: setup.role == Role::Primary,
+        main_here,
         primary: setup.position.primary.clone(),
         setup: setup.position.id.clone(),
         epoch: setup.position.epoch,
         sign: setup.sign.clone(),
-        sequence: link.marketplace_sequence(),
+        sequence: if main_here { link.marketplace_sequence() } else { link.marketplace_reported() },
         value: link.value(SharedKind::MarketplaceInstallations).cloned(),
+        kept: if main_here { Vec::new() } else { link.kept_skills() },
     })
 }
 
@@ -124,6 +215,23 @@ impl SetupHandle {
 }
 
 impl Owner {
+    /// A failure leaves them kept here and is tried again: it never holds up leading the setup.
+    pub(super) async fn share_kept_marketplace(&mut self) -> Result<(), Error> {
+        if self.link.kept_skills().is_empty() {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        match next.share_kept_skills(self.own()?) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(error) => {
+                eprintln!("sharing kept Marketplace skills: {error}");
+                return Ok(());
+            }
+        }
+        self.commit(next).await
+    }
+
     /// Signed reply to a member's explicit Marketplace read: the usual full setup replication
     /// can be delayed or an unrelated shared value can be out of date.
     pub(super) fn marketplace_snapshot(&self, after: Option<u64>) -> Result<Response, Error> {
@@ -133,7 +241,10 @@ impl Owner {
             return if after.unwrap_or(0) == 0 { Ok(Response::ok(Value::Null)) } else { Err(Error::Conflict) };
         };
         if after.is_some_and(|seq| seq > entry.sequence) { return Err(Error::Conflict); }
-        if after == Some(entry.sequence) { return Ok(Response::ok(Value::Null)); }
+        // (A list that came from an older main lacks skills: its readers may still have them.)
+        if after == Some(entry.sequence) && !marketplace_data::lacks_skills(&entry.value) {
+            return Ok(Response::ok(Value::Null));
+        }
         let snapshot = documents::sign(&self.own()?.seed, Kind::SetupShared, entry.sequence,
             crate::object(json!({"id": position.id, "epoch": position.epoch,
                 "marketplaceSnapshot": entry.value})))?;
@@ -151,16 +262,31 @@ impl Owner {
         { return Err(Error::Conflict); }
         let value = doc.body.get("marketplaceSnapshot").ok_or(Error::Invalid("Marketplace snapshot"))?;
         crate::marketplace_data::parse_installations(Some(value)).map_err(|_| Error::Invalid("Marketplace snapshot"))?;
-        if let Some(old) = self.link.shared.get(&SharedKind::MarketplaceInstallations) {
-            if old.sequence > doc.n || (old.sequence == doc.n && old.value == *value) {
-                return Ok(Response::ok(json!({})));
-            }
-            if old.sequence == doc.n { return Err(Error::Conflict); }
-        }
-        let mut next = self.link.clone();
-        next.shared.insert(SharedKind::MarketplaceInstallations, Entry {
+        let mut given = Shared::from([(KIND, Entry {
             sequence: doc.n, value: value.clone(), offline_edits: None,
-        });
+        })]);
+        let Some(kept) = self.link.take_marketplace(&mut given, false) else {
+            let Some(ours) = self.link.shared.get(&KIND)
+                .filter(|old| old.sequence == doc.n && old.value != *value)
+            else { return Ok(Response::ok(json!({}))) };
+            let mut kept = self.link.kept_skills();
+            if marketplace_data::lacks_skills(value) && !marketplace_data::lacks_skills(&ours.value) {
+                // The main's own list lacks skills, so it needs them back from here. (Only this
+                // answer says so: what it sends for older computers always lacks them.)
+                kept = marketplace_data::keep_unknown_skills(&ours.value, &mut value.clone());
+            } else if kept.is_empty() {
+                return Err(Error::Conflict);
+            }
+            if kept != self.link.kept_skills() {
+                let mut next = self.link.clone();
+                next.note_kept_skills(kept);
+                self.commit(next).await?;
+            }
+            return Ok(Response::ok(json!({})));
+        };
+        let mut next = self.link.clone();
+        next.shared.extend(given);
+        next.note_kept_skills(kept);
         next.check_capacity()?;
         self.commit(next).await?;
         Ok(Response::ok(json!({})))

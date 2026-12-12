@@ -4,12 +4,16 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
 pub const SKILL_MAX_FILES: usize = 100;
+pub const GITHUB_BYTES: usize = 3 * 1024 * 1024;
+pub const GITHUB_FILES: usize = 160;
+// Stored folder discovery and Recently Deleted read instructions up to this size.
+pub const README_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillFile {
@@ -133,19 +137,24 @@ pub fn is_endpoint(value: &str) -> bool {
 }
 
 pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
-    if files.is_empty() || files.len() > SKILL_MAX_FILES {
+    valid_files(files, SKILL_MAX_FILES, SKILL_FILE_LIMIT)
+}
+
+pub fn valid_files(files: &[SkillFile], count: usize, limit: usize) -> bool {
+    if files.is_empty() || files.len() > count {
         return false;
     }
     let (mut total, mut paths) = (0usize, HashSet::new());
     for f in files {
-        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > 90_000 {
+        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > limit.div_ceil(3) * 4 {
             return false;
         }
         let Ok(bytes) = STANDARD.decode(&f.data) else {
             return false;
         };
         total = total.saturating_add(bytes.len());
-        if total > SKILL_FILE_LIMIT
+        if total > limit
+            || (f.path == "SKILL.md" && bytes.len() > README_BYTES)
             || STANDARD.encode(&bytes) != f.data
             || sha256_hex(&bytes) != f.sha256
             || !paths.insert(f.path.as_str())
@@ -162,6 +171,93 @@ pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
 
 /// Compact v1 JSON, including base64 file data, integrations and removal records.
 pub const MAX_BYTES: usize = kuvo_wire::documents::MARKETPLACE_BYTES;
+/// A peer that reports a revision may still only understand 2 MiB and small
+/// packages. Check even tiny libraries (101 empty files also require an update).
+pub fn needs_large_skills(value: &Value) -> bool {
+    value["skills"].as_array().is_some_and(|skills| {
+        skills.iter().any(|skill| needs_large_files(&skill["files"]))
+    }) || serde_json::to_vec(value).map_or(true, |json| json.len() > kuvo_wire::documents::PREVIOUS_MARKETPLACE_BYTES)
+}
+
+/// Read only lengths from an already packed package, without decoding it on every lease.
+pub fn needs_large_files(files: &Value) -> bool {
+    files.as_array().is_some_and(|files| {
+        files.len() > SKILL_MAX_FILES || files.iter().map(|file| {
+            let data = file["data"].as_str().unwrap_or_default();
+            let padding = data.len() - data.trim_end_matches('=').len();
+            (data.len() / 4 * 3).saturating_sub(padding)
+        }).sum::<usize>() > SKILL_FILE_LIMIT
+    })
+}
+
+/// Names the skills left out of a copy made for computers that can't read them. Released
+/// versions ignore the field and drop it when they save, so a list they change is theirs.
+const LEFT_OUT: &str = "skillsLeftOut";
+
+/// Whether this copy lacks skills the setup has. It never replaces a whole one.
+pub fn lacks_skills(value: &Value) -> bool {
+    value.get(LEFT_OUT).is_some()
+}
+
+fn left_out(value: &Value) -> BTreeSet<String> {
+    let names = value.get(LEFT_OUT).and_then(Value::as_array);
+    names.into_iter().flatten().filter_map(|name| name.as_str().map(str::to_owned)).collect()
+}
+
+/// The library without the skills an older computer can't read, saying which. Everything else
+/// stays: such a computer takes a missing integration as removed, and deletes its sign-in.
+/// None where each skill is one it can read.
+pub fn for_older_computers(value: &Value) -> Option<Value> {
+    let (large, kept): (Vec<&Value>, Vec<&Value>) = value["skills"]
+        .as_array()?
+        .iter()
+        .partition(|skill| needs_large_files(&skill["files"]));
+    if large.is_empty() {
+        return None;
+    }
+    let mut names = left_out(value);
+    names.extend(large.iter().filter_map(|skill| skill["name"].as_str().map(str::to_owned)));
+    let mut copy: Map<String, Value> = value
+        .as_object()?
+        .iter()
+        .filter(|(field, _)| !matches!(field.as_str(), "skills" | LEFT_OUT))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    copy.insert("skills".into(), json!(kept));
+    copy.insert(LEFT_OUT.into(), json!(names));
+    Some(Value::Object(copy))
+}
+
+/// Adds to `next` the skills of `previous` that whoever wrote `next` couldn't have had: larger
+/// ones, and those it says it left out. A removal always leaves a record, so a skill that is
+/// only missing wasn't removed. Returns the names added, within the library's size limit.
+pub fn keep_unknown_skills(previous: &Value, next: &mut Value) -> Vec<String> {
+    let missing = left_out(next);
+    let known = |next: &Value, name: &str| {
+        let named = |field: &str| next[field].as_array().into_iter().flatten()
+            .filter(|row| row["name"] == name).collect::<Vec<_>>();
+        !named("skills").is_empty()
+            || named("removedSkills").iter().any(|row| row["restored"] != true)
+    };
+    let size = |value: &Value| serde_json::to_vec(value).map_or(MAX_BYTES, |json| json.len());
+    let mut room = MAX_BYTES.saturating_sub(size(next));
+    let mut added = Vec::new();
+    for skill in previous["skills"].as_array().into_iter().flatten() {
+        let Some(name) = skill["name"].as_str() else { continue };
+        let unknown = needs_large_files(&skill["files"]) || missing.contains(name);
+        // (With the comma between two skills.)
+        let needs = size(skill) + 1;
+        if !unknown || known(next, name) || needs > room {
+            continue;
+        }
+        let Some(skills) = next["skills"].as_array_mut() else { break };
+        skills.push(skill.clone());
+        room -= needs;
+        added.push(name.to_owned());
+    }
+    added
+}
+
 pub const CORRUPT: &str = "The saved Marketplace data could not be read.";
 pub const FULL: &str =
     "Your setup’s Marketplace storage is full. Remove a skill before adding another.";
@@ -307,8 +403,12 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
 }
 
 pub fn valid_installed_skill(s: &InstalledSkill) -> bool {
-    is_item_id(&s.name)
-        && valid_catalog_skill_files(&s.files)
+    let valid = if s.origin == "github" {
+        valid_files(&s.files, GITHUB_FILES, GITHUB_BYTES)
+    } else {
+        valid_catalog_skill_files(&s.files)
+    };
+    valid && is_item_id(&s.name)
         && match s.origin.as_str() {
             "github" => s.source.as_ref().is_some_and(valid_skill_source),
             "catalog" => {
@@ -343,6 +443,9 @@ pub fn parse_installations(val: Option<&Value>) -> Result<Installations, String>
     };
     if val.get("format").and_then(Value::as_u64) != Some(1) {
         return Err(CORRUPT.into());
+    }
+    if serde_json::to_vec(val).map_or(usize::MAX, |v| v.len()) > MAX_BYTES {
+        return Err(FULL.into());
     }
     let parsed: Installations =
         serde_json::from_value(val.clone()).map_err(|_| CORRUPT.to_owned())?;

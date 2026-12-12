@@ -169,11 +169,22 @@ pub(crate) fn build(
         preserve(files, &page)?;
         archives.push(digest(&page));
     }
+    // Computers on older versions read this too, and take a value it leaves out as none at all.
+    // So a library with larger skills goes as the copy they can read, never missing. Updated
+    // computers keep their own whole one (`Link::take_marketplace`). One still too big for an
+    // older computer's document limit makes it refuse this checkpoint and keep what it has.
+    let library = link.marketplace_for_older_computers();
+    let shared: std::collections::BTreeMap<_, _> = link.shared.iter()
+        .map(|(kind, entry)| (kind, match &library {
+            Some(copy) if *kind == crate::SharedKind::MarketplaceInstallations => copy,
+            _ => entry,
+        }))
+        .collect();
     let checkpoint = documents::verify(documents::sign(
         &identity.seed,
         Kind::SetupCheckpoint,
         next.epoch,
-        object(json!({"id": next.id, "shared": link.shared, "archives": archives})),
+        object(json!({"id": next.id, "shared": shared, "archives": archives})),
     )?)?;
     let certificate = Certificate {
         setup: next,

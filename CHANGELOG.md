@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
+- You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 

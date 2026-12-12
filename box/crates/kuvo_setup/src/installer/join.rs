@@ -460,6 +460,7 @@ async fn join_at(
                     "own",
                     "docs",
                     "setupReplica",
+                    "marketplaceKept",
                     "installerClaim",
                     "phones",
                     "appPairing",
@@ -653,7 +654,7 @@ async fn join_at(
             .map(|joined| (joined, prior));
         }
         let accepted = accepted?.ok_or(Error::Invalid("installer membership"))?;
-        for field in ["own", "docs", "setupReplica"] {
+        for field in ["own", "docs", "setupReplica", "marketplaceKept"] {
             link.extra.shift_remove(field);
         }
         adopt(&mut link, &identity, &code, accepted.doc)?;

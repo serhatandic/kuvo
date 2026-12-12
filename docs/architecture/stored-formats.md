@@ -14,7 +14,7 @@ How to read the "Rule" column:
 
 | Family | Where | Rule |
 | --- | --- | --- |
-| Link state | `run/link.json` | v1. The reader adopts the legacy shape and checks the version before changing it. |
+| Link state | `run/link.json` | v1. The reader adopts the legacy shape and checks the version before changing it. `marketplaceKept` names the larger skills a member holds for a main that lost them; older versions ignore it. |
 | Signed documents | `run/link.json` documents, leadership history, signed exports | Signed v1, `n` orders revisions. Local and wire readers check the version before trusting the signed bytes. Later layouts add leadership certificates, standby delegation (`run/setup-lease.json`, `setup-takeover.json`) and the signed shared-save proposal and receipt. |
 | Phone trust and sync | `run/phone-trust.json` | Folder. The signed membership and phone lists inside are v1. |
 | Setup discovery and welcome | `run/setup-card.json`, `run/welcomed.json` | v1. A card with a future version refuses discovery, so it is never mistaken for an empty computer. |
