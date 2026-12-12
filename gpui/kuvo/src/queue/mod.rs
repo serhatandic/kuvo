@@ -98,7 +98,7 @@ pub enum Shown {
 pub enum Filter {
     /// Items from an outside source, by its kind.
     Source(String),
-    /// One owner's items.
+    /// One owner's items: yours, a bot's or a coding agent's, by the id the box gives it.
     Owner { owner: String, name: String },
 }
 
@@ -1183,7 +1183,12 @@ impl QueueView {
             groups.push(("Source".to_owned(), sources.into_iter().map(|kind| Filter::Source(kind.clone())).collect()));
         }
         // (Each by the name the box gives it: your own list is "Your own".)
-        let owners: Vec<Filter> = said.owners.iter().filter_map(|owner| Some(Filter::Owner { owner: owner.owner.clone(), name: owner.name()? })).collect();
+        let owners: Vec<Filter> = match &said.owner_filters {
+            Some(owners) => owners.iter().map(|owner| Filter::Owner { owner: owner.id.clone(), name: owner.name.clone() }).collect(),
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+            // (It lists every session that keeps an item among its owners.)
+            None => said.owners.iter().filter(|owner| matches!(owner.kind.as_str(), "you" | "bot")).filter_map(|owner| Some(Filter::Owner { owner: owner.owner.clone(), name: owner.name()? })).collect(),
+        };
         if !owners.is_empty() {
             groups.push(("Owner".to_owned(), owners));
         }

@@ -145,6 +145,72 @@ fn health_answers_while_the_work_queue_is_still_loading() {
     }
 }
 
+/// The bots, the items and their links are read from the resident's own files.
+#[test]
+fn the_owner_filter_lists_bots_and_coding_agents_and_no_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let user = scratch.path().join("user");
+    put(&home, "folder-version.json", json!({"version":23}));
+    // Two bots with the same name.
+    for (bot, session, created) in [("bot_one", "ses_one", "2026-01-01T00:00:00.000Z"), ("bot_two", "ses_two", "2026-01-02T00:00:00.000Z")] {
+        put(&home, &format!("bots/{bot}/bot.json"), json!({"kuvo":1, "id":bot, "name":"Mira", "created":created}));
+        fs::write(home.join(format!("bots/{bot}/session")), session).unwrap();
+    }
+    let item = |number: u64, title: &str, sessions: &[&str], assignee: Value| {
+        let sessions: Vec<_> = sessions.iter().map(|id| json!({"session":id, "since":1})).collect();
+        json!({
+            "id":format!("wqi_{number:020}"), "title":title, "number":number, "order":number, "status":"todo",
+            "sessions":sessions, "assignee":assignee,
+            "created":{"at":1,"by":{"user":true}}, "updated":{"at":1,"by":{"user":true}}
+        })
+    };
+    put(
+        &home,
+        "run/work-queue/queues/usr_you.json",
+        json!({"formatVersion":1, "owner":"usr_you", "items":[
+            item(1, "Worked on by one", &["ses_one", "ses_unknown"], Value::Null),
+            item(2, "Also worked on by one", &["ses_one"], Value::Null),
+            item(3, "For two", &[], json!({"kind":"bot","id":"bot_two"})),
+            item(4, "For Codex", &["ses_unknown2"], json!({"kind":"agent","id":"codex-cli"})),
+        ]}),
+    );
+    let (_process, record) = start(&home, &user);
+    let view = |filter: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (status, queue) = answer(&record, &format!("kuvo/work-queue?owner=all{filter}"));
+            if status == 200 {
+                return queue;
+            }
+            assert_eq!(status, 503, "{queue}");
+            assert!(Instant::now() < deadline, "the Work Queue never became ready");
+            std::thread::yield_now();
+        }
+    };
+    let queue = view("");
+    assert_eq!(
+        queue["ownerFilters"],
+        json!([
+            {"kind":"you", "id":"usr_you", "name":"Your own"},
+            {"kind":"bot", "id":"bot_one", "name":"Mira"},
+            {"kind":"bot", "id":"bot_two", "name":"Mira"},
+            {"kind":"agent", "id":"codex-cli", "name":"Codex"},
+        ])
+    );
+    // The sessions stay linked on the item, whoever they're of.
+    assert_eq!(queue["items"][0]["sessions"].as_array().unwrap().len(), 2, "{queue}");
+    let titles = |filter: &str| {
+        let queue = view(filter);
+        queue["items"].as_array().unwrap().iter().map(|item| item["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(titles("&owners=bot_one"), ["Worked on by one", "Also worked on by one"]);
+    assert_eq!(titles("&owners=bot_two"), ["For two"]);
+    assert_eq!(titles("&owners=codex-cli"), ["For Codex"]);
+    // Narrowed to one, the filter still offers the rest.
+    assert_eq!(view("&owners=bot_two")["ownerFilters"], queue["ownerFilters"]);
+}
+
 /// Waiting for a different writer must not make a resident miss the keeper's
 /// shutdown grace when it switches again immediately after the first answer.
 #[cfg(unix)]

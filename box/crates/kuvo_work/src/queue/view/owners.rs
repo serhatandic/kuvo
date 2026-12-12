@@ -1,0 +1,247 @@
+//! Whose each item is, as the Owner filter has it: you, a bot or a coding agent, each once. Never
+//! a session: its work is the bot's it belongs to (the bot's own conversation, or one it started,
+//! however far down), else the coding agent's it runs on. The sessions stay on the item itself.
+
+use crate::queue::{
+    assignees::{AGENTS, Assignees},
+    sessions::Sessions,
+};
+use kuvo_peers::{
+    lists::{self, coding_agent},
+    setup_lists::View,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    cmp::Reverse,
+    collections::{HashMap, HashSet, VecDeque},
+};
+
+const YOU: &str = "usr_you";
+/// The one coding agent no item is assigned to: conversations run on it all the same.
+const OPENCODE: (&str, &str) = ("opencode-agent", "OpenCode");
+
+fn agents() -> impl Iterator<Item = (&'static str, &'static str)> {
+    AGENTS.into_iter().chain([OPENCODE])
+}
+
+/// What says whose a conversation is.
+#[derive(Clone, Default)]
+struct Facts<'a> {
+    /// The bot it was started for, by id.
+    bot: Option<&'a str>,
+    /// The conversations it was started from, the nearest last.
+    line: Vec<&'a str>,
+    /// The coding agent it runs on, by id.
+    agent: Option<&'static str>,
+}
+
+type FactsOf<'a> = Box<dyn Fn(&str) -> Option<Facts<'a>> + 'a>;
+
+pub(super) struct Owners<'a> {
+    /// Each bot once, by its id and name: two with the same name are still two.
+    bots: Vec<(&'a str, &'a str)>,
+    /// The bot each bot's conversation is of, by id.
+    conversations: HashMap<&'a str, &'a str>,
+    facts: FactsOf<'a>,
+    /// Those already looked up: many items share a conversation.
+    found: RefCell<HashMap<String, Option<&'a str>>>,
+}
+
+impl<'a> Owners<'a> {
+    /// From the bots and conversations here, and what your other computers last told of theirs.
+    pub fn read(assignees: &'a Assignees, sessions: &'a Sessions, peers: &'a View, now: i64) -> Self {
+        let mut told = peers.bots_told(now);
+        told.sort_by_key(|computer| Reverse(computer.heard));
+        let elsewhere = told
+            .into_iter()
+            .flat_map(|computer| computer.bots)
+            .filter(|bot| bot.unfinished != Some(true))
+            .filter_map(|bot| Some((bot.id.as_deref()?, bot.name.as_str(), bot.session.as_str())));
+        let mut far: HashMap<&'a str, &'a lists::Facts> = HashMap::new();
+        for (lists, _) in peers.list_origins(now) {
+            far.extend(lists.sessions.iter().map(|session| (session.id.as_str(), &session.facts)));
+        }
+        let facts = move |id: &str| {
+            if let Some(row) = sessions.row(id) {
+                let line = row.fact("line").and_then(Value::as_array).into_iter().flatten();
+                return Some(Facts {
+                    bot: row.text("bot"),
+                    line: line.filter_map(Value::as_str).chain(row.text("parent")).collect(),
+                    agent: row.model_provider().and_then(coding_agent),
+                });
+            }
+            // (Another computer doesn't tell which coding agent its conversations run on.)
+            far.get(id).copied().map(|facts| Facts {
+                bot: facts.bot.as_deref(),
+                line: facts.line.iter().flatten().map(String::as_str).chain(facts.parent.as_deref()).collect(),
+                agent: None,
+            })
+        };
+        Self::new(assignees.bots().chain(elsewhere), Box::new(facts))
+    }
+
+    /// `bots`: each by id, name and conversation; one said twice (it's moving between computers)
+    /// is one bot, by the name said first.
+    fn new(bots: impl Iterator<Item = (&'a str, &'a str, &'a str)>, facts: FactsOf<'a>) -> Self {
+        let mut owners = Self { bots: Vec::new(), conversations: HashMap::new(), facts, found: RefCell::default() };
+        for (id, name, session) in bots {
+            if !owners.bots.iter().any(|(known, _)| *known == id) {
+                owners.bots.push((id, name));
+            }
+            owners.conversations.entry(session).or_insert(id);
+        }
+        owners
+    }
+
+    /// Whose an item is, by id: yours, the bot's or coding agent's it's for, and those of the
+    /// conversations that keep it or work on it.
+    pub fn of(&self, owner: &str, sessions: &[Value], assignee: &Value) -> Vec<&'a str> {
+        let assigned = assignee["id"].as_str().and_then(|id| match assignee["kind"].as_str() {
+            Some("bot") => self.bot(id),
+            Some("agent") => agents().map(|(agent, _)| agent).find(|agent| *agent == id),
+            _ => None,
+        });
+        let linked = sessions.iter().filter_map(|link| link["session"].as_str());
+        (owner == YOU)
+            .then_some(YOU)
+            .into_iter()
+            .chain(assigned)
+            .chain(std::iter::once(owner).chain(linked).filter_map(|session| self.of_session(session)))
+            .collect()
+    }
+
+    /// Those of `whose` as the filter lists them, each once: you, your bots, the coding agents.
+    pub fn choices(&self, whose: &HashSet<&str>) -> Vec<Value> {
+        std::iter::once(("you", YOU, "Your own"))
+            .chain(self.bots.iter().map(|(id, name)| ("bot", *id, *name)))
+            .chain(agents().map(|(id, name)| ("agent", id, name)))
+            .filter(|(_, id, _)| whose.contains(id))
+            .map(|(kind, id, name)| json!({"kind": kind, "id": id, "name": name}))
+            .collect()
+    }
+
+    fn bot(&self, id: &str) -> Option<&'a str> {
+        self.bots.iter().map(|(bot, _)| *bot).find(|bot| *bot == id)
+    }
+
+    fn of_session(&self, session: &str) -> Option<&'a str> {
+        let known = self.found.borrow().get(session).copied();
+        if let Some(found) = known {
+            return found;
+        }
+        let found = self.bot_of(session).or_else(|| (self.facts)(session).and_then(|facts| facts.agent));
+        self.found.borrow_mut().insert(session.to_owned(), found);
+        found
+    }
+
+    /// The bot a conversation belongs to: its own, else the nearest above it.
+    fn bot_of(&self, session: &str) -> Option<&'a str> {
+        let mut above = VecDeque::from([session.to_owned()]);
+        let mut seen = HashSet::<String>::new();
+        while let Some(id) = above.pop_front().filter(|_| seen.len() < 24) {
+            if let Some(bot) = self.conversations.get(id.as_str()) {
+                return Some(*bot);
+            }
+            if let Some(facts) = (self.facts)(&id).filter(|_| !seen.contains(&id)) {
+                if let Some(bot) = facts.bot.and_then(|bot| self.bot(bot)) {
+                    return Some(bot);
+                }
+                above.extend(facts.line.iter().rev().map(|id| (*id).to_owned()));
+            }
+            seen.insert(id);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::view::Query;
+
+    /// Two bots named Mira, one of them heard of from two computers, and what they started.
+    fn owners() -> Owners<'static> {
+        let sessions: HashMap<&str, Facts<'static>> = HashMap::from([
+            ("ses_mira", Facts { agent: Some("claude-code"), ..Facts::default() }),
+            ("ses_task", Facts { line: vec!["ses_mira"], agent: Some("codex-cli"), ..Facts::default() }),
+            ("ses_deep", Facts { line: vec!["ses_task"], agent: Some("codex-cli"), ..Facts::default() }),
+            ("ses_told", Facts { bot: Some("bot_other"), ..Facts::default() }),
+            ("ses_mine", Facts { agent: Some("claude-code"), ..Facts::default() }),
+            ("ses_mine2", Facts { line: vec!["ses_mine"], agent: Some("claude-code"), ..Facts::default() }),
+            // (A line that goes round ends all the same.)
+            ("ses_round", Facts { line: vec!["ses_round"], agent: Some("opencode-agent"), ..Facts::default() }),
+        ]);
+        Owners::new(
+            [("bot_mira", "Mira", "ses_mira"), ("bot_other", "Mira", "ses_other"), ("bot_mira", "Mira", "ses_mira0")].into_iter(),
+            Box::new(move |id| sessions.get(id).cloned()),
+        )
+    }
+
+    fn item(id: &str, owner: &str, sessions: &[&str], assignee: Value) -> Value {
+        let sessions: Vec<_> = sessions.iter().map(|id| json!({"session": id, "title": "New Session"})).collect();
+        json!({"id": id, "owner": owner, "sessions": sessions, "assignee": assignee})
+    }
+
+    fn items() -> Vec<Value> {
+        vec![
+            item("yours", "usr_you", &[], Value::Null),
+            item("kept", "ses_mira", &[], Value::Null),
+            item("worked", "usr_you", &["ses_task", "ses_deep"], Value::Null),
+            item("told", "usr_you", &["ses_told"], Value::Null),
+            item("for", "usr_you", &[], json!({"kind": "bot", "id": "bot_other"})),
+            item("plain", "ses_mine", &["ses_mine2", "ses_round"], Value::Null),
+            item("codex", "usr_you", &[], json!({"kind": "agent", "id": "codex-cli"})),
+            // Nothing says whose these are: a deleted conversation, a group chat.
+            item("gone", "ses_gone", &["ses_gone"], Value::Null),
+            item("group", "grp_launch", &[], Value::Null),
+        ]
+    }
+
+    /// The items a view lists with `owners=` these.
+    fn found(owner: &str) -> Vec<String> {
+        let (owners, query) = (owners(), Query::read(&format!("kuvo/work-queue?owner=all&owners={owner}")));
+        items().iter().filter(|item| query.includes(item, "", &owners)).map(|item| item["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn the_filter_lists_you_bots_and_coding_agents_once_each_and_no_session() {
+        let (owners, items) = (owners(), items());
+        let whose: HashSet<&str> = items
+            .iter()
+            .flat_map(|item| owners.of(item["owner"].as_str().unwrap(), item["sessions"].as_array().unwrap(), &item["assignee"]))
+            .collect();
+        assert_eq!(
+            json!(owners.choices(&whose)),
+            json!([
+                {"kind": "you", "id": "usr_you", "name": "Your own"},
+                {"kind": "bot", "id": "bot_mira", "name": "Mira"},
+                {"kind": "bot", "id": "bot_other", "name": "Mira"},
+                {"kind": "agent", "id": "claude-code", "name": "Claude Code"},
+                {"kind": "agent", "id": "codex-cli", "name": "Codex"},
+                {"kind": "agent", "id": "opencode-agent", "name": "OpenCode"},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_bot_finds_the_items_its_sessions_worked_on_and_not_those_of_a_bot_with_its_name() {
+        assert_eq!(found("bot_mira"), ["kept", "worked"]);
+        assert_eq!(found("bot_other"), ["told", "for"]);
+        assert_eq!(found("bot_mira,bot_other"), ["kept", "worked", "told", "for"]);
+    }
+
+    #[test]
+    fn a_coding_agent_finds_its_own_work_and_not_what_it_did_for_a_bot() {
+        assert_eq!(found("claude-code"), ["plain"]);
+        assert_eq!(found("codex-cli"), ["codex"]);
+        assert_eq!(found("usr_you"), ["yours", "worked", "told", "for", "codex"]);
+    }
+
+    /// What a released client and an agent's `queue_list` ask by: the item's owner as it is.
+    #[test]
+    fn a_conversation_or_group_chat_still_finds_the_items_it_keeps() {
+        assert_eq!(found("ses_mira"), ["kept"]);
+        assert_eq!(found("ses_gone,grp_launch"), ["gone", "group"]);
+    }
+}

@@ -1,6 +1,7 @@
 //! The Work Queue's words and count from the box (#5622), so a client draws them as given: an
 //! item's history in words with its comments (`activity`) and its page's main button (`finish`),
-//! the words a list says when it lists nothing (`empty`), and the rail's count (`counts.badge`),
+//! the words a list says when it lists nothing (`empty`), who its Owner filter lists
+//! (`ownerFilters`), and the rail's count (`counts.badge`),
 //! cleared by `POST kuvo/work-queue/seen` when the Work Queue is opened. Older clients ignore them.
 
 use super::{Answers, Route, shape};
@@ -32,6 +33,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let answer = answers.routes.iter_mut().find(|route| route.route == name).and_then(|route| route.answers.get_mut(&200)).ok_or_else(|| changed(name))?;
         let fields = object(answer).ok_or_else(|| changed(name))?;
         fields.push(field("empty", r#""string""#)?);
+        // Who the Owner filter lists, each once (never a session): `owners=` takes their ids.
+        fields.push(field("ownerFilters", r#"{"list":{"object":{"kind":{"oneOf":[{"literal":"you"},{"literal":"bot"},{"literal":"agent"}]},"id":"string","name":"string"}}}"#)?);
         let counts = fields.iter_mut().find(|field| field.name == "counts").ok_or_else(|| changed(name))?;
         counts.shape.owned_mut().and_then(object).ok_or_else(|| changed(name))?.push(field("badge", r#""number""#)?);
     }

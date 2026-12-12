@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 pub(super) mod worded;
 mod history;
 mod nesting;
+mod owners;
 mod related;
 
 /// The labels filter for items without a label (`labels=none`): a label's id is always `lbl_…`.
@@ -156,14 +157,22 @@ impl Query {
             .all(|word| search.contains(word))
     }
 
-    fn includes(&self, summary: &Value, key: &str) -> bool {
+    fn includes(&self, summary: &Value, key: &str, owners: &owners::Owners<'_>) -> bool {
         self.filters.iter().all(|(filter, names)| {
             let contains = |name: &str| names.iter().any(|each| each == name);
             match filter.as_str() {
                 "computers" => summary["computer"]["key"]
                     .as_str()
                     .map_or_else(|| contains("") || contains(key), contains),
-                "owners" => contains(summary["owner"].as_str().unwrap_or_default()),
+                // (One of `ownerFilters` by its id, or an item's `owner` as it is.)
+                "owners" => {
+                    let owner = summary["owner"].as_str().unwrap_or_default();
+                    contains(owner)
+                        || owners
+                            .of(owner, array(summary.get("sessions")), &summary["assignee"])
+                            .into_iter()
+                            .any(contains)
+                }
                 "sources" => contains(summary["source"]["kind"].as_str().unwrap_or("none")),
                 "labels" => {
                     let labels = array(summary.get("labels"));
@@ -332,6 +341,18 @@ pub(super) fn list(
             .as_str()
             .is_some_and(|owner| !names.contains(owner))
     }));
+    let filed = owners::Owners::read(&assignees, sessions, peers, now);
+    // Who the Owner filter lists: each whose item is in the view, whatever narrows it.
+    let mut whose = HashSet::<&str>::new();
+    if !query.glance {
+        for item in &visible {
+            let assignee = item.saved.get("assignee").unwrap_or(&Value::Null);
+            whose.extend(filed.of(&item.owner, &item.sessions, assignee));
+        }
+        for row in elsewhere.items.iter().chain(&elsewhere.removed) {
+            whose.extend(filed.of(row["owner"].as_str().unwrap_or_default(), array(row.get("sessions")), &row["assignee"]));
+        }
+    }
     // A sub-item names its parent, and a parent how many of its sub-items are done, so a list
     // nests them.
     let parents = super::refs::parents(&all);
@@ -409,7 +430,7 @@ pub(super) fn list(
                 .filter(|id| labels.iter().any(|label| label.id == **id))
                 .collect::<Vec<_>>()
         );
-        if !query.includes(&row, key) {
+        if !query.includes(&row, key, &filed) {
             continue;
         }
         if let Some(stamp) = &item.removed {
@@ -444,7 +465,7 @@ pub(super) fn list(
         }
         row
     };
-    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(row, key);
+    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(row, key, &filed);
     items.extend(elsewhere.items.into_iter().filter(keep_remote).map(remote));
     removed.extend(
         elsewhere
@@ -561,6 +582,9 @@ pub(super) fn list(
         "new": { "status": "todo", "priority": "normal" }, "today": today.to_string(),
         "items": items, "owners": owners, "removed": removed, "computers": elsewhere.computers, "pendingComputers": elsewhere.pending,
     });
+    if !query.glance {
+        answer["ownerFilters"] = filed.choices(&whose).into();
+    }
     if query.counts {
         answer["counts"] = counted;
     }

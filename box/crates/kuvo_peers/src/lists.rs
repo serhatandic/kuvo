@@ -46,6 +46,12 @@ pub const FEATURE: &str = "line.setup-lists";
 pub const BOT_FEATURE: &str = "bots.peer-activity";
 pub const QUEUE_FEATURE: &str = "work-queue.elsewhere";
 
+/// The coding agent a conversation runs on, by its model's provider (`claude-code@work` is
+/// `claude-code`), as its id.
+pub fn coding_agent(provider: &str) -> Option<&'static str> {
+    kuvo_agents::accounts::Provider::of_model(provider).map(|provider| provider.kind.provider())
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,

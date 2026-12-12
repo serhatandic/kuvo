@@ -307,6 +307,11 @@ impl<'a> ListedRow<'a> {
         self.0.provider.as_deref()
     }
 
+    /// The provider its model was picked from, as the conversation names it (`claude-code@work`).
+    pub fn model_provider(&self) -> Option<&'a str> {
+        self.0.work_provider.as_deref()
+    }
+
     /// The row as the list keeps it on disk (`{facts, seq, place, work, turn, askingMessage}`).
     pub fn record(&self) -> Value {
         serde_json::to_value(self.0).unwrap_or_default()
