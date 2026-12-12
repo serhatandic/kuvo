@@ -871,6 +871,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot's model picked, at an effort of its own: the picker open on it, and the form after.
+    Screen { slug: "bot-new-model-effort", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_effort) },
+    Screen { slug: "bot-new-effort-chosen", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_effort) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
@@ -2088,6 +2091,16 @@ fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         page.act(BotAct::FormColor("coral".into()), cx);
         page.act(BotAct::FormShape("gem".into()), cx);
         page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
+    });
+}
+/// New Bot with a model picked, at one of its efforts (made up: GPT-6 at Extra).
+fn bot_new_effort(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        let name = page.new_fields().0.clone();
+        name.update(cx, |field, cx| field.set_text("Watchman", cx));
+        page.act(BotAct::FormModel(Some(kuvo_box::typed::ModelRef { provider_id: "openai".into(), id: "gpt-6".into(), variant: None })), cx);
+        page.act(BotAct::FormEffort(Some("xhigh".into())), cx);
     });
 }
 /// New Bot, started from a suggestion (Compass).
@@ -7250,7 +7263,7 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
             // A click on New Bot's model picker, open over the page.
-            if screen.slug == "bot-new-model-picker" {
+            if matches!(screen.slug, "bot-new-model-picker" | "bot-new-model-effort") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;

@@ -1,5 +1,5 @@
 //! What a box makes its bots with and tells them: Kuvo Code's words for bots (`bin/bot-words.json`),
-//! New Bot's templates, and the box's own facts (its name, your time zone, the personalities you
+//! the box's own facts (its name, your time zone, the personalities you
 //! made); and whether a model runs with the coding agents.
 
 use std::path::Path;
@@ -81,7 +81,7 @@ impl Looks {
         has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face")
     }
 
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         json!({"colors": self.colors, "shapes": self.shapes, "faces": self.faces})
     }
 }
@@ -99,8 +99,6 @@ fn is_falsy(value: &Value) -> bool {
 /// What this box makes bots with: its words, filled in for where it runs.
 #[derive(Clone, Debug)]
 pub struct Kit {
-    /// New Bot's templates, as the words have them.
-    pub templates: Vec<Map<String, Value>>,
     /// Kuvo Code's own personalities, each with what a bot is told.
     pub personalities: Vec<Personality>,
     pub personality_words: String,
@@ -134,7 +132,7 @@ fn read_words(file: &Path) -> Option<Map<String, Value>> {
     let words: Value = serde_json::from_str(&kuvo_store::files::text_of(file)?).ok()?;
     let words = words.as_object()?.clone();
     let whole = words.get("kuvo").and_then(Value::as_f64) == Some(1.0)
-        && ["templates", "personalities", "instructions"]
+        && ["personalities", "instructions"]
             .iter()
             .all(|key| words.get(*key).is_some_and(Value::is_array))
         && words.get("looks").is_some_and(Value::is_object)
@@ -256,11 +254,6 @@ impl Kit {
             .collect();
         let looks = &words["looks"];
         Some(Self {
-            templates: words["templates"]
-                .as_array()?
-                .iter()
-                .filter_map(|each| each.as_object().cloned())
-                .collect(),
             personalities,
             personality_words,
             looks: Looks {
@@ -277,13 +270,6 @@ impl Kit {
             memory: text(&words["memory"]),
             greeting: text(&words["greeting"]),
         })
-    }
-
-    /// The template `id`, where the kit has one.
-    pub fn template(&self, id: &Value) -> Option<&Map<String, Value>> {
-        self.templates
-            .iter()
-            .find(|each| each.get("id") == Some(id))
     }
 
     /// The personalities a bot made here can have: Kuvo Code's own, then yours (`library`).
@@ -362,49 +348,6 @@ impl Kit {
         } else {
             text.replacen("⟦jobPart⟧", "", 1)
         }
-    }
-
-    /// `kuvo/bots/templates`: what New Bot offers, the model a bot starts on here (by `mac`, or
-    /// this machine's name), and its projects.
-    pub fn templates_answer(
-        &self,
-        library: &[Value],
-        machine: Option<&str>,
-        is_mac: bool,
-        starting: Option<Value>,
-        projects: Vec<Value>,
-    ) -> Value {
-        let templates: Vec<Value> = self
-            .templates
-            .iter()
-            .map(|template| {
-                let mut template = template.clone();
-                template.remove("firstMessage");
-                Value::Object(template)
-            })
-            .collect();
-        let personalities: Vec<Value> = self
-            .personalities(library)
-            .into_iter()
-            .map(|each| {
-                json!({"id": each.id, "name": each.name, "description": each.description, "custom": each.custom})
-            })
-            .collect();
-        let place = if is_mac {
-            "mac".to_owned()
-        } else {
-            machine
-                .filter(|name| !name.is_empty())
-                .unwrap_or("machine")
-                .to_owned()
-        };
-        json!({
-            "templates": templates,
-            "personalities": personalities,
-            "looks": self.looks.value(),
-            "startingModel": { place: starting },
-            "projects": projects,
-        })
     }
 }
 
