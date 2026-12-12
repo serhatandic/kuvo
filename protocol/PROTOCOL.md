@@ -1035,8 +1035,10 @@ and another ask names its own news. Other computers receive the same Activity fa
   tail and a final output file. Codex reports liveness through its terminal list and output
   through command events. The terminal list supplies neither an exit code nor past output.
   Grok reports background tasks through ACP: each is listed with its session's commands, under an
-  id of its session's own. The box knows no ACP request that ends one (`session/cancel` ends the whole
-  turn), so `POST kuvo/shell/<id>/stop` answers 409 for it, with why, and ends nothing else. Antigravity tracks background timers as subagent
+  id of its session's own. Its output is `unread`: a file Grok says it prints to is never
+  opened. No request is confirmed to end one task (Grok's guide lists `x.ai/terminal/kill`, not
+  what it takes; `session/cancel` ends the whole turn), so `POST kuvo/shell/<id>/stop` answers
+  409 for it, with why, and ends nothing else. Antigravity tracks background timers as subagent
   work. Cursor reports subagents within a turn. The agent's final `session.idle` clears the
   session's turn from Activity. Any remaining background work counts separately.
 

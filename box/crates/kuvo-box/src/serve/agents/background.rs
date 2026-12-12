@@ -333,15 +333,14 @@ async fn read_output(
     if command["agents"] != true {
         return unread("unread");
     }
-    let running = match background.command(id) {
-        Some(job) => job.running,
-        None if background.is_agent_task(id) => true,
-        None => return unread("ended"),
+    let Some(job) = background.command(id) else {
+        // (A task its agent lists itself: what it prints isn't given here.)
+        return unread(if background.is_agent_task(id) { "unread" } else { "ended" });
     };
-    // (A task whose agent names no file it prints to, or none there yet.)
-    let Some(size) = background.output(id, 0, Some(1)).await.map(|read| read.size) else {
-        return unread("unread");
-    };
+    let size = background
+        .output(id, 0, Some(1))
+        .await
+        .map_or(0, |read| read.size);
     let start = size.saturating_sub(SHOWN_OUTPUT);
     let stretch = background
         .output(id, start, Some(SHOWN_OUTPUT))
@@ -352,7 +351,7 @@ async fn read_output(
         "command": command,
         "output": end_of(&stretch, start > 0),
         "cut": start > 0,
-        "state": if running { "running" } else { "ended" },
+        "state": if job.running { "running" } else { "ended" },
     })
 }
 
@@ -534,9 +533,7 @@ pub(in crate::serve) fn register(
                     let now = read_output(&agents, &command, last.as_ref()).await;
                     let ended = now["state"] == "ended";
                     // Claude's live get_task_output has no pushed bytes/file until the result.
-                    // (Nor has a task its agent lists itself, whose file may not be there yet.)
-                    let read_live = now["state"] == "running" && !agents.output_is_pushed(&id)
-                        || agents.is_agent_task(&id);
+                    let read_live = now["state"] == "running" && !agents.output_is_pushed(&id);
                     if last.as_ref() != Some(&now) {
                         yield JsonLine::new(serde_json::from_value(now.clone())?)?;
                     }

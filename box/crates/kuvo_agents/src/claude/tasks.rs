@@ -878,7 +878,7 @@ impl CommandSource for ClaudeCommand {
     }
 }
 
-pub(crate) async fn file_end(file: &str) -> io::Result<Printed> {
+async fn file_end(file: &str) -> io::Result<Printed> {
     let mut file = tokio::fs::File::open(file).await?;
     let size = file.metadata().await?.len();
     let from = size.saturating_sub(OUTPUT_END);

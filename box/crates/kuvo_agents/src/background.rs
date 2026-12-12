@@ -118,8 +118,6 @@ pub(crate) struct AgentTask {
     /// Its id is the agent's own: another session's task may have the same.
     pub helper: Helper,
     pub command: String,
-    /// Where its agent says it prints.
-    pub output_file: Option<String>,
 }
 
 /// The id a task's row has: its session's and its agent's, so no two sessions share one, and the
@@ -333,12 +331,8 @@ impl Background {
     /// What it printed from byte `cursor` on, `limit` bytes at most. Only its end is known: what's
     /// asked from before that comes from where it begins.
     pub async fn output(&self, id: &str, cursor: u64, limit: Option<u64>) -> Option<Read> {
-        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()));
-        let printed = match source {
-            Some(source) => source.output().await,
-            // (A task's is the file its agent names; none where it names none it can be read from.)
-            None => crate::claude::file_end(&self.agent_task(id)?.output_file?).await.ok()?,
-        };
+        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
+        let printed = source.output().await;
         let bytes = printed.output.as_bytes();
         let total = printed.total.max(bytes.len() as u64);
         let known = total - bytes.len() as u64;
@@ -357,19 +351,15 @@ impl Background {
         })
     }
 
-    fn agent_task(&self, id: &str) -> Option<AgentTask> {
+    /// Whether `id` is a task its agent still keeps going. It's listed only: a file its agent
+    /// says it prints to is just a path, not shown to be the task's, so it's never opened; and
+    /// no request is confirmed to end one task (`session/cancel` ends the whole turn).
+    pub fn is_agent_task(&self, id: &str) -> bool {
         self.read(|state| {
-            state.tasks.iter().find_map(|(session, tasks)| {
-                let task = tasks.listed.iter().find(|task| agent_task_id(session, &task.helper.id) == id)?;
-                Some(task.clone())
+            state.tasks.iter().any(|(session, tasks)| {
+                tasks.listed.iter().any(|task| agent_task_id(session, &task.helper.id) == id)
             })
         })
-    }
-
-    /// Whether `id` is a task its agent still keeps going. No ACP request we know ends
-    /// one task (`session/cancel` ends the whole turn), so it's listed and read, not stopped.
-    pub fn is_agent_task(&self, id: &str) -> bool {
-        self.agent_task(id).is_some()
     }
 
     /// Stop it, if it still runs. False for one not known here.
@@ -740,18 +730,14 @@ mod tests {
     /// ending (or a command stopped) leaves the others.
     #[tokio::test]
     async fn an_agents_tasks_are_its_own_sessions_processes() {
-        let folder = tempfile::tempdir().unwrap();
-        let printed = folder.path().join("bg1.log");
-        std::fs::write(&printed, "ready on :3000\n").unwrap();
-        let task = |id: &str, command: &str, output_file: Option<&std::path::Path>| AgentTask {
+        let task = |id: &str, command: &str| AgentTask {
             helper: Helper { id: id.into(), since: 5, order: None },
             command: command.into(),
-            output_file: output_file.map(|file| file.display().to_string()),
         };
         let background = Background::default();
         let shell = background.add("ses_a", "/work", "make", Arc::new(Printing("", 0)), 1, WorkOrder::next(), false);
-        background.set_agent_tasks("ses_a", vec![task("bg1", "npm run dev", Some(&printed)), task("bg2", "npm test", None)]);
-        background.set_agent_tasks("ses_b", vec![task("bg1", "cargo watch", None)]);
+        background.set_agent_tasks("ses_a", vec![task("bg1", "npm run dev"), task("bg2", "npm test")]);
+        background.set_agent_tasks("ses_b", vec![task("bg1", "cargo watch")]);
 
         let listed = |session: &str| -> Vec<(String, String)> {
             let work = background.work(true).remove(session).unwrap_or_default();
@@ -765,12 +751,12 @@ mod tests {
         let work = background.work(true);
         assert_eq!((work["ses_a"].commands.len(), work["ses_a"].tasks.len()), (1, 2));
 
-        // Read from the file its agent names; one with none can't be read.
-        assert_eq!(background.output(&a[0].0, 0, None).await.unwrap().output, "ready on :3000\n");
-        assert!(background.output(&b[0].0, 0, None).await.is_none());
+        // What a task prints isn't known here; the command's still is.
+        assert!(background.output(&a[0].0, 0, None).await.is_none());
+        assert!(background.output(&shell, 0, None).await.is_some());
 
         // One ends: its sibling, the other session's of the same name and the command go on.
-        background.set_agent_tasks("ses_a", vec![task("bg2", "npm test", None)]);
+        background.set_agent_tasks("ses_a", vec![task("bg2", "npm test")]);
         assert!(!background.is_agent_task(&a[0].0));
         assert!(background.is_agent_task(&a[1].0) && background.is_agent_task(&b[0].0));
         assert!(background.command(&shell).unwrap().running);

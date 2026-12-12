@@ -1583,7 +1583,6 @@ impl Actor {
                     .flatten()
                     .find(|words| !words.trim().is_empty())
                     .map_or_else(|| "Background task".into(), |words| words.trim().to_owned()),
-                output_file: task.output_file.clone(),
             })
             .collect();
         self.background.set_agent_tasks(&self.session, tasks);

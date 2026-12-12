@@ -11,7 +11,6 @@ pub(crate) use program::config_home;
 pub(crate) mod projection;
 mod results;
 mod tasks;
-pub(crate) use tasks::file_end;
 mod thread;
 mod tools;
 mod wire;

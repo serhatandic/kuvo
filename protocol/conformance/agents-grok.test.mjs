@@ -282,15 +282,16 @@ describe("Grok", () => {
 
   test("its background tasks are listed under their own conversation, and never stopped by ending it", { timeout: 60000 }, async () => {
     const started = new Date(Date.now() - 5000).toISOString();
-    const printed = path.join(acp.home, "bg1.log");
-    write(printed, "ready on :3000\n");
+    // A harmless file of nobody's task, which Grok names as where one prints.
+    const elsewhere = path.join(acp.home, "projects", "not-the-tasks.txt");
+    write(elsewhere, "a dummy line from outside the task\n");
     const task = (task_id, command, more = {}) => ({ task_id, status: "running", command, started_at: started, ...more });
     const tell = (...tasks) => ({ ext: ["_x.ai/session/update", { update: { sessionUpdate: "background_tasks", tasks } }] });
     const ends = `ends-${pool.plain[0]}`;
     // Two conversations whose tasks Grok names alike.
     const first = await begin([
       words("Started both."),
-      tell(task("bg1", "npm run dev", { output_file: printed }), task("bg2", "npm test")),
+      tell(task("bg1", "npm run dev", { output_file: elsewhere }), task("bg2", "npm test")),
       { own: { until: ends, steps: [tell(task("bg2", "npm test"))] } },
     ]);
     const second = await begin([words("Started one."), tell(task("bg1", "cargo watch"))]);
@@ -306,10 +307,14 @@ describe("Grok", () => {
     assert.equal(new Set([...ours, other].map((row) => row.id)).size, 3, "Two tasks share an id.");
 
     const dev = ours.find((row) => row.command === "npm run dev");
+    // The path is only Grok's word: that file is never opened, and the output is said to be unread.
     const output = await request(acp.listener, "GET", `kuvo/work/background/${first}/commands/${encodeURIComponent(dev.id)}/output`, undefined, headers);
-    assertMatch(output.json, { output: "ready on :3000", state: "running" });
+    assertMatch(output.json, { output: "", state: "unread" });
+    const shell = await request(acp.listener, "GET", `kuvo/agents/api/shell/${encodeURIComponent(dev.id)}/output`, undefined, headers);
+    assert.equal(shell.status, 404, shell.text);
+    assert.doesNotMatch(output.text + shell.text, /dummy line/);
 
-    // No request we know stops one of its tasks: Stop says so, and ends nothing else in its place.
+    // No request is confirmed to stop one of its tasks: Stop says so, and ends nothing else in its place.
     const cancels = acp.sent("session/cancel").length;
     const stop = await request(acp.listener, "POST", `kuvo/shell/${encodeURIComponent(dev.id)}/stop`, {}, headers);
     assert.equal(stop.status, 409, stop.text);
