@@ -922,6 +922,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-filtered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_filtered) },
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_search) },
     Screen { slug: "queue-item", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-item-long-title", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_status) },
     Screen { slug: "queue-item-labels", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_labels) },
     Screen { slug: "queue-item-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_elsewhere) },
@@ -5471,6 +5472,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("queue-sub-items-") {
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
+            }
+            if screen.slug == "queue-item-long-title" {
+                stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None);
             }
             if screen.slug == "queue-item-related" {
                 stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);

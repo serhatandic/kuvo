@@ -2552,6 +2552,30 @@ fn a_long_related_title_stays_inside_its_column(cx: &mut TestAppContext) {
     }
 }
 
+/// An item's title starts level with "Properties" beside it, with no number over it (the bar
+/// above says it), short or wrapped over lines; narrow, the column goes under and the title stays first.
+#[gpui::test]
+fn an_items_title_starts_level_with_its_properties(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let long = "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes while it copied everything over to the new one";
+    stand_in.work_item_fixture("wqi_244", json!({ "title": long }), None);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let open = |cx: &mut VisualTestContext, item: &str| {
+        page.update(cx, |page, cx| page.show(Some(&format!("item:{item}")), cx));
+        cx.run_until_parked();
+    };
+    for (item, lines) in [("wqi_234", 1.), ("wqi_244", 2.)] {
+        open(cx, item);
+        let (title, properties) = (bounds(cx, "item-title").expect("its title"), bounds(cx, "item-properties").expect("Properties"));
+        assert_eq!(title.top(), properties.top(), "{item}: the title starts where Properties does");
+        assert!(title.size.height >= px(30. * lines), "{item}: {lines} line(s), {:?} tall", title.size.height);
+        assert!(top(cx, "item-head") < title.top() && shown(cx, "item-crumb"));
+    }
+    cx.simulate_resize(size(px(800.), px(1800.)));
+    cx.run_until_parked();
+    assert!(top(cx, "item-title") < top(cx, "item-properties"), "narrow, Properties is under it");
+}
+
 /// With the queue read a page at a time (#5334), a sub-item whose parent is further down the lane
 /// than is loaded yet stays in its own place, as any other item; once the parent's page comes, it
 /// sits under the parent.
