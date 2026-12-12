@@ -1454,13 +1454,12 @@ pub struct BrowserTask {
     task: Option<JoinHandle<()>>,
 }
 impl BrowserTask {
-    pub(super) fn start(home: PathBuf, engine: Engine, installer: Installer) -> io::Result<Self> {
+    pub(super) fn start(home: PathBuf, engine: Engine, installer: Installer, asks: BrowserAsks) -> io::Result<Self> {
         let config: Config =
             serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
         let (commands, inbox) = mpsc::unbounded_channel();
-        let (events, _) = broadcast::channel(128);
-        let asks = BrowserAsks::new(home.join("run"), events.clone());
+        let events = asks.events();
         let stop = CancellationToken::new();
         let browser = Browser {
             installer: installer.clone(),

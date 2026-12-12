@@ -763,6 +763,7 @@ async fn found_on(
             let kind = match &ask.card {
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
+                ExternalCard::Browser(_) => ExternalAskKind::Browser,
             };
             found.push(Ask {
                 id: ask.card.id().to_owned(),
@@ -777,8 +778,8 @@ async fn found_on(
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     if !found.is_empty() && let Some(group) = engine.turn_group(session).await {
         for ask in &mut found {
-            // The Vault keeps which turn asked, even when that turn's long gone.
-            if matches!(ask.answer, Answer::External(ExternalAskKind::Vault)) { continue; }
+            // The vault and browser keep which turn asked, even when that turn's long gone.
+            if matches!(ask.answer, Answer::External(ExternalAskKind::Vault | ExternalAskKind::Browser)) { continue; }
             ask.card["group"] = json!(group.id);
         }
     }
@@ -1177,6 +1178,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
         let (kind, summary) = match ask.kind {
             ExternalAskKind::Vault => ("vault", "asks for something from the vault"),
             ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
+            ExternalAskKind::Browser => ("permission", "asks for help signing in"),
         };
         book.insert(
             format!("{kind}:{}", ask.id),

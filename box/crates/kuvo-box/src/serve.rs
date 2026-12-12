@@ -288,6 +288,7 @@ pub async fn run(
         peers.reader().view().peer_waiting(peers.reader().now()),
     ));
     let peer_waiting_source = tokio::spawn(publish_peer_waiting(peers.reader(), peer_waiting));
+    let browser_asks = kuvo_services::browser::manager::BrowserAsks::for_home(home);
     let reset_asks = kuvo_work::work::reset_asks::ResetAsks::default();
     let engine = engine
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
@@ -298,7 +299,7 @@ pub async fn run(
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.
     vault.attach_engine(engine.clone());
-    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone())));
+    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone(), browser_asks.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -754,7 +755,7 @@ pub async fn run(
     kuvo_services::browser::register(&mut routes, home);
     let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
     browser_install.register(&mut routes);
-    let browser_task = browser_install.browser_task(engine.clone())?;
+    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
     let browser = browser_task.browser();
     browser.attach_vault(&vault);
     let browser_downloads = {
