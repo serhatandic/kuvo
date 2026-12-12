@@ -456,6 +456,27 @@ async fn a_sessions_plan_meter_counts_its_leads_caps_and_names_the_bot() {
     let unread = Engine::new(home.path().to_owned(), Default::default()).unwrap()
         .with_agent_sessions(Arc::new(MirasSessions)).with_agent_model_source(Arc::new(Metered { unread: true, ..Default::default() }));
     assert!(unread.plan_meters("ses_child").await.is_none());
+    // Her lead's saved state late: the cap that holds could be the lead's, so no other is named.
+    let late = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(LateLead(MirasSessions))).with_agent_model_source(Arc::new(Metered::default()));
+    assert!(late.plan_meters("ses_child").await.is_none());
+}
+
+/// `ses_mira`'s saved state never comes; the one she started is read as ever.
+struct LateLead(MirasSessions);
+
+impl AgentSessionSource for LateLead {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        self.0.inventory()
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        self.0.session(id)
+    }
+
+    fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<crate::PlanLimitContext>> {
+        if id == "ses_mira" { Box::pin(std::future::pending()) } else { self.0.plan_limit_context(id) }
+    }
 }
 
 #[tokio::test]

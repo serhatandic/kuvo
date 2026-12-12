@@ -24,7 +24,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentCall, AgentCatalog, AgentEvents, AgentModelSource, AgentSessionRead, AgentSessionSource,
-    CatalogRead, Engine, LineGate, PlanCap, PlanLimitContext,
+    CapInForce, CatalogRead, Engine, LineGate, PlanCap, PlanLimitContext, PlanMeter, PlanReading,
 };
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
 use kuvo_store::{files, home::Home};
@@ -152,14 +152,22 @@ impl ActiveTurn for ScriptedTurn {
     }
 }
 
-/// No cap set; one set and reached; one set with room under it (as after the reset).
+/// No cap set; one set and reached; one set with room under it (as after the reset); one set, and
+/// no current reading of how much is used.
 const OFF: u8 = 0;
 const REACHED: u8 = 1;
 const ROOM: u8 = 2;
+const UNREAD: u8 = 3;
+
+const ACCOUNT: &str = "codex#max";
+/// The bot on another computer that started `SESSION`, where the cap is that bot's.
+const LEAD: &str = "bot_far";
 
 struct Plan {
     cap: AtomicU8,
     changes: watch::Sender<u64>,
+    /// The cap is `LEAD`'s: it holds only a conversation known to be started by it.
+    leads: bool,
 }
 
 impl Plan {
@@ -170,6 +178,19 @@ impl Plan {
 
     fn cap(&self) -> u8 {
         self.cap.load(Ordering::SeqCst)
+    }
+
+    fn holds(&self, conversations: &[String]) -> bool {
+        !self.leads || conversations.iter().any(|id| id == LEAD)
+    }
+
+    fn in_force(&self) -> CapInForce {
+        CapInForce {
+            percent: 80,
+            from: if self.leads { "lead" } else { "own" },
+            whose: Some(if self.leads { LEAD } else { SESSION }.into()),
+            name: None,
+        }
     }
 }
 
@@ -193,21 +214,42 @@ impl AgentModelSource for Plan {
         self.cap() != OFF
     }
 
-    fn plan_cap(&self, _: &str, _: &str, _: &[String]) -> Option<PlanCap> {
-        (self.cap() == REACHED).then(|| PlanCap {
+    fn plan_identity(&self, _: &str) -> Option<String> {
+        Some(ACCOUNT.into())
+    }
+
+    fn plan_cap(&self, _: &str, _: &str, conversations: &[String]) -> Option<PlanCap> {
+        let cap = self.in_force();
+        (self.cap() == REACHED && self.holds(conversations)).then(|| PlanCap {
             account: "Max".into(),
             window: "Weekly".into(),
-            percent: 80,
+            percent: cap.percent,
             resets_at: None,
             window_key: "weekly".into(),
             account_key: "max".into(),
             minutes: 10_080,
             read_at: 1,
+            from: Some(cap.from.into()),
+            whose: cap.whose,
+            name: None,
         })
     }
 
+    fn plan_meters(&self, _: &str, _: &str, conversations: &[String]) -> Option<Vec<PlanMeter>> {
+        Some(vec![PlanMeter {
+            account: "Max".into(),
+            minutes: 10_080,
+            reading: match self.cap() {
+                REACHED => PlanReading::Used(0.84),
+                UNREAD => PlanReading::Unread,
+                _ => PlanReading::Used(0.02),
+            },
+            cap: (self.cap() != OFF && self.holds(conversations)).then(|| self.in_force()),
+        }])
+    }
+
     fn plan_cap_cleared(&self, _: &str, _: &str, _: &[String], _: &PlanCap) -> bool {
-        self.cap() != REACHED
+        !matches!(self.cap(), REACHED | UNREAD)
     }
 
     fn plan_limit_changes(&self) -> Option<watch::Receiver<u64>> {
@@ -322,10 +364,21 @@ struct Case {
 
 impl Case {
     async fn new() -> Self {
+        Self::with(false).await
+    }
+
+    /// `leads`: `LEAD` started the conversation from another computer, on the same account, and the
+    /// cap is its own.
+    async fn with(leads: bool) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path();
         let store = SessionStore::new(home.join("agents/sessions"));
         for id in [SESSION, OTHER] {
+            let started = if leads && id == SESSION {
+                json!({"capLead": {"account": ACCOUNT, "conversations": ["ses_far", LEAD]}})
+            } else {
+                json!({})
+            };
             files::write_atomic(
                 &home.join("agents/sessions").join(id).join("session.json"),
                 &serde_json::to_vec(&json!({
@@ -333,6 +386,7 @@ impl Case {
                     "location": {"directory": home},
                     "model": {"providerID": "codex-cli", "id": "one"},
                     "time": {"created": 1, "updated": 1},
+                    "metadata": {"kuvo": started},
                 }))
                 .unwrap(),
             )
@@ -347,7 +401,7 @@ impl Case {
         .unwrap();
         assert!(failures.is_empty());
         let runs = SessionRuns::start(agents.clone(), store.clone(), home.to_owned(), ConfigLocation::Machine);
-        let plan = Arc::new(Plan { cap: AtomicU8::new(OFF), changes: watch::channel(0).0 });
+        let plan = Arc::new(Plan { cap: AtomicU8::new(OFF), changes: watch::channel(0).0, leads });
         let (late, is_late) = watch::channel(false);
         let (came, reads) = watch::channel(0);
         let engine = Engine::new(home.to_owned(), Default::default())
@@ -423,7 +477,13 @@ impl Case {
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
     }
 
-    /// Held at the cap: both messages still in the agent's line, in order.
+    /// What the conversation's open Activity card says: how much is used, and the cap in force.
+    async fn card(&self) -> (PlanReading, Option<CapInForce>) {
+        let meters = soon("its meters", self.engine.plan_meters(SESSION)).await.expect("its plan's meters");
+        (meters[0].reading, meters[0].cap.clone())
+    }
+
+    /// Held at the cap, the card's own: both messages still in the agent's line, in order.
     async fn is_held(&mut self) {
         let home = self.home.path().to_owned();
         let held = soon("the cap to hold what waits", async {
@@ -435,6 +495,10 @@ impl Case {
         })
         .await;
         assert_eq!(held["paused"], true);
+        let cap = &held["limitStop"]["cap"];
+        let card = self.card().await.1.expect("the card's cap");
+        assert_eq!((cap["percent"].as_u64(), cap["from"].as_str(), cap["whose"].as_str()),
+            (Some(card.percent.into()), Some(card.from), card.whose.as_deref()), "one cap, on the queue and on the card");
         assert_eq!(held["held"], json!([SECOND, THIRD]));
         let line = self.runs.inbox(SESSION).await.unwrap().unwrap();
         assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["second", "third"]);
@@ -471,6 +535,39 @@ async fn a_cap_set_during_a_turn_holds_what_already_waited_in_the_agents_line() 
     case.first.take().unwrap().send(()).unwrap();
     case.is_held().await;
     case.plan.set(ROOM);
+    case.goes_on().await;
+}
+
+// The cap of the bot that started this conversation, on another computer, is the strictest: what
+// waits here is held at it, as the open card says. With no current reading both keep to it, and
+// both go on from the first reading with room.
+#[tokio::test]
+async fn another_computers_stricter_cap_holds_the_line_and_is_the_cards_until_a_reading_shows_room() {
+    let mut case = Case::with(true).await;
+    let cap = Some(case.plan.in_force());
+    case.plan.set(REACHED);
+    assert_eq!(case.card().await, (PlanReading::Used(0.84), cap.clone()));
+    case.first.take().unwrap().send(()).unwrap();
+    case.is_held().await;
+
+    case.plan.set(UNREAD);
+    assert_eq!(case.card().await, (PlanReading::Unread, cap.clone()));
+    case.nothing_starts("no reading shows room").await;
+    case.is_held().await;
+
+    case.plan.set(ROOM);
+    assert_eq!(case.card().await, (PlanReading::Used(0.02), cap));
+    case.goes_on().await;
+}
+
+// With no current reading there's nothing to hold a turn at: the card says the cap, and the line
+// goes on as before.
+#[tokio::test]
+async fn without_a_current_reading_a_line_not_held_yet_goes_on() {
+    let mut case = Case::with(true).await;
+    case.plan.set(UNREAD);
+    assert_eq!(case.card().await, (PlanReading::Unread, Some(case.plan.in_force())));
+    case.first.take().unwrap().send(()).unwrap();
     case.goes_on().await;
 }
 

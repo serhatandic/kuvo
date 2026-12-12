@@ -367,6 +367,17 @@ async fn cap_reading(engine: &Engine, session: &str, within: Option<Duration>) -
     CapReading { context: Some(context), late }
 }
 
+/// The account, model and conversations `session`'s meters are read for, as its next turn's cap is.
+/// None where its saved state or a lead's is late, as a stricter cap may be missing from what was
+/// read, or where its account isn't known.
+pub(crate) async fn meter_context(engine: &Engine, session: &str) -> Option<(String, String, Vec<String>)> {
+    let CapReading { context: Some(context), late: false } = cap_reading(engine, session, CAP_READ).await else {
+        return None;
+    };
+    context.identity.as_ref()?;
+    Some((context.provider, context.model, context.conversations))
+}
+
 /// The checks made away from their conversation's turn, as its saved state was late: one at a time
 /// for each conversation.
 #[derive(Clone, Default)]
