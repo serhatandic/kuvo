@@ -837,28 +837,34 @@ fn three_questions() -> StandIn {
 }
 
 #[gpui::test]
-fn jumping_to_the_last_question_cannot_bypass_a_required_answer(cx: &mut TestAppContext) {
+fn paging_to_the_last_question_cannot_bypass_a_required_answer(cx: &mut TestAppContext) {
     let stand_in = three_questions();
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_cms", cx);
     let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
 
-    click(cx, "ask-question-2");
+    assert!(bounds(cx, "ask-question-0").is_none());
+    assert!(bounds(cx, "ask-answer").is_none());
+    click(cx, "ask-question-back");
+    click(cx, "ask-question-forward");
+    assert!(bounds(cx, "ask-answer").is_none());
+    click(cx, "ask-question-forward");
+    click(cx, "ask-question-forward"); // The last arrow never submits.
     click(cx, "ask-option-0");
-    click(cx, "ask-next");
+    click(cx, "ask-review");
     assert!(answers().is_empty());
 
     click(cx, "ask-words");
     cx.simulate_keystrokes("a l l");
-    click(cx, "ask-next");
+    click(cx, "ask-question-forward");
     click(cx, "ask-option-0");
-    click(cx, "ask-question-0");
+    click(cx, "ask-question-back");
     click(cx, "ask-words");
     cx.simulate_keystrokes("space u r l s");
-    click(cx, "ask-next");
+    click(cx, "ask-question-forward");
     click(cx, "ask-skip");
     assert!(answers().is_empty());
-    click(cx, "ask-next");
+    click(cx, "ask-answer");
     let sent = answers();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all urls", "q2": "redirect" } })));
@@ -875,14 +881,15 @@ fn revisit_questions_edit_the_first_and_send_all_three_once(cx: &mut TestAppCont
     click(cx, "ask-option-1");
     click(cx, "ask-words");
     cx.simulate_keystrokes("m o r e");
-    click(cx, "ask-next");
+    click(cx, "ask-question-forward");
     click(cx, "ask-words");
     cx.simulate_keystrokes("m a y");
-    click(cx, "ask-question-0");
+    click(cx, "ask-question-back");
+    click(cx, "ask-question-back");
     click(cx, "ask-option-1");
-    click(cx, "ask-next");
+    click(cx, "ask-question-forward");
     assert!(answers().is_empty());
-    click(cx, "ask-next");
+    click(cx, "ask-answer");
     let sent = answers();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "keep", "q1": ["keep", "more"], "q2": "may" } })));
@@ -937,6 +944,9 @@ fn the_agents_question_takes_a_choice_or_your_own_words(cx: &mut TestAppContext)
     let (_, card) = open_asking(&workspace, "ses_cms", cx);
     assert!(bounds(cx, "ask-option-0").is_some());
     assert!(bounds(cx, "ask-words").is_some(), "it takes words of your own too");
+    assert!(bounds(cx, "ask-question-back").is_none());
+    assert!(bounds(cx, "ask-question-forward").is_none());
+    assert!(bounds(cx, "ask-answer").is_some());
     assert!(card_has_keys(&card, cx));
 
     // A Return as it comes, meant for the composer, answers nothing; the keyboard is on the card,
