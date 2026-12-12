@@ -1821,6 +1821,35 @@ mod live {
         });
     }
 
+    /// A description whose computer doesn't answer the save stays in its field, to save again.
+    #[gpui::test]
+    fn a_save_that_isnt_answered_keeps_what_was_written(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        cx.simulate_input("My words");
+        let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
+        stand_in.set_down(true);
+        keys(cx, "cmd-enter");
+        cx.run_until_parked();
+        assert!(shown(cx, "item-body-editor"), "still there to save again");
+        assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), written);
+        // It answers again: saved as written.
+        stand_in.set_down(false);
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        keys(cx, "cmd-enter");
+        cx.run_until_parked();
+        assert!(!shown(cx, "item-body-editor"));
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.whole().map(|whole| whole.body.clone()), Some(written.trim().to_owned()));
+            assert_eq!(page.item_fields().1.read(cx).text(), written.trim());
+        });
+    }
+
     #[gpui::test]
     fn escape_while_a_sheet_is_saving_leaves_it_until_the_box_answers(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);

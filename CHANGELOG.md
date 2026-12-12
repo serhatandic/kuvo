@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
+- A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Vault warns you if a saved value changed while you were editing it. It keeps your draft so you can check it and save again.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.

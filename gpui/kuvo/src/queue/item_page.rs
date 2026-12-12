@@ -56,6 +56,8 @@ pub(super) struct Page {
     pub editing_body: bool,
     /// A save refused because the item changed meanwhile: which field's words are kept.
     pub meanwhile: Option<Spot>,
+    /// Which field's words are on their way to be saved, or couldn't be: they stay in it.
+    pub held: Option<Spot>,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
@@ -276,13 +278,15 @@ impl QueueView {
         }
         let title = self.item(&id).map(|item| item.title.clone());
         let writing = self.page.writing.map(|(spot, _)| spot);
-        if let Some(title) = title.filter(|_| writing != Some(Spot::Title) && self.page.meanwhile != Some(Spot::Title))
+        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
+        let keeps = |spot: Spot| [writing, meanwhile, held].contains(&Some(spot));
+        if let Some(title) = title.filter(|_| !keeps(Spot::Title))
             && self.title.read(cx).text() != title
         {
             self.title.update(cx, |field, cx| field.set_text(title, cx));
         }
         let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach));
-        if let Some((body, attach)) = whole.filter(|_| writing != Some(Spot::Body) && self.page.meanwhile != Some(Spot::Body)) {
+        if let Some((body, attach)) = whole.filter(|_| !keeps(Spot::Body)) {
             if new || !self.page.editing_body {
                 self.body_composer.update(cx, |composer, cx| {
                     composer.clear_attachments(cx);
@@ -298,7 +302,7 @@ impl QueueView {
 
     /// Whether something on the page is being written, or a change to an item is on its way.
     pub(super) fn being_written(&self) -> bool {
-        self.page.writing.is_some() || self.page.editing_body || self.page.meanwhile.is_some() || self.page.note_editing.is_some() || !self.busy.is_empty()
+        self.page.writing.is_some() || self.page.editing_body || self.page.meanwhile.is_some() || self.page.held.is_some() || self.page.note_editing.is_some() || !self.busy.is_empty()
     }
 
     /// Notes which field has the keyboard: one it leaves is saved.
@@ -360,6 +364,7 @@ impl QueueView {
                 let title = self.title.read(cx).text().trim().to_owned();
                 if title == whole.item.title.trim() {
                     self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
+                    self.page.held = self.page.held.filter(|kept| *kept != spot);
                     return;
                 }
                 change.title = Some(title);
@@ -371,12 +376,15 @@ impl QueueView {
                 if body == whole.body.trim() && carried.is_empty() {
                     self.page.editing_body = false;
                     self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
+                    self.page.held = self.page.held.filter(|kept| *kept != spot);
                     return;
                 }
                 change.body = Some(body);
                 paths = carried;
             }
         }
+        self.page.held = Some(spot);
+        let saved = change.body.clone().filter(|_| paths.is_empty());
         let pasted = crate::pasted::folder(cx);
         let remote = whole.item.computer.is_some() || whole.told;
         let guarded = base.is_some();
@@ -392,21 +400,35 @@ impl QueueView {
                 match answer {
                     Ok(item) => {
                         this.page.meanwhile = None;
+                        this.page.held = None;
                         if spot == Spot::Body {
                             this.page.editing_body = false;
                             this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+                        }
+                        // (Shown as saved until it's read again, not as it was.)
+                        if let (Some(body), Reading::Ready(shown)) = (saved, &mut this.whole)
+                            && shown.item.id == item.id
+                        {
+                            shown.body = body;
                         }
                         this.took(item, cx);
                     }
                     // Changed meanwhile: said in a line, and what was written stays to save again.
                     Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
                         this.page.meanwhile = Some(spot);
+                        this.page.held = None;
                         if spot == Spot::Body {
                             this.page.editing_body = true;
                         }
                         this.read_newest(cx);
                     }
-                    Err(error) => this.problem = Some(said(&error)),
+                    // Not saved: why is said, and what was written stays in its field.
+                    Err(error) => {
+                        if spot == Spot::Body && this.page.held == Some(spot) {
+                            this.page.editing_body = true;
+                        }
+                        this.problem = Some(said(&error));
+                    }
                 }
             },
             cx,
