@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents now get current settings names and guidance for showing files. Kuvo no longer tells them it can display interactive widgets or Mermaid diagrams.
 - Help explains how to install Kuvo on macOS, Windows and Linux, find bots in the Marketplace and manage wake-ups and watches in a bot’s conversation.
 - Pages in the browser panel no longer show green stripes or doubled text.
+- A Work Queue item's page no longer repeats its number above the title (it's in the bar at the top), and the title now starts level with Properties.
 
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - When a site asks for a passkey, Kuvo’s browser explains how to sign in another way. If an agent is waiting for your help on that site, the same guidance appears in the conversation.

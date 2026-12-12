@@ -41,6 +41,9 @@ pub(super) fn bind_keys(cx: &mut gpui::App) {
 /// Wider than this, the page's properties are a column beside it; narrower, under its description.
 pub(super) const TWO_COLUMNS: f32 = 980.;
 
+/// Where both columns start under the page's buttons: its title's first line and "Properties" level.
+const COLUMNS_TOP: gpui::Pixels = space::S2;
+
 /// The page's own state, beside the title and description fields it shares with New Item.
 #[derive(Default)]
 pub(super) struct Page {
@@ -602,7 +605,7 @@ impl QueueView {
                 div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(
                     div().w_full().max_w(px(1120.)).flex().gap(space::S10).items_start()
                         .child(main)
-                        .children(side.map(|side| div().w(px(260.)).flex_none().pt(space::S2).child(side))),
+                        .children(side.map(|side| div().w(px(260.)).flex_none().pt(COLUMNS_TOP).child(side))),
                 ),
             );
         // The bar stays where it is; only what's under it scrolls.
@@ -751,10 +754,9 @@ impl QueueView {
             .into_any_element()
     }
 
-    /// Its number, its title (written in place where the box says it may be), and why something
-    /// can't be done, in one line, where the box says so.
+    /// Its title (written in place where the box says it may be), and why something can't be
+    /// done, in one line, where the box says so. Its number is in the bar above, not here.
     fn title_block(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let can_edit = self.whole().is_some_and(|whole| whole.item.can.edit && !whole.told) && self.return_to_draft.is_none();
         self.title.update(cx, |field, cx| field.set_disabled(!can_edit, cx));
         let mut lines: Vec<AnyElement> = Vec::new();
@@ -772,8 +774,7 @@ impl QueueView {
             .flex()
             .flex_col()
             .gap(space::S2)
-            .pt(space::S4)
-            .children(item.label().map(|label| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(label)))
+            .pt(COLUMNS_TOP)
             .child(
                 div()
                     .debug_selector(|| "item-title".into())
@@ -1188,7 +1189,7 @@ impl QueueView {
             .flex()
             .flex_col()
             .gap(space::S6)
-            .child(div().flex().flex_col().child(heading("Properties")).child(chips))
+            .child(div().flex().flex_col().child(heading("Properties").debug_selector(|| "item-properties".into())).child(chips))
             .when(!labels.is_empty() || can_set, |d| d.child(div().flex().flex_col().gap(space::S1).child(heading("Labels")).child(div().flex().flex_wrap().gap(space::S1).children(label_rows)).children(add_label)))
             .children(related)
             .when(!sessions.is_empty(), |d| d.child(div().debug_selector(|| "item-sessions".into()).flex().flex_col().child(heading("Sessions")).children(sessions)))
