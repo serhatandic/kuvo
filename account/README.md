@@ -111,7 +111,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
-| `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–3, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
+| `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–10, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
 | `GET /admin/grants` | admin | Every grant, how much of it is used and its sandboxes |
 | `POST /admin/grants/:id/revoke` | admin | Ends the grant and its sandboxes like an ended plan: the export window, then deletion |
 | `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `BOAT_BROKER_URL` | Its one-time claim, then its signed heartbeat |
@@ -133,7 +133,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
-  open hold, three an hour, three sandboxes. The decision and the insert are one statement in a
+  open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
   transaction, and SQLite runs one at a time, so two buyers can't both take the last units (the
   parallel-holds test checks it).
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
@@ -444,7 +444,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   subscription renews itself monthly and never reaches Creem; cancelling or changing it in the app
   is refused (`granted_plan`). A granted Pro or Max includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
-  the disk is kept for the 14-day export window, then deleted. `{"erase": true}` (also after a
+  the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted. `{"erase": true}` (also after a
   revoke) deletes it at the next minute instead.
 - `GET /v1/admin/grants` lists grants, how much of each is used, and their sandboxes' states.
 
@@ -570,7 +570,7 @@ To verify on boat itself (in the acceptance run, from a terminal on the rented c
 13. **Keep-alive**: while it works, `boat ls` shows its stop time about two hours ahead, moving on.
 14. **Revoke → export → delete**: `POST /v1/admin/grants/<id>/revoke`. It stops within a minute
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
-    lists it "Ended · 14 days to export"; its page's Export Data saves it to a file and says
+    lists it "Deletes in 3 days"; its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed`; the download links' host is the one for `BOAT_EXPORT_HOSTS`). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,

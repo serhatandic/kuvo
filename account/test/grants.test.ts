@@ -116,7 +116,7 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   assert.ok(Date.parse((await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].periodEnd) > clock.now() + 29 * DAY);
   assert.equal(creem().calls.length, creemCalls, "Creem never heard of the granted sandbox");
 
-  // Revoking ends it as a plan ends: stopped, kept for export, mailed, then deleted after 14 days.
+  // Revoking ends it as a plan ends: stopped, kept for export, mailed, then deleted after the 3-day window.
   const revoked = await admin("POST", `/grants/${grantId}/revoke`);
   assert.equal(revoked.status, 200, revoked.text);
   assert.ok(revoked.json.revokedAt);
@@ -126,17 +126,17 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   assert.equal(machine.state, "archived");
   const ended = (await call("GET", path, { token })).json;
   assert.equal(ended.phase, "export");
-  assert.equal(ended.exportUntil, clock.now() + 14 * DAY);
+  assert.equal(ended.exportUntil, clock.now() + 3 * DAY);
   const endedSub = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
   assert.equal(endedSub.sandbox.state, "ended");
-  assert.equal(endedSub.sandbox.exportUntil, new Date(clock.now() + 14 * DAY).toISOString(), "the app counts the days to export from it");
+  assert.equal(endedSub.sandbox.exportUntil, new Date(clock.now() + 3 * DAY).toISOString(), "the app counts the days to export from it");
   assert.equal(mail.to("owner@example.com").filter((m) => m.subject.endsWith("has ended")).length, 1);
   assert.equal((await call("POST", `${path}/wake`, { token })).status, 409);
   const exported = await call("GET", `${path}/export`, { token });
   assert.equal(exported.status, 200, exported.text);
   assert.equal(exported.json.sandboxId, machine.id);
   assert.equal((await call("GET", "/v1/availability", { token })).json.sales, "paused", "a revoked grant shows nothing on sale");
-  clock.advance(14 * DAY);
+  clock.advance(3 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await call("GET", path, { token })).json.phase, "deleted");
@@ -157,7 +157,8 @@ it("a grant is the grantee's only, counts against capacity and keeps the account
   const token = await signIn("owner@example.com");
   const other = await signIn("other@example.com");
   assert.equal((await admin("POST", "/grants", { email: "owner@example.com", plan: "pro", count: 2 })).status, 201);
-  assert.equal((await admin("POST", "/grants", { email: "owner@example.com", plan: "pro", count: 4 })).status, 400);
+  assert.equal((await admin("POST", "/grants", { email: "big@example.com", plan: "starter", count: 10 })).json.count, 10);
+  assert.equal((await admin("POST", "/grants", { email: "big@example.com", plan: "starter", count: 11 })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "not an email", plan: "pro" })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "owner@example.com", plan: "huge" })).status, 400);
   assert.equal((await call("POST", "/v1/admin/grants", { body: { email: "owner@example.com", plan: "pro" }, token })).status, 401, "only the admin grants");

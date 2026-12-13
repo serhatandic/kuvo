@@ -6,7 +6,7 @@ import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { ApiError } from "./errors.ts";
-import { PLANS, type PlanId, type BoatSize } from "./plans.ts";
+import { EXPORT_DAYS, PLANS, type PlanId, type BoatSize } from "./plans.ts";
 import type { Signedin } from "./sessions.ts";
 
 const RUNNING = new Set(["ready", "idle", "running"]);
@@ -15,7 +15,7 @@ const CLAIM_LIFE = 30 * MINUTE;
 const LEASE = 2 * HOUR;
 const REFRESH = 7 * DAY;
 /** How long an ended plan's data is kept for export, from the plan's end. */
-export const EXPORT_WINDOW = 14 * DAY;
+export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
 const EXPORT = EXPORT_WINDOW;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
@@ -261,11 +261,13 @@ export class Rentals {
       const ended = row.ended_at ?? Math.min(row.billing_end ?? now, row.period_end ?? now, now);
       this.update(id, "ended_at=?", ended);
       const erase = row.ended_reason === "chargeback" || row.erase_requested === 1 || now >= ended + EXPORT;
-      const day = now >= ended + 13 * DAY ? 13 : now >= ended + 7 * DAY ? 7 : 0;
+      // Two mails: when it ends, and on its last day.
+      const lastDay = EXPORT_DAYS - 1;
+      const day = now >= ended + lastDay * DAY ? lastDay : 0;
       if (!erase && day > row.reminder_day) {
         const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
         if (account) try {
-          await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, 14 - day));
+          await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day));
           this.update(id,"reminder_day=?",day);
         } catch { console.error("Rental export reminder could not be sent"); }
         row = this.row(id);

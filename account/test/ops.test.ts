@@ -184,6 +184,44 @@ describe("migrations", () => {
     }
   });
 
+  it("grants made before the count went to ten keep their rows and the holds, checkouts and subscriptions that name them", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = join(scratch, "account.sqlite");
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = ON");
+      const before = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).sort().slice(0, 9);
+      for (const file of before) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      old.exec(`PRAGMA user_version = 9;
+        INSERT INTO accounts (id, email, created_at) VALUES ('acc_1', 'owner@example.com', 1);
+        INSERT INTO grants (id, email, plan, count, note, created_at, revoked_at) VALUES ('grt_1', 'owner@example.com', 'pro', 3, 'n', 2, NULL);
+        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, state, grant_id) VALUES ('hld_1', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'sold', 'grt_1');
+        INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at, grant_id)
+          VALUES ('hld_1', 'grant_hld_1', 'acc_1', 'sandbox', 'hld_1', 'pro', 'monthly', '', 3, 'grt_1');
+        INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at, grant_id)
+          VALUES ('grs_1', 'acc_1', 'hld_1', 'sandbox', 'prod_pro_monthly', 'active', 3, 5, 3, 3, 'grt_1');`);
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        assert.deepEqual({ ...db.get<object>("SELECT id, email, plan, count, note, created_at, revoked_at FROM grants") },
+          { id: "grt_1", email: "owner@example.com", plan: "pro", count: 3, note: "n", created_at: 2, revoked_at: null });
+        assert.equal(db.get<{ grant_id: string }>("SELECT grant_id FROM holds WHERE id = 'hld_1'")?.grant_id, "grt_1");
+        assert.equal(db.get<{ grant_id: string }>("SELECT grant_id FROM subscriptions WHERE id = 'grs_1'")?.grant_id, "grt_1");
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+        db.run("INSERT INTO grants (id, email, plan, count, created_at) VALUES ('grt_10', 'a@example.com', 'max', 10, 6)");
+        assert.throws(() => db.run("INSERT INTO grants (id, email, plan, count, created_at) VALUES ('grt_11', 'a@example.com', 'max', 11, 6)"));
+        // The references still hold: a hold can't name a grant that isn't there.
+        assert.throws(() => db.run("INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, grant_id) VALUES ('hld_2', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'grt_none')"));
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("single opt-in: entries still waiting for their confirmation link count, with their place, and the links' columns go", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {

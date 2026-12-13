@@ -6,7 +6,7 @@
 // applied (applySubscription). The minute job reads back any subscription whose period ended
 // without word, so a lost webhook only delays things.
 
-import { DAY, HOUR } from "./clock.ts";
+import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
 import { randomId } from "./crypto.ts";
@@ -268,7 +268,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
 
       if (sandbox.ended_reason === "chargeback") {
         // Stays stopped whatever Creem says next.
-      } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - 14 * DAY)) {
+      } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - EXPORT_WINDOW)) {
         // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
         // for support to resolve the billing; never present a blank replacement as the old disk.
         endSandbox(deps, sandbox.id, "plan_ended");
@@ -281,7 +281,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       }
       if (isRunning && sub.periodEnd !== null && sub.periodEnd > now) {
         deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at>?",
-          sandbox.id, now - 14 * DAY);
+          sandbox.id, now - EXPORT_WINDOW);
       }
     } else if (wasRunning && !isRunning) {
       effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });

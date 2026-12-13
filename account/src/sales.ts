@@ -18,7 +18,7 @@ export const HOLD_RULES = {
   lifetimeMs: 60 * 60_000,
   openPerAccount: 1,
   perAccountPerHour: 3,
-  sandboxesPerAccount: 3,
+  sandboxesPerAccount: 10,
 } as const;
 
 // The SQL pieces every capacity decision shares. `now` is the parameter holding the time now.
@@ -223,6 +223,10 @@ export interface Availability {
     monthlyCents: number;
     yearlyCents: number;
     available: boolean;
+    /** The machine it runs on. */
+    cpus: number;
+    memoryGb: number;
+    diskGb: number;
     includesLicence: boolean;
     /** A launch price: kept by whoever subscribes at it, while they stay subscribed. */
     launchPrice: boolean;
@@ -257,6 +261,9 @@ export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set(
         monthlyCents: plan.cents.monthly,
         yearlyCents: plan.cents.yearly,
         available: fits(id),
+        cpus: plan.spec.vcpu,
+        memoryGb: plan.spec.memoryGb,
+        diskGb: plan.spec.diskGb,
         includesLicence: plan.includesLicence,
         launchPrice: plan.launchPrice,
         pitch: plan.pitch,

@@ -17,8 +17,8 @@ import { notifyWaitlist } from "./waitlist.ts";
 
 /** A granted subscription's period, renewed by the minute job while the grant stands. */
 const PERIOD = 30 * DAY;
-/** At most this many sandboxes per grant (the per-account limit is three anyway). */
-export const MAX_GRANT_COUNT = 3;
+/** At most this many sandboxes per grant (as many as an account may have live). */
+export const MAX_GRANT_COUNT = 10;
 
 interface GrantRow { id: string; email: string; plan: PlanId; count: number; note: string | null; created_at: number; revoked_at: number | null }
 
@@ -109,8 +109,8 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
 /**
  * Ends a grant and every sandbox made from it, as a plan ends: the subscription is cancelled now,
  * the sandbox stops being live (its units free up), and the rental broker stops the machine, keeps
- * it for the 14-day export window with the usual mails, then deletes it. `erase` deletes it at the
- * next minute instead (the owner's acceptance run needn't wait two weeks); it can follow a revoke.
+ * it for the export window with the usual mails, then deletes it. `erase` deletes it at the
+ * next minute instead (the owner's acceptance run needn't wait for the window); it can follow a revoke.
  */
 export async function revokeGrant(deps: Deps, id: string, erase = false): Promise<GrantView> {
   const now = deps.clock.now();

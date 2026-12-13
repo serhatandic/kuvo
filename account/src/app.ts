@@ -416,7 +416,7 @@ export function createService(deps: Deps): Service {
 
   admin("GET", "/grants", () => json({ grants: listGrants(deps) }));
 
-  // `{erase: true}` deletes its machines now instead of after the 14-day export window.
+  // `{erase: true}` deletes its machines now instead of after the export window.
   admin("POST", "/grants/:id/revoke", async (c) => {
     const input = c.header("content-type") ? await c.body() : {};
     if (input.erase !== undefined && typeof input.erase !== "boolean") invalid();

@@ -63,9 +63,9 @@ for paid users and retry at boat's retry time with bounded backoff and jitter.
 `BoatWatch` monitors wallet, refused creates, start windows and spend; pause new sales
 early. If boat is down or full, queue work and show retry status. If renewal fails or
 the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
-turns without silently replaying. Keep the machine for a 14-day export window from
+turns without silently replaying. Keep the machine for a 3-day export window from
 expiry regardless of last stop date (renew/export only, no normal wakes; emails days
-0, 7, 13), then revoke membership and delete the machine. Refund or
+0 and 2), then revoke membership and delete the machine. Refund or
 dispute: revoke and delete immediately.
 
 **Security.** No boat key or account bearer in guests or keys in images/logs. The
