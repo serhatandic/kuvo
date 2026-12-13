@@ -78,9 +78,6 @@ impl Settings {
     /// app asking runs beside it.
     pub(super) fn pages_answer(&mut self, method: &str, segments: &[&str], search: Option<&str>, body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
         let ["kuvo", "settings", rest @ ..] = segments else { return None };
-        if let Some(answer) = self.mcp_answer(method, rest, body, name, here) {
-            return Some(answer);
-        }
         if let Some(answer) = self.agents_answer(method, rest, body) {
             return Some(answer);
         }
@@ -179,7 +176,6 @@ impl Settings {
         if self.vault.on {
             has.push("vault");
         }
-        // (Servers aren't listed: they're drawn in Marketplace, from `kuvo/settings/mcp`.)
         has.push("advanced");
         let added = |id: &str| self.more_sections.iter().find(|(section, _)| section["id"] == json!(id)).map(|(section, _)| section.clone());
         let mut sections: Vec<Value> = sections::listed()

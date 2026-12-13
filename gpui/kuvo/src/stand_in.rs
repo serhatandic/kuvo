@@ -85,7 +85,7 @@ pub struct StandIn {
 struct Inner {
     state: Mutex<State>,
     replies: Replies,
-    /// Whole Settings tabs: on or off, and answers held back (`settings/tabs.rs`).
+    /// Whole Settings tabs: answers held back (`settings/tabs.rs`).
     gate: settings::tabs::Gate,
 }
 
@@ -645,11 +645,6 @@ impl StandIn {
         self.state().settings.usage_groups = groups;
     }
 
-    /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
-    pub fn show_mcp(&self) {
-        self.state().settings.mcp.on = true;
-    }
-
     /// Its Agents section is listed (`kuvo/settings/agents`), as the real box answered it.
     pub fn show_agents(&self) {
         self.state().settings.agent_settings.on = true;
@@ -663,11 +658,6 @@ impl StandIn {
     /// Its Vault's state, to change or read (locked, what its forms sent, what Show read).
     pub fn with_vault<T>(&self, work: impl FnOnce(&mut crate::stand_in::settings::vault::Vault) -> T) -> T {
         work(&mut self.state().settings.vault)
-    }
-
-    /// Its MCP servers' state, to change or read (a sign-in going through, what its forms sent).
-    pub fn with_mcp<T>(&self, work: impl FnOnce(&mut crate::stand_in::settings::Settings) -> T) -> T {
-        work(&mut self.state().settings)
     }
 
     pub fn plan_notices(&self, view: std::result::Result<Value, u16>, pending: bool) {
@@ -1517,12 +1507,6 @@ impl StandIn {
     /// hetzner).
     pub fn marketplace_many_integrations(&self, many: bool) {
         self.state().marketplace.many_integrations(many);
-    }
-
-    /// The Marketplace as the first box with one Integrations list answers it (#5311): Add Custom
-    /// advertised, a taken name refused before what's typed is said, no filtered line or address.
-    pub fn marketplace_first_integrations(&self) {
-        self.state().marketplace.first_integrations = true;
     }
 
     /// The Marketplace advertises Add Integration in these words: its button, the sheet's title,
@@ -4130,9 +4114,6 @@ impl StandIn {
             let name = state.name();
             let now = if method == "GET" { made } else { now_ms() };
             let state = &mut *state;
-            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-            // (One Integrations list, as a box with the feature answers; an older box's otherwise.)
-            state.marketplace.integrations = !state.older && !state.lacks.iter().any(|lacks| lacks == kuvo_box::marketplace::INTEGRATIONS);
             let route = &route.split('/').map(percent_decode).collect::<Vec<_>>().join("/");
             if let Some((status, kind, bytes)) = state.marketplace.answer(method, route, &asked, &body, &name, &mut state.bots, now) {
                 if method == "POST" && route.ends_with("/add") && status == 201 {
