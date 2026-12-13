@@ -21,6 +21,8 @@ use super::{program::Program, wire};
 type Loading = Shared<BoxFuture<'static, Result<Models, Arc<io::Error>>>>;
 
 struct Discovery {
+    /// Claude has listed the models but is still measuring their context windows.
+    listed: Option<Models>,
     cancel: CancellationToken,
     result: Loading,
 }
@@ -201,6 +203,7 @@ impl Catalog {
         Ok(cache
             .models
             .clone()
+            .or_else(|| cache.loading.as_ref()?.listed.clone())
             .unwrap_or_else(|| self.stamp(fallback(), cache.generation)))
     }
 
@@ -210,7 +213,7 @@ impl Catalog {
         let _ = self.loading(program).await;
     }
 
-    /// A real turn or sign-in, not a read, can discover models and their actual windows.
+    /// A turn needs the context windows too, so it waits for the entire probe.
     pub async fn refresh(&self, program: Program) -> io::Result<Models> {
         let (generation, loading) = self.loading(program).await;
         let answer = loading.await;
@@ -221,6 +224,22 @@ impl Catalog {
         Err(io::Error::other(
             "Claude's sign-in changed while listing models.",
         ))
+    }
+
+    // Called on the probe thread after initialize. The picker can use this list
+    // while each model's context window still takes up to two more round trips.
+    fn listed(&self, generation: u64, list: &[Info]) -> io::Result<()> {
+        let models = named_models(list, None);
+        let mut cache = self.cache.blocking_lock();
+        if cache.generation != generation {
+            return Err(cancelled());
+        }
+        let loading = cache.loading.as_mut().ok_or_else(cancelled)?;
+        loading.listed = Some(self.stamp(models, generation));
+        if let Some(feed) = &self.feed {
+            feed.emit("model.updated", json!({"program":"claude"}));
+        }
+        Ok(())
     }
 
     async fn loading(&self, program: Program) -> (u64, Loading) {
@@ -236,7 +255,7 @@ impl Catalog {
             let guard = cancel.clone();
             let catalog = self.clone();
             let task = async move {
-                let result = load(program, guard).await.map_err(Arc::new);
+                let result = load(program, guard, catalog.clone(), generation).await.map_err(Arc::new);
                 let mut cache = catalog.cache.lock().await;
                 if generation == cache.generation {
                     cache.loading = None;
@@ -252,36 +271,36 @@ impl Catalog {
                 result.map(|(models, _)| catalog.stamp(models, generation))
             }.boxed().shared();
             tokio::spawn(task.clone());
-            Discovery { cancel, result: task }
+            Discovery { listed: None, cancel, result: task }
         }).result.clone();
         (generation, loading)
     }
 }
 
 /// The account's models, and how much each holds as Claude Code said.
-async fn load(program: Program, cancel: CancellationToken) -> io::Result<(Models, HashMap<String, u64>)> {
+async fn load(
+    program: Program,
+    cancel: CancellationToken,
+    catalog: Catalog,
+    generation: u64,
+) -> io::Result<(Models, HashMap<String, u64>)> {
     tokio::select! {
         () = cancel.cancelled() => return Err(cancelled()),
         () = kuvo_os::process::wait_for_background_memory() => {},
     }
-    let (list, windows) = tokio::task::spawn_blocking(move || probe(program, cancel)).await??;
-    let models = Models {
-        complete: true,
-        models: named_models(list, &windows),
-        ..Models::default()
-    };
-    Ok((models, windows))
+    let (list, windows) = tokio::task::spawn_blocking(move || {
+        ask_native(program, true, Some(cancel), |asking| {
+            let list = asking.models()?;
+            catalog.listed(generation, &list)?;
+            let windows = asking.windows(&list);
+            Ok((list, windows))
+        })
+    }).await??;
+    Ok((named_models(&list, Some(&windows)), windows))
 }
 
-/// Claude Code's models on this account, as it lists them, and how much each holds, as its
-/// `/context` says once a model is chosen (an older Claude Code that doesn't say leaves them to its
-/// list's word).
 fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Claude's model probe was cancelled.")
-}
-
-fn probe(program: Program, cancel: CancellationToken) -> io::Result<(Vec<Info>, HashMap<String, u64>)> {
-    ask_native(program, true, Some(cancel), Asking::models)
 }
 
 /// A plan read asks Claude itself; it never extracts the Mac's OAuth token.
@@ -454,7 +473,7 @@ impl Asking {
         }
     }
 
-    fn models(&mut self) -> io::Result<(Vec<Info>, HashMap<String, u64>)> {
+    fn models(&mut self) -> io::Result<Vec<Info>> {
         let wire::ReplyBody::Success { response, .. } = self.ask(
             "catalog",
             json!({"subtype":"initialize"}),
@@ -469,8 +488,7 @@ impl Asking {
         if list.is_empty() {
             return Err(io::Error::other("Claude Code didn’t list its models."));
         }
-        let windows = self.windows(&list);
-        Ok((list, windows))
+        Ok(list)
     }
 
     /// Each model's window, once per model (its aliases share it); none past one it can't say.
@@ -609,7 +627,7 @@ impl Info {
     }
 }
 
-fn named_models(list: Vec<Info>, windows: &HashMap<String, u64>) -> Vec<Model> {
+fn named_models(list: &[Info], windows: Option<&HashMap<String, u64>>) -> Models {
     let default = list.iter().position(|info| info.value == "default");
     let equivalent = default.and_then(|standing| {
         list.iter()
@@ -617,7 +635,7 @@ fn named_models(list: Vec<Info>, windows: &HashMap<String, u64>) -> Vec<Model> {
             .position(|(index, info)| index != standing && list[standing].stands_for(info))
     });
     let mut models: Vec<_> = list
-        .into_iter()
+        .iter()
         .enumerate()
         .filter_map(|(index, info)| {
             if Some(index) == default {
@@ -626,13 +644,13 @@ fn named_models(list: Vec<Info>, windows: &HashMap<String, u64>) -> Vec<Model> {
                 }
                 let name = info.default_name();
                 let concrete = info.resolved_model.is_some();
-                let context = info.window(windows);
+                let context = windows.map(|windows| info.window(windows));
                 return Some((
                     index,
                     model(
-                        info.resolved_model.unwrap_or(info.value),
+                        info.resolved_model.as_ref().unwrap_or(&info.value).clone(),
                         name,
-                        info.supported_effort_levels,
+                        info.supported_effort_levels.clone(),
                         concrete,
                         false,
                     )
@@ -643,13 +661,13 @@ fn named_models(list: Vec<Info>, windows: &HashMap<String, u64>) -> Vec<Model> {
                 .filter(|_| Some(index) == equivalent)
                 .unwrap_or(index);
             let name = info.name().to_owned();
-            let context = info.window(windows);
+            let context = windows.map(|windows| info.window(windows));
             Some((
                 place,
                 model(
-                    info.value,
+                    info.value.clone(),
                     name,
-                    info.supported_effort_levels,
+                    info.supported_effort_levels.clone(),
                     Some(index) == equivalent,
                     false,
                 )
@@ -658,7 +676,11 @@ fn named_models(list: Vec<Info>, windows: &HashMap<String, u64>) -> Vec<Model> {
         })
         .collect();
     models.sort_by_key(|(index, _)| *index);
-    models.into_iter().map(|(_, model)| model).collect()
+    Models {
+        complete: true,
+        models: models.into_iter().map(|(_, model)| model).collect(),
+        ..Models::default()
+    }
 }
 
 fn model(
@@ -687,12 +709,12 @@ fn model(
 }
 
 trait Holding {
-    fn holding(self, context: u64) -> Self;
+    fn holding(self, context: Option<u64>) -> Self;
 }
 
 impl Holding for Model {
-    fn holding(mut self, context: u64) -> Self {
-        self.context = Some(context);
+    fn holding(mut self, context: Option<u64>) -> Self {
+        self.context = context;
         self
     }
 }
@@ -711,7 +733,7 @@ fn fallback() -> Models {
     .map(|(id, name, efforts)| {
         model(
             id.into(),
-            name.into(),
+            format!("{name} (fallback)"),
             efforts.iter().map(|effort| (*effort).into()).collect(),
             id == "opus",
             true,

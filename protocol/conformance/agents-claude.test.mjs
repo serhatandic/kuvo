@@ -9,7 +9,7 @@ import {
   stopFixtureHolders, stopPids, streams, texts, toolCalls, toolResult, transcript, twoReleases,
 } from "./claude.mjs";
 import {
-  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch,
+  boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch,
   startBox, until, write,
 } from "./adapter.mjs";
 
@@ -352,15 +352,92 @@ test("a session already on its default goes on: Claude Code's own default is wha
 });
 
 /** Signs Claude Code in with a pasted code, as you would on a computer you reach remotely. */
-async function signInClaude(listener) {
-  const started = await request(listener, "POST", oauth, { methodID: "claudeai", remote: true }, headers, 20000);
+async function signInClaude(listener, route = oauth) {
+  const started = await request(listener, "POST", route, { methodID: "claudeai", remote: true }, headers, 20000);
   assert.equal(started.status, 200, started.text);
   const { attemptID } = started.json.data;
-  const done = await request(listener, "POST", `${oauth}/${attemptID}/complete`, { code: "fixture-code" }, headers);
+  const done = await request(listener, "POST", `${route}/${attemptID}/complete`, { code: "fixture-code" }, headers);
   assert.equal(done.status, 200, done.text);
-  await until(async () => (await request(listener, "GET", `${oauth}/${attemptID}`, undefined, headers)).json?.data?.status === "complete",
+  await until(async () => (await request(listener, "GET", `${route}/${attemptID}`, undefined, headers)).json?.data?.status === "complete",
     "The Claude sign-in did not finish.");
 }
+
+test("the picker receives Claude's list before its context checks finish", { timeout: 60000 }, async t => {
+  await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
+    const catalog = path.join(env.HOME, "claude-catalog.json");
+    write(catalog, JSON.stringify({ models: [opus], holdWindows: true }));
+    await signInClaude(listener);
+    await until(() => fs.existsSync(catalog + ".checking"), "Claude never began measuring context.");
+    const answer = await request(listener, "GET", picker, undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.json.models.filter(row => row.providerID === provider).map(row => row.name), ["Opus 5.5"]);
+  });
+});
+
+for (const interrupted of [false, true]) test(
+  interrupted ? "a second Claude account resumes interrupted discovery after restart"
+    : "a second Claude account distinguishes fallback models until its own list arrives",
+  { timeout: 60000 }, async t => {
+    await withClaude(t, {}, async (listener, _home, env, restart) => {
+      const add = await request(listener, "POST", "kuvo/agents/api/kuvo/accounts", { provider, label: "Work" }, headers);
+      assert.equal(add.status, 200, add.text);
+      const work = add.json.data.providerID;
+      const file = name => path.join(env.HOME, name);
+      const offered = async (fresh = false) => {
+        const route = `kuvo/models/offered?session=${warmSession}${fresh ? "&refresh=1" : ""}`;
+        const response = await request(listener, "GET", route, undefined, headers);
+        assert.equal(response.status, 200, response.text);
+        return response.json;
+      };
+      const rows = answer => answer.models.filter(row => row.providerID === work);
+      write(file("claude-catalog.json"), JSON.stringify({
+        models: [{ value: "fable", displayName: "Fable 5.2" }], until: "list-goes",
+      }));
+      let line;
+      try {
+        await signInClaude(listener, `kuvo/agents/api/integration/${encodeURIComponent(work)}/connect/oauth`);
+        await until(() => fs.existsSync(file("claude-catalog-waiting")), "Sign-in never asked for Work's models.");
+        if (interrupted) {
+          listener = await restart();
+          await offered(true);
+        } else {
+          const pending = await offered(true);
+          assert.deepEqual(rows(pending).map(row => row.id).sort(), ["haiku", "opus", "sonnet"]);
+          assert.ok(rows(pending).every(row => /fallback/i.test(row.name)), JSON.stringify(rows(pending)));
+          assert.ok(pending.unavailable?.some(row => row.id === work), "an open picker must retry even if it misses the event");
+          // A second client has the picker open. Its event stream must tell it to
+          // re-read without switching accounts, closing the picker or signing in again.
+          const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
+          line = await openLine(listener, "?watch=" + watch);
+          const frames = line.frames();
+          const next = async type => {
+            for (;;) {
+              const { value, done } = await frames.next();
+              assert.equal(done, false, `The line ended before ${type}`);
+              if (value?.t === "agents" && value.d?.type === type) return;
+            }
+          };
+          await next("server.connected");
+          write(file("list-goes"), "");
+          await next("model.updated");
+          assert.deepEqual(rows(await offered()).map(row => row.id), ["fable"]);
+        }
+      } finally {
+        line?.close();
+        write(file("list-goes"), "");
+      }
+      const ready = await until(async () => {
+        const answer = await offered();
+        return rows(answer).some(row => row.id === "fable") && answer;
+      }, "The session picker never received the second account's list.");
+      assert.deepEqual(rows(ready).map(row => row.name), ["Fable 5.2"]);
+      assert.ok(!ready.unavailable?.some(row => row.id === work));
+      assert.ok(!ready.listing?.includes(work));
+      assert.ok(ready.models.some(row => row.providerID === provider && row.id === "opus"));
+      assert.deepEqual(rows(await offered(true)), rows(ready));
+    }, seedWarm);
+  }
+);
 
 test("signed out, the Claude Code a conversation has open goes: its next message starts another", { timeout: 90000 }, async t => {
   const session = "ses_claude_signed_out";

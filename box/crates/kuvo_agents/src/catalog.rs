@@ -2,11 +2,12 @@
 
 use crate::{
     account_check::{AccountStatus, CheckFailure},
-    accounts::Account,
+    accounts::{Account, AgentKind},
     roster::{Entry, Roster},
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
+use tokio::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Models {
@@ -53,6 +54,7 @@ pub(crate) struct ModelCache {
     applied: u64,
     last: Option<Models>,
     identity: Option<String>,
+    next_discovery: Option<Instant>,
 }
 
 impl ModelCache {
@@ -125,6 +127,7 @@ impl Entry {
                 {
                     cache.last = None;
                     cache.identity = Some(identity.clone());
+                    cache.next_discovery = None;
                 }
                 match answer {
                     Some(Ok(models)) => cache.last = Some(models),
@@ -134,11 +137,26 @@ impl Entry {
             }
             // A failed current read is not confirmation of the previous list.
             let models = (runnable && !unavailable).then(|| cache.last.clone()).flatten();
+            // An added Claude account was signed in here. Resume that sign-in's probe
+            // if a restart or a failed attempt left it without a list. Never launch the
+            // user's Terminal account just because a client read the picker.
+            let pending = self.account.kind == AgentKind::Claude
+                && self.account.id != "default"
+                && models.as_ref().is_some_and(|list| list.models.iter().any(|m| m.provisional));
+            if pending
+                && (refresh || cache.next_discovery.is_none_or(|at| Instant::now() >= at))
+                && let Ok(_gate) = self.admission()
+            {
+                cache.next_discovery = Some(Instant::now() + Duration::from_secs(30));
+                drop(cache);
+                self.agent.discover_signed_in_models().await;
+            }
             return CatalogEntry {
                 account: self.account.clone(),
                 status,
                 models,
-                unavailable,
+                // Keep the fallback visible, but let open pickers retry across a missed event.
+                unavailable: unavailable || pending,
             };
         }
     }
