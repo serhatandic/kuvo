@@ -74,6 +74,8 @@ it("still main at the window's end: kept and the owner mailed once; erased once 
   assert.equal(machineKept(r.machineId), true);
   assert.deepEqual(r.state(), { phase: "export", is_main: 1, erase_held_at: windowEnd + MINUTE, erase_hold_mailed: 1, deleted_at: null });
   assert.equal(holdMails("main@example.com", "starter", erasesAt), 1);
+  const sandboxShown = async () => (await r.accountCall()).json.subscriptions.find((s: { id: string }) => s.id === r.subscriptionId).sandbox;
+  assert.equal((await sandboxShown()).erasesAt, erasesAt, "the owner's own record says when it's erased anyway");
   assert.deepEqual((await overview()).mainHolds, [{
     sandboxId: r.sandboxId, accountId: r.accountId, provider: "boat",
     heldSince: new Date(windowEnd + MINUTE).toISOString(), erasesAt: new Date(erasesAt).toISOString(), mailed: true,
@@ -97,6 +99,7 @@ it("still main at the window's end: kept and the owner mailed once; erased once 
   // The owner opens Kuvo on their Mac, which takes main and says so: the next minute erases it.
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.deepEqual((await overview()).mainHolds, []);
+  assert.equal((await sandboxShown()).erasesAt, null, "no longer held");
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");

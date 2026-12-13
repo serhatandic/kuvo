@@ -18,7 +18,7 @@ import { spend } from "./rate-limits.ts";
 import { buyerRefusal, createHold, endSandbox, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, isGranted, takeGrant } from "./grants.ts";
-import { EXPORT_WINDOW } from "./rentals.ts";
+import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -541,6 +541,8 @@ export interface SandboxView {
   computerKey?: string | null;
   /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
   exportUntil?: string | null;
+  /** While its erase is held because it's still its owner's main computer: when it's erased anyway (ms). */
+  erasesAt?: number | null;
   pendingPlan: PlanId | null;
   pendingBilling: Billing | null;
   overCapacity: boolean;
@@ -574,18 +576,21 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     over_capacity: number;
   }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1 ORDER BY created_at, rowid", row.id)
     .map((sandbox): SandboxView => {
-      const rental = rentals ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
-        "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+      const rental = rentals ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null; erase_held_at: number | null; is_main: number }>(
+        "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at, erase_held_at, is_main FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
       // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
       const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
         ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
+      // (Held as the admin overview's main holds are.)
+      const erasesAt = rental && rental.ended_at !== null && rental.erase_held_at !== null && rental.is_main === 1 && !rental.erase_requested && rental.deleted_at === null
+        ? rental.ended_at + EXPORT_WINDOW + MAIN_HOLD : null;
       return {
         id: sandbox.id,
         plan: sandbox.plan,
         billing: sandbox.billing,
         state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
           row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
-        ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
+        ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt } : {}),
         pendingPlan: sandbox.pending_plan,
         pendingBilling: sandbox.pending_billing,
         overCapacity: sandbox.over_capacity === 1,

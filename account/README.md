@@ -624,7 +624,8 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarnin
 
 A subscription also says `granted` (an admin's grant: no renewal charge, no Cancel or Change), and
 with rentals on its sandbox says `exportUntil` (ISO), until when an ended plan's data can be
-exported, or null.
+exported, or null. While its erase is held because it's still its owner's main computer, the sandbox
+also says `erasesAt` (ms), when it's erased anyway; null otherwise.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
