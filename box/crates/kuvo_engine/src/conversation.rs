@@ -121,6 +121,7 @@ impl crate::Engine {
     /// The limit ends on a page (`turn_words::limit_marks`): the account its conversation runs on,
     /// and none of going on where you stopped it since. Read only where the page has one.
     pub(crate) async fn limit_words(&self, session: &str, page: &mut Value) {
+        self.plan_stop(session, page).await;
         let has = page["data"].as_array().is_some_and(|rows| rows.iter().any(|row| row["metadata"]["kuvo"]["limit"]["said"].is_object()));
         if !has {
             return;

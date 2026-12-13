@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an agent can’t use your plan, you can sign in again or switch accounts or agents from the conversation. Accounts shows which plan is inactive.
+
 - A restored skill stays in place even if an earlier Marketplace check finishes late.
 
 - Bots and agents can now page through all their sessions on other computers, including those older than the latest 40.
