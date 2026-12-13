@@ -99,6 +99,21 @@ fn background_native_delivery_overtaking_admission_survives_holder_replacement()
     run_private_case("run_claude_gathered_background", Some("late-native"));
 }
 
+#[test]
+fn a_late_task_end_after_replacement_begins_no_second_turn() {
+    run_private("run_claude_late_task_end");
+}
+
+#[test]
+fn a_late_task_end_after_stop_and_replacement_begins_no_turn() {
+    run_private_case("run_claude_late_task_end", Some("stopped"));
+}
+
+#[test]
+fn a_native_turn_starting_after_its_notice_joined_a_message_loses_nothing() {
+    run_private("run_claude_native_after_merge");
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_recovers_after_native_process_dies() {
@@ -123,7 +138,15 @@ fn run_private_case(test: &str, case: Option<&str>) {
     let root = tempfile::Builder::new().prefix("kc-").tempdir().unwrap();
     let bin = root.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    write_launcher(&bin);
+    // A notice told to wait goes along with the next ordinary message.
+    write_launcher(
+        &bin,
+        if test == "run_claude_native_after_merge" {
+            "DEFER"
+        } else {
+            "WAKE"
+        },
+    );
     #[cfg(windows)]
     kuvo_store::files::write_atomic(
         &root.path().join("run/socket.key"),
@@ -205,12 +228,12 @@ fn stop_fixture_holders(root: &Path) {
     });
 }
 
-fn write_launcher(bin: &Path) {
+fn write_launcher(bin: &Path, verdict: &str) {
     let program = env::current_exe().unwrap();
     let args = "--exact claude_wire_fixture --ignored --nocapture";
     // `claude auth status`: signed in, as Claude Code says even after a run's sign-in was refused.
     let status = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
-    let wake = r#"{"subtype":"success","result":"WAKE"}"#;
+    let verdict = format!(r#"{{"subtype":"success","result":"{verdict}"}}"#);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -218,7 +241,7 @@ fn write_launcher(bin: &Path) {
         fs::write(
             &file,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; exit 0; fi\nif [ \"$1\" = --print ] && [ \"$3\" = json ]; then /bin/cat >/dev/null; echo '{wake}'; exit 0; fi\nexec '{}' {args} -- \"$@\"\n",
+                "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; exit 0; fi\nif [ \"$1\" = --print ] && [ \"$3\" = json ]; then /bin/cat >/dev/null; echo '{verdict}'; exit 0; fi\nexec '{}' {args} -- \"$@\"\n",
                 program.display().to_string().replace('\'', "'\\''")
             ),
         )
@@ -229,7 +252,7 @@ fn write_launcher(bin: &Path) {
     fs::write(
         bin.join("claude.cmd"),
         format!(
-            "@if \"%~1\"==\"auth\" (echo {status}& exit /b 0)\r\n@if \"%~1\"==\"--print\" if \"%~3\"==\"json\" (echo {wake}& exit /b 0)\r\n@\"{}\" {args} -- %*\r\n",
+            "@if \"%~1\"==\"auth\" (echo {status}& exit /b 0)\r\n@if \"%~1\"==\"--print\" if \"%~3\"==\"json\" (echo {verdict}& exit /b 0)\r\n@\"{}\" {args} -- %*\r\n",
             program.display()
         ),
     )
@@ -932,6 +955,295 @@ async fn gathered_background_scenario(root: PathBuf) {
     }
     assert_eq!(rows.iter().filter(|row| row["type"] == "idle").count(), 3);
     assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_late_task_end() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(40), late_task_end_scenario(root))
+                .await
+                .expect("the late task end did not settle after replacement");
+        });
+}
+
+/// Claude Code gives its model a task's result and that turn ends (or is stopped); the resident
+/// is replaced; only then does Claude Code say the task ended.
+async fn late_task_end_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let stop = env::var("CLAUDE_FIXTURE_CASE").as_deref() == Ok("stopped");
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let mut events = runs.events();
+    async fn ended(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) -> bool {
+        loop {
+            if let InboxEvent::Ended {
+                session, stopped, ..
+            } = events.recv().await.unwrap()
+                && session == SESSION
+            {
+                return stopped;
+            }
+        }
+    }
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_late00000001".into(),
+            "wait for a task that ends late".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!ended(&mut events).await);
+    fs::write(root.join("start-late-native"), "go").unwrap();
+    loop {
+        if let InboxEvent::Started { session, .. } = events.recv().await.unwrap()
+            && session == SESSION
+        {
+            break;
+        }
+    }
+    if stop {
+        assert!(runs.interrupt(SESSION.into()).await.unwrap());
+    } else {
+        fs::write(root.join("finish-late-native"), "done").unwrap();
+    }
+    assert_eq!(ended(&mut events).await, stop);
+    assert!(
+        runtime
+            .sessions()
+            .background()
+            .work(false)
+            .contains_key(SESSION),
+        "Claude Code has not said the task ended"
+    );
+
+    let holder = async |runtime: &Runtime| {
+        runtime
+            .holders()
+            .records()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.child.is_some())
+            .unwrap()
+    };
+    let before = holder(&runtime).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    assert!(agents.prepare_replacement().await.is_empty());
+    // Make the late frame the next resident's responsibility, even on a slow machine.
+    fs::write(root.join("end-late-task"), "go").unwrap();
+    let journal = root
+        .join("run/agents/hold")
+        .join(format!("{}.journal", before.id));
+    while !fs::read_to_string(&journal)
+        .is_ok_and(|text| text.contains("late fixture task completed"))
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (runtime, agents, runs) = open_resident(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    let after = holder(&runtime).await;
+    assert_eq!((before.pid, before.child), (after.pid, after.child));
+    assert_ne!(before.generation, after.generation);
+    while holder(&runtime)
+        .await
+        .meta
+        .get("claudeTasks")
+        .is_some_and(|tasks| tasks["live"].as_array().is_some_and(|ids| !ids.is_empty()))
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // A second continuation would hold the work until its own turn ended.
+    while store.background().work(false).contains_key(SESSION) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(&event, InboxEvent::Started { session, .. } | InboxEvent::Enqueued { session, .. }
+                if session == SESSION),
+            "the late task end began another turn"
+        );
+    }
+    assert!(!root.join("late-task-repeated").exists());
+    assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.to_string().contains("late fixture task completed")),
+        "{rows:?}"
+    );
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_native_after_merge() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(40), native_after_merge_scenario(root))
+                .await
+                .expect("the merged message and Claude Code's own turn did not both settle");
+        });
+}
+
+/// A finished task's notice has joined an ordinary message, so it can't be taken back. Claude
+/// Code's own turn for that task comes out first, without naming the task or any message.
+async fn native_after_merge_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    const QUESTION: &str = "ordinary question after the check";
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    let mut seen = Vec::new();
+    async fn ended(
+        events: &mut tokio::sync::broadcast::Receiver<InboxEvent>,
+        seen: &mut Vec<InboxEvent>,
+    ) {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let InboxEvent::Ended {
+                session,
+                outcome,
+                stopped,
+                ..
+            } = &event
+                && session == SESSION
+            {
+                assert!(
+                    !stopped && matches!(outcome, Some(Outcome::Succeeded)),
+                    "{outcome:?}"
+                );
+                return;
+            }
+            seen.push(event);
+        }
+    }
+    let ask = async |id: &str, text: &str| {
+        runs.prompt(
+            SESSION.into(),
+            Input::new(id.into(), text.into(), vec![], Delivery::Steer),
+            None,
+        )
+        .await
+        .unwrap();
+    };
+    ask("msg_merge00000001", "wait for a check that joins a message").await;
+    ended(&mut events, &mut seen).await;
+    fs::write(root.join("end-check"), "go").unwrap();
+    // Its result is in the line, left for the next message.
+    loop {
+        let line = store.line(SESSION).await.unwrap().unwrap();
+        if line.iter().any(|input| {
+            input
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m["kuvo"]["routineDeferred"] == true)
+        }) {
+            assert_eq!(line.len(), 1);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    ask("msg_merge00000002", QUESTION).await;
+    // Claude Code's own turn ends first. The message it has yet to answer is not lost with it.
+    ended(&mut events, &mut seen).await;
+    fs::write(root.join("answer-question"), "go").unwrap();
+    ended(&mut events, &mut seen).await;
+    while store.background().work(false).contains_key(SESSION) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while let Ok(event) = events.try_recv() {
+        seen.push(event);
+    }
+
+    let started = seen
+        .iter()
+        .filter(|event| matches!(event, InboxEvent::Started { session, .. } if session == SESSION))
+        .count();
+    assert_eq!(
+        started, 3,
+        "the first turn, then one for each of the two replies"
+    );
+    let notices = seen
+        .iter()
+        .filter(|event| {
+            matches!(event, InboxEvent::Enqueued { session, input } if session == SESSION
+                && input.metadata.as_ref().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true))
+        })
+        .count();
+    assert_eq!(notices, 1);
+    assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
+    assert!(
+        !root.join("merged-turn-interrupted").exists(),
+        "Claude Code's own turn was interrupted"
+    );
+    // What Claude Code was sent, each once: the first message, and the one with the notice.
+    let sent: Vec<_> = fs::read_dir(root.join(".claude/projects/fixture-project"))
+        .unwrap()
+        .flat_map(|file| {
+            fs::read_to_string(file.unwrap().path())
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    let at = |words: &str| {
+        let found: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.to_string().contains(words))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(found.len(), 1, "{words}: {rows:?}");
+        found[0]
+    };
+    let question = at(QUESTION);
+    assert_eq!(
+        question,
+        at("the joined check passed"),
+        "one message has both"
+    );
+    let own = at("Claude handled the check itself");
+    let answer = at("the ordinary question is answered");
+    assert!(question < own && own < answer, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row["type"] == "idle").count(), 3);
     agents.roster().all()[0].agent.shutdown().await.unwrap();
 }
 
@@ -1980,6 +2292,8 @@ fn claude_wire_fixture() {
     let mut update_approval = false;
     let mut slow = None;
     let mut steered = None;
+    let mut late_task = false;
+    let mut merged = false;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match message["type"].as_str() {
@@ -2001,6 +2315,20 @@ fn claude_wire_fixture() {
                 if open && message["request"]["subtype"] == "initialize" {
                     emit(json!({"type":"control_cancel_request","request_id":"old-hook"}));
                     emit(ask.clone());
+                }
+                if merged && message["request"]["subtype"] == "interrupt" {
+                    fs::write(
+                        PathBuf::from(env::var_os("HOME").unwrap()).join("merged-turn-interrupted"),
+                        "interrupted",
+                    )
+                    .unwrap();
+                }
+                if late_task && message["request"]["subtype"] == "interrupt" {
+                    fs::write(
+                        PathBuf::from(env::var_os("HOME").unwrap()).join("finish-late-native"),
+                        "stopped",
+                    )
+                    .unwrap();
                 }
                 if open && message["request"]["subtype"] == "interrupt" {
                     open = false;
@@ -2037,6 +2365,101 @@ fn claude_wire_fixture() {
                 took(&message["uuid"]);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
+                    "wait for a check that joins a message" => {
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        emit(
+                            json!({"type":"assistant","message":{"id":"joined-start","model":"haiku","content":[{"type":"tool_use","id":"joined-call","name":"Bash","input":{"command":"echo check","run_in_background":true}}]}}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"task_started","task_id":"joined-task","task_type":"local_bash","tool_use_id":"joined-call","description":"joined check","is_backgrounded":true}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"joined-task","task_type":"local_bash","description":"joined check"}]}),
+                        );
+                        assistant("joined-waiting", "Waiting for the check.");
+                        result(vec![message["uuid"].clone()]);
+                        std::thread::spawn(|| {
+                            wait_for_file("end-check");
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"joined-task","tool_use_id":"joined-call","status":"completed","summary":"the joined check passed"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                            );
+                        });
+                    }
+                    question if question.starts_with("ordinary question after the check") => {
+                        assert!(
+                            question.contains("the joined check passed"),
+                            "the notice was not sent with the message"
+                        );
+                        assert!(!merged, "the message reached Claude twice");
+                        merged = true;
+                        let uuid = message["uuid"].clone();
+                        // Claude Code takes its turns one at a time, and its own came first. Such
+                        // a turn answers no message, so its frames carry no user_message_uuids.
+                        std::thread::spawn(move || {
+                            assistant("joined-own", "Claude handled the check itself");
+                            emit(json!({"type":"result","subtype":"success","is_error":false}));
+                            wait_for_file("answer-question");
+                            emit(
+                                json!({"type":"assistant","user_message_uuid":uuid,"user_message_uuids":[uuid],"message":{"id":"joined-answer","model":"haiku","content":[{"type":"text","text":"the ordinary question is answered"}]}}),
+                            );
+                            result(vec![uuid]);
+                        });
+                    }
+                    "wait for a task that ends late" => {
+                        late_task = true;
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        emit(
+                            json!({"type":"assistant","message":{"id":"late-start","model":"haiku","content":[{"type":"tool_use","id":"late-call","name":"Bash","input":{"command":"echo late","run_in_background":true}}]}}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"task_started","task_id":"late-task","task_type":"local_bash","tool_use_id":"late-call","description":"late fixture task","is_backgrounded":true}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"late-task","task_type":"local_bash"}]}),
+                        );
+                        assistant("late-waiting", "Waiting for the task.");
+                        result(vec![message["uuid"].clone()]);
+                        std::thread::spawn(|| {
+                            wait_for_file("start-late-native");
+                            emit(
+                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"late-task"}),
+                            );
+                            assistant("late-native", "the result is handled");
+                            wait_for_file("finish-late-native");
+                            let stopped = fs::read_to_string(
+                                PathBuf::from(env::var_os("HOME").unwrap())
+                                    .join("finish-late-native"),
+                            )
+                            .unwrap()
+                                == "stopped";
+                            if stopped {
+                                emit(
+                                    json!({"type":"result","subtype":"error_during_execution","is_error":true}),
+                                );
+                            } else {
+                                result(Vec::new());
+                            }
+                            wait_for_file("end-late-task");
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"late-task","tool_use_id":"late-call","status":"completed","summary":"late fixture task completed"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                            );
+                        });
+                    }
+                    notification if notification.contains("late fixture task completed") => {
+                        fs::write(
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("late-task-repeated"),
+                            "repeated",
+                        )
+                        .unwrap();
+                        assistant("late-repeated", "the result is handled again");
+                        result(vec![message["uuid"].clone()]);
+                    }
                     "wait for two background commands" | "wait for two fallback commands" => {
                         let fallback_only = text == "wait for two fallback commands";
                         emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));

@@ -56,6 +56,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
+- Claude Code no longer answers a finished background task a second time when Kuvo updates right after its first answer.
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer can’t be shown here, and says which one keeps it. If the integration is signed out while its token is open, it closes.
 - When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
@@ -125,6 +126,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a coding agent’s update fails, Accounts says why again, without the updater’s raw output.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
+- In a short window or at a large text size, the usage card for an agent with several plans stays inside the window: the list and details scroll while the title and buttons stay in view.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.

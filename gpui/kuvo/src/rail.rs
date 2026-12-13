@@ -994,7 +994,7 @@ impl Render for Rings {
         }
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), pinning: self.pinning.clone(), pin_said: self.pin_said.clone(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
+        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), most: kuvo_ui::anchor::most_height(window), pinning: self.pinning.clone(), pin_said: self.pin_said.clone(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -1290,18 +1290,20 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
 fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> impl IntoElement {
     let account = &shown.ring;
     let framed = match (&shown.item, &account.card) {
-        // An agent's many: a line each, the selected one's details under them.
-        (Some(item), _) if !item.strip.is_empty() => ledger_frame(many_card(item, &shown.members, now, updating, state, cx), cx),
+        // An agent's many: a line each, the selected one's details under them. (No taller than the
+        // window has room for: its list gives way, in `many_card`.)
+        (Some(item), _) if !item.strip.is_empty() => ledger_frame(many_card(item, &shown.members, now, updating, state, cx), cx).flex().flex_col().max_h(state.most),
         // The box's words for the account: its windows, open.
         (_, Some(card)) => ledger_frame(one_card(account, card, now, updating, state, cx), cx),
         // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before cards: what this app drew of its windows then.
         _ => card_frame(account_card(account, now, updating, cx), cx),
     };
-    // (Never shorter than it's been while open: measured as it's drawn, kept until it closes.)
+    // (Never shorter than it's been while open: measured as it's drawn, kept until it closes;
+    // but never taller than a window made shorter since.)
     let tallest = state.tallest.clone();
     // (Measured from outside its frame, so its edge is counted too.)
-    let framed = div().relative().child(framed.min_h(state.tallest.get())).child(
+    let framed = div().relative().child(framed.min_h(state.tallest.get().min(state.most))).child(
         canvas(
             move |bounds, _, _| {
                 if bounds.size.height > tallest.get() {
@@ -1414,6 +1416,8 @@ struct CardState {
     reveal: bool,
     /// The tallest the open card has been (see [`Rings`]'s).
     tallest: Rc<Cell<Pixels>>,
+    /// The tallest a card can be in this window.
+    most: Pixels,
     /// A pin under way, and what the box said of one it didn't take (see [`Rings`]'s).
     pinning: Option<(String, Option<String>)>,
     pin_said: Option<String>,
@@ -1508,8 +1512,8 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, act
 /// so moving between them never changes the card's height (#5916). The others are laid out, unseen
 /// and untouchable, under it.
 fn one_place(layers: Vec<AnyElement>, shown: usize) -> gpui::Div {
-    div().flex().items_start().w_full().children(layers.into_iter().enumerate().map(|(ix, layer)| {
-        div().flex_none().w_full().when(ix > 0, |d| d.ml(relative(-1.))).when(ix != shown, |d| d.invisible()).child(layer)
+    div().flex().min_h_0().w_full().children(layers.into_iter().enumerate().map(|(ix, layer)| {
+        div().flex_none().flex().flex_col().min_h_0().w_full().when(ix > 0, |d| d.ml(relative(-1.))).when(ix != shown, |d| d.invisible()).child(layer)
     }))
 }
 
@@ -1955,10 +1959,17 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
     div()
         .flex()
         .flex_col()
-        .child(heading)
-        .children(window_rows(account, &card.lines, now, cx))
+        .min_h_0()
+        .child(heading.flex_none())
+        .child(
+            div()
+                .id(SharedString::from(format!("plan-windows-{key}")))
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(window_rows(account, &card.lines, now, cx))
+                .children(foot),
+        )
         .children(account_rest(account, card, now, state, false, cx))
-        .children(foot)
         .into_any_element()
 }
 
@@ -1991,7 +2002,7 @@ fn ledger_foot(insights: &[CardInsight], accounts: &[(&Account, &Card)], now: f6
 
 fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
     let c = cx.theme().colors.clone();
-    updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).px(LEDGER_PAD).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
+    updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).flex_none().px(LEDGER_PAD).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
 }
 
 /// One account's card: its name, then its windows, open; its note and resets under them, and the
@@ -2023,7 +2034,9 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
 /// An agent's many plans (#5916): a line each, in the box's order; under them, the selected
 /// one's details: at first the plan its ring shows, as the box says (`ring`), then whichever line
 /// is clicked. Every plan's details take the same place, as tall as the tallest, so selecting
-/// another never changes the card's height, and the card never moves from under the pointer.
+/// another never changes the card's height, and the card never moves from under the pointer. In a
+/// short window the list and the usage windows scroll independently, leaving the heading
+/// and reset controls in view.
 fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let service = members.first().map(|member| member.service.clone()).unwrap_or_default();
     // (Each with the window its line shows, as the box says: `strip[].line`.)
@@ -2045,11 +2058,12 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
             account_row(account, card, *line, ix == selected, pin, now, cx)
         })
         .collect();
-    // (Just opened: from the list's top, the selected one in view.)
-    if state.reveal {
-        let past = (selected + 1).saturating_sub(MOST_PLAN_LINES as usize) as f32;
-        state.plans.set_offset(gpui::point(px(0.), -sized(ROW_HEIGHT) * past));
-    }
+    // (Just opened: from the list's top, the selected one in view, in the height the list has in
+    // this window. Prepainted before the list, so its first frame is already there.)
+    let reveal = state.reveal.then(|| {
+        let (plans, foot) = (state.plans.clone(), sized(ROW_HEIGHT) * (selected + 1) as f32);
+        canvas(move |bounds, _, _| plans.set_offset(gpui::point(px(0.), -(foot - bounds.size.height).max(px(0.)))), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+    });
     let details: Vec<AnyElement> = marked.iter().map(|(account, card, _)| plan_details(account, card, now, state, cx)).collect();
     let scroll = format!("ledger-rows-{}", item.key);
     let updated = marked.get(selected).and_then(|(_, card, _)| freshness(card, now))
@@ -2061,23 +2075,34 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
             }
         });
     div()
+        .min_h_0()
         .flex()
         .flex_col()
         .child(ledger_head(&service, item.title.clone(), None, updated, state.pin_said.clone(), state.refreshing, cx))
-        // (Past six, the list scrolls: its height is the same whichever is selected.)
+        // (Past six, or past the window's room, the list scrolls: its height is the same whichever
+        // is selected, as all the rest's is.)
         .child(
             div()
-                .id(SharedString::from(scroll))
-                .debug_selector(|| "ledger-rows".into())
-                .track_scroll(&state.plans)
+                .relative()
+                .min_h(sized(ROW_HEIGHT))
                 .max_h(sized(ROW_HEIGHT) * MOST_PLAN_LINES)
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .children(rows),
+                .children(reveal)
+                .child(
+                    div()
+                        .id(SharedString::from(scroll))
+                        .debug_selector(|| "ledger-rows".into())
+                        .track_scroll(&state.plans)
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                ),
         )
-        .child(div().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
-        .child(div().debug_selector(|| "ledger-details".into()).pb(space::S1).child(one_place(details, selected)))
+        .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
+        .child(div().debug_selector(|| "ledger-details".into()).flex().flex_col().min_h_0().pb(space::S1).child(one_place(details, selected)))
         .children(updating_line(updating, cx))
         .into_any_element()
 }
