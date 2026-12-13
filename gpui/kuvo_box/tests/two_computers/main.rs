@@ -1818,6 +1818,8 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     assert_eq!(template.job, items[0].summary);
     assert_eq!(template.instructions, fixture["instructions"]);
     assert_eq!(template.look.as_ref().unwrap().color, fixture["look"]["color"]);
+    assert_eq!(items[0].look, template.look);
+    assert_eq!(remote.marketplace_agent(&template.id).unwrap().item.look, template.look);
     assert_eq!(template.personality.as_deref(), fixture["personality"].as_str());
 }
 

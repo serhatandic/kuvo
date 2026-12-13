@@ -6,11 +6,12 @@
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
-use kuvo::stand_in::marketplace::{Layout, Sample};
+use kuvo::stand_in::marketplace::{CatalogCheck, Layout, Sample};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::settings::SettingsView;
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::areas::Look;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
@@ -42,6 +43,7 @@ fn open_computers(cx: &mut TestAppContext, sample: Sample, older: bool, layout: 
         kuvo::bind_keys(cx);
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_import();
     if older {
         stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
     }
@@ -222,6 +224,58 @@ fn new_bot_and_marketplace_show_the_same_catalog_bot(cx: &mut TestAppContext) {
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
     assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
     assert!(shown(cx, "market-item-garden-log"));
+}
+
+/// The looks Marketplace draws for `bot`: its row's, and its Add Bot sheet's.
+fn market_looks(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, bot: &str) -> (Look, Look) {
+    let row = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).bot_look(bot)).expect("its row");
+    click(cx, &format!("market-button-{bot}"));
+    assert!(shown(cx, "market-agent-sheet"));
+    let sheet = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_bot_look()).expect("its sheet");
+    (row, sheet)
+}
+
+#[gpui::test]
+fn a_catalog_bot_keeps_its_own_face_in_new_bot_its_row_and_its_sheet(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-garden-log");
+    let offered = workspace.read_with(cx, |workspace, cx| {
+        let bots = workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots");
+        bots.read(cx).form_look()
+    }).expect("New Bot's look");
+    assert_eq!(offered, Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() });
+    click(cx, "new-marketplace");
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (offered.clone(), offered));
+}
+
+/// The face it had before Marketplace was given looks, the same in both places.
+fn face_for_garden_log() -> Look {
+    Look { color: "violet".into(), shape: "bloom".into(), face: "calm".into() }
+}
+
+#[gpui::test]
+fn a_catalog_bot_without_a_look_keeps_the_face_made_from_its_id(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
+    let mut bot = StandIn::catalog_bot();
+    bot.as_object_mut().unwrap().remove("look");
+    stand_in.catalog_bots(vec![bot]);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-agents");
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (face_for_garden_log(), face_for_garden_log()));
+}
+
+/// COMPAT(2027-03-11): an older box's list says no look, so the row keeps the face made from its id.
+#[gpui::test]
+fn an_older_boxs_row_keeps_the_face_made_from_its_id(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_older(cx, Sample::Fresh);
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-agents");
+    let row = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).bot_look("garden-log"));
+    assert_eq!(row, Some(face_for_garden_log()));
 }
 
 #[gpui::test]
@@ -1621,6 +1675,8 @@ fn empty_bot_catalog_keeps_scratch_creation_and_browse(cx: &mut TestAppContext) 
     click(cx, "new-marketplace");
     assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
     assert!(shown(cx, "market-empty"));
+    click(cx, "market-new-bot");
+    assert!(shown(cx, "new-name-field"));
 }
 
 #[gpui::test]
@@ -1658,4 +1714,216 @@ fn new_bot_waits_for_the_first_catalog_answer_and_can_retry(cx: &mut TestAppCont
     stand_in.catalog_readable(true);
     click(cx, "new-failed-retry");
     assert!(shown(cx, "new-create") && shown(cx, "new-marketplace") && !shown(cx, "new-suggestions"));
+}
+
+// Bots in Marketplace: an empty catalog, a search with no match, a catalog still being checked and
+// one that couldn't be read each show as what they are, and a read never shows another's answer.
+
+fn open_bots<'a>(cx: &'a mut TestAppContext, bots: Vec<serde_json::Value>, check: CatalogCheck, older: bool) -> (StandIn, Entity<Workspace>, &'a mut VisualTestContext) {
+    let (stand_in, workspace, cx) = open_box(cx, Sample::Fresh, older);
+    stand_in.catalog_bots(bots);
+    stand_in.catalog_check(check);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-agents");
+    (stand_in, workspace, cx)
+}
+
+/// The page's next read answers only once this is sent to, or let go.
+fn hold_read(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> impl FnOnce(&mut VisualTestContext) + use<> {
+    let market = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());
+    let held = market.update(cx, |market, _| market.hold_read());
+    move |cx: &mut VisualTestContext| {
+        drop(held);
+        cx.run_until_parked();
+    }
+}
+
+/// Neither bots, nor a word that there are none, nor that they couldn't be read.
+fn loading(cx: &mut VisualTestContext) -> bool {
+    shown(cx, "market-line") && !shown(cx, "market-empty") && !shown(cx, "market-stale") && !shown(cx, "market-item-garden-log")
+}
+
+#[gpui::test]
+fn bots_still_being_checked_are_loading_until_the_catalog_is_known_to_be_empty(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_bots(cx, vec![], CatalogCheck::Checking, false);
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
+    assert!(loading(cx));
+    later(cx, 1100);
+    assert!(loading(cx), "read again, and still being checked");
+    stand_in.catalog_check(CatalogCheck::Current);
+    later(cx, 1100);
+    assert!(shown(cx, "market-empty"));
+    // Opened again later, while it's checked again: not empty by what it said before.
+    stand_in.catalog_check(CatalogCheck::Checking);
+    click(cx, "market-section-skills");
+    click(cx, "market-section-agents");
+    assert!(loading(cx));
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    stand_in.catalog_check(CatalogCheck::Current);
+    later(cx, 1100);
+    assert!(shown(cx, "market-item-garden-log") && !shown(cx, "market-empty"));
+}
+
+#[gpui::test]
+fn integrations_still_being_read_leave_bots_as_they_are(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![], CatalogCheck::Current, false);
+    assert!(shown(cx, "market-empty"));
+    for state in ["checking", "unanswered"] {
+        stand_in.marketplace_list_state(Some(state));
+        click(cx, "market-section-skills");
+        click(cx, "market-section-agents");
+        assert!(shown(cx, "market-empty") && !shown(cx, "market-stale"), "{state}: the catalog itself is known");
+        let reads = stand_in.seen_at("GET", "kuvo/marketplace").len();
+        let release = hold_read(&workspace, cx);
+        later(cx, 5100);
+        assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace").len(), reads + 1, "{state}: read again by itself");
+        assert!(shown(cx, "market-empty"), "{state}: and not loading meanwhile");
+        release(cx);
+        assert!(shown(cx, "market-empty") && !shown(cx, "market-stale"));
+    }
+    // The same read again finds the catalog being checked: what it said before isn't known now.
+    stand_in.catalog_check(CatalogCheck::Checking);
+    later(cx, 5100);
+    assert!(loading(cx));
+}
+
+#[gpui::test]
+fn a_bot_catalog_that_couldnt_be_checked_says_so_and_try_again_checks_it(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_bots(cx, vec![], CatalogCheck::Failed, false);
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
+    assert!(shown(cx, "market-stale") && !shown(cx, "market-empty") && !shown(cx, "market-chips"), "not empty, and no count of none");
+    click(cx, "market-section-apps");
+    assert!(!shown(cx, "market-stale") && shown(cx, "market-chips"), "Integrations are read as ever");
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-stale"));
+    click(cx, "market-stale-retry");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/refresh").len(), 1);
+    assert!(shown(cx, "market-empty") && !shown(cx, "market-stale"));
+    // Bots it has from before stay listed.
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    stand_in.catalog_check(CatalogCheck::Failed);
+    click(cx, "market-section-skills");
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-item-garden-log") && !shown(cx, "market-stale"));
+}
+
+fn search_stays_through_reads(cx: &mut TestAppContext, older: bool) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![StandIn::catalog_bot()], CatalogCheck::Current, older);
+    assert!(shown(cx, "market-item-garden-log"));
+    click(cx, "market-search");
+    cx.simulate_input("zebra");
+    assert!(loading(cx) && shown(cx, "market-search"), "what matched nothing typed isn't shown for it");
+    let release = hold_read(&workspace, cx);
+    later(cx, 300);
+    assert!(loading(cx) && shown(cx, "market-search"));
+    // Still typing, with no click: the field kept the keys while the page was read.
+    cx.simulate_input("s");
+    release(cx);
+    later(cx, 300);
+    assert!(last_read(&stand_in).contains("q=zebras"), "{}", last_read(&stand_in));
+    assert!(shown(cx, "market-empty") && !shown(cx, "market-stale"));
+    // A read that fails keeps it too.
+    stand_in.catalog_readable(false);
+    cx.simulate_input("x");
+    later(cx, 300);
+    assert!(shown(cx, "market-stale") && !shown(cx, "market-empty") && shown(cx, "market-search"));
+    stand_in.catalog_readable(true);
+    click(cx, "market-stale-retry");
+    assert!(shown(cx, "market-empty") && last_read(&stand_in).contains("q=zebrasx"));
+}
+
+#[gpui::test]
+fn the_bot_search_keeps_its_words_and_the_keys_while_bots_are_read(cx: &mut TestAppContext) {
+    search_stays_through_reads(cx, false);
+}
+
+#[gpui::test]
+fn the_bot_search_keeps_its_words_and_the_keys_on_an_older_box(cx: &mut TestAppContext) {
+    search_stays_through_reads(cx, true);
+}
+
+#[gpui::test]
+fn a_late_answer_to_an_earlier_search_never_shows_for_the_one_typed_after(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_bots(cx, vec![StandIn::catalog_bot()], CatalogCheck::Current, false);
+    click(cx, "market-search");
+    let release = hold_read(&workspace, cx);
+    cx.simulate_input("garden");
+    later(cx, 300);
+    assert!(loading(cx), "its answer is on its way");
+    cx.simulate_input("x");
+    release(cx);
+    assert!(loading(cx), "the bot \"garden\" found isn't shown for \"gardenx\"");
+    later(cx, 300);
+    assert!(shown(cx, "market-empty") && !shown(cx, "market-item-garden-log"));
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
+}
+
+/// A bot with a look of its own, and one without, as Marketplace draws their rows.
+fn faces(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Option<Look>; 2] {
+    workspace.read_with(cx, |workspace, cx| {
+        let market = workspace.marketplace().read(cx);
+        ["garden-log", "trail-log"].map(|bot| market.bot_look(bot))
+    })
+}
+
+/// `row` is the first bot's face in the list: its own, or on an older box, whose list doesn't say
+/// it, the one made from its id.
+fn faces_last_through_reads(cx: &mut TestAppContext, older: bool, row: Look) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![], CatalogCheck::Current, older);
+    let mut plain = StandIn::catalog_bot();
+    plain["id"] = json!("trail-log");
+    plain["title"] = json!("Trail Log");
+    plain.as_object_mut().unwrap().remove("look");
+    stand_in.catalog_bots(vec![StandIn::catalog_bot(), plain]);
+    let known = [Some(row), Some(Look { color: "pink".into(), shape: "pebble".into(), face: "calm".into() })];
+
+    // Loading, then known: no face before the bots, and the right ones with them.
+    click(cx, "market-section-skills");
+    let release = hold_read(&workspace, cx);
+    click(cx, "market-section-agents");
+    assert!(loading(cx));
+    assert_eq!(faces(&workspace, cx), [None, None]);
+    release(cx);
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Searched for (both say "garden").
+    click(cx, "market-search");
+    cx.simulate_input("garden");
+    assert!(loading(cx));
+    later(cx, 300);
+    assert!(last_read(&stand_in).contains("q=garden"));
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Read again by itself, for the integrations: the same while it's read, and after.
+    stand_in.marketplace_list_state(Some("checking"));
+    click(cx, "market-section-skills");
+    click(cx, "market-section-agents");
+    let release = hold_read(&workspace, cx);
+    later(cx, 1100);
+    assert_eq!(faces(&workspace, cx), known);
+    release(cx);
+    assert_eq!(faces(&workspace, cx), known);
+
+    // Its sheet has its own look, from its details, which an older box says too.
+    let own = Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() };
+    assert_eq!(market_looks(&workspace, cx, "garden-log"), (known[0].clone().unwrap(), own.clone()));
+    later(cx, 1100);
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_bot_look()), Some(own));
+}
+
+#[gpui::test]
+fn a_bots_own_face_lasts_through_loading_search_and_reading_again(cx: &mut TestAppContext) {
+    faces_last_through_reads(cx, false, Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() });
+}
+
+#[gpui::test]
+fn the_face_made_from_a_bots_id_lasts_through_the_same_on_an_older_box(cx: &mut TestAppContext) {
+    faces_last_through_reads(cx, true, face_for_garden_log());
+}
+
+#[gpui::test]
+fn marketplace_bots_opens_import_even_while_the_catalog_is_loading(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_bots(cx, vec![], CatalogCheck::Checking, false);
+    click(cx, "market-import-bots");
+    assert!(shown(cx, "bot-import"));
 }

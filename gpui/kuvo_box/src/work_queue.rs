@@ -587,6 +587,10 @@ pub struct QueueSaid {
     /// The items, in the box's order.
     pub items: Vec<Item>,
     pub owners: Vec<Owner>,
+    /// Who the Owner filter lists, each once: you, bots and coding agents, never a session. None
+    /// from a box that doesn't say.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+    pub owner_filters: Option<Vec<Assignee>>,
     /// What's deleted, newest first.
     pub removed: Vec<Item>,
     /// Your other computers that told of their queues.
@@ -607,7 +611,7 @@ pub struct QueueSaid {
 
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
 /// filters, each a list of which any one may match: computers (by key; empty for the box asked),
-/// outside sources (by kind), owners, labels (by id), and statuses (by id; `removed` for Deleted,
+/// outside sources (by kind), owners (by `owner_filters` id), labels (by id), and statuses (by id; `removed` for Deleted,
 /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// ignored by an older box). And how far down some statuses it's been scrolled (`more`: by status
 /// id, or `removed`), past the first [`PAGE`] each lists.
@@ -833,6 +837,7 @@ impl BoxClient {
             today: answer.get("today").and_then(Value::as_str).unwrap_or_default().to_owned(),
             items: read_all(answer.get("items")),
             owners: read_all(answer.get("owners")),
+            owner_filters: answer.get("ownerFilters").map(|filters| read_all(Some(filters))),
             removed: read_all(answer.get("removed")),
             computers: read_all(answer.get("computers")),
             pending_computers: read_all(answer.get("pendingComputers")),

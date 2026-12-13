@@ -489,7 +489,7 @@ fn a_narrowed_list_follows_the_queue_as_it_changes(cx: &mut TestAppContext) {
     click(cx, "queue-filter");
     click(cx, "menu-item-Wren");
     assert!(shown(cx, "item-wqi_236") && shown(cx, "queue-chip-open-count-1"));
-    let asks = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").iter().filter(|seen| seen.path.contains("owners=ses_wren")).count();
+    let asks = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").iter().filter(|seen| seen.path.contains("owners=bot_wren")).count();
     let before = asks(&stand_in);
     // An agent closes it meanwhile, and the queue is read again (as the area reads it): the list
     // under the filter is the box's answer to another ask, so it's asked again, not left as it was.
@@ -513,19 +513,19 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     // and every count over it are the box's answer. The sidebar keeps the whole queue's.
     click(cx, "queue-filter");
     click(cx, "menu-item-Wren");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=bot_wren");
     assert!(shown(cx, "filter-0") && shown(cx, "item-wqi_236") && !shown(cx, "item-wqi_231") && !shown(cx, "group-backlog"));
     for count in ["queue-chip-todo-count-1", "queue-chip-backlog-count-0", "queue-chip-open-count-1", "queue-narrowed-1 open item", "queue-all-open-19"] {
         assert!(shown(cx, count), "{count}");
     }
     // Another of the same kind widens it; one of another kind narrows it.
     click(cx, "queue-filter");
-    click(cx, "menu-item-Launch crew");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren,grp_launch");
-    assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && shown(cx, "queue-chip-open-count-2"));
+    click(cx, "menu-item-Scout");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=bot_wren,bot_scout");
+    assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && shown(cx, "queue-chip-open-count-5"));
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub issues");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&sources=github&owners=ses_wren,grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&sources=github&owners=bot_wren,bot_scout");
     assert!(shown(cx, "queue-empty") && shown(cx, "queue-chip-open-count-0"));
     assert_eq!(page.read_with(cx, |page, _| page.filters().len()), 3);
     click(cx, "queue-clear");
@@ -543,14 +543,46 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     // narrows to a computer.)
     click(cx, "queue-filter");
     assert!(!shown(cx, "menu-item-This Mac") && !shown(cx, "menu-item-devbox"));
-    click(cx, "menu-item-Launch crew");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=grp_launch");
+    click(cx, "menu-item-Scout");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=bot_scout");
     assert!(shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-in-review-count-1"));
     // With a search, both go to the box together.
     click(cx, "queue-search");
     cx.simulate_input("post");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&q=post&owners=grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&q=post&owners=bot_scout");
     assert!(shown(cx, "item-wqi_235"));
+}
+
+#[gpui::test]
+fn the_owner_filter_lists_bots_and_coding_agents_and_no_session_or_group_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "queue-filter");
+    for owner in ["Mira", "Scout", "Wren", "Claude Code"] {
+        assert!(shown(cx, &format!("menu-item-{owner}")), "{owner}");
+    }
+    for owner in ["Rate limits for the API", "Launch crew", "Design review"] {
+        assert!(!shown(cx, &format!("menu-item-{owner}")), "{owner}");
+    }
+    // A coding agent by its name finds its work; the session stays on the item.
+    click(cx, "menu-item-Claude Code");
+    assert!(shown(cx, "item-wqi_232") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-open-count-1"));
+    assert_eq!(page.read_with(cx, |page, _| page.filters().iter().map(kuvo::queue::Filter::words).collect::<Vec<_>>()), ["Owner: Claude Code"]);
+    click(cx, "item-wqi_232");
+    assert!(shown(cx, "item-session-ses_limits"));
+}
+
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+#[gpui::test]
+fn an_older_boxs_sessions_are_not_owners_to_filter_by_either(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.older_queue();
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "queue-filter");
+    assert!(shown(cx, "menu-item-Mira") && shown(cx, "menu-item-Wren"));
+    assert!(!shown(cx, "menu-item-Rate limits for the API") && !shown(cx, "menu-item-Launch crew"));
+    click(cx, "menu-item-Wren");
+    assert!(shown(cx, "item-wqi_236") && !shown(cx, "item-wqi_231"));
 }
 
 #[gpui::test]
@@ -1913,14 +1945,14 @@ mod live {
         // newer filters.
         field.update(cx, |field, cx| field.set_text("", cx));
         page.update(cx, |page, cx| {
-            page.act(Act::AddFilter(kuvo::queue::Filter::Owner { owner: "ses_wren".into(), name: "Wren".into() }), cx);
-            page.act(Act::AddFilter(kuvo::queue::Filter::Owner { owner: "grp_launch".into(), name: "Launch crew".into() }), cx);
+            page.act(Act::AddFilter(kuvo::queue::Filter::Owner { owner: "bot_wren".into(), name: "Wren".into() }), cx);
+            page.act(Act::AddFilter(kuvo::queue::Filter::Owner { owner: "bot_scout".into(), name: "Scout".into() }), cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(shown(cx, "search-loading") && !shown(cx, "item-wqi_239"));
         cx.run_until_parked();
-        assert_eq!(asked(&stand_in).last().map(String::as_str), Some("&owners=ses_wren,grp_launch"));
-        assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-open-count-2"));
+        assert_eq!(asked(&stand_in).last().map(String::as_str), Some("&owners=bot_wren,bot_scout"));
+        assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-open-count-5"));
     }
 
     #[gpui::test]

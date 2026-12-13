@@ -802,7 +802,7 @@
     },
     "GET kuvo/marketplace": {
       "area": "marketplace",
-      "description": "Browse: three ordered areas (apps, agents, skills; agents is titled Bots) and computer choices (`q`, `category`, `added=true` and `missing=true` for apps; legacy `origin`). `missing=true` keeps the integrations still to sign in on some computer; the apps area offers it as the `not-signed-in` filter with its count, left out while none is missing. Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields."
+      "description": "Browse: three ordered areas (apps, agents, skills; agents is titled Bots) and computer choices (`q`, `category`, `added=true` and `missing=true` for apps; legacy `origin`). `missing=true` keeps the integrations still to sign in on some computer; the apps area offers it as the `not-signed-in` filter with its count, left out while none is missing. Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). Agents rows carry `look` (`{color, shape, face}`) where the catalog gives the bot one. With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. The agents area is left out while the catalog is being checked and it would list nothing: loading, not empty (`readAgainIn`). Its `here.problem` says why the last check failed where no bots are known. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields."
     },
     "POST kuvo/marketplace/refresh": {
       "area": "marketplace",
@@ -1758,7 +1758,7 @@
     },
     "GET kuvo/work-queue": {
       "area": "work-queue",
-      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `ownerFilters`: who to filter by, each once (you, bots, coding agents), their ids taken by `owners=`; a bot's are also the items its sessions worked on. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
     },
     "POST kuvo/work-queue/seen": {
       "area": "work-queue",

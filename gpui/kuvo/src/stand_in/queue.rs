@@ -156,7 +156,7 @@ impl Filters {
         let labels: Vec<&str> = item["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         among(&self.computers, item["computer"]["key"].as_str().unwrap_or(""))
             && among(&self.sources, item["source"]["kind"].as_str().unwrap_or("none"))
-            && among(&self.owners, item["owner"].as_str().unwrap_or_default())
+            && self.owners.as_ref().is_none_or(|list| list.iter().any(|each| item["owner"] == each.as_str() || OWNER_FILTERS.iter().any(|filter| filter.1 == each && is_whose(item, filter))))
             && self.labels.as_ref().is_none_or(|list| if labels.is_empty() { list.iter().any(|each| each == "none") } else { labels.iter().any(|label| list.iter().any(|each| each == label)) })
     }
 
@@ -660,6 +660,10 @@ impl Queue {
         if let Some(q) = q {
             view["q"] = json!(q);
         }
+        if !self.older {
+            let all = || self.items.iter().chain(&self.removed);
+            view["ownerFilters"] = OWNER_FILTERS.iter().filter(|filter| all().any(|item| is_whose(item, filter))).map(|(kind, id, name, _)| json!({ "kind": kind, "id": id, "name": name })).collect();
+        }
         if let Some((empty, badge)) = &self.says {
             view["empty"] = json!(empty);
             view["counts"]["badge"] = json!(badge);
@@ -1143,6 +1147,22 @@ fn inverse(kind: &str) -> &str {
         "parent-of" => "sub-of",
         other => other,
     }
+}
+
+/// Who the Owner filter lists: its kind, id and name, and the conversation that's its own (a bot's)
+/// or runs on it (a coding agent's).
+const OWNER_FILTERS: [(&str, &str, &str, &str); 5] = [
+    ("you", "usr_you", "Your own", "usr_you"),
+    ("bot", "bot_mira", "Mira", "ses_mira"),
+    ("bot", "bot_scout", "Scout", "ses_scout"),
+    ("bot", "bot_wren", "Wren", "ses_wren"),
+    ("agent", "claude-code", "Claude Code", "ses_limits"),
+];
+
+/// Whether an item is one of that owner's, as a box finds them: kept by it, for it, or worked on in
+/// its conversation.
+fn is_whose(item: &Value, (_, id, _, session): &(&str, &str, &str, &str)) -> bool {
+    item["owner"] == *session || item["assignee"]["id"] == *id || item["sessions"].as_array().into_iter().flatten().any(|link| link["session"] == *session)
 }
 
 fn owners() -> Value {

@@ -1,4 +1,4 @@
-use kuvo_engine::{LocalSessions, SessionCatalog};
+use kuvo_engine::{ListedRow, LocalSessions, SessionCatalog};
 
 /// Work Queue views read the engine's immutable in-memory catalog.
 #[derive(Default)]
@@ -11,6 +11,10 @@ impl Sessions {
 
     pub(crate) fn known_title(&self, id: &str) -> Option<&str> {
         self.0.title(id)
+    }
+
+    pub fn row(&self, id: &str) -> Option<ListedRow<'_>> {
+        self.0.row(id)
     }
 
     pub fn title(&self, id: &str) -> &str {

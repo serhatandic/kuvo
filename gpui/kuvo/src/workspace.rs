@@ -558,6 +558,20 @@ impl Workspace {
         }).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
+        use crate::marketplace::BotStart;
+        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, start: &BotStart, window, cx| {
+            match start {
+                BotStart::New => {
+                    if let Some(view) = this.area_view(Area::Bots).cloned() {
+                        this.restoring.bot = None;
+                        this.in_bot_chat = false;
+                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
+                        this.show_area(Area::Bots, window, cx);
+                    }
+                }
+                BotStart::Import => this.import_bots(None, None, cx),
+            }
+        }).detach();
         // An agent added here: on to its bot's conversation, as New Bot goes.
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, made: &crate::marketplace::BotMade, window, cx| {
             if let Some(bots) = this.area_view(Area::Bots).cloned() {

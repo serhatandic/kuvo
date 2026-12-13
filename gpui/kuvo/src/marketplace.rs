@@ -82,6 +82,13 @@ pub struct BotMade {
     pub session: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BotStart {
+    New,
+    Import,
+}
+
+impl EventEmitter<BotStart> for MarketplaceView {}
 impl EventEmitter<BotMade> for MarketplaceView {}
 
 #[derive(Clone)]
@@ -269,6 +276,12 @@ pub struct MarketplaceView {
     typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
+    /// Bots have been listed since the area was opened: Search stays, with what's typed in it,
+    /// while they're read again.
+    bots_answered: bool,
+    /// The next read's answer waits for this (a test's).
+    #[cfg(feature = "stand-in")]
+    held_read: Option<async_channel::Receiver<()>>,
     /// Reads an open integration's sheet again while the box is still checking it.
     sheet_again: Option<Task<()>>,
     logos: HashMap<String, Logo>,
@@ -339,6 +352,9 @@ impl MarketplaceView {
             reading: None,
             typing: None,
             again: None,
+            bots_answered: false,
+            #[cfg(feature = "stand-in")]
+            held_read: None,
             sheet_again: None,
             logos: HashMap::new(),
             sheet: None,
@@ -484,9 +500,10 @@ impl MarketplaceView {
         }
     }
 
-    /// The main computer didn't answer: the page's line says so, with Try Again.
+    /// The main computer didn't answer: the page's line says so, with Try Again. (Never for Bots:
+    /// they come from the catalog, not from the list it keeps.)
     fn unanswered(&self) -> bool {
-        matches!(&self.market, Reading::Ready(market) if market.unanswered())
+        self.section != Section::Agents && matches!(&self.market, Reading::Ready(market) if market.unanswered())
     }
 
     /// An area's name: Apps are Integrations where the box lists them as one.
@@ -526,6 +543,18 @@ impl MarketplaceView {
     /// A listed item's status in the box's words ("Signed in on 1 of 4 computers").
     pub fn item_status(&self, id: &str) -> Option<String> {
         self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
+    }
+
+    /// The look a listed bot's row draws.
+    pub fn bot_look(&self, id: &str) -> Option<Look> {
+        self.area()?.items.iter().find(|item| item.id == id).map(item_look)
+    }
+
+    /// The look the open Add Bot sheet draws.
+    pub fn sheet_bot_look(&self) -> Option<Look> {
+        let Some(Sheet::Agent(sheet)) = &self.sheet else { return None };
+        let Reading::Ready(details) = &sheet.details else { return None };
+        Some(item_look(&details.item))
     }
 
     /// The open area's line under its title, in the box's words (how its list stands, where it
@@ -577,39 +606,85 @@ impl MarketplaceView {
     }
 
     fn read_now(&mut self, cx: &mut Context<Self>) {
-        // A previous search or visit cannot confirm that the bot catalog is empty.
+        self.forget_bots(cx);
+        self.read(false, cx);
+    }
+
+    /// Try Again, from the bar. A bot catalog that couldn't be read is checked again first: the
+    /// box would otherwise repeat what its last check came to.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        let check = self.section == Section::Agents;
+        self.forget_bots(cx);
+        self.read(check, cx);
+    }
+
+    /// Bots, loading: what an earlier search or visit listed says nothing about this one.
+    fn forget_bots(&mut self, cx: &mut Context<Self>) {
         if self.section == Section::Agents {
             self.market = Reading::NotYet;
             cx.notify();
         }
+    }
+
+    /// Reads the page as it's asked for now, in place of any read under way; what's shown stays
+    /// until it answers. `check`: the box checks its catalog first.
+    fn read(&mut self, check: bool, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let query = self.query();
-        let read = cx.background_executor().spawn(async move { client.marketplace(&query) });
+        #[cfg(feature = "stand-in")]
+        let held = self.held_read.take();
+        #[cfg(not(feature = "stand-in"))]
+        let held: Option<async_channel::Receiver<()>> = None;
+        let read = cx.background_executor().spawn(async move {
+            // (Refused by a box that can't: the page still says what it knows.)
+            if check && let Err(error) = client.refresh_marketplace() && !matches!(error, kuvo_box::Error::Refused(_)) {
+                return Err(error);
+            }
+            client.marketplace(&query)
+        });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
             this.update(cx, |this, cx| this.take(result, cx)).ok();
         }));
+    }
+
+    /// Let a test deliver the next read's answer when it likes.
+    #[cfg(feature = "stand-in")]
+    pub fn hold_read(&mut self) -> async_channel::Sender<()> {
+        let (release, held) = async_channel::bounded(1);
+        self.held_read = Some(held);
+        release
     }
 
     fn take(&mut self, result: kuvo_box::Result<Market>, cx: &mut Context<Self>) {
         match result {
             Ok(market) => {
                 self.reachability = Reachability::Reached;
-                // (The box is still completing it: read again then, as it says.)
+                // (The box is still completing it: read again then, as it says. Bots it listed stay
+                // meanwhile: it may be completing only the integrations.)
                 self.again = market.read_again_in.map(|ms| cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
-                    this.update(cx, |this, cx| this.read_now(cx)).ok();
+                    this.update(cx, |this, cx| this.read(false, cx)).ok();
                 }));
                 if !market.search_placeholder.is_empty() && self.search.read(cx).placeholder_text() != market.search_placeholder {
                     let words = market.search_placeholder.clone();
                     self.search.update(cx, |field, _| field.set_placeholder(words));
                 }
-                self.market = Reading::Ready(market);
+                let bots = self.section == Section::Agents;
+                let unread = market.bots_problem().filter(|_| bots).map(str::to_owned);
+                self.bots_answered |= bots && unread.is_none() && market.area(Section::Agents.id()).is_some();
+                self.market = match unread {
+                    Some(why) => Reading::Failed(why),
+                    None => Reading::Ready(market),
+                };
             }
             Err(error) => {
                 self.reachability = Reachability::Unreachable;
-                // (What it said last stays while it can't say more.)
-                if !matches!(self.market, Reading::Ready(_)) {
+                // (What it said last stays while it can't say more; Bots say they couldn't be read.)
+                if self.section == Section::Agents || !matches!(self.market, Reading::Ready(_)) {
                     self.market = Reading::Failed(kuvo_box::accounts::said(&error));
                 }
             }
@@ -622,6 +697,11 @@ impl MarketplaceView {
             return;
         }
         self.words = words;
+        // (What the words before found, or are still finding, is never shown for these.)
+        if self.section == Section::Agents {
+            self.reading = None;
+            self.forget_bots(cx);
+        }
         self.typing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             this.update(cx, |this, cx| {
@@ -645,6 +725,11 @@ impl MarketplaceView {
                 cx.notify();
             }
             return;
+        }
+        self.bots_answered = false;
+        // (Why Bots couldn't be read says nothing about another area.)
+        if self.section == Section::Agents && matches!(self.market, Reading::Failed(_)) {
+            self.market = Reading::NotYet;
         }
         self.section = section;
         self.category = None;
@@ -1740,12 +1825,26 @@ impl MarketplaceView {
 
     // ---- The page ----
 
+    fn bot_starts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let start = |key: &'static str, title: &'static str, words: &'static str, action: BotStart| {
+            ListRow::new(key, title).selector(key).inset().tab_stop().description(words)
+                .opens(cx.listener(move |_, _, _, cx| cx.emit(action)))
+        };
+        div().flex().flex_col()
+            .child(start("market-new-bot", "New Bot", "Start from scratch and tell your bot what to do.", BotStart::New))
+            .when(self.client.imports_bots(), |rows| rows
+                .child(Divider::horizontal())
+                .child(start("market-import-bots", "Bring Your Bots Over", "Import bots from another app on this computer.", BotStart::Import)))
+    }
+
     fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.integrations() {
             return self.chips_header(cx);
         }
         let c = cx.theme().colors.clone();
+        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
+            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
             (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
             (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
             _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
@@ -1753,7 +1852,7 @@ impl MarketplaceView {
         let stale = failed || self.unanswered();
         let filters = self.area().map(|area| area.filters.clone()).unwrap_or_default();
         let actions = self.area().map(|area| area.actions.clone()).unwrap_or_default();
-        let ready = self.area().is_some();
+        let searchable = self.searchable();
         let top = div()
             .flex()
             .items_end()
@@ -1768,7 +1867,7 @@ impl MarketplaceView {
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                     // (One that couldn't be read, or that the main computer didn't answer for,
                     // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
             )
             .when(!filters.is_empty(), |d| d.child(self.filters(filters, cx)));
         let search = self.search_box(cx);
@@ -1778,8 +1877,9 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S4)
             .child(top)
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
-            .when(ready, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
+            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
+            .when(searchable, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
             .into_any_element()
     }
 
@@ -1824,6 +1924,11 @@ impl MarketplaceView {
             .collect()
     }
 
+    /// Whether Search shows: once there's a list to narrow, and for Bots through every read after.
+    fn searchable(&self) -> bool {
+        self.area().is_some() || (self.section == Section::Agents && self.bots_answered)
+    }
+
     fn search_box(&self, _cx: &mut Context<Self>) -> gpui::Div {
         div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
     }
@@ -1832,7 +1937,9 @@ impl MarketplaceView {
     /// the right, Search, then the filter chips.
     fn chips_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
+            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
             (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
             (Reading::Failed(why), _) => (self.section_label(self.section).to_owned(), why.clone(), true),
             _ => (self.section_label(self.section).to_owned(), "Loading…".to_owned(), false),
@@ -1854,17 +1961,20 @@ impl MarketplaceView {
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                     // (One that couldn't be read, or that the main computer didn't answer for,
                     // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
             )
             .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
+        let searchable = self.searchable();
         div()
             .flex()
             .flex_col()
             .gap(space::S3)
             .child(top)
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
-            .when_some(area, |d, area| d.child(search).child(self.chips(&area, cx)))
+            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
+            .when(searchable, |d| d.child(search))
+            .when_some(area.filter(|_| !empty_bots), |d, area| d.child(self.chips(&area, cx)))
             .into_any_element()
     }
 
@@ -1915,7 +2025,7 @@ impl MarketplaceView {
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         if section == Section::Agents {
-            return crate::bot_face::still_bot_face(&item.id, &agent_look(&item.id), px(size));
+            return crate::bot_face::still_bot_face(&item.id, &item_look(item), px(size));
         }
         let frame = div().size(px(size)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).overflow_hidden().flex().items_center().justify_center();
         if let Some(route) = item.logo.clone() {
@@ -2079,6 +2189,9 @@ impl MarketplaceView {
         let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
         let mut out = Vec::new();
         let chips = self.integrations();
+        if section == Section::Agents && area.count == 0 {
+            return out;
+        }
         if chips {
             // One list, narrowed by the chips over it: what's shown, and the way back to all.
             let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
@@ -2653,7 +2766,7 @@ impl MarketplaceView {
             }
         };
         let labels = details.labels.clone();
-        let face = crate::bot_face::still_bot_face(&details.item.id, &agent_look(&details.item.id), px(44.));
+        let face = crate::bot_face::still_bot_face(&details.item.id, &item_look(&details.item), px(44.));
         let head = self.subject(face.into_any_element(), details.item.title.clone(), details.item.summary.clone(), None);
         body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.name.clone().unwrap_or_default(), cx)).child(self.input("market-field-name".into(), &name, false, cx)).into_any_element());
         // Runs on: the setup's computers, those away shown but not picked.
@@ -3150,7 +3263,13 @@ fn slug(words: &str) -> String {
     words.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// An agent's face: steady for its id, from Kuvo's own looks.
+/// A ready-made bot's face, in its row and its sheet: its own look as the box gives it, else one
+/// steady for its id.
+fn item_look(item: &MarketItem) -> Look {
+    item.look.clone().unwrap_or_else(|| agent_look(&item.id))
+}
+
+/// A face for a bot the box gives no look: steady for its id, from Kuvo's own looks.
 fn agent_look(id: &str) -> Look {
     const COLORS: [&str; 8] = ["indigo", "coral", "sky", "violet", "mint", "amber", "pink", "lime"];
     const SHAPES: [&str; 6] = ["squircle", "round", "pebble", "gem", "bloom", "dome"];

@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A used-up plan has a red ring. A missing or old reading stays grey.
 - You can pin a plan before its first reading. The card explains a delay or refusal and pauses other pins while a change waits for the main computer.
 
+- In Marketplace › Bots, you can start a new bot or bring bots over from another app while the list loads.
 - Accounts stays up to date while a sign-in is being checked or a usage setting changes.
 - Settings › Keyboard Shortcuts names the arrow keys that move between models and thinking levels.
 - When only some usage limits are current, the card shows how many and how old each earlier reading is.
@@ -27,6 +28,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - When the Vault or a move has to wait for a computer with an older Kuvo Code, Kuvo names it and says it updates by itself, instead of asking you to update it.
 - The bell says when notifications are loading or unavailable before it can confirm there’s nothing to show.
+- Marketplace no longer says there are no ready-made bots while it's still checking, or when the check failed. Its search stays in place, with your words, while bots load.
+
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
@@ -53,6 +56,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
 - Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
 
+- A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
+
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
 - If you close Kuvo while changing a sent message, choose Edit again on the same computer to continue where you left off.
@@ -66,6 +71,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- The Work Queue's Owner filter lists you, your bots and coding agents once each, not every session. Choosing a bot also finds the items its sessions worked on.
 - On a usage card, reset times follow the time zone you chose for your computers, and count down while the card is open.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
@@ -131,6 +137,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - In a short window or at a large text size, the usage card for an agent with several plans stays inside the window: the list and details scroll while the title and buttons stay in view.
+- In a short window or at a large text size, the usage card for an agent with several plans stays inside the window: its list of plans scrolls in the room there is, and the details under it stay in sight.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.
