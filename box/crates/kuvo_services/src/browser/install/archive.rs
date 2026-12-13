@@ -111,7 +111,7 @@ pub(super) fn unzip(file: &Path, root: &Path) -> io::Result<()> {
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut item = zip.by_index(i).map_err(bad)?;
-        let name = parts(item.name())?;
+        let name = parts(&item.name().map_err(bad)?)?;
         let mode_bits = item.unix_mode().unwrap_or(if item.is_dir() {
             DIRECTORY | 0o755
         } else {
