@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each computer has one Browser tab. Preview, pin and rearrange pages there. Popups open as tabs, and Kuvo remembers your tabs and selection after a restart.
 - Browser tabs follow title changes after loading. When a popup closes, Kuvo returns to the page that opened it.
 - The Browser now streams changes from Chrome at your display’s resolution on the same computer.
 - Storage shows the size of deleted browser downloads. You can undo cleanup for 7 days.

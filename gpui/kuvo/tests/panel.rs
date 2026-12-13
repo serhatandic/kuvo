@@ -1533,3 +1533,84 @@ fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx
     click(cx, "file-rendered");
     assert!(bounds(cx, "file-capped").is_some());
 }
+
+#[gpui::test]
+fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    let pages = json!({"active":"P","pages":[
+        {"targetId":"P","panelTab":"one","title":"Inbox","url":"https://example.test/","pinned":true},
+        {"targetId":"Q","panelTab":"two","title":"Archive","url":"https://example.test/archive"}
+    ]});
+    stand_in.browser_pages(pages.clone());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    click(cx, "tile-browser");
+    assert!(bounds(cx, "browser-overview").is_some());
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    click(cx, "browser-tab-Q");
+    let shown = stand_in.browser_sent_of("Kuvo.view");
+    assert_eq!(shown.last().unwrap()["targetId"], "Q");
+    click(cx, "browser-overview-button");
+    assert!(bounds(cx, "browser-overview").is_some());
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .panel()
+            .update(cx, |panel, cx| panel.open(Kind::Browser(0), cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .panel()
+            .read(cx)
+            .strip()
+            .unwrap()
+            .tabs()
+            .iter()
+            .filter(|tab| matches!(tab.kind, Kind::Browser(_)))
+            .count()),
+        1
+    );
+    let tab = tab_of(&workspace, cx, &Kind::Browser(0));
+    workspace.update(cx, |workspace, cx| {
+        workspace.panel().update(cx, |panel, cx| panel.close(tab, cx))
+    });
+    cx.run_until_parked();
+    assert!(stand_in.browser_sent_of("Kuvo.closePanelTab").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.closeTab").is_empty());
+}
+
+#[gpui::test]
+fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({"active":"A","pages":[{"targetId":"A","url":"about:blank","placeholder":true}]}));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    let field = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).search().clone());
+    let input = "https://example.test/";
+    field.update(cx, |_, cx| cx.emit(kuvo_ui::TextFieldEvent::Submit(input.into())));
+    cx.run_until_parked();
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1);
+    let id = created[0]["tab"].as_str().unwrap();
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    for active in ["P", "P", "A"] {
+        stand_in.browser_pages(json!({"active":active,"pages":[
+            {"targetId":"A","session":"task","url":"https://example.test/agent"},
+            {"targetId":"P","panelTab":id,"url":"about:blank"}
+        ]}));
+        cx.run_until_parked();
+        let shown = stand_in.browser_sent_of("Kuvo.view");
+        assert_eq!(shown.last().unwrap()["targetId"], active);
+        assert_eq!(shown.last().unwrap()["follow"], true);
+    }
+    let commands = stand_in.browser_sent_of("Kuvo.go");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["targetId"], "P");
+    assert_eq!(commands[0]["input"], input);
+}

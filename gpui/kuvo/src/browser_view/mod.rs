@@ -5,7 +5,7 @@
 //!
 //! The box's keeper owns the browser, its pages, which one's in use and their sizes; this draws what
 //! it says and sends what's done. On screen it asks for pictures sized to where it's drawn; hidden it
-//! asks for none, and keeps its socket. A picture is drawn as it comes, and only once it's drawn is
+//! asks for none. A picture is drawn as it comes, and only once it's drawn is
 //! the box told, so it sends the next (an older one never drawn is said dropped).
 //!
 //! It says plainly when its computer's browser isn't running, can't be shown here yet (a Mac's box,
@@ -13,6 +13,7 @@
 
 mod element;
 mod keys;
+mod overview;
 mod prompts;
 
 use std::collections::HashMap;
@@ -118,6 +119,7 @@ pub struct BrowserView {
     reopened: Option<Instant>,
     connection: Option<BrowserViewConnection>,
     pages: Pages,
+    overview: Option<overview::Overview>,
     viewports: HashMap<String, Viewport>,
     /// The page picked from the pages' menu, until the box says it's the one in use.
     picked: Option<String>,
@@ -195,7 +197,14 @@ impl BrowserView {
             }
         })
         .detach();
+        let overview = client
+            .advertises(kuvo_box::browser_view::OVERVIEW)
+            .then(|| overview::Overview {
+                visible: true,
+                ..Default::default()
+            });
         let mut view = BrowserView {
+            overview,
             client,
             live,
             state: BrowserState::Connecting,
@@ -240,10 +249,18 @@ impl BrowserView {
     }
 
     /// Whether it's on screen: on screen it asks for pictures sized to where it's drawn; hidden, for
-    /// none (its socket stays open).
+    /// none. A hidden overview can disconnect without closing the computer’s tabs.
     pub fn set_shown(&mut self, on_screen: bool, cx: &mut Context<Self>) {
         if self.shown != on_screen {
             self.shown = on_screen;
+            if self.overview.is_some() {
+                if !on_screen {
+                    self.opening += 1;
+                    self.close();
+                } else if self.connection.is_none() {
+                    self.connect(cx);
+                }
+            }
             self.tell_view();
             cx.notify();
         }
@@ -251,6 +268,9 @@ impl BrowserView {
 
     /// Its tab's name: the page's, as the protocol names a tab ("Browser" until a page is known).
     pub fn title(&self) -> SharedString {
+        if self.overview.is_some() {
+            return kuvo_box::browser_view::overview::TITLE.into();
+        }
         self.page().map_or_else(|| "Browser".into(), |page| page.name().into())
     }
 
@@ -270,6 +290,9 @@ impl BrowserView {
 
     /// The page shown: the one picked here, else the one the box says is in use, else the first.
     pub fn page(&self) -> Option<&Page> {
+        if self.showing_tabs() {
+            return None;
+        }
         let pages = &self.pages;
         if let Some(panel) = &self.panel {
             return pages.pages.iter().find(|page| page.panel_tab.as_deref() == Some(panel.id.as_str()));
@@ -410,6 +433,16 @@ impl BrowserView {
         match opened {
             Ok(connection) => {
                 self.connection = Some(connection.clone());
+                // Only creation is idempotent. Never retry a navigation or input.
+                if let Some(tabs) = &mut self.overview
+                    && let Some((request, tab)) = &mut tabs.creating
+                    && let Ok(id) = connection.ask(&Command::NewPanelTab {
+                        panel: String::new(),
+                        tab: tab.clone(),
+                    })
+                {
+                    *request = id;
+                }
                 if let Some(panel) = &mut self.panel {
                     if panel.needs_creation && panel.closing.is_none() {
                         match connection.ask(&Command::NewPanelTab { panel: panel.group.clone(), tab: panel.id.clone() }) {
@@ -540,18 +573,31 @@ impl BrowserView {
                             }
                         }
                     }
+                    if let Some(tabs) = &mut self.overview {
+                        if tabs.waiting.as_ref().is_some_and(|(asked, _, _)| *asked == id) {
+                            let (_, target, url) = tabs.waiting.take().unwrap();
+                            tabs.previews.insert(target, (url, None));
+                        }
+                        if tabs.creating.as_ref().is_some_and(|(asked, _)| *asked == id) && refused.is_some() {
+                            tabs.creating = None;
+                            self.initial_address = None;
+                            self.refused = refused.clone();
+                        }
+                    }
                     self.prompt_answered(id, refused.clone());
                     self.answered(id, refused);
                 }
                 ViewMessage::Prompt(prompt) => self.took_prompt(prompt),
                 ViewMessage::PromptClosed { target_id, id } => self.prompt_closed(&target_id, &id),
                 ViewMessage::PanelTabs(_) => {}
+                ViewMessage::Other { method, params } if method == "Kuvo.preview" => self.preview(&params),
                 ViewMessage::Other { method, params } => self.passkeys.receive(&method, &params),
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
             }
         }
         self.send_initial_address(cx);
         self.tell_view();
+        self.request_preview();
         self.send_move();
         self.send_wheel();
         self.show_address(cx);
@@ -564,6 +610,28 @@ impl BrowserView {
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
         self.passkeys.retain_pages(&pages);
         self.pages = pages;
+        if let Some(tabs) = &mut self.overview {
+            tabs.previews.retain(|target, (url, _)| {
+                self.pages
+                    .page(target)
+                    .is_some_and(|page| page.url == *url && !page.loading)
+            });
+            if let Some((_, id)) = &tabs.creating
+                && let Some(page) = self.pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(id))
+            {
+                self.picked = Some(page.target_id.clone());
+                tabs.creating = None;
+                tabs.visible = false;
+            } else if self
+                .pages
+                .active
+                .as_deref()
+                .and_then(|id| self.pages.page(id))
+                .is_none_or(|p| p.placeholder)
+            {
+                tabs.visible = true;
+            }
+        }
         if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
@@ -662,6 +730,11 @@ impl BrowserView {
     }
 
     fn reset(&mut self) {
+        if let Some(tabs) = &mut self.overview {
+            tabs.waiting = None;
+            tabs.previews.clear();
+            self.picked = None;
+        }
         self.told = Told::Nothing;
         self.telling = None;
         self.moving = None;
@@ -713,6 +786,8 @@ impl BrowserView {
             return;
         }
         let command = match &wanted {
+            Told::Viewing { target_id, width, height, scale } if self.overview.is_some() && self.picked.is_none() =>
+                Command::Follow { target_id: target_id.clone(), width: *width, height: *height, scale: *scale },
             Told::Viewing { target_id, width, height, scale } => Command::View { target_id: target_id.clone(), width: *width, height: *height, scale: *scale },
             _ => Command::StopView,
         };
@@ -745,11 +820,34 @@ impl BrowserView {
     /// The New tab field submits before Chrome has necessarily created the tab.
     /// Send its input once this view has its own target; the box resolves addresses and searches.
     pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
+        if let Some(tabs) = &mut self.overview {
+            tabs.visible = true;
+        }
         self.initial_address = Some(input);
         self.send_initial_address(cx);
     }
 
     fn send_initial_address(&mut self, cx: &mut Context<Self>) {
+        if self.initial_address.is_some()
+            && self.state == BrowserState::Open
+            && let Some(tabs) = &mut self.overview
+        {
+            if tabs.creating.is_some() {
+                return;
+            }
+            if tabs.visible
+                && let Some(connection) = &self.connection
+            {
+                let tab = kuvo_box::ids::browser_tab();
+                if let Ok(id) = connection.ask(&Command::NewPanelTab {
+                    panel: String::new(),
+                    tab: tab.clone(),
+                }) {
+                    tabs.creating = Some((id, tab));
+                }
+                return;
+            }
+        }
         if self.state != BrowserState::Open || self.page().is_none() || self.connection.is_none()
             || self.panel.as_ref().is_some_and(|panel| panel.closing.is_some()) {
             return;
@@ -792,7 +890,10 @@ impl BrowserView {
             }
             return;
         }
-        self.picked = Some(target_id);
+        if let Some(tabs) = &mut self.overview {
+            tabs.visible = false;
+        }
+        self.picked = (self.pages.active.as_ref() != Some(&target_id)).then_some(target_id);
         self.forget_other_pages_picture();
         self.editing = false;
         self.tell_view();
@@ -806,6 +907,11 @@ impl BrowserView {
             TextFieldEvent::Changed => self.editing = self.address.read(cx).text() != self.address_set,
             TextFieldEvent::Submit(text) => {
                 let typed = text.trim();
+                if !typed.is_empty() && self.showing_tabs() {
+                    self.editing = false;
+                    self.open_address(typed.to_owned(), cx);
+                    return;
+                }
                 let Some(page) = self.page() else { return };
                 if typed.is_empty() {
                     return;
@@ -829,7 +935,7 @@ impl BrowserView {
     /// there's no page to send it to.
     fn show_address(&mut self, cx: &mut Context<Self>) {
         let page = self.page();
-        let disabled = page.is_none();
+        let disabled = page.is_none() && !self.showing_tabs();
         let shown = page.map(|page| shown_address(&page.url)).unwrap_or_default();
         if !self.editing && self.address.read(cx).text() != shown {
             self.address_set = shown.clone();
@@ -1011,13 +1117,15 @@ impl BrowserView {
             .px(space::S2)
             .border_b_1()
             .border_color(c.border)
+            .when(self.overview.is_some() && has_page,|bar|bar.child(self.overview_button(cx)))
+            .when(!self.showing_tabs(),|bar|bar
             .child(self.nav_button("browser-back", IconName::ArrowLeft, "Back", back, Go::Back, cx))
             .child(self.nav_button("browser-forward", IconName::ArrowRight, "Forward", forward, Go::Forward, cx))
             .child(if loading {
                 self.nav_button("browser-stop", IconName::Close, "Stop", true, Go::Stop, cx).into_any_element()
             } else {
                 self.nav_button("browser-reload", IconName::Refresh, "Reload", has_page, Go::Reload, cx).into_any_element()
-            })
+            }))
             .child(
                 div()
                     .id("browser-address-box")
@@ -1051,6 +1159,7 @@ impl BrowserView {
 
     /// The pages' menu, where there's more than one: which one shows.
     fn pages_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.overview.is_some(){return None;}
         let group = self.panel.as_ref().map(|panel| panel.group.as_str()).or_else(|| self.agent_page.as_ref().map(|(group, _)| group.as_str()));
         let pages = self.pages.pages.iter().filter(|page| group.is_none_or(|group| page.panel.as_deref().is_none_or(|panel| panel == group))).cloned().collect::<Vec<_>>();
         let count = pages.len();
@@ -1221,7 +1330,9 @@ impl Render for BrowserView {
             }
             BrowserState::Open => {
                 let refused = self.refused.clone();
-                let body = if self.pages.pages.is_empty() {
+                let body = if self.showing_tabs() {
+                    self.overview_body(cx).into_any_element()
+                } else if self.pages.pages.is_empty() {
                     div()
                         .debug_selector(|| "browser-no-pages".into())
                         .flex()

@@ -18,6 +18,8 @@ use crate::transport::{Request, SocketMessage, SocketOut, is_sockets_not_here};
 
 /// What a box lists where it shows its browser live (a machine's box; a Mac's doesn't).
 pub const FEATURE: &str = "browser.view";
+pub const OVERVIEW: &str = "browser.tab-overview";
+pub use kuvo_protocol::browser::overview;
 pub const PANEL_TABS: &str = "browser.panel-tabs";
 const ROUTE: &str = "kuvo/browser/view";
 
@@ -111,6 +113,9 @@ impl PasskeyNotices {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Page {
+    pub pinned: bool,
+    pub placeholder: bool,
+    pub label: Option<String>,
     pub target_id: String,
     pub url: String,
     pub title: String,
@@ -132,7 +137,7 @@ pub struct Page {
 impl Page {
     /// Its tab's name, as the protocol says one is named.
     pub fn name(&self) -> String {
-        page_name(&self.title, &self.url)
+        self.label.clone().unwrap_or_else(|| page_name(&self.title, &self.url))
     }
 }
 
@@ -284,6 +289,12 @@ fn read_message(message: Value) -> Vec<ViewMessage> {
     if let Some(id) = message.get("id").and_then(Value::as_u64) {
         let refused = message.get("error").map(|error| error.get("message").and_then(Value::as_str).unwrap_or("The browser refused that.").to_owned());
         let mut read = vec![ViewMessage::Answer { id, refused }];
+        if let Some(preview) = message["result"].get("preview") {
+            read.push(ViewMessage::Other {
+                method: "Kuvo.preview".into(),
+                params: preview.clone(),
+            });
+        }
         // (The answer to `Kuvo.pages` is the pages.)
         if let Some(pages) = message.get("result").filter(|result| result.get("pages").is_some_and(Value::is_array)).and_then(|result| serde_json::from_value(result.clone()).ok()) {
             read.push(ViewMessage::Pages(pages));
@@ -333,8 +344,22 @@ pub enum Command {
     Pages,
     NewPanelTab { panel: String, tab: String },
     ClosePanelTab(String),
+    Preview {
+        target_id: String,
+        url: String,
+    },
+    PinTab {
+        target_id: String,
+        pinned: bool,
+    },
+    MoveTab {
+        target_id: String,
+        before: Option<String>,
+    },
+    CloseTab(String),
     /// Pictures of a page, for a view `width` by `height` CSS pixels at `scale` (the display's).
     View { target_id: String, width: u32, height: u32, scale: f32 },
+    Follow { target_id: String, width: u32, height: u32, scale: f32 },
     /// No more pictures.
     StopView,
     /// A picture was drawn.
@@ -490,6 +515,11 @@ impl Command {
             Command::NewPanelTab { panel, tab } => ("Kuvo.newPanelTab", json!({"panel":panel,"tab":tab})),
             Command::ClosePanelTab(tab) => ("Kuvo.closePanelTab", json!({"tab":tab})),
             Command::View { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale })),
+            Command::Follow { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale, "follow": true })),
+            Command::Preview {target_id,url} => ("Kuvo.preview",json!({"targetId":target_id,"url":url})),
+            Command::PinTab {target_id,pinned} => ("Kuvo.pinTab",json!({"targetId":target_id,"pinned":pinned})),
+            Command::MoveTab {target_id,before} => ("Kuvo.moveTab",json!({"targetId":target_id,"before":before})),
+            Command::CloseTab(target_id) => ("Kuvo.closeTab",json!({"targetId":target_id})),
             Command::StopView => ("Kuvo.view", json!({ "targetId": null })),
             Command::FrameAck(frame_id) => ("Kuvo.frameAck", json!({ "frameId": frame_id })),
             Command::FrameDropped { frame_id, reason } => ("Kuvo.frameDropped", json!({ "frameId": frame_id, "reason": match reason { Dropped::Backpressure => "backpressure", Dropped::Unsent => "unsent" } })),
