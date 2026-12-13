@@ -174,6 +174,19 @@ impl BrowserView {
         Self::with_panel(client, live, None, None, cx)
     }
 
+    pub(crate) fn for_conversation(
+        client: BoxClient,
+        live: bool,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(client, live, cx);
+        if let Some(overview) = &mut view.overview {
+            overview.session = session;
+        }
+        view
+    }
+
     pub fn new_panel(client: BoxClient, live: bool, group: String, target: Option<String>, cx: &mut Context<Self>) -> BrowserView {
         let needs_creation = target.is_none();
         let id = target.unwrap_or_else(kuvo_box::ids::browser_tab);
@@ -786,9 +799,17 @@ impl BrowserView {
             return;
         }
         let command = match &wanted {
-            Told::Viewing { target_id, width, height, scale } if self.overview.is_some() && self.picked.is_none() =>
-                Command::Follow { target_id: target_id.clone(), width: *width, height: *height, scale: *scale },
-            Told::Viewing { target_id, width, height, scale } => Command::View { target_id: target_id.clone(), width: *width, height: *height, scale: *scale },
+            Told::Viewing { target_id, width, height, scale } => match &self.overview {
+                Some(overview) => Command::PanelView {
+                    target_id: target_id.clone(),
+                    width: *width,
+                    height: *height,
+                    scale: *scale,
+                    follow: self.picked.is_none(),
+                    session: overview.session.clone(),
+                },
+                None => Command::View { target_id: target_id.clone(), width: *width, height: *height, scale: *scale },
+            },
             _ => Command::StopView,
         };
         if let Ok(id) = connection.ask(&command) {

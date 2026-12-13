@@ -46,21 +46,13 @@ pub(super) async fn perform(
                 false,
             ));
         };
-        let mut state = live.tabs.lock().await;
-        let directed = action == "switch" && args["userRequested"] == true;
-        if action == "close" && (state.panel_tabs.contains_key(&chosen.target_id)
-            || state.claims.get(&chosen.target_id).is_some_and(|c| Some(c.session.as_str()) != caller))
+        let state = live.tabs.lock().await;
+        if !state.available_to(&chosen.target_id, caller)
+            || state.held.contains_key(&chosen.target_id)
+            || (action == "close"
+                && !state.claims.get(&chosen.target_id).is_some_and(|c| Some(c.session.as_str()) == caller))
         {
-            return Ok(text(format!("Tab [{number}] belongs to someone else. Leave it open."), false));
-        }
-        if state.busy_for(&chosen.target_id, caller) && !directed {
-            return Ok(text(format!(
-                "Another bot is using tab [{number}]. If the user asked you to use this tab, switch with userRequested set to true."
-            ), false));
-        }
-        // An explicit pause from an older viewer is different from merely watching.
-        if state.held.contains_key(&chosen.target_id) && !directed {
-            return Ok(text(format!("The user paused work in tab [{number}]."), false));
+            return Ok(text(format!("Tab [{number}] isn’t available for that action."), false));
         }
         if let Some(file) = rights.outside(&chosen.url) {
             return Ok(text(
@@ -75,15 +67,6 @@ pub(super) async fn perform(
                 },
                 false,
             ));
-        }
-        if directed {
-            if state.held.remove(&chosen.target_id).is_some() {
-                state.hold_macs.remove(&chosen.target_id);
-                live.changed.notify_waiters();
-            }
-            if caller.is_none() {
-                state.claims.remove(&chosen.target_id);
-            }
         }
         drop(state);
         drop(panel_gate);

@@ -1553,6 +1553,7 @@ fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut
     click(cx, "browser-tab-Q");
     let shown = stand_in.browser_sent_of("Kuvo.view");
     assert_eq!(shown.last().unwrap()["targetId"], "Q");
+    assert_eq!(shown.last().unwrap()["session"], "ses_signup");
     click(cx, "browser-overview-button");
     assert!(bounds(cx, "browser-overview").is_some());
     workspace.update(cx, |workspace, cx| {

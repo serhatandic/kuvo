@@ -950,7 +950,7 @@ test("a bot reuses the viewed personal tab by ID and its own tab stays separate 
     second.send({id:9,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
     assert.equal((await second.until(m=>m.id===9)).result.targetId,b,"retry does not create another tab");
     await second.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===a&&p.url.replace(/\/$/,"")===url)&&m.params.pages.some(p=>p.targetId===b&&p.url==="about:blank"));
-    first.send({id:20,method:"Kuvo.view",params:{targetId:a,width:480,height:320}});
+    first.send({id:20,method:"Kuvo.view",params:{targetId:a,width:480,height:320,session:"ses_browser"}});
     assert.ok((await first.until(m=>m.id===20)).result);
     const factsNow=async id=>{
       first.send({id,method:"Kuvo.pages"});
@@ -2822,4 +2822,33 @@ for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
     assert.deepEqual(orders,[method]);
   } finally { await tabs.close(); }
+});
+
+test("a shared personal tab is scoped to the viewing connection and conversation", tabCases, async t => {
+  const {tabs,second,task,targetId,tab,order} = await twoBotTabs(t);
+  const url = site+"/personal?id=43127";
+  await tabs.ask("Kuvo.go",{targetId,input:url});
+  await tabs.told(f=>tabs.page(f,targetId)?.url===url);
+  const view = (id,session) => tabs.ask("Kuvo.view",{targetId:id,width:480,height:320,session});
+  const listed = async () => said(await second.call("browser_tabs",{action:"list"}));
+  await view(targetId,"ses_first");
+  assert.equal((await listed()).includes(url),false);
+  await view(targetId,"ses_second");
+  assert.ok((await listed()).includes(url));
+  await second.call("browser_snapshot");
+  const borrowed=await tabs.ask("Kuvo.pages");
+  assert.equal(borrowed.active,targetId);
+  assert.equal(tabs.page(borrowed,targetId).session,null);
+  await view(null,"ses_second");
+  assert.equal((await listed()).includes(url),false);
+  await view(task,"ses_second");
+  assert.equal((await listed()).includes(order),false);
+  await second.call("browser_tabs",{action:"switch",tab});
+  const after=await tabs.ask("Kuvo.pages");
+  assert.equal(tabs.page(after,task).session,"ses_first");
+  await second.call("browser_snapshot");
+  const own=await tabs.ask("Kuvo.pages");
+  assert.notEqual(own.active,task);
+  assert.notEqual(own.active,targetId);
+  assert.equal(tabs.page(own,own.active).session,"ses_second");
 });

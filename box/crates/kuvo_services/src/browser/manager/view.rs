@@ -399,9 +399,16 @@ async fn serve(
             completed=actions.join_next(),if !actions.is_empty()=>{
 
                 if let Some(Ok((message,replaces,working_view,result)))=completed {
-                    if replaces&&result.is_ok(){
-
+                    if replaces && result.is_ok() {
                         view=working_view;
+                        let mut tabs = live.tabs.lock().await;
+                        tabs.sharing.remove(&connection);
+                        if let Some(current) = &view
+                            && let Some(session) = message["params"]["session"].as_str().filter(|s| !s.is_empty())
+                            && tabs.panel_tabs.contains_key(&current.key.target)
+                        {
+                            tabs.sharing.insert(connection.clone(), (session.into(), current.key.target.clone()));
+                        }
                         prompt_due=panel.is_some() && view.is_some();
                     }
                     if message["method"]=="Kuvo.go" && result.is_ok() && panel.is_some() && view.is_some() {prompt_due=true;}
@@ -465,6 +472,7 @@ impl Drop for Viewer {
         let connection = self.connection.clone();
         tokio::spawn(async move {
             let mut tabs = live.tabs.lock().await;
+            tabs.sharing.remove(&connection);
             tabs.viewers = tabs.viewers.saturating_sub(1);
             let count = tabs.viewers;
             let released_view = tabs
@@ -877,7 +885,7 @@ async fn command(
             };
             let _gate = live.panel_gate.lock().await;
             let mut tabs = live.tabs.lock().await;
-            let ok = !tabs.busy_for(&target, Some(session));
+            let ok = tabs.available_to(&target, Some(session)) && !tabs.held.contains_key(&target);
             if ok {
                 tabs.use_for_session(&target, session);
             }

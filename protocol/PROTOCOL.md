@@ -1485,7 +1485,11 @@ closes the socket.
   resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
-  without launching an unused browser. Agents may work in personal tabs while the user watches. They stay personal and survive the task.
+  without launching an unused browser. Personal tabs stay personal and survive the task.
+- A panel showing a personal page sends its conversation ID as `session` in `Kuvo.view`.
+  Only that conversation can use the personal page through this view. Switching pages,
+  stopping the view or disconnecting ends that access. A task tab stays private to its
+  owner even when a different conversation shows it. Tool arguments cannot grant access.
 - With `browser.tab-overview`, one panel view follows the computer's selection. `Kuvo.pages`
   reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
   a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page

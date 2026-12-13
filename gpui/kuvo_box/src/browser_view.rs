@@ -359,7 +359,14 @@ pub enum Command {
     CloseTab(String),
     /// Pictures of a page, for a view `width` by `height` CSS pixels at `scale` (the display's).
     View { target_id: String, width: u32, height: u32, scale: f32 },
-    Follow { target_id: String, width: u32, height: u32, scale: f32 },
+    PanelView {
+        target_id: String,
+        width: u32,
+        height: u32,
+        scale: f32,
+        follow: bool,
+        session: Option<String>,
+    },
     /// No more pictures.
     StopView,
     /// A picture was drawn.
@@ -515,7 +522,10 @@ impl Command {
             Command::NewPanelTab { panel, tab } => ("Kuvo.newPanelTab", json!({"panel":panel,"tab":tab})),
             Command::ClosePanelTab(tab) => ("Kuvo.closePanelTab", json!({"tab":tab})),
             Command::View { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale })),
-            Command::Follow { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale, "follow": true })),
+            Command::PanelView { target_id, width, height, scale, follow, session } => ("Kuvo.view", json!({
+                "targetId": target_id, "width": width, "height": height, "scale": scale,
+                "follow": follow, "session": session,
+            })),
             Command::Preview {target_id,url} => ("Kuvo.preview",json!({"targetId":target_id,"url":url})),
             Command::PinTab {target_id,pinned} => ("Kuvo.pinTab",json!({"targetId":target_id,"pinned":pinned})),
             Command::MoveTab {target_id,before} => ("Kuvo.moveTab",json!({"targetId":target_id,"before":before})),

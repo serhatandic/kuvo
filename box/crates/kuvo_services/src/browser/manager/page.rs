@@ -644,38 +644,31 @@ fn describe(target: &Target, rights: &Access) -> String {
     }
 }
 async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::Result<String> {
-    let targets = live.refresh_targets().await?;
+    live.refresh_targets().await?;
     live.publish().await;
     let state = live.tabs.lock().await;
-    let active = state.active.as_ref();
-    if targets.is_empty() {
-        return Ok("No tabs are open.".into());
+    // Preserve the computer's tab numbers so a hidden tab cannot shift
+    // the number the user points to. Filter before reading titles or URLs.
+    let mut listed = Vec::new();
+    for (i, target) in state.targets.iter().enumerate() {
+        let id = &target.target_id;
+        if !state.available_to(id, caller) || state.held.contains_key(id) {
+            continue;
+        }
+        let personal = state.panel_tabs.contains_key(id);
+        let active = state.active.as_ref() == Some(id);
+        listed.push(format!(
+            "[{}] {}{}{}",
+            i + 1,
+            describe(target, rights),
+            if personal { " (user’s tab)" } else { "" },
+            if active { " (in use)" } else { "" },
+        ));
     }
-    Ok(format!(
-        "Tabs:\n{}",
-        targets
-            .iter()
-            .enumerate()
-            .map(|(i, t)| format!(
-                "[{}] {}{}{}",
-                i + 1,
-                describe(t, rights),
-                if state.panel_tabs.contains_key(&t.target_id) {
-                    " (user’s tab)"
-                } else if state.busy_for(&t.target_id, caller) {
-                    " (busy with another bot’s task)"
-                } else {
-                    ""
-                },
-                if active == Some(&t.target_id) {
-                    " (in use)"
-                } else {
-                    ""
-                }
-            ))
-            .collect::<Vec<_>>()
-            .join("\n")
-    ))
+    if listed.is_empty() {
+        return Ok("No tabs are available to this conversation.".into());
+    }
+    Ok(format!("Tabs:\n{}", listed.join("\n")))
 }
 impl Browser {
     pub(crate) async fn call(

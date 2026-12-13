@@ -932,7 +932,7 @@ impl SidePanel {
         let managed = client.advertises(kuvo_box::browser_view::PANEL_TABS);
         let overview = client.advertises(kuvo_box::browser_view::OVERVIEW);
         let view = cx.new(|cx| match page {
-            _ if overview => BrowserView::new(client, live, cx),
+            _ if overview => BrowserView::for_conversation(client, live, key.clone(), cx),
             BrowserPage::Agent(target) => BrowserView::new_agent_page(client, live, group, target, cx),
             BrowserPage::Personal(tab) if managed => BrowserView::new_panel(client, live, group, tab, cx),
             BrowserPage::Personal(_) => BrowserView::new(client, live, cx),

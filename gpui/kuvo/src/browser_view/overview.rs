@@ -6,6 +6,7 @@ use kuvo_ui::{Button, ButtonSize, CouldntLoad, LoadingLabel, menu::ContextMenuAr
 
 #[derive(Default)]
 pub(super) struct Overview {
+    pub session: Option<String>,
     pub visible: bool,
     pub creating: Option<(u64, String)>,
     pub waiting: Option<(u64, String, String)>,

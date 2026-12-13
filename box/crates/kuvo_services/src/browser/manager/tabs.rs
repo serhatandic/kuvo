@@ -4,12 +4,22 @@ use serde_json::{Value, json};
 use std::io;
 
 impl Tabs {
-    pub(super) fn busy_for(&self, id: &str, session: Option<&str>) -> bool {
-        !self.panel_tabs.contains_key(id)
-            && self
-                .claims
-                .get(id)
-                .is_some_and(|claim| self.tasks.contains(&claim.session) && Some(claim.session.as_str()) != session)
+    // A viewer can share a personal page with its conversation, never
+    // another task's tab. Tool arguments cannot confer access.
+    pub(super) fn available_to(&self, id: &str, session: Option<&str>) -> bool {
+        if let Some(owner) = self.claims.get(id) {
+            return Some(owner.session.as_str()) == session;
+        }
+        if self.panel_tabs.contains_key(id) {
+            return self.sharing.values().any(|(chat, target)| {
+                Some(chat.as_str()) == session && target == id
+            });
+        }
+        // Only a fresh, unused page can be claimed without an owner.
+        self.targets.iter().any(|page| {
+            page.target_id == id && page.opener_id.is_none()
+                && matches!(page.url.as_str(), "" | "about:blank")
+        })
     }
 
     pub(super) fn use_for_session(&mut self, id: &str, session: &str) {

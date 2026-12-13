@@ -95,6 +95,8 @@ struct Tabs {
     claims: HashMap<String, Claim>,
     // Using a personal page never transfers its ownership to the task.
     borrowed: HashMap<String, String>,
+    // Viewer connection -> (conversation shown alongside the tab, target).
+    sharing: HashMap<String, (String, String)>,
     tasks: HashSet<String>,
     // Personal panel pages, by target and conversation (empty for the landing panel).
     panel_tabs: HashMap<String, PanelTab>,
@@ -136,6 +138,7 @@ impl Tabs {
         self.restore_urls.remove(id);
         self.claims.remove(id);
         self.borrowed.retain(|_, page| page != id);
+        self.sharing.retain(|_, (_, page)| page != id);
         let panel = self.panel_tabs.remove(id).map(|tab| {
             self.closed_panel_tabs.insert(tab.id);
             tab.group
@@ -571,6 +574,9 @@ impl Living {
         })
     }
     async fn use_page(&self, target: &str, session: Option<&str>) -> io::Result<Page> {
+        if session.is_some() && !self.tabs.lock().await.available_to(target, session) {
+            return Err(io::Error::other("That tab isn’t available to this conversation."));
+        }
         let p = self.attach(target).await?;
         let _ = self
             .pipe
@@ -580,6 +586,9 @@ impl Living {
         // It may have closed meanwhile: a closed page is never the one in use.
         if !tabs.open(target) {
             return Err(io::Error::other("That page is closed."));
+        }
+        if session.is_some() && !tabs.available_to(target, session) {
+            return Err(io::Error::other("That tab isn’t available to this conversation."));
         }
         let changed = tabs.active.as_deref() != Some(target);
         tabs.active = Some(target.into());
@@ -680,12 +689,12 @@ impl Living {
         });
         let chosen = session
             .and_then(|session| state.borrowed.get(session))
-            .filter(|id| state.open(id))
+            .filter(|id| state.open(id) && state.available_to(id, session))
             .cloned()
             .or(own)
             .or_else(|| state.active.clone());
         Ok(chosen.filter(|id| {
-            !state.busy_for(id, session)
+            state.available_to(id, session)
                 && targets.iter().find(|t| t.target_id == *id)
                     .is_some_and(|t| access.outside(&t.url).is_none())
         }))
