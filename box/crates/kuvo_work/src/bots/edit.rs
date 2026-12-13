@@ -77,6 +77,21 @@ pub(crate) fn deleting(folder: &Path) -> io::Result<bool> {
     Ok(session.trim() == intent.session)
 }
 
+/// The conversation may still answer while its bot is being moved to trash,
+/// or after the move while conversation cleanup retries.
+pub(crate) fn deleting_sessions(run: &Path) -> BTreeSet<String> {
+    let dir = run.join("bots-deleting");
+    crate::wakes::folder::names(&dir).into_iter().filter_map(|name| {
+        let id = name.strip_suffix(".json")?;
+        let intent = DeleteIntent::read(&dir.join(&name), id).ok()??;
+        let folder = run.parent()?.join("bots").join(id);
+        if folder.exists() && (intent.retired || deleting(&folder).ok() != Some(true)) {
+            return None;
+        }
+        Some(intent.session)
+    }).collect()
+}
+
 type Answer = Result<Value, (u16, String)>;
 
 fn no(status: u16, message: impl Into<String>) -> Answer {
@@ -712,6 +727,15 @@ impl Bots {
                     .map_err(|error| (503, error.to_string()))?;
                 let _watching = crate::wakes::fire::lock(&here.folder, ".watching", wait).await
                     .map_err(|error| (503, error.to_string()))?;
+                let roots = self.inner.wakes.roots();
+                let _schedule = roots.schedule_lock(&session).map_err(|error| (503, error.to_string()))?;
+                let own = roots.sessions.join(&session);
+                let _rounds = if !session.is_empty() && own.is_dir() {
+                    Some((
+                        crate::wakes::fire::lock(&own, ".firing", wait).await.map_err(|error| (503, error.to_string()))?,
+                        crate::wakes::fire::lock(&own, ".watching", wait).await.map_err(|error| (503, error.to_string()))?,
+                    ))
+                } else { None };
                 if super::primary::is_primary(id) {
                     self.seal_primary(id).map_err(|error| (503, error.to_string()))?;
                 }
@@ -727,6 +751,21 @@ impl Bots {
         Ok(json!({}))
     }
 
+    /// Older requests could leave a second schedule outside the bot folder.
+    /// Keep it in the same trash batch. Never move a different conversation.
+    fn retire_schedule(&self, intent: &DeleteIntent) -> io::Result<()> {
+        if intent.session.is_empty() { return Ok(()); }
+        let own = self.inner.wakes.roots().sessions.join(&intent.session);
+        if !own.try_exists()? { return Ok(()); }
+        if crate::wakes::folder::text(&own.join("session")).trim() != intent.session {
+            return Err(io::Error::other("The wake-up folder belongs to another conversation"));
+        }
+        let trash = self.inner.home.join("trash").join(&intent.trash);
+        kuvo_store::files::create_private_dirs(&trash)?;
+        kuvo_store::files::sync_folder_through(&trash, &self.inner.home)?;
+        kuvo_store::files::replace_synced(&own, &trash.join(&intent.session))
+    }
+
     async fn finish_delete(&self, mut intent: DeleteIntent) -> io::Result<()> {
         let files = &self.inner;
         let source = files.bots.join(&intent.id);
@@ -738,6 +777,7 @@ impl Bots {
                 if here.session != intent.session || here.moving() || destination.try_exists()? {
                     return Err(io::Error::other("The bot's saved deletion no longer matches its folder"));
                 }
+                self.retire_schedule(&intent)?;
                 if !files.is_mac { self.note_deleted(&intent.id)?; }
                 let trash = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
                 kuvo_store::files::create_private_dirs(trash)?;
@@ -765,6 +805,7 @@ impl Bots {
             // A later restore or move brought it back. Its conversation now belongs to it.
             return kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id));
         }
+        self.retire_schedule(&intent)?;
         if let Some(vault) = files.vault.get() {
             vault.withdraw_bot(&intent.id).map_err(io::Error::other)?;
         }

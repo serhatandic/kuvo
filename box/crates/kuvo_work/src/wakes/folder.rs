@@ -21,6 +21,8 @@ pub struct Roots {
     pub sessions: PathBuf,
     pub run: PathBuf,
     pub trash: PathBuf,
+    /// Bot and conversation IDs held for this round only.
+    pub(super) held: BTreeSet<String>,
 }
 
 impl Roots {
@@ -30,13 +32,30 @@ impl Roots {
             sessions: home.join("wakes"),
             run: home.join("run"),
             trash: home.join("trash"),
+            held: BTreeSet::new(),
         }
+    }
+
+    /// Serialize a new schedule with the deletion decision for its conversation.
+    pub(crate) fn schedule_lock(&self, session: &str) -> std::io::Result<Option<kuvo_store::locks::OwnedLock>> {
+        if session.is_empty() { return Ok(None); }
+        if !folder_name(session) { return Err(std::io::ErrorKind::InvalidInput.into()); }
+        let file = self.run.join("bots-deleting").join(format!("{session}.lock"));
+        kuvo_store::locks::OwnedLock::acquire(&file, std::time::Duration::ZERO).map(Some)
+    }
+
+    pub(crate) fn scheduling(&self, session: &str) -> std::io::Result<Option<kuvo_store::locks::OwnedLock>> {
+        let guard = self.schedule_lock(session)?;
+        if crate::bots::deleting_sessions(&self.run).contains(session) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        Ok(guard)
     }
 
     /// The folder keeping a conversation's wake-ups: its bot's, or its own; none for one that
     /// lives on another computer now, or that has neither.
     pub fn folder_of(&self, session: &str) -> Option<PathBuf> {
-        if !folder_name(session) || self.away().contains(session) {
+        if !folder_name(session) || self.away().contains(session) || crate::bots::deleting_sessions(&self.run).contains(session) {
             return None;
         }
         for id in names(&self.bots) {
@@ -60,8 +79,10 @@ impl Roots {
             .into_iter()
             .map(|name| (Kind::Bot, self.bots.join(name)))
             .filter(|(_, folder)| bot_active(folder));
+        let deleting = crate::bots::deleting_sessions(&self.run);
         let sessions = names(&self.sessions)
             .into_iter()
+            .filter(move |id| !deleting.contains(id))
             .map(|name| (Kind::Session, self.sessions.join(name)));
         bots.chain(sessions)
     }

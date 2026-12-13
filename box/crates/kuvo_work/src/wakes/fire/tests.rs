@@ -100,7 +100,8 @@ async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart(
     let home = home();
     let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
     let other = bot_folder(&home.roots, "bot_ben", "ses_ben");
-    for bot in [&folder, &other] {
+    let separate = session_folder(&home.roots, "ses_ada");
+    for bot in [&folder, &other, &separate] {
         fs::write(bot.join("wakes").join(format!("{}-Ab1-1d", NOW - 5)), "Due").unwrap();
     }
     let watch = folder.join("watches/Wt1");
@@ -115,7 +116,7 @@ async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart(
         "retired":false,"groups":true,"conversation":true
     }).to_string()).unwrap();
 
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
     let roots = Roots::of(home._root.path());
     let round = Round { roots: &roots, reach: &engine, now: NOW };
     round.wakes().await;

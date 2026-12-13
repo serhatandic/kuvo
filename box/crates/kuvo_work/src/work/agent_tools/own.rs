@@ -201,6 +201,13 @@ impl Work {
                 (vec!["cancel", id], Verb::Cancel { id: owned(id) })
             }
         };
+        let schedule = if matches!(&native, Verb::Add { .. } | Verb::Watch { .. }) {
+            match self.list.wakes().roots().scheduling(owner) {
+                Ok(guard) => guard,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return refused(crate::bots::BOT_GONE),
+                Err(error) => return refused(error.to_string()),
+            }
+        } else { None };
         // Its folder: a bot's own, or the session's in the wake-ups folder, which kuvo-wake makes
         // with its first wake-up or watch.
         let folder = bot.as_ref().map_or_else(
@@ -237,6 +244,7 @@ impl Work {
         let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
             Box::pin(async move {
+                let _schedule = schedule;
                 match wakes.run_verb(bot.as_deref(), &owner, native).await {
                     Ok(text) => said(text),
                     Err(why) => refused(why),
@@ -274,6 +282,7 @@ impl Work {
             command.stdout = Stdio::Pipe;
             command.stderr = Stdio::Pipe;
             Box::pin(async move {
+                let _schedule = schedule;
                 let ran = if let Some(executable) = executable {
                     command.executable = executable;
                     run_command(command).await

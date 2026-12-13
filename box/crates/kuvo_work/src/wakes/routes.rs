@@ -68,8 +68,10 @@ impl Wakes {
     fn sessions(&self) -> Vec<Row> {
         let roots = self.roots();
         let away = roots.away();
+        let deleting = crate::bots::deleting_sessions(&roots.run);
         names(&roots.sessions)
             .into_iter()
+            .filter(|name| !deleting.contains(name))
             .filter_map(|name| {
                 let folder = roots.sessions.join(name);
                 let session = text(&folder.join("session")).trim().to_owned();
@@ -349,6 +351,7 @@ impl Wakes {
                 "Pick a time at least a minute from now.",
             ));
         }
+        let _guard = self.roots().scheduling(session).map_err(schedule_refusal)?;
         let folder = self.existing_or_new(session).await?;
         if caller
             .pairing()
@@ -391,6 +394,7 @@ impl Wakes {
                 "Send how often (`every`, like 5m, 2h or 1d), the check to run (`check`) and what to do when it changes (`note`).",
             ));
         }
+        let _guard = self.roots().scheduling(session).map_err(schedule_refusal)?;
         let folder = self.existing_or_new(session).await?;
         if folder::moving(&folder) {
             return Err(refused(StatusCode::CONFLICT, MOVING));
@@ -614,6 +618,13 @@ fn repeat_word(every: &str) -> bool {
             && every.as_bytes()[0] != b'0'
             && every[..every.len() - 1].bytes().all(|b| b.is_ascii_digit())
             && matches!(every.as_bytes()[every.len() - 1], b'm' | b'h' | b'd' | b'w')
+}
+
+fn schedule_refusal(error: std::io::Error) -> Refusal {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => empty(StatusCode::NOT_FOUND),
+        _ => save_refusal(error),
+    }
 }
 
 fn save_refusal(error: std::io::Error) -> Refusal {

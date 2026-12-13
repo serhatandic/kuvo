@@ -305,7 +305,11 @@ impl<R: Reach> Round<'_, R> {
             else {
                 continue;
             };
+            let deleting = crate::bots::deleting_sessions(&self.roots.run);
             for name in names(root) {
+                if self.roots.held.contains(&name) || deleting.contains(&name) {
+                    continue;
+                }
                 let folder = root.join(name);
                 if kind == Kind::Bot && !folder::bot_active(&folder) {
                     continue;
@@ -638,7 +642,11 @@ impl<R: Reach> Round<'_, R> {
             else {
                 continue;
             };
+            let deleting = crate::bots::deleting_sessions(&self.roots.run);
             for name in names(root) {
+                if self.roots.held.contains(&name) || deleting.contains(&name) {
+                    continue;
+                }
                 let folder = root.join(name);
                 if kind == Kind::Bot && !folder::bot_active(&folder) {
                     continue;

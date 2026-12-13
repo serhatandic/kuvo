@@ -201,7 +201,7 @@ test("a held delete survives an unreadable bot on the other computer", { timeout
 });
 
 test("a bot with a held delete does not run overdue work on reconnect", { timeout: 150000 }, async t => {
-  const { studio, ask } = await heldPair(t);
+  const { studio, ask } = await heldPair(t, true);
   const id = "bot_far1";
   const folder = path.join(studio.home, "bots", id);
   const scheduled = path.join("wakes", "1700000000-Wake1");
@@ -210,6 +210,8 @@ test("a bot with a held delete does not run overdue work on reconnect", { timeou
   write(path.join(folder, watch, "every"), "5m");
   write(path.join(folder, watch, "check"), "echo 1");
   write(path.join(folder, watch, "note"), "Notify");
+  const live = path.join(studio.home, "bots", "bot_far2");
+  write(path.join(live, scheduled), "Due");
   const deleting = await ask("DELETE", "kuvo/bots/" + id);
   assert.equal(deleting.status, 202);
   assert.equal(deleting.json.held.bot, id);
@@ -217,6 +219,9 @@ test("a bot with a held delete does not run overdue work on reconnect", { timeou
   const owner = studio.start();
   await owner.ready();
   await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 90000);
+  const liveReceipt = path.join(live, ".occurrences", "Wake1");
+  await until(() => fs.existsSync(liveReceipt), "The other bot did not wake", 20000);
+  assert.equal(readJSON(liveReceipt).delivery_session, session("bot_far2"));
   const trash = path.join(studio.home, "trash");
   const moved = fs.readdirSync(trash).map(name => path.join(trash, name, id)).find(file => fs.existsSync(file));
   assert.equal(readJSON(path.join(moved, "bot.json")).id, id);

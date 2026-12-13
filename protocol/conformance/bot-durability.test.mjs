@@ -133,6 +133,8 @@ test("a delayed schedule request cannot restart a bot awaiting trash", opts, asy
   write(path.join(live, "wakes/1700000000-Live2"), "Due");
   await until(() => fs.existsSync(path.join(live, "watches/Live1/last")), "No control reading", 20000);
 
+  assert.equal(wake.status, 404);
+  assert.equal(watch.status, 404);
   const own = path.join(here.home, "wakes", session);
   const readings = (watch.json?.watches ?? []).filter(row => fs.existsSync(path.join(own, "watches", row.letters, "last")));
   assert.deepEqual({
@@ -141,4 +143,21 @@ test("a delayed schedule request cannot restart a bot awaiting trash", opts, asy
     ran: readings.map(row => row.letters),
     sessionSchedule: fs.existsSync(own),
   }, { wakes: [], watches: [], ran: [], sessionSchedule: false });
+});
+
+test("deleting a bot retires an existing session schedule with it", opts, async t => {
+  const {here,id,session}=await bot(t,"delete-extra-schedule");
+  const own = path.join(here.home,"wakes",session);
+  const sibling = own + "2";
+  for (const folder of [own,sibling]) {
+    write(path.join(folder,"session"),path.basename(folder));
+    write(path.join(folder,"watches/Check1/every"),"5m");
+    write(path.join(folder,"watches/Check1/check"),"echo 1");
+    write(path.join(folder,"watches/Check1/note"),"Check");
+  }
+  const record=await here.start().ready();
+  write(path.join(here.home, "bots", "deleted.json"), "{");
+  assert.equal((await request(record,"DELETE",`kuvo/bots/${id}`,undefined,headers)).status,503);
+  assert.equal(fs.existsSync(own),false);
+  assert.equal(fs.existsSync(path.join(sibling,"watches/Check1/check")),true);
 });
