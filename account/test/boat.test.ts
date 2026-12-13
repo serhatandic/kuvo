@@ -16,7 +16,6 @@ const LIVE = {
   BOAT_API_BASE: "https://boat.dev/api/v1",
   BOAT_API_KEY: "boat_placeholder_not_a_real_key_000",
   BOAT_TEMPLATE: "kuvo-rental",
-  BOAT_NETWORK_ALLOW: "sandbox-broker.kuvo.run,link.kuvo.run,github.com,*.githubusercontent.com",
   BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run",
   BOAT_BROKER_SECRET: "broker-secret-0123456789abcdefghijkl",
   BOAT_RELAY_WAKE_SECRET: "relay-wake-secret-0123456789abcdefgh",
@@ -51,7 +50,13 @@ describe("rental settings", () => {
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://api.kuvo.run" }, ACCOUNT).problem ?? "", /separate guest-only host/);
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run/v1" }, ACCOUNT).problem ?? "", /an origin/);
     assert.match(parseBoat({ ...LIVE, BOAT_RELAY_WAKE_SECRET: LIVE.BOAT_BROKER_SECRET }, ACCOUNT).problem ?? "", /must differ/);
-    assert.match(parseBoat({ ...LIVE, BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem ?? "", /broker's host/);
+    // Outbound is open: the old allowlist is ignored, and inbound only from boat is asked for by name.
+    assert.equal(parseBoat({ ...LIVE, BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
+    assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).boat, null, "the old allowlist alone turns nothing on");
+    assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
+    assert.equal(on.boat?.inboundBoatOnly, false);
+    assert.equal(parseBoat({ ...LIVE, BOAT_INBOUND: "boat-only" }, ACCOUNT).boat?.inboundBoatOnly, true);
+    assert.match(parseBoat({ ...LIVE, BOAT_INBOUND: "public" }, ACCOUNT).problem ?? "", /BOAT_INBOUND/);
     // Without BOAT_EXPORT_HOSTS rentals run; exports are refused until it names boat's download host.
     assert.deepEqual(parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: undefined }, ACCOUNT).boat?.exportHosts, []);
   });
@@ -89,7 +94,7 @@ describe("boat client", () => {
   before(async () => {
     await boat.start();
     const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, template: "kuvo-test",
-      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), allow: ["broker.test"], exportHosts: ["127.0.0.1"] };
+      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), inboundBoatOnly: false, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
   after(() => boat.stop());
@@ -101,6 +106,7 @@ describe("boat client", () => {
     assert.equal(create.headers["idempotency-key"], "sbx_one.1");
     assert.equal(create.body.from, "kuvo-test");
     assert.equal(create.body.ttlSeconds, 7200);
+    assert.equal(create.body.network, undefined, "open outbound, boat's default (port 25 blocked by boat)");
     assert.equal((await client.get(made.id)).state, "ready");
     await client.lease(made.id, 3600);
     assert.deepEqual(boat.calls.at(-1)!.body, { ttlSeconds: 3600 });
@@ -154,7 +160,7 @@ describe("boat client", () => {
 
   it("a transport failure is a retryable boat error that names nothing", async () => {
     const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, template: "kuvo-test",
-      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), allow: ["broker.test"], exportHosts: [] };
+      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), inboundBoatOnly: false, exportHosts: [] };
     const error = await new BoatClient(config).get("bx_1").catch((e) => e);
     assert.ok(error instanceof BoatError);
     assert.equal(error.status, 0);

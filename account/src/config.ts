@@ -208,20 +208,13 @@ export function parseConfig(env: Env): Config {
 }
 
 /** Every setting the rental broker reads. Any of them set turns the broker on, if they all check out. */
-export const BOAT_SETTINGS = ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_NETWORK_ALLOW",
+export const BOAT_SETTINGS = ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND",
   "BOAT_BROKER_URL", "BOAT_BROKER_SECRET", "BOAT_RELAY_WAKE_SECRET", "BOAT_EXPORT_HOSTS"] as const;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
 const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
 const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
-
-/** Whether a host-enforced allowlist entry (`host` or `*.host`) lets a guest reach `host`. */
-export function allowCovers(entry: string, host: string): boolean {
-  if (!entry.startsWith("*.")) return entry === host;
-  const apex = entry.slice(2);
-  return host === apex || host.endsWith(`.${apex}`);
-}
 
 /**
  * The rental broker's settings. Never fatal: with none set, rentals are off; with any set but not
@@ -265,24 +258,17 @@ export function parseBoat(env: Env, account: { signinSecret: string; adminKey: s
   const relayWakeSecret = secret("BOAT_RELAY_WAKE_SECRET");
   if (new Set([account.signinSecret, account.adminKey, brokerSecret, relayWakeSecret]).size !== 4) problems.push("BOAT_BROKER_SECRET and BOAT_RELAY_WAKE_SECRET must differ from each other and from the account's secrets");
 
-  // Host-enforced outbound allowlist. Only names: boat opens every port to an IP or CIDR entry,
-  // port 25 included, while a name opens only 80 and 443.
-  const allow = (env.BOAT_NETWORK_ALLOW ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  if (!allow.length) problems.push("BOAT_NETWORK_ALLOW must list the hosts a sandbox may reach");
-  if (allow.length > 100) problems.push("BOAT_NETWORK_ALLOW takes at most 100 entries");
-  for (const entry of allow) {
-    if (!DOMAIN.test(entry)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} must be a host name or *.name (no IPs, ports or paths: they would open every port)`);
-    else if (account.publicBaseUrl && allowCovers(entry, account.publicBaseUrl.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach the account API`);
-    else if (base && !standIn && allowCovers(entry, base.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach boat's API`);
-  }
-  if (brokerUrl && !allow.includes(brokerUrl.hostname)) problems.push("BOAT_NETWORK_ALLOW must list the broker's host exactly");
+  // Outbound is open (boat blocks port 25 in every mode). BOAT_NETWORK_ALLOW, the old allowlist,
+  // is no longer read. Inbound only from boat is a host limit some boat plans don't have.
+  const inbound = env.BOAT_INBOUND ?? "";
+  if (inbound !== "" && inbound !== "boat-only") problems.push('BOAT_INBOUND must be "boat-only" or unset');
 
   // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
   const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
   for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
 
   if (problems.length || !base || !brokerUrl) return { boat: null, problem: `Rentals are off: ${problems.join("; ")}` };
-  return { boat: { live: !standIn, base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret, exportHosts }, problem: null };
+  return { boat: { live: !standIn, base, apiKey, template, inboundBoatOnly: inbound === "boat-only", brokerUrl, brokerSecret, relayWakeSecret, exportHosts }, problem: null };
 }
 
 /** Creem's product id for `product`. */

@@ -123,7 +123,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true): 
     const boat = withBoat ? new FakeBoat() : null;
     await boat?.start();
     const config: Config = parseConfig(testEnv({ ...env, ...(boat ? { BOAT_API_BASE: boat.base,
-      BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test", BOAT_NETWORK_ALLOW: "broker.test",
+      BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test",
       BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));
     const db = new Db(databasePath(folder));

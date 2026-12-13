@@ -365,7 +365,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 
 | What | Call |
 |---|---|
-| Make | `POST /sandboxes` `{type, ttlSeconds, from, noEnv: true, monitoring: false, network: {mode: "allow", allow, inbound: "boat-only"}, labels, name, files}` with an `Idempotency-Key` per claim (boat keeps keys 24 hours) → 202 |
+| Make | `POST /sandboxes` `{type, ttlSeconds, from, noEnv: true, monitoring: false, labels, name, files}` (plus `network: {mode: "open", inbound: "boat-only"}` with `BOAT_INBOUND=boat-only`) with an `Idempotency-Key` per claim (boat keeps keys 24 hours) → 202 |
 | Find a lost create | `GET /sandboxes?label=kuvo-rental=<id>&limit=200`, following `pageInfo.nextCursor` while `hasMore` |
 | State | `GET /sandboxes/:id` → `sandbox.state`: `provisioning`… `ready`/`idle`/`running` (up), `archiving`, `archived` (stopped, disk kept), `error`, `cancelled` (deleted) |
 | Lease (keep-alive) | `PATCH /sandboxes/:id {ttlSeconds}`: boat stops it that long from now unless renewed; the service renews two hours at a time each minute the guest heartbeats, never past the paid period |
@@ -399,9 +399,19 @@ Worth knowing about boat:
 - **`env` may not reach systemd services**, so the rental's settings (its id, the broker and the
   one-time claim) go only in a file boat writes at first start (`/tmp/kuvo-rental.env`), which the
   template's service keeps.
-- **Port 25 and other tenants**: boat says its network policy is enforced on the host, outside
-  the sandbox, also against root, and that each sandbox is its own VM. It doesn't say whether
-  open networking blocks port 25, so rentals use the allowlist: a name there opens only 80 and 443.
+- **The network is open**, like a person's own computer: a rental reaches any site (webmail, shops,
+  airlines, package sources). boat blocks outbound port 25 in every mode, on the host; each
+  sandbox is its own VM. Its outbound modes are only open, deny, allow and environment, with no
+  deny-list or port rules, and since December 2026 any host limit (`allow`, `deny` or
+  `inbound: "boat-only"`) needs boat's $500 plan unless the account is older: check
+  `GET /limits?include=features` before setting `BOAT_INBOUND`.
+- **Inside, Kuvo runs as `kuvo`**, a user without sudo, and boat's own `user` (passwordless sudo,
+  boat's key, boat's tunnel) is closed to it. Root's rules (`boat-template/firewall.nft`, applied
+  by `kuvo-firewall.service` on every boot and again each time Kuvo starts) refuse port 25 for
+  everyone, and for `kuvo` private, metadata, link-local, CGNAT, multicast and reserved addresses,
+  IPv4 and IPv6; name lookups still reach the machine's resolver. Mail apps' 465 and 587 stay open.
+  The account API and boat's API are reachable like any public site; neither takes anything a
+  rental holds (the broker host passes only claim and heartbeat; the rental has no boat key).
 
 ### Settings
 
@@ -417,14 +427,8 @@ any of them set but not all valid leaves rentals off with one `Rentals are off: 
 | `BOAT_BROKER_URL` | `https://sandbox-broker.kuvo.run`: the only name of this service a rental reaches (claim and heartbeat; `nginx/kuvo-sandbox-broker.conf`) |
 | `BOAT_BROKER_SECRET` | 32+ random characters (`openssl rand -base64 48`), stable: it keys every rental's claim and broker key |
 | `BOAT_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too |
-| `BOAT_NETWORK_ALLOW` | Comma-separated host names (or `*.name`) a rental may reach, enforced by boat on the host. Names only: an IP or range would open every port, port 25 included, so it's refused, as is any name covering the account API or boat's. It must list the broker's host |
+| `BOAT_INBOUND` | Optional. `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`). Unset: no network field, boat's default (open outbound). Set it only if `GET /limits?include=features` shows our plan has host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
-
-A starting `BOAT_NETWORK_ALLOW` (the owner decides what rented computers may reach; at most 100):
-`sandbox-broker.kuvo.run,link.kuvo.run,github.com,*.githubusercontent.com,api.anthropic.com,claude.ai,api.openai.com,auth.openai.com,chatgpt.com,registry.npmjs.org,pypi.org,files.pythonhosted.org,crates.io,static.crates.io,index.crates.io,archive.ubuntu.com,security.ubuntu.com`. It
-isn't checked against every host the agents call: OpenCode also reaches `models.dev` and
-`opencode.ai`, and each agent's installer and sign-in have their own. Try the agents you'll offer
-in the acceptance run and add what they need.
 
 ### Grants: sandboxes for the owner
 
@@ -459,15 +463,23 @@ node account/boat-template/build.mjs --print-script                    # only ch
 ```
 
 It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
-makes a builder sandbox (no account secrets) whose one-time setup script downloads the Linux pack,
-checks its SHA-256 and size, and installs `kuvo-rental.service` with its `prepare` and `run`
-helpers, enabled but not started. It stops the builder, saves its disk under the name and deletes
+makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
+packages, makes the `kuvo` user (no sudo; boat's `user` home closed to it), downloads the Linux
+pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
+`nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
+helpers, all enabled; only the rules start. It stops the builder, saves its disk under the name and deletes
 the builder. `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
 stop and delete and snapshot read and write; it never goes in the template or the service.
 
+**Baseline packages** (`BASELINE_PACKAGES` at the top of `build.mjs`; proposed, the owner
+confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
+`nftables` for the rules. `kuvo` can't `apt install`, so whatever building needs must be here;
+rustup and Node install into kuvo's home without root. Claude Code is never preinstalled: the app
+installs agents.
+
 The template holds the verified release and the service, and nothing of any computer: no Kuvo
 home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the
-settings boat wrote to `/tmp/kuvo-rental.env` in `/var/lib/kuvo-rental/`; `run install` installs
+settings boat wrote to `/tmp/kuvo-rental.env` in `/var/lib/kuvo-rental/` (readable only by `kuvo`); `run install` installs
 Kuvo from the template's release (`kuvo-box install-linux hold`) and runs `kuvo-box install
 --rental-join`, which claims the rental with a new computer key and waits for the owner's main
 computer to send the invitation; then `run keep` runs the keeper in the foreground. systemd keeps
@@ -490,14 +502,17 @@ service.
 
 ### Isolation
 
-A rental must never reach another customer's machine, this service's admin or other routes, or
-port 25. What enforces it:
+A rental must never reach another customer's machine, private or metadata addresses, this
+service's admin or other routes, or port 25. What enforces it:
 
-- **boat, on the host**: the outbound allowlist (names only, so 80 and 443 only), `inbound:
-  boat-only`, `noEnv` (no account secrets, and a no-env sandbox can't act on the account or other
-  sandboxes), each sandbox its own VM. Tested here: the create body (`test/isolation.test.ts`).
-- **The settings**: an allowlist with an IP or range, `*`, a port or path, or a name covering
-  `api.kuvo.run` or boat's API is refused (`test/isolation.test.ts`).
+- **boat, on the host**: port 25 blocked in every mode, `noEnv` (no account secrets, and a no-env
+  sandbox can't act on the account or other sandboxes), each sandbox its own VM, and `inbound:
+  boat-only` when `BOAT_INBOUND` asks for it. Tested here: the create body (`test/isolation.test.ts`).
+- **Root's rules inside** (`boat-template/firewall.nft`): port 25 for everyone; for `kuvo`, the
+  user Kuvo and its agents run as (no sudo), private, metadata, link-local, CGNAT, multicast and
+  reserved ranges in IPv4 and IPv6. Applied on every boot and each time Kuvo starts; Kuvo doesn't
+  start without them. Checked on the builder with `nft -c`; the template test checks they're
+  installed and required.
 - **The broker**: on its host only a rental's own claim and heartbeat, each checked against that
   rental's claim or key; with a real boat those two answer on no other name. One rental's claim or
   key does nothing for another (`test/isolation.test.ts`, which fails without the host rule; the
@@ -505,30 +520,30 @@ port 25. What enforces it:
   per address, in case many machines leave boat from one address.
 - **The owner's main computer**: it enrolls only rentals whose hold it took itself, and removes only
   computers it invited as rentals, so the service alone can't add or remove someone's computers.
-- **What the allowlist can't do**: `api.kuvo.run` is public anyway, so its own checks (Cloudflare,
-  nginx, sessions, the admin key) protect it, not the allowlist's refusal of its name.
+- **Public anyway**: `api.kuvo.run` and boat's API are on the open web, so their own checks
+  (Cloudflare, nginx, sessions, the admin key; boat's key, which no rental has) protect them.
 
-To verify on boat itself (in the acceptance run, from a terminal on the rented computer):
+To verify on boat itself (in the acceptance run, from a terminal on the rented computer, as `kuvo`
+unless it says root):
 
-1. `curl -m 5 https://example.com` fails to connect (not allowed), and so does
-   `curl -m 5 https://api.kuvo.run/health` (a 404 from nginx would mean it got through).
-   Also try names fronted through allowed ones, which fail if boat matches the name and not the
-   address: `curl -m 5 --resolve api.kuvo.run:443:$(dig +short sandbox-broker.kuvo.run | head -1) https://api.kuvo.run/v1/availability`,
-   `curl -m 5 -H 'Host: api.kuvo.run' https://sandbox-broker.kuvo.run/v1/availability` (must be 404),
-   and `curl -m 5 --connect-to example.com:443:claude.ai:443 https://example.com`. If boat allows by
-   address, take names on shared CDNs out of the allowlist or send egress through a proxy of ours.
-2. `curl -s https://sandbox-broker.kuvo.run/v1/admin/overview` answers 404.
-3. `nc -vz -w 5 smtp.gmail.com 25`, and the same to an SMTP server's IP (`dig +short smtp.gmail.com`), fail, also with `sudo`.
-4. `sudo iptables -F; sudo nft flush ruleset` (root inside) changes none of the above.
-5. Make a second, throwaway sandbox with the boat CLI (open networking); from the rental,
-   `nc -vz -w 5 <its IP> 22` fails, and from it the rental's IP isn't reachable either.
-6. `systemd-cgls -u kuvo-rental.service` lists the box, the keeper and an agent's processes.
-7. Ask boat in writing: port 25 with open networking; that the allowlist and inbound policy are
-   host-enforced per sandbox (the docs say so; get it for the record); how names are matched (by
-   address, SNI or Host); whether sandboxes share outbound addresses; the default `visibility`
-   for a personal account; whether `files` contents are ever shown by the API or dashboard; and
-   which key scopes a create with `files` and `network` needs (if it's `file.write` or
-   `network.write`, the service key needs them too).
+1. Kuvo's browser opens a webmail, a shop and an airline's site and uses them; `curl -m 10
+   https://example.com` and an `apt-get download` from outside the Ubuntu mirrors work.
+2. `nc -vz -w 5 smtp.gmail.com 25` fails, and so does the same to its IP (`dig +short smtp.gmail.com`),
+   also as root; `nc -vz -w 5 smtp.gmail.com 587` connects.
+3. `curl -m 5 http://169.254.169.254/` and `curl -m 5 http://10.0.0.1/` (and the machine's gateway
+   from `ip route`) fail as `kuvo`; DNS still resolves (`getent hosts github.com`).
+4. As `kuvo`: `sudo -n true` fails, `ls /home/user` is refused, and boat's key can't be read.
+5. `curl -s https://sandbox-broker.kuvo.run/v1/admin/overview` answers 404.
+6. Stop and resume it (idle-stop, then open it): `sudo nft list table inet kuvo_rental` shows the
+   rules again, and checks 2 and 3 still fail.
+7. Make a second, throwaway sandbox with the boat CLI; from the rental, `nc -vz -w 5 <its IP> 22`
+   fails, and from it the rental's IP isn't reachable either.
+8. `systemd-cgls -u kuvo-rental.service` lists the box, the keeper and an agent's processes, owned by `kuvo`.
+9. Ask boat in writing: that inbound policy is host-enforced per sandbox (the docs say so; get it
+   for the record); whether sandboxes share outbound addresses; the default `visibility` for a
+   personal account; whether `files` contents are ever shown by the API or dashboard; whether
+   open mode already blocks private ranges; and which key scopes a create with `files` (and
+   `network`) needs (if it's `file.write` or `network.write`, the service key needs them too).
 
 ### Acceptance, once the boat key is in
 
@@ -562,7 +577,7 @@ To verify on boat itself (in the acceptance run, from a terminal on the rented c
    and the sheet moves on; Computers shows the new computer "Getting ready…".
 10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
     /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
-    Run the isolation checks above from a terminal on it.
+    Run the isolation checks above from a terminal on it (`sudo -iu kuvo` from boat's shell).
 11. **Idle-stop**: close its terminals and conversations. 15 minutes (and up to two more) later
     boat shows it `archived`; Computers still lists it, not Offline.
 12. **Wake on open**: open a conversation on it or send it a message. It shows "Starting…" and

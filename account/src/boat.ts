@@ -19,8 +19,11 @@ export interface BoatConfig {
   brokerUrl: URL;
   brokerSecret: string;
   relayWakeSecret: string;
-  /** Host-enforced allowlist, not an in-guest firewall. Names only: each opens 80 and 443. */
-  allow: string[];
+  /**
+   * Whether creates ask boat to take inbound connections only from boat itself. Open outbound
+   * either way (boat blocks port 25 in every mode); a host limit needs a boat plan that has them.
+   */
+  inboundBoatOnly: boolean;
   /** Hosts snapshot download links may point at; none: exports are refused. */
   exportHosts: string[];
 }
@@ -112,15 +115,17 @@ export class BoatClient implements BoatWatch {
   /**
    * Makes the rental's machine from the template, under an idempotency key per claim (boat keeps
    * keys 24 hours; a retry sends the same body). No account secrets (`noEnv`), boat keeps no
-   * process lists or output (`monitoring: false`), inbound only from boat, outbound only to the
-   * allowlist. The claim reaches the guest's service through a file boat writes at first start.
+   * process lists or output (`monitoring: false`). Outbound is open, like a person's own computer:
+   * boat blocks port 25, and the template's own rules (boat-template/firewall.nft) keep Kuvo's
+   * user off private and metadata addresses. Inbound only from boat when BOAT_INBOUND says so.
+   * The claim reaches the guest's service through a file boat writes at first start.
    */
   async create(rental: string, size: BoatSize, ttlSeconds: number, claim: string, broker: string, idempotencyKey: string): Promise<Machine> {
     const settings = { KUVO_RENTAL_ID: rental, KUVO_RENTAL_CLAIM: claim, KUVO_RENTAL_BROKER: broker };
     // Only in the file, not in `env` too: one place boat holds the claim, the one the template reads.
     const answer = await this.watch(this.request("POST", "/sandboxes", {
       type: size, ttlSeconds, from: this.config.template, noEnv: true, monitoring: false,
-      network: { mode: "allow", allow: this.config.allow, inbound: "boat-only" },
+      ...(this.config.inboundBoatOnly ? { network: { mode: "open", inbound: "boat-only" } } : {}),
       labels: { "kuvo-rental": rental }, name: rental,
       files: [{ path: RENTAL_ENV_FILE, content: Object.entries(settings).map(([k, v]) => `${k}=${v}\n`).join(""), encoding: "utf8" }],
     }, { "idempotency-key": idempotencyKey }));

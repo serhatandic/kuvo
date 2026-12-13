@@ -341,7 +341,7 @@ export class Rentals {
           // claim's create is a new one (boat keeps keys a day and refuses a changed body under one).
           machine = await this.boat.create(id, body.size, body.ttl, this.claim(row), this.deps.config.boat!.brokerUrl.toString(), `${id}.${body.attempt ?? row.claim_until}`);
         } catch (error) {
-          // boat refused it outright (a bad template or allowlist, no funds): nothing was made, so
+          // boat refused it outright (a bad template, no funds): nothing was made, so
           // the next try makes a new body with the settings as they are then.
           if (error instanceof BoatError && REFUSED_CREATE.has(error.status)) this.update(id, FRESH_CREATE);
           throw error;

@@ -72,8 +72,11 @@ dispute: revoke and delete immediately.
 service holds billing, mapping, deadlines and lifecycle-only boat credentials
 (no command access), not plaintext conversations or agent sign-ins. A narrow
 authenticated broker allows own-rental claims/heartbeats/deadlines and setup-authorized
-wakes. Host-enforced networking blocks other tenants, the broader account/control APIs
-and direct SMTP/25 even for guest root.
+wakes. The web is open like a person's own computer: boat blocks direct SMTP/25 on the
+host, even for guest root, and each sandbox is its own VM. Kuvo and its agents run as
+`kuvo` (no sudo, boat's `user` closed to it); root's nftables rules, reapplied on every
+boot and Kuvo start, keep it off private, metadata and CGNAT addresses. The account API
+is public and guarded by its own checks.
 
 **Updates.** Never wake just to update. On wake refresh stale announcements,
 prepare the latest signed release and switch/roll back through the existing keeper
