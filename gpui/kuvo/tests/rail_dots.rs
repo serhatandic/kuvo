@@ -16,8 +16,6 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn, area: Area) -> (Entity<Works
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
-        // The queue seen, so its icon carries nothing here.
-        kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
     });
     let client = BoxClient::new(stand_in);
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));

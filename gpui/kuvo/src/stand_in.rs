@@ -905,21 +905,15 @@ impl StandIn {
         self.state().queue.older = true;
     }
 
-    /// Its Work Queue is a box's from before the open counts: none per label nor for the whole
-    /// queue, and no narrowing by status.
-    pub fn queue_before_open_counts(&self) {
-        self.state().queue.before_open_counts = true;
-    }
-
-    /// A beta.57 view with an incomplete summary from an older member.
-    pub fn queue_old_peer_untold(&self, untold: usize) {
-        self.state().queue.old_peer_untold = untold;
+    /// A view from before the separate count of open items without a label.
+    pub fn queue_before_no_label(&self) {
+        self.state().queue.before_no_label = true;
     }
 
     /// Its Work Queue words its lists and keeps the rail's count (#5622): `empty`, what a list
     /// says when it lists nothing; `badge`, the count until the Work Queue's opened.
     pub fn queue_says(&self, empty: &str, badge: usize) {
-        self.state().queue.says = Some((empty.to_owned(), badge));
+        self.state().queue.says = (empty.to_owned(), badge);
     }
 
     /// What it says an item added with nothing said starts as.

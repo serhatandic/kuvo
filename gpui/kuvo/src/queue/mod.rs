@@ -1002,8 +1002,8 @@ impl QueueView {
 
     /// Works the page's rows out again, from what it's drawn from now.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let rows = match self.shown.clone() {
-            Shown::List(scope) => self.list_rows(&scope),
+        let rows = match self.shown {
+            Shown::List(_) => self.list_rows(),
             Shown::Item(_) => Vec::new(),
         };
         // Only the rows that changed are laid out again; the rest keep their places and the page
@@ -1041,7 +1041,7 @@ impl QueueView {
         }
     }
 
-    fn list_rows(&self, scope: &Scope) -> Vec<Row> {
+    fn list_rows(&self) -> Vec<Row> {
         if let Some(rows) = self.unread() {
             return rows;
         }
@@ -1096,30 +1096,6 @@ impl QueueView {
         // What it says when it lists nothing, as the box says it for what narrowed it (#5622).
         if rows.is_empty() && let Some(words) = &said.empty {
             rows.push(Row::Empty(words.clone()));
-        }
-        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't say it: this app words it. Goes once every box says
-        // `empty`.
-        if rows.is_empty() {
-            // (Anything in it at all, by the box's counts of every status here.)
-            let any = said.counts.statuses.values().any(|count| *count > 0);
-            let words = match (scope, self.statuses.as_slice()) {
-                (Scope::Label(id), _) if self.label(id).is_none() => "This label isn’t in the Work Queue any more.".to_owned(),
-                _ if !self.query.is_empty() => format!("Nothing matches “{}”.", self.query),
-                (Scope::All, [id]) if self.filters.is_empty() => format!("Nothing is {} now.", self.status_name(id).unwrap_or_else(|| id.clone())),
-                (Scope::Label(label), [id]) if self.filters.is_empty() => {
-                    let label = self.label(label).map(|label| label.name.clone()).unwrap_or_default();
-                    format!("Nothing with the label {label} is {} now.", self.status_name(id).unwrap_or_else(|| id.clone()))
-                }
-                _ if narrowed => "Nothing matches.".to_owned(),
-                (Scope::All, _) if !any => "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.".to_owned(),
-                (Scope::All, _) => "Nothing is open now.".to_owned(),
-                (Scope::Label(id), _) => {
-                    let name = self.label(id).map(|label| label.name.clone()).unwrap_or_default();
-                    if any { format!("Nothing with the label {name} is open now.") } else { format!("Nothing has the label {name} yet.") }
-                }
-                (Scope::NoLabel, _) => "Every open item has a label.".to_owned(),
-            };
-            rows.push(Row::Empty(words));
         }
         // What's deleted, the box keeps a while: under the whole queue, when it's asked for.
         if self.lists_deleted() && !said.removed.is_empty() {

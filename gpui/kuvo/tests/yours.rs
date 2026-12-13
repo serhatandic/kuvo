@@ -1676,25 +1676,6 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
 }
 
-#[test]
-fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
-    let (_folder, path) = kept();
-    let items: Vec<kuvo_box::work_queue::Item> = serde_json::from_value(json!([
-        {"id":"a", "status":"needs-you", "updated":{"at":10}},
-        {"id":"b", "status":"needs-you", "updated":{"at":20}},
-        {"id":"c", "status":"todo", "updated":{"at":30}}
-    ])).unwrap();
-    let mut store = Store::read(Some(path.clone()));
-    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items, None), yours::queue_badge(&items, None, None)));
-    let restarted = Store::read(Some(path));
-    let opened = restarted.now().queue_opened_count.get("nearest").copied();
-    assert_eq!(restarted.now().queue_last_opened.get("nearest"), Some(&30.));
-    assert_eq!(yours::queue_count_badge(2, opened), 0);
-    assert_eq!(yours::queue_count_badge(3, opened), 1);
-    assert_eq!(yours::queue_count_badge(1, opened), 0);
-    assert_eq!(yours::queue_count_badge(2, restarted.now().queue_opened_count.get("other").copied()), 2);
-}
-
 /// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
 /// order: whether it shows, as each is sent.
 fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {

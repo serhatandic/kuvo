@@ -108,8 +108,7 @@ pub struct Counts {
     #[serde(default)]
     pub open: usize,
     /// Each status's items, by its id, before the statuses picked narrow the view (a status
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// chip's count; an older box narrows by none).
+    /// chip's count).
     #[serde(default)]
     pub statuses: HashMap<String, usize>,
     #[serde(default)]
@@ -122,13 +121,7 @@ pub struct Counts {
     pub computers: HashMap<String, usize>,
     #[serde(default)]
     pub removed: usize,
-    /// When each Needs you item on the box asked last changed (ms), all of them, not only those
-    /// listed: what the queue's badge counts. None from a box that doesn't say.
-    #[serde(default, rename = "needsYouAt")]
-    pub needs_you_at: Option<Vec<i64>>,
-    /// Each label's open items, by its id, over the whole queue whatever narrows the view. None
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from an older box; for its sidebar view we fill these from the known open rows.
+    /// Each label's open items across the whole queue, when counts were requested.
     #[serde(default)]
     pub labels_open: Option<HashMap<String, usize>>,
     /// The whole queue's open items, whatever narrows the view (None as for `labels_open`).
@@ -140,18 +133,14 @@ pub struct Counts {
     #[serde(default)]
     pub no_label_open: Option<usize>,
     /// The open items left by every narrowing but the statuses picked (the Open chip's count).
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// None from an older box.
     #[serde(default)]
     pub open_matching: Option<usize>,
     /// Each status's items after every narrowing, the statuses picked too (`statuses` leaves
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// those out). None from an older box, which never narrows by status.
+    /// those out).
     #[serde(default)]
     pub selected_statuses: Option<HashMap<String, usize>>,
     /// The rail's count: the Needs you items that changed since the Work Queue was last opened on
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// that computer, as the box keeps it (#5622). None from a box from before it.
+    /// that computer, as the box keeps it (#5622).
     #[serde(default)]
     pub badge: Option<usize>,
 }
@@ -209,35 +198,6 @@ pub struct Note {
     pub mentions: Vec<Mention>,
     #[serde(default, rename = "replyTo")]
     pub reply_to: Option<f64>,
-}
-
-/// Something that happened to an item, as its box keeps its history: its `kind` (created, moved,
-/// done, edited, related, started, stopped…), who did it and when, and what it names.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Event {
-    #[serde(default)]
-    pub at: f64,
-    /// When, as the box words it: "3h ago", "just now".
-    #[serde(default, rename = "atWords")]
-    pub at_words: Option<String>,
-    #[serde(default)]
-    pub by: Who,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub from: Option<String>,
-    #[serde(default)]
-    pub to: Option<String>,
-    #[serde(default)]
-    pub fields: Vec<String>,
-    /// What an edit's properties became, by field.
-    #[serde(default)]
-    pub values: Map<String, Value>,
-    /// The other item a link names, and how they're linked.
-    #[serde(default)]
-    pub item: Option<String>,
-    #[serde(default)]
-    pub relation: Option<String>,
 }
 
 /// How far an item is, and what's being done now.
@@ -496,7 +456,6 @@ pub struct Whole {
     pub told: bool,
     /// That computer answers, but this read didn't bring the rest: read again.
     pub partial: bool,
-    pub events: Vec<Event>,
     pub body: String,
     pub notes: Vec<Note>,
     pub files: Vec<File>,
@@ -506,13 +465,10 @@ pub struct Whole {
     pub can_link_items: bool,
     /// Its notes may be edited and deleted now (`canEditNotes`: not deleted, not on its way).
     pub can_edit_notes: bool,
-    /// Its history in words with its comments, oldest first, as the box says it (#5622). None
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from a box from before it.
-    pub activity: Option<Vec<Activity>>,
+    /// Its history in words with its comments, oldest first, as the box says it (#5622).
+    pub activity: Vec<Activity>,
     /// Its page's main button: the status it closes it in, and its words (`Mark Done`). None
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// where the box says no such button, or from a box from before it.
+    /// where the box says no such button.
     pub finish: Option<Finish>,
     /// When the first of its ages next reads otherwise, by the box (ms): read again then while
     /// it's open. None where it has none, or from a box from before it.
@@ -603,9 +559,7 @@ pub struct QueueSaid {
     /// How many more each status (by its id; `removed` for Deleted) has than it lists: asked for
     /// as the list is scrolled to them.
     pub more: HashMap<String, usize>,
-    /// What the list says when it lists nothing, for what narrowed it (#5622). None from a box
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from before it.
+    /// What the list says when it lists nothing, for what narrowed it (#5622).
     pub empty: Option<String>,
 }
 
@@ -769,40 +723,7 @@ impl BoxClient {
     /// Every queue on the box and on each other of your computers, with the box's counts (of all
     /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
-        let mut said = self.queue_view(&Narrow::default().route())?;
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // Compatibility with older boxes (including beta.57, which omits these two counts
-        // when a peer's last summary is incomplete). Only the unfiltered view can supply them.
-        // Retire this fallback once every supported box supplies both counts.
-        if said.counts.labels_open.is_none() {
-            let open = |id: &str, statuses: &[Status]| id != "removed" && statuses.iter()
-                .find(|status| status.id == id).is_none_or(|status| !status.closed);
-            // If open rows were paged, ask only further down those statuses, not the entire
-            // closed history. Keep the first page for drawing. A failed read leaves the known
-            // rows countable rather than hiding the sidebar again.
-            let more: std::collections::BTreeMap<_, _> = said.more.iter()
-                .filter(|(status, _)| open(status, &said.statuses))
-                .map(|(status, count)| (status.clone(), PAGE.saturating_add(*count)))
-                .collect();
-            let further = if more.is_empty() {
-                None
-            } else {
-                self.queue_view(&Narrow { more, ..Narrow::default() }.route()).ok()
-            };
-            let known = further.as_ref().unwrap_or(&said);
-            let labels_open = known.counts.labels_open.clone().unwrap_or_else(|| {
-                known.labels.iter().map(|label| {
-                    let count = known.items.iter().filter(|item| open(&item.status, &known.statuses) && item.labels.contains(&label.id)).count();
-                    (label.id.clone(), count)
-                }).collect()
-            });
-            // Both fallback counts come from the same read, even if an item changed meanwhile.
-            let open_total = known.counts.open_total.unwrap_or(known.counts.open);
-            said.counts.labels_open = Some(labels_open);
-            said.counts.open_total.get_or_insert(open_total);
-        }
-        said.counts.open_total.get_or_insert(said.counts.open);
-        Ok(said)
+        self.queue_view(&Narrow::default().route())
     }
 
     /// The Work Queue opened on this computer: its rail's count starts again from now
@@ -857,7 +778,6 @@ impl BoxClient {
             item,
             told: said.get("told").and_then(Value::as_bool).unwrap_or(false),
             partial: said.get("partial").and_then(Value::as_bool).unwrap_or(false),
-            events: read_all(said.get("events")),
             body: said.get("body").and_then(Value::as_str).unwrap_or_default().to_owned(),
             notes: read_all(said.get("notes")),
             files: read_all(said.get("files")),
@@ -866,7 +786,7 @@ impl BoxClient {
             relations: read_all(said.get("itemRelations")),
             can_link_items: said.get("canLinkItems").and_then(Value::as_bool).unwrap_or(false),
             can_edit_notes: said.get("canEditNotes").and_then(Value::as_bool).unwrap_or(false),
-            activity: said.get("activity").filter(|activity| activity.is_array()).map(|activity| read_all(Some(activity))),
+            activity: read_all(said.get("activity")),
             finish: said.get("finish").cloned().and_then(|finish| serde_json::from_value(finish).ok()),
             words_change_at: said.get("wordsChangeAt").and_then(Value::as_f64),
         })

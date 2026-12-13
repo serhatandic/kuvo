@@ -7879,8 +7879,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    // The queue seen, so its icon shows only what these shots mark.
-                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
                     // (The Bots list read once, so the rail knows what's new there.)
                     workspace.show_area(Area::Bots, window, cx);
                     workspace.show_area(open, window, cx);
