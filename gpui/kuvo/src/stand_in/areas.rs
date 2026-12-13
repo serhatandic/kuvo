@@ -246,6 +246,8 @@ pub enum UsageSample {
     /// One Antigravity account just read by a ↻ while it wasn't running (#5305), with the numbers
     /// the Mac mini's ↻ read on Dec 9: Gemini's week nearly used, Claude and GPT's barely.
     CardsRead,
+    /// Only Claude and GPT Weekly came back on refresh.
+    CardsMixed,
     /// The Cards sample with each ring's own state (#5803): Antigravity's readings three hours old,
     /// Claude's and Codex's current.
     CardsOneOld,
@@ -341,7 +343,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -971,7 +973,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1122,7 +1124,7 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
 fn updated(rows: &mut [Value], rail: &mut Value) {
     for row in rows.iter_mut() {
         let newest = row["windows"].as_array().into_iter().flatten().filter_map(|window| window["read"].as_f64()).max_by(f64::total_cmp);
-        if let Some(read) = newest.filter(|_| row["card"].is_object() && row["card"].get("asOf").is_none()) {
+        if let Some(read) = newest.filter(|_| row["card"].is_object() && row["card"].get("asOf").is_none() && !row["card"]["lines"].as_array().into_iter().flatten().any(|line| line["stale"] == true)) {
             row["card"]["updated"] = json!([{ "text": "Updated ", "at": read, "as": "ago", "tone": "faint" }]);
         }
     }
@@ -1439,7 +1441,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let rail = json!([single(&only), single(&codex)]);
             (vec![only, codex], rail)
         }
-        UsageSample::CardsRead => {
+        UsageSample::CardsRead | UsageSample::CardsMixed => {
             let mut lines = vec![
                 window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, false),
                 window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, false),
@@ -1447,7 +1449,6 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 window("gemini-weekly", "Gemini · Weekly", 0.90, 3.2 * DAY, 10080, None, false),
             ];
             for (window, line) in &mut lines {
-                window["read"] = json!(now - 0.5 * MINUTE);
                 line["title"] = window["title"].clone();
                 // (Its parts, under a heading of its group, as the box says them: #5785.)
                 let title = window["title"].as_str().unwrap_or_default().to_owned();
@@ -1463,7 +1464,24 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             lines.swap(0, 2);
             lines.swap(1, 3);
-            let only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", lines, json!({ "title": "Antigravity", "name": "Pro" }));
+            let mixed = sample == UsageSample::CardsMixed;
+            let ages = if mixed { [40., 52., 40., 0.] } else { [1., 1., 1., 0.] };
+            for ((window, line), minutes) in lines.iter_mut().zip(ages) {
+                let read = now - minutes * MINUTE;
+                window["read"] = json!(read);
+                line["age"] = json!({"at":read,"as":"age","text":" old"});
+                if minutes >= 30. {
+                    line["stale"] = json!(true);
+                } else {
+                    line["freshUntil"] = json!(read + 30. * MINUTE);
+                }
+            }
+            let mut only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", lines, json!({ "title": "Antigravity", "name": "Pro" }));
+            only["card"]["freshness"] = json!([
+                {"at":if mixed { now } else { now + 29. * MINUTE },"header":"1 of 4 limits current","current":"Current"},
+                {"at":now + 30. * MINUTE,"header":"No current readings"}
+            ]);
+            say_ring_states(&mut only, now);
             let rail = json!([single(&only)]);
             (vec![only], rail)
         }
