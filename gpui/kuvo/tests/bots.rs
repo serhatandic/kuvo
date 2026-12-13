@@ -429,6 +429,9 @@ fn personality_and_model_are_picked_from_what_the_box_offers(cx: &mut TestAppCon
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "model-effort-xhigh"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last(), Some(&json!({ "model": { "providerID": "openai", "id": "gpt-6" } })));
     assert_eq!(page.read_with(cx, |page, _| page.bot().and_then(|bot| bot.model.as_ref().map(|model| model.id.clone()))), Some("gpt-6".into()));
 }
@@ -459,6 +462,9 @@ fn profile_rows_share_cards_and_model_uses_the_provider_mark(cx: &mut TestAppCon
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
+    assert!(shown(cx, "model-effort-xhigh"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     assert!(shown(cx, "bot-model-provider-openai") && !shown(cx, "bot-model-provider-anthropic"));
 }
 
@@ -840,7 +846,7 @@ fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
     assert!(shown(cx, "new-model-value-GPT-6"));
-    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-picker"));
     assert!(shown(cx, "model-effort-default") && shown(cx, "model-effort-xhigh") && !shown(cx, "model-effort-max"), "its model's own efforts");
     click(cx, "model-effort-xhigh");
     assert!(shown(cx, "new-model-value-GPT-6 · Extra"), "the effort shows beside it");
@@ -849,17 +855,17 @@ fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
     click(cx, "model-row-openai/gpt-6");
     assert!(shown(cx, "new-model-value-GPT-6 · Extra"));
     // Another, with no efforts of its own, has none to pick and carries none over.
-    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-picker"));
     click(cx, "model-rail-google");
     click(cx, "model-row-google/gemini-3-pro");
     assert!(shown(cx, "new-model-value-Gemini 3 Pro"));
-    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-picker"));
     assert!(shown(cx, "model-reasoning") && !shown(cx, "model-effort-default"));
     // Back to GPT-6: at its own until one's picked.
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
     assert!(shown(cx, "new-model-value-GPT-6"));
-    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-picker"));
     assert!(shown(cx, "model-effort-default"));
     click(cx, "model-effort-high");
     click(cx, "new-create");
@@ -876,7 +882,7 @@ fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
     click(cx, "new-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
-    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-picker"));
     click(cx, "model-effort-low");
     click(cx, "new-model-menu");
     click(cx, "model-effort-default");
@@ -1031,7 +1037,6 @@ fn its_effort_is_picked_from_its_models_own_and_sent_alone(cx: &mut TestAppConte
     click(cx, "bot-model-menu");
     click(cx, "model-rail-google");
     click(cx, "model-row-google/gemini-3-pro");
-    click(cx, "bot-model-menu");
     assert!(shown(cx, "model-picker") && !shown(cx, "model-effort-default"));
 }
 
@@ -1638,4 +1643,18 @@ fn a_bot_whose_making_never_finished_says_so_offers_only_delete_and_a_refused_de
     click(cx, "bot-delete-button");
     click(cx, "sheet-save");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_docs").len(), 1);
+}
+
+
+#[gpui::test]
+fn flow_edit_bot_picks_model_and_thinking_together(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand.clone());
+    bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    click(cx, "model-effort-high");
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(bodies(&stand, "PATCH", "kuvo/bots/bot_mira"), vec![json!({"model":{"providerID":"openai","id":"gpt-6"},"effort":"high"})]);
 }

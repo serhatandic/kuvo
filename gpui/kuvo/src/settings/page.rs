@@ -239,7 +239,6 @@ impl SettingsView {
             let selector = format!("{key}-tags");
             div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S4).text_ui(TypeSize::Small).text_color(c.text_muted).children(tags)
         });
-        let why_selector = format!("{key}-why");
         let needs_you = format!("{key}-needs-you");
         // A row that needs you (a sign-in that ended): the box's line as the one notice inside it;
         // else its quiet line.
@@ -254,6 +253,7 @@ impl SettingsView {
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
             }
         });
+        let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason());
         let mut drawn = ListRow::new(SharedString::from(key.clone()), title).selector(key).in_card(first, last);
         // A folded line: its chevron in the gutter before it, pressed whole to open or fold it.
         if let Some((open, _)) = &folds {
@@ -270,18 +270,7 @@ impl SettingsView {
         }
         // Why it can't be changed from here, in the box's words: drawn, never hidden.
         if let Some(why) = why {
-            drawn = drawn.below(
-                div()
-                    .debug_selector(move || why_selector)
-                    .pt(space::S0_5)
-                    .flex()
-                    .items_start()
-                    .gap(space::S1)
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_faint)
-                    .child(div().pt(px(2.)).child(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_faint)))
-                    .child(div().flex_1().min_w_0().child(why)),
-            );
+            drawn = drawn.below(why);
         }
         if let Some(notice) = notice {
             drawn = drawn.below(notice);
@@ -402,7 +391,7 @@ impl SettingsView {
         let c = cx.theme().colors.clone();
         let Row { key, title, detail, tone, why, control, .. } = row;
         let selector = key.clone();
-        let why = why.map(|why| div().debug_selector({ let key = key.clone(); move || format!("{key}-why") }).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_faint).child(why));
+        let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).reason());
         let body: AnyElement = match control {
             Control::Parts { parts, actions, busy, open, expand } => {
                 let buttons = self.buttons(&key, actions, cx);
@@ -545,6 +534,9 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
+                if at.row == "new-model" && let Some(chip) = self.session_chip(cx) {
+                    return chip;
+                }
                 let this = cx.entity().downgrade();
                 crate::model_picker::setting_button(
                     key,

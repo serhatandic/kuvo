@@ -1229,7 +1229,10 @@ impl BotsView {
             Act::SetPersonality(personality) => {
                 self.change("bot-personality", BotChange { personality: Some(personality), ..BotChange::default() }, cx);
             }
-            Act::SetModel(model) => self.change("bot-model", BotChange { model: Some(model), ..BotChange::default() }, cx),
+            Act::SetModel(mut model) => {
+                let effort = model.variant.take().map(Some);
+                self.change("bot-model", BotChange { model: Some(model), effort, ..BotChange::default() }, cx);
+            }
             Act::Delete => self.open_editor(Sheet::Delete, None),
             Act::New => cx.emit(BotsEvent::Select(Some("new".into()))),
             Act::PickTemplate(template) => self.pick_template(template, cx),

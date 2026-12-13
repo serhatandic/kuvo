@@ -335,8 +335,7 @@ impl Service {
             }
         }
         entry.account = account;
-        let complete_claude_read = entry.account.service == Provider::Claude
-            && !windows.is_empty()
+        let complete_read = !windows.is_empty()
             && windows.iter().all(|w| w.source == super::super::readings::Source::Usage)
             && facts.as_ref().is_some_and(|facts| !facts.partial && facts.problem.is_none());
         if let Some(started) = maker_started {
@@ -458,8 +457,9 @@ impl Service {
                 }
             } else {
                 // A successful reading replaces its old maker windows. A turn-only
-                // window stays, and a partial read keeps missing future windows (or
-                // a reset-less one for just one read, even across restart).
+                // window stays, and a partial read keeps missing windows, even once
+                // they reset: only a complete read says a limit is gone. (A reset-less
+                // one stays for just one read, even across restart.)
                 let present = windows
                     .iter()
                     .map(Window::limit_key)
@@ -477,10 +477,7 @@ impl Service {
                             && (entry.account.service != Provider::Claude
                                 || maker_started.is_some_and(|started| trail.current.read >= started))
                         || facts.partial
-                            && trail
-                                .current
-                                .resets_at
-                                .map_or(!before.contains(id), |at| at > now)
+                            && (trail.current.resets_at.is_some() || !before.contains(id))
                 });
                 entry.partial_missing = if facts.partial {
                     missing
@@ -488,13 +485,11 @@ impl Service {
                     BTreeSet::new()
                 };
                 let mut facts = facts;
-                if entry.account.service == Provider::Claude {
-                    facts.window_set_read = if complete_claude_read {
-                        facts.checked
-                    } else {
-                        entry.facts.window_set_read
-                    };
-                }
+                facts.window_set_read = if complete_read {
+                    facts.checked
+                } else {
+                    entry.facts.window_set_read
+                };
                 if facts.partial && !entry.no_allowance() {
                     if facts.balance.is_none() && entry.facts.balance.is_some() {
                         facts.balance = entry.facts.balance.clone();

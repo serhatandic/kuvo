@@ -734,6 +734,9 @@ either from the step's text; from older boxes they show no answer and no time.
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
+A failed step of one of Kuvo's integration tools carries `integration`, the integration's id. It
+doesn't say why the call failed: whether a sign-in is missing is the row of the conversation's
+computer in `GET kuvo/marketplace/apps/:id?computer=` (`signIns`), never the step's error text.
 
 ### An agent's to-do list
 
@@ -1345,7 +1348,8 @@ What a client must know that the routes don't say.
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
-  pin or read its receipt at `GET kuvo/data/edits/:operation`. On 409, read the card again.
+  pin; only its receipt, at `GET kuvo/data/edits/:operation`, says one was refused. One still
+  `pending` may yet be accepted, however long it's been. On 409, read the card again.
   An absent or signed-out account's stored pin is ignored.
   `selected` is the box's initial row suggestion. Opening another row has no bearing on the
   saved pin. `card.insights`
@@ -1356,8 +1360,10 @@ What a client must know that the routes don't say.
   10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
   item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
   `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
-  where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
-  when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
+  unless every limit is current. From each `card.freshness[].at`, replace the time with its
+  `header` and show its `current` label beside lines still within their `freshUntil`. Otherwise
+  show the line’s `age` word (short elapsed time since `at`, then `text`). Older clients can
+  still use `asOf` when all readings are stale (`rows[].card.stale: true`). `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). On app wake or focus, send `POST …/limits/attention` with
   `{}` for a passive read without starting coding agents; older computers do not have this
@@ -1538,8 +1544,16 @@ Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from 
 and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
 Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
 For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
-`data.conversationCaps.rows`; PUT the same URL with `{window,value,based}` (window
-`session` or `weekly`, a row choice ID, its version). A 409 requires rereading.
+`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
+`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
+`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
+draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
+`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
+`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
+`{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
+`inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
+answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
-A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection;
+A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
+optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;
 draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.

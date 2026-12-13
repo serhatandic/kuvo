@@ -129,6 +129,10 @@ impl ToolWords {
                 let (cancel_summary, queue_number) = tool_reply_fields(name, state);
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
+                let integration = native_error
+                    .then(|| kuvo_store::own_tools::integration(name, &state["input"]))
+                    .flatten()
+                    .map(str::to_owned);
                 let send_result = is_send.then(|| {
                     step["id"].as_str().and_then(|id| sends.get(id))
                         .and_then(|result| serde_json::from_value::<SendResult>(result.clone()).ok())
@@ -160,6 +164,9 @@ impl ToolWords {
                 }
                 if let Some(at) = wake_at {
                     step["wakeAt"] = Value::from(at);
+                }
+                if let Some(integration) = integration {
+                    step["integration"] = Value::String(integration);
                 }
                 if let Some(result) = send_result {
                     // The stored transcript and the agent's reply stay as they were.
@@ -786,6 +793,32 @@ mod send_result_tests {
         assert_eq!(failure(0)["error"], "1 passed\n2 passed\n");
         assert_eq!((failure(1)["reason"].clone(), failure(1)["error"].clone()), (json!("stopped"), json!("Stopped.")));
         assert_eq!(failure(2)["error"], "exit code 2");
+    }
+
+    // An integration's step that failed names the integration by its id, whatever its error says,
+    // so a client can ask its computer how that integration's sign-in stands there. One that went
+    // through, and another server's tool, name none.
+    #[tokio::test]
+    async fn a_failed_integration_step_names_its_integration() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let call = json!({"integration":"linear","tool":"search","arguments":{"query":"sign in"}});
+        let step = |id: &str, name: &str, status: &str, input: &serde_json::Value| {
+            let mut state = json!({"status":status,"input":input,"content":[{"type":"text","text":"Any words."}]});
+            if status == "error" { state["error"] = json!("Any words."); }
+            json!({"type":"tool","id":id,"name":name,"state":state})
+        };
+        let rows = engine.shown_rows("ses_calls", vec![json!({
+            "type":"assistant","id":"msg_calls","content":[
+                step("call_1", "mcp__kuvo__integration_call", "error", &call),
+                step("call_2", "kuvo_integration_notion__fetch", "error", &json!({})),
+                step("call_3", "mcp__kuvo__integration_call", "completed", &call),
+                step("call_4", "mcp__linear__search", "error", &call),
+            ]
+        })]).await;
+        let named = |n: usize| rows[0]["content"][n].get("integration").cloned();
+        assert_eq!((named(0), named(1)), (Some(json!("linear")), Some(json!("notion"))));
+        assert_eq!((named(2), named(3)), (None, None));
     }
 
     // A saved Codex tool step whose harness added its schema to the refusal.

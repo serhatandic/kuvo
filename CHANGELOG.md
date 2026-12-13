@@ -6,10 +6,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When only some usage limits are current, the card shows how many and how old each earlier reading is.
+
+- Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
+
+- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
+- When an integration call fails because the computer running your conversation needs you to sign in, choose Sign In under the failed step to open that computer’s row. The browser opens here when you choose Sign In on the row.
+
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.
 
 - When a session asks a bot that started it for permission or an answer, only the bot gets notified. You can still answer in the session.
 
+- Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card, which shows how much is used and where it pauses, and says when a stricter cap applies. Waiting messages say whose cap paused them, and Send Now still sends one past it.
+- When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
+- If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
 - The model picker groups OpenCode providers under its mark and shows which provider you’re using. General models come first, with speed variants directly below their base model and specialized models last.
 
@@ -31,6 +42,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
+- Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
@@ -40,6 +52,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
 - Claude Code no longer answers a finished background task a second time when Kuvo updates right after its first answer.
+- When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
+- When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
@@ -50,6 +64,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Unfinished answers in conversations and group chats survive a temporary failure to read the conversation.
 - Refreshing Antigravity usage updates every limit it reports. Limits you hadn't used yet, or whose reset time shifted by a second, no longer stay grey with an old time.
 - You can preview and install larger GitHub skills, including from a link to a file inside the skill. Your other computers get the full skill when they update.
+- The usage ring no longer shows an account as having room when one of its limits has reset and hasn't been read since. It stays grey until that limit is read again.
 
 - In narrow conversations, the usage limit label shortens so you can read when work resumes.
 

@@ -218,6 +218,12 @@ impl StandIn {
         let mut page = match id {
             "accounts" => self.accounts_page(),
             "models" => self.models_page(),
+            "new-sessions" => {
+                let mut page = self.inside(Request::get("kuvo/settings/new-sessions"));
+                let offered = self.inside(Request::get("kuvo/models/offered"));
+                page["groups"][0]["note"] = json!(kuvo_protocol::settings_pages::new_sessions::start_note(&offered));
+                page
+            }
             "usage" => self.usage_page(),
             _ => self.inside(Request::get(format!("kuvo/settings/{id}"))),
         };
@@ -310,7 +316,10 @@ impl StandIn {
             None => json!({ "id": id, "title": title, "line": "Couldn’t read this setting.", "kind": "status", "tone": "warning", "revision": "r1" }),
         }).collect();
         let name = self.state().name();
-        json!({ "id": "usage", "title": "Usage", "groups": [{ "id": "notices", "title": "Notices", "note": format!("Sent by {name}, to every app that connects to it."), "rows": rows }] })
+        let mut groups = vec![json!({ "id": "notices", "title": "Notices", "note": format!("Sent by {name}, to every app that connects to it."), "rows": rows })];
+        let more = self.state().settings.usage_groups.clone();
+        groups.extend(more);
+        json!({ "id": "usage", "title": "Usage", "groups": groups })
     }
 }
 

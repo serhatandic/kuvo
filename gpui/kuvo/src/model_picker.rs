@@ -44,7 +44,7 @@ use kuvo_ui::{
     },
 };
 
-actions!(model_picker, [Next, Previous, Pick, Close, NextRail, PreviousRail, Row1, Row2, Row3, Row4, Row5, Row6, Row7, Row8, Row9]);
+actions!(model_picker, [Next, Previous, ToReasoning, ToModels, Pick, Close, NextRail, PreviousRail, Row1, Row2, Row3, Row4, Row5, Row6, Row7, Row8, Row9]);
 
 const CONTEXT: &str = "ModelPicker";
 
@@ -57,6 +57,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("down", Next, c),
             KeyBinding::new("up", Previous, c),
             KeyBinding::new("enter", Pick, c),
+            KeyBinding::new("right", ToReasoning, c),
+            KeyBinding::new("left", ToModels, c),
             KeyBinding::new("escape", Close, c),
             KeyBinding::new("alt-down", NextRail, c),
             KeyBinding::new("alt-up", PreviousRail, c),
@@ -453,6 +455,13 @@ pub struct Reasoning {
     pub default: bool,
 }
 
+/// Settings uses the computer's own choices even when the fallback model is automatic.
+pub(crate) struct SessionDefaults {
+    pub agent: Rc<dyn Fn(kuvo_ui::menu::PopoverMenuHandle) -> AnyElement>,
+    pub levels: Vec<(String, String)>,
+    pub thinking: String,
+}
+
 /// The conversation's permissions, at the bottom's right (the composer's): its mode as its box
 /// shows it, and what picking one does.
 #[derive(Clone)]
@@ -489,6 +498,13 @@ pub struct ModelPicker {
     shown: Shown,
     rows: Vec<Row>,
     selected: Option<usize>,
+    effort_highlight: Option<usize>,
+    defaults: Option<SessionDefaults>,
+    agent_menu: kuvo_ui::menu::PopoverMenuHandle,
+    // Save an existing conversation or bot in one request when the picker
+    // closes, so two rapid picks can't race or lose the second change.
+    save_together: bool,
+    pending_model: Option<ModelRef>,
     scroll: UniformListScrollHandle,
     /// The providers whose every model shows ("Show more"), by rail id.
     expanded: std::collections::HashSet<SharedString>,
@@ -597,6 +613,11 @@ impl ModelPicker {
             shown,
             rows: Vec::new(),
             selected: None,
+            effort_highlight: None,
+            defaults: None,
+            agent_menu: Default::default(),
+            save_together: false,
+            pending_model: None,
             scroll: UniformListScrollHandle::new(),
             expanded: Default::default(),
             searching: None,
@@ -650,6 +671,19 @@ impl ModelPicker {
             picker.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         picker
+    }
+
+    pub(crate) fn save_together(mut self, together: bool) -> Self {
+        self.save_together = together;
+        self
+    }
+
+    pub(crate) fn set_defaults(&mut self, defaults: SessionDefaults) {
+        let changed = self.defaults.as_ref().is_none_or(|old| old.levels != defaults.levels || old.thinking != defaults.thinking);
+        self.defaults = Some(defaults);
+        if changed && self.effort_highlight.is_some() {
+            self.highlight_effort();
+        }
     }
 
     /// Reasoning on the right: the current model's efforts, `on_effort` told the one picked
@@ -843,6 +877,7 @@ impl ModelPicker {
         self.side = side;
         self.note = note;
         let catalog = self.leave_out(catalog);
+        let current = self.pending_model.clone().or(current);
         let current_changed = self.current != current;
         self.current = current;
         self.follow_catalog_rail(&catalog);
@@ -1042,6 +1077,7 @@ impl ModelPicker {
     }
 
     fn choose(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.effort_highlight = None;
         self.shown = shown;
         self.accounts_open = false;
         self.permissions_open = false;
@@ -1060,6 +1096,7 @@ impl ModelPicker {
         if query == self.query {
             return;
         }
+        self.effort_highlight = None;
         self.run_search(query, window, cx);
     }
 
@@ -1108,6 +1145,12 @@ impl ModelPicker {
             }
             return;
         }
+        if let Some(at) = self.effort_highlight {
+            let count = self.levels().len();
+            self.effort_highlight = (count > 0).then(|| at.saturating_add_signed(by).min(count - 1));
+            cx.notify();
+            return;
+        }
         if self.rows.is_empty() {
             return;
         }
@@ -1147,19 +1190,57 @@ impl ModelPicker {
     }
 
     fn pick_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_model(row, true, window, cx);
+    }
+
+    fn select_model(&mut self, row: usize, finish: bool, window: &mut Window, cx: &mut Context<Self>) {
         // (Rows hidden behind what's said instead of them aren't picked, by Return or ⌘1.)
         if self.notice.is_some() {
             return;
         }
-        let Some(row) = self.rows.get(row).copied() else { return };
-        let picked = match row {
+        let Some(kind) = self.rows.get(row).copied() else { return };
+        let picked = match kind {
             Row::Unset => None,
             Row::Model(ix) => Some(self.catalog.entries[ix].reference.clone()),
             Row::More => return self.show_more(cx),
         };
-        let on_pick = self.on_pick.clone();
+        let same = picked.as_ref().zip(self.current.as_ref()).is_some_and(|(pick, current)| pick.provider_id == current.provider_id && pick.id == current.id);
+        if !same {
+            self.current = picked.clone();
+        }
+        self.selected = Some(row);
+        if !same && self.save_together {
+            self.pending_model = picked.clone();
+        }
+        if finish || self.reasoning_shown().is_none() || picked.is_none() && self.defaults.is_none() {
+            self.finish(window, cx);
+        } else {
+            self.highlight_effort();
+            cx.notify();
+        }
+        if !self.save_together {
+            (self.on_pick.clone())(self.current.clone(), window, cx);
+        }
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
-        on_pick(picked, window, cx);
+        if let Some(model) = self.pending_model.take() {
+            (self.on_pick.clone())(Some(model), window, cx);
+        }
+    }
+
+    fn highlight_effort(&mut self) {
+        let levels = self.levels();
+        self.effort_highlight = levels.iter().position(|(_, _, checked)| *checked).or_else(|| (!levels.is_empty()).then_some(0));
+    }
+
+    fn to_reasoning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reasoning_shown().is_none() || self.accounts_open || self.searching.is_some() {
+            cx.propagate();
+        } else if self.effort_highlight.is_none() && let Some(row) = self.selected {
+            self.select_model(row, false, window, cx);
+        }
     }
 
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1167,6 +1248,12 @@ impl ModelPicker {
             let listed = self.accounts_listed(rail);
             if let Some(at) = listed.iter().find(|ix| **ix == self.account_highlight).or(listed.first()).copied() {
                 self.choose_account(rail, at, window, cx);
+            }
+            return;
+        }
+        if let Some(at) = self.effort_highlight {
+            if let Some((effort, _, _)) = self.levels().into_iter().nth(at) {
+                self.pick_effort(effort, window, cx);
             }
             return;
         }
@@ -1188,13 +1275,17 @@ impl ModelPicker {
         } else if self.accounts_open {
             self.close_accounts(window, cx);
         } else {
-            cx.emit(DismissEvent);
+            self.finish(window, cx);
         }
     }
 
     fn pick_effort(&mut self, effort: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reasoning) = self.reasoning_shown().cloned() else { return };
-        let unchanged = self.current.as_ref().is_some_and(|current| current.variant == effort);
+        if let Some(model) = self.pending_model.as_mut() {
+            model.variant = effort;
+            return self.finish(window, cx);
+        }
+        let unchanged = self.defaults.is_none() && self.current.as_ref().is_some_and(|current| current.variant == effort);
         cx.emit(DismissEvent);
         if !unchanged {
             (reasoning.on_effort)(effort, window, cx);
@@ -1326,7 +1417,7 @@ impl ModelPicker {
             Some(reason) if reason != "fullAccessOff" => return,
             Some(_) => {
                 let pick = permissions.pick.clone();
-                cx.emit(DismissEvent);
+                self.finish(window, cx);
                 pick(approval, window, cx);
             }
             None => {
@@ -1346,6 +1437,7 @@ impl ModelPicker {
             if *hovered {
                 view.update(cx, |this, cx| {
                     if this.selected != Some(row) {
+                        this.effort_highlight = None;
                         this.selected = Some(row);
                         cx.notify();
                     }
@@ -1368,7 +1460,7 @@ impl ModelPicker {
         range
             .filter_map(|row| {
                 let kind = *self.rows.get(row)?;
-                let selected = self.selected == Some(row);
+                let selected = self.effort_highlight.is_none() && self.selected == Some(row);
                 if kind == Row::More {
                     return Some(
                         PickerItem::new(SharedString::from("model-show-more"), "Show more")
@@ -1387,7 +1479,7 @@ impl ModelPicker {
                             let rail = &self.catalog.rails[entry.rail];
                             (rail.mark, rail.color)
                         });
-                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, unset.chosen, None, false)
+                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, self.current.is_none() && (unset.chosen || self.defaults.is_some()), None, false)
                     }
                     Row::Model(ix) => {
                         let entry = &self.catalog.entries[ix];
@@ -1423,7 +1515,7 @@ impl ModelPicker {
                     .checked(current)
                     .checked_selector("model-current")
                     .on_hover(Self::follow_pointer(row, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_row(row, window, cx)));
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| this.select_model(row, event.click_count() >= 2, window, cx)));
                 let item = if unset_row { item.label_selector(format!("model-unset-says-{name}")) } else { item };
                 // (An account's plan is cut before its login.)
                 let item = if account { item.end_kept() } else { item };
@@ -1624,32 +1716,36 @@ impl ModelPicker {
         Some(if filter { picker.search(kuvo_ui::SearchField::new("model-account-filter", &self.account_filter).bare().dense()) } else { picker }.into_any_element())
     }
 
-    /// Reasoning, on the right: the current model's efforts (and "Default" where the choice can be
-    /// left to it), the one picked checked; the model's name over them.
+    /// One list for both keyboard navigation and drawing.
+    fn levels(&self) -> Vec<(Option<String>, String, bool)> {
+        if let Some(defaults) = &self.defaults {
+            return defaults.levels.iter().map(|(id, title)| (Some(id.clone()), title.clone(), *id == defaults.thinking)).collect();
+        }
+        let Some(entry) = self.current_entry().filter(|entry| !entry.efforts.is_empty()) else { return Vec::new() };
+        let picked = self.current.as_ref().and_then(|current| current.variant.as_ref());
+        let default = self.reasoning_shown().is_some_and(|reasoning| reasoning.default);
+        default.then_some(None).into_iter().chain(entry.efforts.iter().map(Some)).map(|choice| {
+            let title = choice.map(|id| effort_title(id).to_string()).unwrap_or_else(|| "Default".into());
+            (choice.cloned(), title, picked == choice)
+        }).collect()
+    }
+
     fn reasoning_column(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let reasoning = self.reasoning_shown().cloned()?;
+        self.reasoning_shown()?;
         let c = cx.theme().colors.clone();
         let entry = self.current_entry().cloned();
-        let picked = self.current.as_ref().and_then(|current| current.variant.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
-        let level = |id: String, title: String, on: bool, choice: Option<String>, cx: &mut Context<Self>| {
-            PickerItem::new(SharedString::from(format!("model-effort-{id}")), title)
+        for (index, (choice, title, on)) in self.levels().into_iter().enumerate() {
+            let id = choice.as_deref().unwrap_or("default");
+            rows.push(PickerItem::new(SharedString::from(format!("model-effort-{id}")), title)
+                .highlighted(self.effort_highlight == Some(index))
                 .checked(on)
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_effort(choice.clone(), window, cx)))
-                .into_any_element()
-        };
-        match &entry {
-            Some(entry) if !entry.efforts.is_empty() => {
-                let choices = reasoning.default.then_some(None).into_iter().chain(entry.efforts.iter().cloned().map(Some));
-                for choice in choices {
-                    let id = choice.clone().unwrap_or_else(|| "default".to_owned());
-                    let title = choice.as_deref().map(effort_title).unwrap_or_else(|| "Default".into());
-                    let on = picked == choice;
-                    rows.push(level(id, title.to_string(), on, choice, cx));
-                }
-            }
-            Some(_) => rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("This model has no reasoning levels.").into_any_element()),
-            None => rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("Pick a model to choose how hard it thinks.").into_any_element()),
+                .into_any_element());
+        }
+        if rows.is_empty() {
+            let words = if entry.is_some() { "This model has no reasoning levels." } else { "Pick a model to choose how hard it thinks." };
+            rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element());
         }
         Some(
             div()
@@ -1921,7 +2017,8 @@ impl Render for ModelPicker {
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);
         let permissions = self.permissions_button(cx);
-        let bar = (speed.is_some() || permissions.is_some()).then(|| {
+        let agent = self.defaults.as_ref().map(|defaults| (defaults.agent)(self.agent_menu.clone()));
+        let bar = (speed.is_some() || permissions.is_some() || agent.is_some()).then(|| {
             div()
                 .debug_selector(|| "model-picker-bar".into())
                 .flex()
@@ -1930,6 +2027,7 @@ impl Render for ModelPicker {
                 .px(space::S2)
                 .border_t_1()
                 .border_color(c.border)
+                .children(agent)
                 .children(speed)
                 .child(div().flex_1())
                 .children(permissions)
@@ -1942,6 +2040,10 @@ impl Render for ModelPicker {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextRail, _, cx| this.step_rail(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousRail, _, cx| this.step_rail(-1, cx)))
+            .on_action(cx.listener(|this, _: &ToReasoning, window, cx| this.to_reasoning(window, cx)))
+            .on_action(cx.listener(|this, _: &ToModels, _, cx| {
+                if this.effort_highlight.take().is_some() { cx.notify() } else { cx.propagate() }
+            }))
             .on_action(cx.listener(|this, _: &Pick, window, cx| this.pick(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &Row1, window, cx| this.pick_number(0, window, cx)))
@@ -1953,7 +2055,9 @@ impl Render for ModelPicker {
             .on_action(cx.listener(|this, _: &Row7, window, cx| this.pick_number(6, window, cx)))
             .on_action(cx.listener(|this, _: &Row8, window, cx| this.pick_number(7, window, cx)))
             .on_action(cx.listener(|this, _: &Row9, window, cx| this.pick_number(8, window, cx)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                if !this.agent_menu.is_open() { this.finish(window, cx); }
+            }))
             .occlude()
             .relative()
             .flex()
@@ -1997,6 +2101,7 @@ pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChipMode {
     Open,
+    Setting,
     Held,
     Said,
 }
@@ -2037,7 +2142,8 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
     // (A model that can't run here says why where its effort was: the effort's no matter then.)
     let effort = words.unavailable.as_ref().map(|(said, _)| said.clone()).or_else(|| words.effort.clone());
     // In a tight row the name gives up its room first, then the effort (#975).
-    let chip = kuvo_ui::Button::new("model-chip", words.name.clone())
+    let setting = matches!(mode, ChipMode::Setting);
+    let chip = kuvo_ui::Button::new(if setting { "row-new-model-menu" } else { "model-chip" }, words.name.clone())
         .ghost()
         .size(kuvo_ui::ButtonSize::Small)
         .label_size(TypeSize::Small)
@@ -2055,7 +2161,12 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
             _ if shown.holding().is_some() => chip.dot(c.warning),
             _ => chip,
         });
-    if said { chip.said() } else { chip.tooltip_keys("⇧⌘M") }
+    if said { chip.said() } else if setting { chip } else { chip.tooltip_keys("⇧⌘M") }
+}
+
+pub(crate) fn session_button(words: ChipWords, open: impl Fn(&mut Window, &mut App) -> Entity<ModelPicker> + 'static, cx: &App) -> AnyElement {
+    let trigger = chip_trigger(&words, ChipMode::Setting, &cx.theme().colors, cx);
+    kuvo_ui::menu::PopoverMenu::view("row-new-model-popover", trigger, open).align_right().into_any_element()
 }
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,

@@ -374,7 +374,10 @@ pub fn register_refresh<F, Fut, V, Checked>(
         async move {
             let mut changed=service.changes.subscribe();
             let mut setup=service.settings.setup_handle();
-            let mut pins=service.settings.ring_pins().ok();
+            // (A cap typed on another computer moves what a conversation's card says, as a reading does.)
+            let settings=service.settings.clone();
+            let shared=move || (settings.ring_pins().ok(), settings.pause_caps());
+            let mut known=shared();
             let mut follow_setup=true;
             let mut heartbeat=timer_fires::interval(Timer::UsageLimitHeartbeat, std::time::Duration::from_secs(15));
             let mut demand=timer_fires::interval(Timer::UsageDemand, std::time::Duration::from_secs(60));
@@ -391,9 +394,9 @@ pub fn register_refresh<F, Fut, V, Checked>(
                         }
                         watching=setup.changed(), if follow_setup=>{
                             follow_setup=watching;
-                            let current=service.settings.ring_pins().ok();
-                            if current!=pins {
-                                pins=current;
+                            let current=shared();
+                            if current!=known {
+                                known=current;
                                 yield kuvo_server::JsonLine::new(json!({"changed":true}))?;
                             }
                         },

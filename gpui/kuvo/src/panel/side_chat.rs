@@ -22,6 +22,7 @@ pub enum SideChatEvent {
     /// Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on
     /// (`computer`, by its key, where it's another of yours; none: this one).
     Accounts { session: String, computer: Option<String> },
+    Integration { id: String, computer: String },
 }
 
 enum Shown {
@@ -146,6 +147,9 @@ impl SideChatView {
     /// Its session's conversation over `composer`, followed on the computer it's on.
     fn show_session(&mut self, session: String, composer: Entity<Composer>, cx: &mut Context<Self>) {
         let view = cx.new(|cx| ConversationView::new(self.client.clone(), &self.home, self.on_key.as_deref(), session, composer, self.live, cx));
+        cx.subscribe(&view, |_, _, open: &crate::conversation::OpenIntegration, cx| {
+            cx.emit(SideChatEvent::Integration { id: open.id.clone(), computer: open.computer.clone() });
+        }).detach();
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         self.shown = Shown::Session(view);
         #[cfg(feature = "stand-in")]

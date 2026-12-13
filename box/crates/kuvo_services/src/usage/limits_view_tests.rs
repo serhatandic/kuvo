@@ -774,8 +774,7 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
     );
     for (elapsed, stale) in [(CURRENT - 1, false), (CURRENT, true)] {
         let at = NOW + elapsed;
-        let (_, row) = super::super::project(&member.entry, "studio", "Studio", at);
-        let card = card(&member.entry, &row, at, 1, 1);
+        let card = reading_card(&member, at);
         assert_eq!(card.get("stale"), stale.then(|| &Value::Bool(true)));
         assert_eq!(
             card["lines"][0].get("stale"),
@@ -806,8 +805,7 @@ fn card_as_of_uses_the_newest_valid_reading_not_the_expired_window() {
         ],
         Facts::default(),
     );
-    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
-    let card = card(&m.entry, &row, NOW, 1, 1);
+    let card = reading_card(&m, NOW);
     assert_eq!(
         card["asOf"],
         json!([{
@@ -833,6 +831,7 @@ fn menu_rings_reuse_the_card_for_here_and_peer_accounts() {
         );
         let (_, mut row) = super::super::project(&m.entry, key, name, NOW);
         row["boxes"][0]["here"] = json!(here);
+        row["usage"] = usage(&m, NOW);
         row["card"] = card(&m.entry, &row, NOW, 1, 1);
         rows.push(row);
     }
@@ -877,6 +876,7 @@ fn menu_does_not_borrow_another_windows_reset() {
         Facts::default(),
     );
     let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    row["usage"] = usage(&m, NOW);
     row["card"] = card(&m.entry, &row, NOW, 1, 1);
     let menu = crate::limits_menu::MenuLimits::default();
     menu.publish(&[row], NOW);
@@ -905,6 +905,9 @@ fn paced(id: &str, minutes: u32, used: [f64; 4], reset: u64) -> Trail {
 fn card_of(m: &Member, boxes: Value) -> Value {
     let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
     row["boxes"] = boxes;
+    if !m.entry.trails.is_empty() {
+        row["usage"] = usage(m, NOW);
+    }
     card(&m.entry, &row, NOW, 1, 1)
 }
 
@@ -964,7 +967,7 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     assert!(card.get("insights").is_none(), "{card}");
     assert!(card.get("line").is_none(), "{card}");
     assert_eq!(card["tone"], "unknown");
-    assert_eq!(card["note"], "Waiting for a current reading.");
+    assert_eq!(card["freshness"][0]["header"], "2 of 3 limits current");
 
     // An old reading predicts nothing, so names nothing.
     let mut old = member(
@@ -1376,4 +1379,58 @@ fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room(
         assert_eq!(items[0]["pinOptions"], json!(["mini-local", "Serhat"]));
         assert_eq!(items[0]["meter"], json!({"tone":"unknown"}));
     }
+}
+
+fn reading_card(m: &Member, at: u64) -> Value {
+    let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", at);
+    row["usage"] = usage(m, at);
+    card(&m.entry, &row, at, 1, 1)
+}
+
+#[test]
+fn a_partial_read_dates_only_the_one_limit_confirmed() {
+    let m = member("Studio", vec![
+        window("gemini", 300, 0., NOW - 40 * MINUTE, None),
+        window("gemini-week", 10080, 0.98, NOW - 52 * MINUTE, None),
+        window("other", 300, 0., NOW - 40 * MINUTE, None),
+        window("other-week", 10080, 0.1, NOW, None),
+    ], Facts::default());
+    let card = reading_card(&m, NOW);
+    assert!(card["updated"].is_null());
+    assert_eq!(card["freshness"][0]["header"], "1 of 4 limits current");
+    assert_eq!(card["freshness"][0]["current"], "Current");
+    assert!(card["note"].is_null());
+    for line in card["lines"].as_array().unwrap() {
+        let w = &m.entry.trails[line["window"].as_str().unwrap()].current;
+        assert_eq!(line["age"], json!({"at":w.read,"text":" old","as":"age"}));
+        assert_eq!(line.get("freshUntil").is_some(), w.read == NOW);
+    }
+    let old = reading_card(&m, NOW + 40 * MINUTE);
+    assert_eq!(old["freshness"][0]["header"], "No current readings");
+    assert_eq!(old["lines"][3]["age"]["at"], NOW);
+}
+
+#[test]
+fn a_current_card_provides_the_words_for_waking_without_a_new_answer() {
+    let m = member("Studio", vec![
+        window("five", 300, 0., NOW - MINUTE, None),
+        window("week", 10080, 0.1, NOW, None),
+    ], Facts::default());
+    let card = reading_card(&m, NOW);
+    assert_eq!(card["updated"][0]["at"], NOW);
+    assert_eq!(card["freshness"], json!([
+        {"at":NOW + CURRENT - MINUTE,"header":"1 of 2 limits current","current":"Current"},
+        {"at":NOW + CURRENT,"header":"No current readings"}
+    ]));
+}
+
+#[test]
+fn a_late_computers_reading_is_never_current_while_away() {
+    let empty = reading_card(&member("Mini", vec![], Facts::default()), NOW);
+    assert!(empty["updated"].is_null() && empty["freshness"].is_null());
+    let mut m = member("Mini", vec![window("week", 10080, 0.1, NOW - MINUTE, None)], Facts::default());
+    m.away = true;
+    let offline = reading_card(&m, NOW);
+    assert_eq!(offline["freshness"][0]["header"], "No current readings");
+    assert!(offline["updated"].is_null() && offline["lines"][0]["freshUntil"].is_null());
 }

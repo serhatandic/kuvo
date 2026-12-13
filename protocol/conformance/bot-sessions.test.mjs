@@ -989,7 +989,10 @@ test("waiting question news and answered session steps are exact on both compute
         const change = await frame.next();
         assert.equal(change.done,false,"Child never showed as asking");
         const row = change.value.activity?.sessions?.find(row=>row.session==="ses_child"&&row.state==="asking");
-        if (row) return row;
+        if (!row) continue;
+        // The heading over the lead's sessions, as the box words it: whole, and for a narrow card.
+        assert.deepEqual(change.value.activity.words, [{ text: "1 waiting for you", short: "1 waiting", attention: true }]);
+        return row;
       }
     };
     const [before, remoteBefore] = await Promise.all(frames.map(firstAsking));

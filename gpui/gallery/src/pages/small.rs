@@ -79,7 +79,7 @@ fn toggles(settings: &Settings, cx: &mut Context<Gallery>) -> impl IntoElement +
                     .end_slot(Switch::new("sw-sleep", settings.sleep).on_change(set(|s, on| s.sleep = on)))
                     .into_any_element(),
                 ListRow::new("s-locked", "Share usage with your team")
-                    .description("Your organisation decides this")
+                    .below(kuvo_ui::Empty::new("s-locked-why", "Your organisation decides this").icon(IconName::Info).reason())
                     .end_slot(Switch::new("sw-locked", true).disabled(true))
                     .into_any_element(),
                 ListRow::new("s-beta", "Try features before they're finished")

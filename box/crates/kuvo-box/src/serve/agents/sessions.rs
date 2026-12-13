@@ -325,6 +325,15 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn owns_native_opencode<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            match &self.opencode {
+                Some(history) => history.owns_native(id).await,
+                None => Ok(false),
+            }
+        })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
             let active = self.running.as_ref().map(SessionRuns::running);
@@ -1116,6 +1125,16 @@ impl AgentSessionSource for Inventory {
                 None => Ok(None),
             }
         })
+    }
+
+    fn use_line_gate(&self, gate: kuvo_engine::LineGate) {
+        if let Some(runs) = &self.running {
+            runs.use_line_gate(gate);
+        }
+    }
+
+    fn go_on<'a>(&'a self, id: &'a str, goes: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.runs()?.go_on(id, goes).await })
     }
 
     fn line_changes(&self) -> Option<watch::Receiver<u64>> {

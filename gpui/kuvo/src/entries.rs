@@ -339,7 +339,7 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
 /// Whether a tool step failed: one whose box says how its send went, only where it wasn't
 /// delivered (refused, nothing was sent; sent, its step's error is only that delivery couldn't be
 /// confirmed); any other as its status says.
-fn step_failed(content: &Content) -> bool {
+pub(crate) fn step_failed(content: &Content) -> bool {
     match content {
         Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
         Content::Tool { state, .. } => call_status(state).1,
@@ -405,11 +405,14 @@ impl Fold {
     }
 }
 
+pub type SignIns = Rc<dyn Fn(&str, &str, &App) -> Option<AnyElement>>;
+
 /// What a conversation's rows do beyond opening and closing what's in them: open another of your
 /// conversations (one an agent's message is from), whether it waits on you now (a step under way
 /// then is what it waits on, and shows outside its group), and the clock for formatting times.
 #[derive(Clone)]
 pub struct Around {
+    pub sign_ins: Option<SignIns>,
     pub open_session: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Opens a group chat, by its id.
     pub open_group: Rc<dyn Fn(&str, &mut Window, &mut App)>,
@@ -422,7 +425,7 @@ pub struct Around {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, now: time::now_ms() }
     }
 }
 
@@ -480,7 +483,7 @@ pub fn render(
         }
         Entry::Steps { key, items, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
-            steps(key, items, open, toggle, around.waiting, around.now, &sel, looks, cx)
+            steps(key, items, open, toggle, around, &sel, looks, cx)
         }
         Entry::Sent { key, step, part, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
@@ -1271,7 +1274,7 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
                 let nested_sel = |base: &[u32]| sel(&[n as u32, base.first().copied().unwrap_or(0)]);
                 blocks.push(from_agents(&card_key, &sent_letters(step, n), step.time.created, open, toggle.clone(), &Around::none(), &nested_sel, looks, cx));
             }
-            _ => blocks.extend(content_blocks(step, n, n as u32, open, toggle.clone(), false, time::now_ms(), sel, looks, cx)),
+            _ => blocks.extend(content_blocks(step, n, n as u32, open, toggle.clone(), false, &Around::none(), sel, looks, cx)),
         }
     }
     flush_files(&mut pending_files, &mut blocks);
@@ -1378,7 +1381,7 @@ fn made_pictures(step: &Step, n: usize, looks: &Looks, cx: &App) -> Option<AnyEl
 /// A step's thinking or tool step `n`, drawn as item `at` of its row: its line, why it failed and
 /// what it's opened to. `waits`: it's what the conversation waits on you for.
 #[allow(clippy::too_many_arguments)]
-fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waits: bool, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Vec<AnyElement> {
+fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waits: bool, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Vec<AnyElement> {
     let c = &cx.theme().colors;
     let chevron = |opened: bool| kuvo_ui::Disclosure::new(opened).nav();
     let key = format!("{}:{n}", step.id);
@@ -1415,7 +1418,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
-            let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, crate::tool_step::Told::of(&step.content[n]), now);
+            let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, crate::tool_step::Told::of(&step.content[n]), around.now);
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
@@ -1511,6 +1514,9 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     .on_click(move |_, _, cx| toggle(fold.clone(), cx));
             }
             blocks.push(row.into_any_element());
+            if failed && let Some(line) = sign_in_line(&step.content[n], &key, around, cx) {
+                blocks.push(line);
+            }
             if busy && waits {
                 blocks.push(
                     div()
@@ -1627,8 +1633,9 @@ fn folds(items: &[(Rc<Step>, usize)]) -> bool {
 /// failed, or that waits on you, shows under it even while it's folded. Completed
 /// `kuvo_show_file` calls render in the conversation flow without a redundant step line.
 #[allow(clippy::too_many_arguments)]
-fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waiting: bool, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
+    let (waiting, now) = (around.waiting, around.now);
     // What it waits on you for: its last step under way.
     let waits_at = waiting.then(|| last_running_tool(items)).flatten();
     let rendered_files: Vec<Option<&crate::shown_files::ViewModel>> = items.iter().map(|(step, n)| rendered_shown_file(step, *n, looks)).collect();
@@ -1656,7 +1663,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
                 continue;
             }
             flush_files(&mut pending_files, &mut blocks);
-            blocks.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), now, sel, looks, cx));
+            blocks.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
         }
         flush_files(&mut pending_files, &mut blocks);
         return div().w_full().min_w_0().flex().flex_col().gap(GAP).children(blocks).into_any_element();
@@ -1734,7 +1741,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             .iter()
             .enumerate()
             .filter(|(at, _)| rendered_files[*at].is_none())
-            .flat_map(|(at, (step, n))| content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), now, sel, looks, cx))
+            .flat_map(|(at, (step, n))| content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx))
             .collect();
         // Each step, along a line from the group's.
         (!expanded.is_empty()).then(|| div().min_w_0().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).flex().flex_col().gap(GAP).children(expanded).into_any_element())
@@ -1754,12 +1761,12 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
                     // (Its line as its newest step says it: an earlier page's was read before.)
                     let newest = members.last().map_or(&run, |(_, newest)| newest);
                     let at: Vec<usize> = members.iter().map(|(at, _)| *at).collect();
-                    needs_you.push(failed_run(newest, &at, items, open, toggle.clone(), now, sel, looks, cx));
+                    needs_you.push(failed_run(newest, &at, items, open, toggle.clone(), around, sel, looks, cx));
                 }
                 continue;
             }
             if shown_in_group(folded, key, items, at, open, waiting) {
-                needs_you.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), now, sel, looks, cx));
+                needs_you.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
             } else {
                 needs_you.extend(made_pictures(step, *n, looks, cx));
             }
@@ -1778,7 +1785,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
 /// Failed steps of one kind, one after another, as one row (#5631): its box's line, failed, that
 /// opens to each step and why it failed.
 #[allow(clippy::too_many_arguments)]
-fn failed_run(run: &kuvo_box::messages::FailedRun, members: &[usize], items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+fn failed_run(run: &kuvo_box::messages::FailedRun, members: &[usize], items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let fold = Fold::Group(format!("failed-{}", run.key));
     let opened = open.contains(&fold);
@@ -1792,11 +1799,25 @@ fn failed_run(run: &kuvo_box::messages::FailedRun, members: &[usize], items: &[(
     let each = opened.then(|| {
         let steps: Vec<AnyElement> = members.iter().flat_map(|at| {
             let (step, n) = &items[*at];
-            content_blocks(step, *n, *at as u32, open, toggle.clone(), false, now, sel, looks, cx)
+            content_blocks(step, *n, *at as u32, open, toggle.clone(), false, around, sel, looks, cx)
         }).collect();
         div().min_w_0().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).flex().flex_col().gap(GAP).children(steps)
     });
-    div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).children(each).into_any_element()
+    let mut seen = HashSet::new();
+    let sign_ins = members.iter().filter(|_| !opened).filter_map(|at| {
+        let (step, n) = &items[*at];
+        let content = &step.content[*n];
+        let Content::Tool { integration: Some(id), .. } = content else { return None };
+        if !seen.insert(id) { return None; }
+        sign_in_line(content, &format!("{}:{n}", step.id), around, cx)
+    });
+    div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).children(sign_ins).children(each).into_any_element()
+}
+
+fn sign_in_line(content: &Content, key: &str, around: &Around, cx: &App) -> Option<AnyElement> {
+    let Content::Tool { integration: Some(id), .. } = content else { return None };
+    let line = around.sign_ins.as_ref()?(id, key, cx)?;
+    Some(div().ml(UNDER).min_w_0().child(line).into_any_element())
 }
 
 /// A tool step, as a group's line sums it up.

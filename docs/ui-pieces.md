@@ -32,7 +32,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
 - `ListHeader`: a group's heading over its card or rows.
-- `Empty`: what's there when there's nothing, or it can't be done here.
+- `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header.
 - `Divider`: a 1 px line between two things.
 

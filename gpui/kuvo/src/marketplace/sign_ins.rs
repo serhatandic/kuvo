@@ -525,14 +525,14 @@ impl MarketplaceView {
     fn reread_details(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         let (client, id, focus) = (self.client.clone(), sheet.id.clone(), sheet.focus.clone());
-        let wanted = id.clone();
-        let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, focus.as_deref()) });
+        let (wanted, on) = (id.clone(), focus.clone());
+        let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
                 let mut plain = false;
-                if let Some(Sheet::App(sheet)) = &mut this.sheet
-                    && sheet.id == id
+                if this.still_on(&id, focus.as_deref())
+                    && let Some(Sheet::App(sheet)) = &mut this.sheet
                     && let Ok(details) = read
                 {
                     plain = sheet.checklist.close_if_plain && details.item.sign_ins.is_empty();
@@ -565,13 +565,13 @@ impl MarketplaceView {
             return;
         }
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
-        let (id, computer, action_id) = (sheet.id.clone(), row.computer.clone(), action.id.clone());
+        let (id, focus, computer, action_id) = (sheet.id.clone(), sheet.focus.clone(), row.computer.clone(), action.id.clone());
         let on = computer.clone();
         let asked = id.clone();
         self.run(
             move |client| client.app_sign_in_on(&id, &action_id, &computer, None),
             move |this, done, window, cx| match done {
-                Ok(Connected::SignIn(sign_in)) if !this.still_on(&asked) => {
+                Ok(Connected::SignIn(sign_in)) if !this.still_on(&asked, focus.as_deref()) => {
                     // (The sheet was closed or another opened meanwhile: its page isn't opened.)
                     let (client, attempt) = (this.client.clone(), sign_in.attempt);
                     cx.background_executor().spawn(async move { client.cancel_marketplace_sign_in(&asked, &attempt) }).detach();
@@ -586,6 +586,7 @@ impl MarketplaceView {
                     this.reread_app(cx);
                 }
                 Ok(Connected::Done { .. }) => this.reread_app(cx),
+                Err(_) if !this.still_on(&asked, focus.as_deref()) => {}
                 Err(error) => {
                     this.sheet_problem = Some(kuvo_box::accounts::said(&error));
                     this.reread_app(cx);
@@ -596,9 +597,10 @@ impl MarketplaceView {
         );
     }
 
-    /// Whether the open sheet is still the one of integration `id`.
-    fn still_on(&self, id: &str) -> bool {
-        matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.id == id)
+    /// Whether the open sheet is still the one of integration `id`, opened for the same computer's
+    /// sign-in (`focus`, its key; none: for no one computer).
+    pub(super) fn still_on(&self, id: &str, focus: Option<&str>) -> bool {
+        matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.id == id && sheet.focus.as_deref() == focus)
     }
 
     /// A pasted address belongs to the sign-in it was pasted for.
@@ -658,7 +660,7 @@ impl MarketplaceView {
             return;
         }
         sheet.checklist.done = None;
-        let id = sheet.id.clone();
+        let (id, focus) = (sheet.id.clone(), sheet.focus.clone());
         let asked = id.clone();
         self.run(
             move |client| match &picks {
@@ -666,7 +668,7 @@ impl MarketplaceView {
                 None => client.sign_in_all(&id, SignInStep::Start),
             },
             move |this, started, window, cx| match started {
-                Ok(all) if !this.still_on(&asked) => {
+                Ok(all) if !this.still_on(&asked, focus.as_deref()) => {
                     // (The sheet was closed or another opened meanwhile: the run is stopped.)
                     let (client, attempt) = (this.client.clone(), all.attempt);
                     cx.background_executor().spawn(async move { client.sign_in_all(&asked, SignInStep::Cancel { attempt: &attempt }) }).detach();

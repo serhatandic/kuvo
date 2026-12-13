@@ -254,8 +254,7 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         });
     let facts = Facts {
         partial: value["partial"] == true,
-        window_set_read: (service == Provider::Claude).then(|| time(&value["windowSetRead"]))
-            .flatten().map(|t| clock(t, offset, now)),
+        window_set_read: time(&value["windowSetRead"]).map(|t| clock(t, offset, now)),
         go_entitlement,
         no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
@@ -644,7 +643,19 @@ impl Book {
                 .iter()
                 .map(Window::limit_key)
                 .collect::<BTreeSet<_>>();
-            trail.retain(|_, t| ids.contains(&t.current.limit_key()));
+            // An older computer forgets a limit its partial readings leave out
+            // once that limit resets. The account still has it, unless a complete
+            // reading there has since said otherwise.
+            let facts = &account.facts;
+            let incomplete = facts.partial
+                && facts.no_allowance != Some(true)
+                && account.identity.is_some();
+            trail.retain(|_, t| {
+                ids.contains(&t.current.limit_key())
+                    || incomplete
+                        && t.current.resets_at.is_some()
+                        && facts.window_set_read.is_none_or(|at| t.current.read >= at)
+            });
             let mut aliases = BTreeMap::new();
             let mut order = vec![];
             for window in std::mem::take(&mut account.windows) {
@@ -671,6 +682,11 @@ impl Book {
                     }
                     aliases.insert(given, id.clone());
                     trail.insert(id, current);
+                }
+            }
+            for id in trail.keys() {
+                if !order.contains(id) {
+                    order.push(id.clone());
                 }
             }
             account.windows = order
