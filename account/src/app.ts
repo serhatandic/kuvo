@@ -230,10 +230,27 @@ export function createService(deps: Deps): Service {
     return json(answer, 202);
   });
 
-  route("POST", "/v1/signin/verify", async (c) => {
+  // A setup can recognise its own computer without learning any account details.
+  route("POST", "/v1/signin/holder", async (c) => {
+    const setupId = text((await c.body()).setupId, 26);
+    if (!/^set_[A-Za-z0-9_-]{22}$/.test(setupId)) invalid();
+    const session = deps.db.get<{ holder: string }>(
+      "SELECT holder FROM sessions WHERE setup_id = ?1 AND revoked_at IS NULL", setupId,
+    );
+    return json({ holder: session?.holder ?? null });
+  });
+
+  for (const recover of [false, true]) route("POST", recover ? "/v1/signin/recover" : "/v1/signin/verify", async (c) => {
     const input = await c.body();
+    const setupId = recover || input.setupId !== undefined ? text(input.setupId, 26) : null;
+    const holder = setupId ? text(input.holder, 43) : null;
+    const replacement = recover ? text(input.token, 47) : null;
+    if (setupId !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setupId)) invalid();
+    if (holder !== null && !/^[A-Za-z0-9_-]{43}$/.test(holder)) invalid();
+    if (replacement !== null && !/^kas_[A-Za-z0-9_-]{43}$/.test(replacement)) invalid();
     return json(
       verifySignIn(deps, {
+        setupId, holder, replacement,
         challengeId: text(input.challengeId, 100),
         code: text(input.code, 40),
         label: optionalText(input.label, 100) ?? "Kuvo",
@@ -315,6 +332,13 @@ export function createService(deps: Deps): Service {
   // Signed in.
   route("GET", "/v1/me", (c) => {
     const who = c.signedIn();
+    // Bind a pre-upgrade session, or refresh the routing hint after an online handover.
+    const info = c.header("kuvo-account-holder")?.match(/^(set_[A-Za-z0-9_-]{22}) ([A-Za-z0-9_-]{43})$/);
+    if (info) deps.db.run(
+      `UPDATE OR IGNORE sessions SET setup_id = ?1, holder = ?2
+       WHERE id = ?3 AND (setup_id IS NULL OR setup_id = ?1) AND holder IS NOT ?2`,
+      info[1]!, info[2]!, who.sessionId,
+    );
     return json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
   });
 
@@ -327,8 +351,8 @@ export function createService(deps: Deps): Service {
 
   // Holding a plan opens its checkout: the answer carries Creem's link for the browser.
   route("POST", "/v1/holds", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     const setup = input.setupId === undefined ? null : text(input.setupId, 26);
     if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
     // An ended sandbox of the account's to bring back, with its machine, instead of a new one.
@@ -357,8 +381,8 @@ export function createService(deps: Deps): Service {
   route("POST", "/v1/subscriptions/:id/cancel", async (c) => json(await cancelSubscription(deps, c.signedIn(), c.param("id"))));
 
   route("POST", "/v1/subscriptions/:id/change", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     const wanted = input.plan === undefined ? null : plan(input.plan);
     return json(await changeSubscription(deps, who, c.param("id"), wanted, billing(input.billing)));
   });
@@ -368,8 +392,8 @@ export function createService(deps: Deps): Service {
   route("GET", "/v1/licence", (c) => json(licenceStatus(deps, c.signedIn().accountId)));
 
   route("POST", "/v1/licence/checkout", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
