@@ -176,7 +176,7 @@ impl Desk {
         let decides = matches!(settled, Ok(Some(_)));
         let done = settled.and_then(|waits| match waits {
             Some(waits) => Ok((waits, None)),
-            None => self.go_on(now, preparing),
+            None => self.go_on(&current, now, preparing),
         });
         let (next, prepare) = match done {
             Ok(done) => {
@@ -530,17 +530,21 @@ impl Desk {
         Some(Target { version: version.to_owned(), pack: release.app()?, release: release.clone() })
     }
 
-    fn go_on(&mut self, now: bool, preparing: bool) -> io::Result<(Option<Duration>, Option<Arc<Target>>)> {
-        let Some(current) = self.app().current() else { return Ok((None, None)) };
+    fn go_on(&mut self, current: &str, now: bool, preparing: bool) -> io::Result<(Option<Duration>, Option<Arc<Target>>)> {
+        // Setup may have selected an older version since this round began. Let settle record
+        // that choice before considering the release the person just left.
+        if self.app().current().as_deref() != Some(current) {
+            return Ok((Some(Duration::ZERO), None));
+        }
         let Some((running, newer)) = self.releases()? else { return Ok((None, None)) };
-        let behind = self.wanted(&running, &current);
+        let behind = self.wanted(&running, current);
         if let Some(target) = &behind
             && self.place.is_ready(&target.version, &target.pack)
         {
-            return self.switch(target, &current).map(|next| (next, None));
+            return self.switch(target, current).map(|next| (next, None));
         }
         let comes_soon = newer.as_ref().and_then(Candidate::switch_at).is_some_and(|at| (at - now_ms()).abs() < SOON_NEWER);
-        let ahead = newer.and_then(|newer| self.wanted(&newer, &current)).filter(|ahead| ahead.release.is_prepared(&self.place.home).unwrap_or(false));
+        let ahead = newer.and_then(|newer| self.wanted(&newer, current)).filter(|ahead| ahead.release.is_prepared(&self.place.home).unwrap_or(false));
         let target = match (behind, ahead) {
             (_, Some(ahead)) if comes_soon => ahead,
             (Some(_), None) if comes_soon => return Ok((Some(Duration::from_secs(300)), None)),
