@@ -120,6 +120,32 @@ it("with every provider paused no sandbox is sold, but a grant and the licence s
   assert.equal(providerOf(open.json.id), "boat");
 });
 
+it("a full refund and a revoke with erase mark the machine for erasing, under the sale's provider, before any rental row exists", async () => {
+  await setCapacity(20);
+  const rental = (sandboxId: string) => db().get<{ provider: string; erase_requested: number }>("SELECT provider, erase_requested FROM rentals WHERE sandbox_id = ?", sandboxId);
+
+  // Bought from the pool while boat is paused, refunded in full before the minute job writes its rental.
+  assert.equal((await admin("POST", "/providers/boat/pauses", { reason: "moving to the pool" })).status, 201);
+  const token = await signIn("refunded@example.com");
+  const { holdId, sandboxId, subscriptionId } = await buy(token, "pro");
+  assert.equal(providerOf(holdId), "pool");
+  assert.equal(rental(sandboxId), undefined);
+  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  assert.equal((await deliver(creem().refund(subscriptionId))).status, 200);
+  assert.deepEqual({ ...rental(sandboxId) }, { provider: "pool", erase_requested: 1 });
+
+  // A grant (placed with boat, past its pause), revoked with erase before its rental row exists.
+  const grantId = (await admin("POST", "/grants", { email: "revoked@example.com", plan: "starter" })).json.id;
+  const granted = await signIn("revoked@example.com");
+  const held = await call("POST", "/v1/holds", { token: granted, body: { plan: "starter", billing: "monthly" } });
+  assert.equal(held.status, 201, held.text);
+  assert.equal(providerOf(held.json.id), "boat");
+  const grantedSandbox: string = (await call("GET", "/v1/subscriptions", { token: granted })).json.subscriptions[0].sandbox.id;
+  assert.equal(rental(grantedSandbox), undefined);
+  assert.equal((await admin("POST", `/grants/${grantId}/revoke`, { erase: true })).status, 200);
+  assert.deepEqual({ ...rental(grantedSandbox) }, { provider: "boat", erase_requested: 1 });
+});
+
 it("only boat's own file and the list of providers name boat", async () => {
   const { readdirSync, readFileSync } = await import("node:fs");
   const src = new URL("../src/", import.meta.url);

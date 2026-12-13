@@ -269,6 +269,21 @@ export function recordSale(deps: Deps, holdId: string): Sale {
 export type EndReason = "plan_ended" | "chargeback";
 
 /** A sandbox stops for good (its plan ended, or a chargeback): its units free up. True if it was live. */
+/**
+ * Skip the rest of a sandbox's export window and delete its machine at once (a full refund, or a
+ * revoke asked to erase). Writes the rental row if there isn't one yet, under the provider the
+ * sale was placed with (the column's default when it was placed with none), so the mark is kept.
+ */
+export function requestErase(deps: Deps, sandboxId: string): void {
+  deps.db.run(
+    `INSERT OR IGNORE INTO rentals (sandbox_id, provider)
+     SELECT s.id, h.provider FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE s.id = ?1 AND h.provider IS NOT NULL`,
+    sandboxId,
+  );
+  deps.db.run("INSERT OR IGNORE INTO rentals (sandbox_id) SELECT id FROM sandboxes WHERE id = ?1", sandboxId);
+  deps.db.run("UPDATE rentals SET erase_requested = 1 WHERE sandbox_id = ?1", sandboxId);
+}
+
 export function endSandbox(deps: Deps, sandboxId: string, reason: EndReason = "plan_ended"): boolean {
   return (
     deps.db.run(

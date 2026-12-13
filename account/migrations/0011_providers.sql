@@ -2,13 +2,14 @@
 -- everything made before this came from boat. A machine id is unique within its provider, and
 -- only among rentals not yet deleted (a provider may hand a machine out again once wiped).
 -- A provider's alarms pause only that provider, not every sale: they move to provider_pauses.
+-- A rental row written without a provider (a sale placed while rentals were off) is boat's.
 
 ALTER TABLE holds ADD COLUMN provider TEXT;
 UPDATE holds SET provider = 'boat';
 
 CREATE TABLE rentals_new (
   sandbox_id TEXT PRIMARY KEY REFERENCES sandboxes(id),
-  provider TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'boat',
   machine_id TEXT,
   create_body TEXT,
   create_started INTEGER NOT NULL DEFAULT 0,

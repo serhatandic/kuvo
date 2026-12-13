@@ -13,7 +13,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { PLAN_IDS, type Billing, type PlanId } from "./plans.ts";
-import { createHold, endSandbox, recordSale, type HoldView, type Resume } from "./sales.ts";
+import { createHold, endSandbox, recordSale, requestErase, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -133,10 +133,7 @@ export async function revokeGrant(deps: Deps, id: string, erase = false): Promis
     for (const sandbox of deps.db.all<{ id: string }>("SELECT s.id FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE h.grant_id = ?1", id)) {
       if (endSandbox(deps, sandbox.id, "plan_ended")) freed = true;
       // Asked to: skip the rest of the export window (as a full refund does) and delete at once.
-      if (erase) {
-        deps.db.run("INSERT OR IGNORE INTO rentals (sandbox_id) VALUES (?1)", sandbox.id);
-        deps.db.run("UPDATE rentals SET erase_requested = 1 WHERE sandbox_id = ?1", sandbox.id);
-      }
+      if (erase) requestErase(deps, sandbox.id);
     }
     return freed;
   });

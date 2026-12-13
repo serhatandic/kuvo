@@ -15,7 +15,7 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, recordSale, resumable, salesState, type HoldView } from "./sales.ts";
+import { buyerRefusal, createHold, endSandbox, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW } from "./rentals.ts";
@@ -484,8 +484,7 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
           transaction?.subscription === sub.id && transaction.status === "refunded" &&
           typeof transaction.amount_paid === "number" && transaction.amount_paid > 0 &&
           typeof transaction.refunded_amount === "number" && transaction.refunded_amount >= transaction.amount_paid) {
-        deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id) SELECT id FROM sandboxes WHERE subscription_id=?`, sub.id);
-        deps.db.run(`UPDATE rentals SET erase_requested=1 WHERE sandbox_id IN (SELECT id FROM sandboxes WHERE subscription_id=?)`, sub.id);
+        for (const { id } of deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", sub.id)) requestErase(deps, id);
       }
       return applied;
     });
