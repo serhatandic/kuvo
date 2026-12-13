@@ -270,17 +270,13 @@ fn keep_on_closes_it_with_sharing_on(cx: &mut TestAppContext) {
     assert!(!shown(cx, "usage-note"));
 }
 
-/// The app opened while its box was still from before the note (an update under way: the app
-/// restarted first): no note. The box comes back on the new version, which says it's due: the
-/// note comes without a relaunch, once What's New is closed, and only once (#5674).
+/// The note becomes due after an update and waits for What’s New to close.
 #[gpui::test]
 fn after_an_update_under_the_app_the_new_box_is_asked_again(cx: &mut TestAppContext) {
     let folder = folder();
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.analytics_unnoted();
-    stand_in.analytics_before_note(true);
     let (home, cx) = open(cx, stand_in.clone(), folder.path());
-    assert!(!shown(cx, "usage-note"), "a box from before the note says none");
+    assert!(!shown(cx, "usage-note"), "the note is not due yet");
     let asked = || stand_in.seen_at("GET", "kuvo/analytics").len();
     let at_launch = asked();
     let menu_bar = stand_in.seen_at("GET", "kuvo/box/at-work").len();
@@ -289,7 +285,7 @@ fn after_an_update_under_the_app_the_new_box_is_asked_again(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(asked(), at_launch, "asked again with its box on the same version");
     // Its box updated: What's New is up, the note waits for it.
-    stand_in.analytics_before_note(false);
+    stand_in.analytics_unnoted();
     stand_in.here_kuvo("0.8.0-beta.34");
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
     workspace.update(cx, |workspace, cx| workspace.show_whats_new(cx));

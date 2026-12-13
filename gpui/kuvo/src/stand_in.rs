@@ -109,8 +109,6 @@ struct State {
     /// Its lists are behind your other computers': it finds a conversation there only where it's
     /// told which computer to ask (`StandIn::setup_lists_behind`).
     setup_lists_behind: bool,
-    /// Test fixture: the computer names the unread targets in the merged list.
-    names_unread_targets: bool,
     /// Its lists say neither what to call a row nor Chats and Pinned, as a box's before it did.
     older_lists: bool,
     /// What else its `kuvo/info` says, by name (none: as a box before them).
@@ -404,11 +402,6 @@ impl StandIn {
         self.state().setup_lists_behind = true;
     }
 
-    /// The stand-in names the unread root sessions in its merged list, as the new box does.
-    pub fn name_unread_targets(&self) {
-        self.state().names_unread_targets = true;
-    }
-
     /// Its lists leave a client to name what has no title or name, and to put Chats in order, as a
     /// box's did before it said them.
     pub fn lists_as_before(&self) {
@@ -539,9 +532,6 @@ impl StandIn {
         for row in rows["projects"].as_array().into_iter().flatten().filter(|r| r["here"] != true && !unrecorded) {
             let (computer, directory) = (row["computer"]["id"].as_str().unwrap(), row["directory"].as_str().unwrap());
             let mut facts = row["facts"].clone();
-            if let Some(fields) = facts.as_object_mut() {
-                for key in ["shown", "total", "more"] { fields.remove(key); }
-            }
             facts["on"] = on(row, json!([]));
             listing["projects"][format!("{computer}:{directory}")] = facts;
         }
@@ -553,27 +543,14 @@ impl StandIn {
                 let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap();
                 let project = format!("{}:{directory}", row["computer"]["id"].as_str().unwrap());
                 if listing["projects"][&project].is_null() && !unrecorded {
-                    listing["projects"][&project] = json!({ "name": directory.rsplit('/').next(), "asking": 0, "working": 0, "on": on(row, json!([])) });
+                    listing["projects"][&project] = json!({ "name": directory.rsplit('/').next(), "asking": 0, "working": 0, "shown": [id], "total": 1, "on": on(row, json!([])) });
                 }
                 facts["project"] = json!(project);
             }
             facts["on"] = on(row, row["actions"].as_array().map_or_else(|| json!(["open", "manage"]), |actions| json!(actions)));
             listing["sessions"][id] = facts;
         }
-        if self.state().names_unread_targets {
-            let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
-                .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
-                    && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
-                    && facts["unread"].is_number())
-                .map(|(id, facts)| {
-                    let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
-                    if let Some(project) = facts["project"].as_str() {
-                        target["project"] = json!(project);
-                    }
-                    target
-                }).collect();
-            listing["unreadSessions"] = json!(targets);
-        }
+        say_unread(&mut listing);
         if !self.state().older_lists {
             say_shown(&mut listing, 'm');
         }
@@ -606,11 +583,6 @@ impl StandIn {
         self.state().settings.rented = true;
     }
 
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Keeps the activity card's sections as an older box does, on its Conversations page.
-    pub fn activity_card_on_conversations(&self) {
-        self.state().settings.activity_older = true;
-    }
 
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
@@ -1024,14 +996,14 @@ impl StandIn {
     pub fn fleet_sample(&self, failed: bool, finished: bool, _now: f64) {
         let target = "0.8.0-beta.38";
         let current = "0.8.0-beta.35";
-        let up = json!({ "current": target, "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.38 · Up to date", "tone": "done", "brief": "Up to date" } });
-        let ready = json!({ "current": current, "target": target, "state": "ready", "canRetry": false, "line": { "words": "Ready for beta.38", "tone": "done", "brief": "Ready" } });
-        let off = json!({ "current": current, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "tone": "off", "brief": "Can’t be reached" } });
+        let up = json!({ "current": target, "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.38 · Up to date", "phase": "done", "tone": "done", "brief": "Up to date" } });
+        let ready = json!({ "current": current, "target": target, "state": "ready", "canRetry": false, "line": { "words": "Ready for beta.38", "phase": "ready", "tone": "done", "brief": "Ready" } });
+        let off = json!({ "current": current, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "phase": "off", "tone": "off", "brief": "Can’t be reached" } });
         let reason = "There isn’t room to prepare the release.";
         let devbox = if failed {
             json!({ "current": current, "target": target, "state": "cannot", "reason": reason, "fixable": true, "canRetry": true, "line": { "words": format!("beta.35 · {reason}"), "tone": "warning", "short": "Can’t update", "brief": "Can’t update" } })
         } else {
-            json!({ "current": current, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "tone": "working", "brief": "Getting ready…" } })
+            json!({ "current": current, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "phase": "getting-ready", "tone": "working", "brief": "Getting ready…" } })
         };
         let rows = if finished {
             vec![("key_stand_in", up.clone()), ("key_devbox", up.clone()), ("key_studio", up.clone()), ("key_more_0", up)]
@@ -1039,13 +1011,13 @@ impl StandIn {
             vec![("key_stand_in", up), ("key_devbox", devbox), ("key_studio", off), ("key_more_0", ready)]
         };
         let summary = if finished {
-            json!({ "target": target, "stage": "finished", "done": 4, "updating": 0, "behind": 0, "failed": 0,
+            json!({ "target": target, "stage": "finished", "phase": "done", "done": 4, "updating": 0, "behind": 0, "failed": 0,
                 "dismissed": false, "failures": [], "shown": false })
         } else if failed {
-            json!({ "target": target, "stage": "failed", "done": 2, "updating": 0, "behind": 1, "failed": 1,
+            json!({ "target": target, "stage": "failed", "phase": "switching", "done": 2, "updating": 0, "behind": 1, "failed": 1,
                 "dismissed": false, "failures": [], "shown": true, "warning": true, "title": "devbox can’t update to beta.38", "detail": format!("devbox: {reason}"), "note": "2 of 4 up to date." })
         } else {
-            json!({ "target": target, "stage": "downloading", "done": 2, "updating": 1, "behind": 1, "failed": 0,
+            json!({ "target": target, "stage": "downloading", "phase": "switching", "done": 2, "updating": 1, "behind": 1, "failed": 0,
                 "dismissed": false, "failures": [], "shown": true, "warning": false, "title": "Updating to beta.38 · 2 of 3 ready",
                 "detail": "Everything works on beta.35 while your computers get ready.", "note": "Everything works on beta.35 while your computers get ready." })
         };
@@ -1263,10 +1235,6 @@ impl StandIn {
         self.state().areas.here_kuvo = Some(version.to_owned());
     }
 
-    /// Its box is from before the usage note (`false`: it says it, as now).
-    pub fn analytics_before_note(&self, before: bool) {
-        self.state().settings.analytics_before_note = before;
-    }
 
     /// The setup's account (#5112), as the box holds it.
     pub fn cloud(&self, cloud: cloud::Cloud) {
@@ -1387,13 +1355,10 @@ impl StandIn {
         state.sync_bots();
     }
 
-    /// From now on the Library says these items' files were deleted, with no copy kept; `older`:
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// it answers as a box from before it kept copies, which doesn't say so.
-    pub fn library_deleted(&self, ids: &[&str], older: bool) {
+    /// The files were deleted, with no copy kept.
+    pub fn library_deleted(&self, ids: &[&str]) {
         let mut state = self.state();
         state.library.deleted = ids.iter().map(|id| (*id).to_owned()).collect();
-        state.library.older = older;
         let now = state.made.unwrap_or_else(now_ms);
         state.library.tell(now);
     }
@@ -1494,12 +1459,6 @@ impl StandIn {
     /// For a shot: a sign-in walk's pages end by themselves, as `script` says.
     pub fn marketplace_walk_script(&self, script: marketplace::Script) {
         self.state().marketplace.walk_script(script);
-    }
-
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// The Marketplace as a box from before #5571 answers it: rows say their count in words alone.
-    pub fn marketplace_fleet_before_rows(&self) {
-        self.state().marketplace.fleet_before_rows();
     }
 
     /// Integrations across four computers (#5571): mcp.cloudflare.com signed in on This Mac alone,
@@ -1864,6 +1823,14 @@ impl StandIn {
             if artifact.get(name).is_none() {
                 artifact[name] = value;
             }
+        }
+        if artifact.get("shelf").is_none() {
+            artifact["shelf"] = json!(match artifact["kind"].as_str() {
+                Some("image") => "images",
+                Some("code") => "code",
+                Some("download") => "data",
+                _ => "docs",
+            });
         }
         if artifact["latest"].get("hash").is_none() {
             artifact["latest"]["hash"] = Value::Null;
@@ -3107,6 +3074,21 @@ fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
     said
 }
 
+fn say_unread(listing: &mut Value) {
+    let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
+        .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
+            && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
+            && facts["unread"].is_number())
+        .map(|(id, facts)| {
+            let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
+            if let Some(project) = facts["project"].as_str() {
+                target["project"] = json!(project);
+            }
+            target
+        }).collect();
+    listing["unreadSessions"] = json!(targets);
+}
+
 /// A list with what to call each of its rows, and Chats and Pinned, as the box says them beside it.
 fn say_shown(listing: &mut Value, from: char) {
     for facts in listing["sessions"].as_object_mut().into_iter().flat_map(|rows| rows.values_mut()) {
@@ -3192,6 +3174,7 @@ impl State {
             }
         }
         let mut said = json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups });
+        say_unread(&mut said);
         if !self.older_lists {
             say_shown(&mut said, 's');
         }
@@ -3922,9 +3905,7 @@ impl StandIn {
                 let pending: &[&str] = if needing.is_none() { &["agents"] } else { &[] };
                 let mut said = json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending });
                 // The welcome's coding agents, as a box words them (#5629).
-                // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-                // (None where no agent is listed, nor from a box before #5629.)
-                let welcome = if state.first_run.no_welcome { None } else { state.settings.welcome_agents() };
+                let welcome = state.settings.welcome_agents();
                 if let Some(welcome) = welcome.map(|(agents, engine_ready)| first_run::welcome(&agents, engine_ready)).filter(|welcome| welcome["agents"].as_array().is_some_and(|rows| !rows.is_empty())) {
                     said["welcome"] = welcome;
                 }
@@ -4227,35 +4208,24 @@ impl StandIn {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
             let computer = state.name();
-            let selected = query(path, "computer").is_some() && !state.lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE);
             let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
                 .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
-            let mut choice = json!({
-                "directory": directory,
-                "label": "Also delete the source folder",
-                "button": "Remove and Delete Folder",
-                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
-                "can": true,
-            });
-            let mut body = format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk.");
-            if let Some(why) = &state.folders_kept {
-                choice["can"] = json!(false);
-                choice["message"] = json!(why);
-                // (A box that names the computer says why in the confirm; one before it, with
-                // the folder kept, under its choice.)
-                if selected {
-                    body = format!("Its sessions are archived. {why}");
-                }
-            }
+            let body = match &state.folders_kept {
+                Some(why) => format!("Its sessions are archived. {why}"),
+                None => format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+            };
             let mut said = json!({
+                "computer": computer,
                 "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
-                "deleteFolder": choice,
             });
-            if selected {
-                said["computer"] = json!(computer);
-                if said["deleteFolder"]["can"] == false {
-                    said.as_object_mut().map(|said| said.remove("deleteFolder"));
-                }
+            if state.folders_kept.is_none() {
+                said["deleteFolder"] = json!({
+                    "directory": directory,
+                    "label": "Also delete the source folder",
+                    "button": "Remove and Delete Folder",
+                    "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                    "can": true,
+                });
             }
             return answer(200, said);
         }
@@ -4388,11 +4358,11 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::NEW_FOLDER, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR,
-                    kuvo_box::messages::SEND_RESULT,
+                    "agents.send-result",
                 ]);
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
@@ -4408,7 +4378,7 @@ impl StandIn {
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
-                if state.names_unread_targets { features.push("sessions.unread"); }
+                features.push("sessions.unread");
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
@@ -4546,6 +4516,7 @@ impl StandIn {
                     }).collect::<Vec<_>>());
                 // (And the queue says it of them all, in the same words.)
                 let mut said = json!({ "paused": false, "held": [], "items": items });
+                waiting::bar(&mut said);
                 if let Some(line) = items_line(&said["items"]) {
                     said["deliveryLine"] = json!(line);
                 }

@@ -179,7 +179,6 @@ struct State {
     rows: Vec<Row>,
     fleet_update: Option<FleetUpdateSummary>,
     nearest_key: Option<String>,
-    nearest_has_fleet: Option<bool>,
     linked: HashMap<String, Linked>,
     transports: HashMap<String, StableClient>,
     /// One connection per relay.
@@ -555,26 +554,16 @@ impl Boxes {
     }
 
     fn take_snapshot(&self, mut list: Computers, from_nearest: bool, client: &BoxClient, following: Option<&Arc<Follow<Followed<Computers>>>>) -> bool {
-        // Whether the box takes part in setup updates: unknown (None) while it can't say, as just
-        // after it restarted (its features read again), which changes nothing.
-        let has_fleet = if list.fleet_update.is_some() {
-            Some(true)
-        } else if client.current_gate() == Gate::Unknown {
-            client.connect().ok().map(|info| info.has("update.fleet"))
-        } else {
-            Some(client.has_fleet_updates())
-        };
+        // A restart can invalidate the connection's capabilities before the next list.
+        if list.fleet_update.is_none() && client.current_gate() == Gate::Unknown {
+            client.connect().ok();
+        }
         let mut state = self.state();
         if following.is_some_and(|follow| !state.follow.as_ref().is_some_and(|active| Arc::ptr_eq(active, follow))) {
             return false;
         }
-        if from_nearest && let Some(has_fleet) = has_fleet {
-            state.nearest_has_fleet = Some(has_fleet);
-        }
-        // A line without the setup's update (a box restarting, not yet knowing its target, or one
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // from before them standing in while the one that told it is away): what was last received
-        // stays, the summary and each computer's line, until a box says them again.
+        // While a restarting box is still learning the update target, keep the last
+        // summary and the corresponding line on each computer.
         if list.fleet_update.is_none() {
             list.fleet_update = state.fleet_update.clone();
             for computer in list.computers.iter_mut().filter(|computer| computer.fleet_update.is_none()) {
@@ -812,15 +801,12 @@ impl Boxes {
         self.source().map(|(_, client, _)| client)
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Prefer the nearest box if it understands fleet updates. An older box's list still
-    /// bootstraps pairing and reachability until a fleet-capable peer answers.
+    /// Use the nearest box, or a connected peer when this client has no local box.
     fn source(&self) -> Option<((String, u64), BoxClient, bool)> {
-        let state = self.state();
-        let nearest = || self.inner.nearest.as_ref().map(|client| ((String::new(), 0), client.clone(), true));
-        if self.inner.nearest.is_some() && state.nearest_has_fleet != Some(false) {
-            return nearest();
+        if let Some(nearest) = &self.inner.nearest {
+            return Some(((String::new(), 0), nearest.clone(), true));
         }
+        let state = self.state();
         let connected = |key: &str| {
             if state.reach.get(key) != Some(&Reach::Connected) {
                 return None;
@@ -828,11 +814,8 @@ impl Boxes {
             let linked = state.linked.get(key)?;
             Some(((key.to_owned(), linked.made), linked.client.clone(), false))
         };
-        let peers = || state.rows.iter().filter_map(|row| connected(row.key()));
-        let current = || state.source.as_ref().and_then(|(key, _)| connected(key));
-        let capable = |(_, client, _): &((String, u64), BoxClient, bool)| client.has_fleet_updates();
-        current().filter(capable).or_else(|| peers().find(capable)).or_else(nearest)
-            .or_else(current).or_else(|| peers().next())
+        state.source.as_ref().and_then(|(key, _)| connected(key))
+            .or_else(|| state.rows.iter().find_map(|row| connected(row.key())))
     }
 
     // MARK: Pairing

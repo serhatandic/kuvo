@@ -97,9 +97,7 @@ pub struct SentMessage {
 
 /// What a step's box says of it besides its words: how a message it sent went (`sendResult`), the
 /// answer an old message waited for (`sendReply`), and when a wake-up it scheduled is due
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// (`wakeAt`). Each is none from a box before it said it: the step then reads plainly, from its
-/// call, never from the box's words.
+/// (`wakeAt`). Live events can arrive before this information.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Told<'a> {
     pub sent: Option<&'a kuvo_box::messages::SendResult>,
@@ -298,29 +296,18 @@ pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &V
 
 /// Extracts a standalone `send_message` card (and an old one's waited reply) from a tool step.
 /// `told.sent`: how it went, as its box says it (`sendResult`): then it failed only where the box
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// says it wasn't delivered, in the box's words, never the tool's own reply (a box before it said
-/// so: as the step's status and its error, as it is).
+/// says it wasn't delivered, in the box's words.
 pub fn sent_message(state: &Value, told: Told) -> SentMessage {
     use kuvo_box::messages::SendOutcome;
     let input = state.get("input").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
     let busy = matches!(status, "running" | "streaming" | "pending");
-    // (Heard failing, before it's read again with what its box says of it: nothing said yet,
-    // never the tool's own reply.)
-    let awaits = state.get(kuvo_box::messages::AWAITS_RESULT) == Some(&Value::Bool(true));
-    let failed = match told.sent {
-        Some(sent) => sent.outcome != SendOutcome::Sent,
-        None => (status == "failed" || status == "error") && !awaits,
-    };
+    let failed = told.sent.is_some_and(|sent| sent.outcome != SendOutcome::Sent);
     let to = recipient(told, input).unwrap_or_else(|| "an agent".to_owned());
     let session = recipient_session(input);
     let text = first_text_field(input, &["text", "message", "body", "content"]).unwrap_or_default();
-    let error = match told.sent {
-        Some(sent) => failed.then(|| sent.words.clone()),
-        None => failed.then(|| tool_error(state)).flatten(),
-    };
-    let reply = told.reply.filter(|_| !busy && !failed && !awaits).map(|reply| (reply.from.clone(), reply.text.clone()));
+    let error = told.sent.filter(|_| failed).map(|sent| sent.words.clone());
+    let reply = told.reply.filter(|_| !busy && !failed).map(|reply| (reply.from.clone(), reply.text.clone()));
     // (Sent, its delivery unconfirmed, as its box says: its words under it.)
     let note = told.sent.filter(|sent| sent.outcome == SendOutcome::Sent && sent.unconfirmed && !busy).map(|sent| sent.words.trim().to_owned()).filter(|words| !words.is_empty());
     SentMessage { to, session, text, busy, error, note, reply }
@@ -489,8 +476,6 @@ fn present_queue_list(input: &Value, busy: bool) -> Presentation {
 }
 
 fn present_schedule_wake_up(input: &Value, busy: bool, told: Told, now_ms: f64) -> Presentation {
-    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    // (When it's due, as its box says it; a box before it did says nothing of when.)
     let when = told.wake_at.map(|at| format_local_ms(at as f64, now_ms));
     let summary = wake_summary(input);
     let label = match (busy, when) {
@@ -1152,9 +1137,7 @@ mod tests {
         assert_eq!(p.label.as_ref(), format!("Wake-up {}", format_local_ms(at as f64, NOW)));
         assert!(p.label.starts_with("Wake-up today ") || p.label.starts_with("Wake-up tomorrow "), "{}", p.label);
         assert_eq!(p.target.as_deref(), Some("· Check whether the release build passed"));
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // A box before it said when: the row says no time, never one read from its words or the
-        // call's (#5196).
+        // Never infer the time from the call or its output.
         let old = present("kuvo-browser_schedule_wake_up", Some("Scheduled a wake-up"), None, &state, false, Told::default(), NOW).unwrap();
         assert_eq!(old.label.as_ref(), "Wake-up");
         assert_eq!(old.target, p.target);
@@ -1275,9 +1258,7 @@ mod tests {
         assert!(!msg.busy);
         assert_eq!(msg.error, None);
         assert_eq!(msg.reply, None);
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // A box before it said who: named by the call where it names them, else "an agent"; never
-        // read from the box's words (#5196).
+        // Use the call’s recipient while its result is pending.
         assert_eq!(sent_message(&plain, Told::default()).to, "an agent");
 
         // An old waited send: the answer as its box names it (`sendReply`), never read from the
@@ -1307,15 +1288,9 @@ mod tests {
         assert_eq!(msg.session.as_deref(), Some("ses_build"));
         assert_eq!(msg.error.as_deref(), Some("It wasn't delivered."));
         assert_eq!(msg.reply, None);
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // A box before it said how: its error as it is, its "Error:" prefix aside.
-        let msg = sent_message(&failed, Told::default());
-        assert_eq!(msg.to, "an agent");
-        assert_eq!(msg.error.as_deref(), Some("Build runner can't be reached now. Try again later."));
         // Heard failing live, before it's read again with its box's result: nothing said of it,
         // never the tool's raw reply (#5050).
         let mut heard = failed.clone();
-        heard[kuvo_box::messages::AWAITS_RESULT] = json!(true);
         heard["error"] = json!("Say what to write (text).\n\nInput schema: {\"type\":\"object\"}");
         assert_eq!(sent_message(&heard, Told::default()).error, None);
     }

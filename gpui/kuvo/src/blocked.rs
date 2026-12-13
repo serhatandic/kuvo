@@ -2,9 +2,7 @@
 //! (held by the update gate), or can't be reached. Before the window has anything to show (its
 //! first start), one view in its middle (`render`). Once it has, an area that can't be read is its
 //! title and one quiet line, with what moves it on (`quiet`); one already read keeps its rows. Every
-//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-//! fact is the box's or the gate's: this only draws it (the words of an older computer's update are
-//! the box's that brings it up, `Workspace::held_update`).
+//! fact is supplied by the box or the gate.
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 use kuvo_ui::{

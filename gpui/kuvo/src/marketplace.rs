@@ -2189,8 +2189,6 @@ impl MarketplaceView {
                         let mut menu = Menu::new(cx).width(px(240.));
                         for each in computers {
                             let (view, key) = (view.clone(), each.key.clone());
-                            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                            // (An older computer can't take one; one away can't now.)
                             let can = each.available && (each.here || each.integrations);
                             menu = menu.entry(MenuEntry::new(each.name.clone()).icon(IconName::Computer).disabled(!can).on_select(move |_, cx| {
                                 view.update(cx, |this, cx| this.pick_computer(key.clone(), cx)).ok();

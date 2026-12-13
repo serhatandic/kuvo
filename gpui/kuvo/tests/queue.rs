@@ -781,7 +781,7 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     keys(cx, "cmd-enter");
     assert_eq!(sent(&stand_in), vec![json!({ "noteEdit": { "id": second, "text": "The email field keeps its value now." } })]);
     assert!(!shown(cx, "note-editing"));
-    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone().unwrap_or_default(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
+    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
     assert_eq!(notes(&page, cx)[1].2, "The email field keeps its value now.");
     // Cancel leaves one as it was.
     point_at(cx, "item-note-0");
@@ -803,7 +803,7 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     assert!(page.read_with(cx, |page, _| page.sheet().is_none()));
     // The others keep the numbers the box gave them.
     let left = notes(&page, cx);
-    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, Some(2)), (third, Some(3))]);
+    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, 2), (third, 3)]);
     let activity = page.read_with(cx, |page, _| page.activity());
     for words in ["You edited a comment", "You deleted a comment"] {
         assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words: said, .. } if said == words)), "{words}: {activity:?}");
@@ -2851,7 +2851,7 @@ fn the_box_words_an_items_history_its_main_button_and_an_empty_list(cx: &mut Tes
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_says("Nothing here, as the box says it.", 0);
     stand_in.work_item_fixture("wqi_234", json!({
-        "notes": [{ "id": "nte_a", "at": NOW - 2000.0, "by": { "user": true }, "text": "A comment." }, { "id": "nte_b", "at": NOW - 1000.0, "by": { "user": true }, "text": "Its reply.", "replyTo": NOW - 2000.0 }],
+        "notes": [{ "id": "nte_a", "number": 1, "at": NOW - 2000.0, "by": { "user": true }, "text": "A comment." }, { "id": "nte_b", "number": 2, "at": NOW - 1000.0, "by": { "user": true }, "text": "Its reply.", "replyTo": NOW - 2000.0 }],
         "activity": [
             { "at": NOW - 3000.0, "words": "Someone started this, as the box says it" },
             { "at": NOW - 2000.0, "note": "nte_a", "replies": ["nte_b"] },

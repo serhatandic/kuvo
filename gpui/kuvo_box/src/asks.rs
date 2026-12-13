@@ -72,8 +72,7 @@ impl Ask {
         }
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The group chat whose turn asks it, where one does (its id): a box from before says none.
+    /// The group chat whose turn asks it, if any.
     pub fn group(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.group.as_deref(),

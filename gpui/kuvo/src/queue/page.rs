@@ -840,7 +840,7 @@ impl QueueView {
         };
         let removes = match sheet {
             Sheet::DeleteNote { note, .. } => {
-                let at = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id.as_deref() == Some(note.as_str()))).map(|each| each.at);
+                let at = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id == *note)).map(|each| each.at);
                 let answered = at.is_some_and(|at| self.whole().is_some_and(|whole| whole.notes.iter().any(|each| each.reply_to == Some(at))));
                 if answered {
                     "It’s deleted on every computer; its replies stay. The item’s activity says a comment was deleted, without its words."

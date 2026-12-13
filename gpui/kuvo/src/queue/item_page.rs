@@ -118,7 +118,7 @@ impl QueueView {
         let Some(whole) = self.whole() else { return Vec::new() };
         // As the box says it, in its order (#5622).
         // (A comment by its id: one deleted here meanwhile isn't drawn.)
-        let note = |id: &str| whole.notes.iter().position(|note| note.id.as_deref() == Some(id));
+        let note = |id: &str| whole.notes.iter().position(|note| note.id == id);
         whole.activity
             .iter()
             .filter_map(|entry| match (&entry.words, &entry.note) {
@@ -390,7 +390,7 @@ impl QueueView {
     /// Whether the item's notes may be edited and deleted from here: its box can, and says so
     /// for it now.
     fn notes_editable(&self) -> bool {
-        self.client.gate().has(kuvo_box::work_queue::NOTES_EDIT) && self.whole().is_some_and(|whole| whole.can_edit_notes && !whole.told && !whole.partial)
+        self.whole().is_some_and(|whole| whole.can_edit_notes && !whole.told && !whole.partial)
     }
 
     /// Writes one of the item's notes again in its place: its words in a box of their own.
@@ -398,7 +398,7 @@ impl QueueView {
         // (The page made for this item first, so it isn't made again over the note's box.)
         self.fill_page(cx);
         if !self.notes_editable() || self.page.note_saving { return; }
-        let Some(text) = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id.as_deref() == Some(note))).map(|each| each.text.clone()) else { return };
+        let Some(text) = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id == note)).map(|each| each.text.clone()) else { return };
         let client = self.client.clone();
         let composer = cx.new(|cx| Composer::item_comment(client, 2, "Write the comment…", cx));
         composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text(text, cx)));
@@ -421,7 +421,7 @@ impl QueueView {
         let Some((note, composer)) = self.page.note_editing.clone() else { return };
         let Some(whole) = self.whole().cloned() else { return };
         let text = composer.read(cx).field().read(cx).text().trim().to_owned();
-        let before = whole.notes.iter().find(|each| each.id.as_deref() == Some(note.as_str())).map(|each| each.text.trim().to_owned());
+        let before = whole.notes.iter().find(|each| each.id == note).map(|each| each.text.trim().to_owned());
         if before.as_deref() == Some(text.as_str()) {
             return self.cancel_note(cx);
         }
@@ -468,11 +468,11 @@ impl QueueView {
         if whole.item.id != item { return; }
         match text {
             Some(text) => {
-                if let Some(each) = whole.notes.iter_mut().find(|each| each.id.as_deref() == Some(note)) {
+                if let Some(each) = whole.notes.iter_mut().find(|each| each.id == note) {
                     each.text = text.to_owned();
                 }
             }
-            None => whole.notes.retain(|each| each.id.as_deref() != Some(note)),
+            None => whole.notes.retain(|each| each.id != note),
         }
     }
 
@@ -954,14 +954,15 @@ impl QueueView {
         let c = cx.theme().colors.clone();
         let editable = self.notes_editable();
         let said = |this: &mut QueueView, key: String, note: &Note, cx: &mut Context<QueueView>| {
-            let editing = this.page.note_editing.as_ref().filter(|(id, _)| note.id.as_ref() == Some(id)).map(|(_, composer)| composer.clone());
+            let editing = this.page.note_editing.as_ref().filter(|(id, _)| note.id == *id).map(|(_, composer)| composer.clone());
             let body = match editing.clone() {
                 Some(composer) => this.note_editor(composer, cx),
                 None => this.note_text(&key, note, cx),
             };
             // Edit and Delete on the pointer, as the page's other rows show theirs: you may change
             // any note, as the box says.
-            let actions = note.id.clone().filter(|_| editable && editing.is_none()).map(|id| {
+            let actions = (editable && editing.is_none()).then(|| {
+                let id = note.id.clone();
                 let group = SharedString::from(format!("note-{id}"));
                 let (edit, delete) = (Act::EditNote(id.clone()), Act::DeleteNote(id.clone()));
                 (group.clone(), div().flex().flex_none().items_center().gap(space::S0_5).invisible().group_hover(group, |style| style.visible())
@@ -971,8 +972,6 @@ impl QueueView {
                         .on_click(cx.listener(move |this, _, _, cx| this.act(delete.clone(), cx))))))
             });
             let group = actions.as_ref().map(|(group, _)| group.clone());
-            #[cfg(feature = "shots")]
-            let number = note.number;
             let part = div()
                 .debug_selector(move || key)
                 .when_some(group, |d, group| d.group(group))
@@ -987,10 +986,7 @@ impl QueueView {
                     .children(actions.map(|(_, actions)| actions)))
                 .child(body);
             #[cfg(feature = "shots")]
-            let part = match number {
-                Some(number) => super::preview::ShotHoverPoint::capture(super::ShotHoverTarget::Note(number), div().child(part)),
-                None => part,
-            };
+            let part = super::preview::ShotHoverPoint::capture(super::ShotHoverTarget::Note(note.number), div().child(part));
             part.into_any_element()
         };
         let mut parts = vec![said(self, format!("item-note-{ix}"), note, cx)];

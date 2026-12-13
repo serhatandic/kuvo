@@ -242,9 +242,8 @@ fn whats_new_for_another_release_isnt_shown_in_the_checklist(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn the_box_can_hide_the_notifier_and_show_a_fixable_failure(cx: &mut TestAppContext) {
+fn the_header_appears_for_a_fixable_failure(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.fleet_sample(false, true, NOW);
     let (home, cx) = open(cx, stand_in.clone());
     assert!(!shown(cx, "fleet-chip"));
     stand_in.fleet_sample(true, false, NOW);
@@ -291,7 +290,7 @@ fn update_now_for_the_windows_own_computer_asks_its_box(cx: &mut TestAppContext)
     let target = "0.8.0-beta.38";
     stand_in.fleet_update(
         json!({ "target": target, "stage": "behind", "done": 0, "updating": 0, "behind": 1, "failed": 0, "dismissed": false, "failures": [] }),
-        vec![("key_stand_in", json!({ "current": "0.8.0-beta.35", "target": target, "state": "cannot", "reason": "There isn’t room.", "fixable": true, "canRetry": true, "line": { "words": "beta.35 · There isn’t room.", "tone": "warning", "short": "Can’t update" } }))],
+        vec![("key_stand_in", json!({ "current": "0.8.0-beta.35", "target": target, "state": "cannot", "reason": "There isn’t room.", "fixable": true, "canRetry": true, "line": { "words": "beta.35 · There isn’t room.", "brief": "Can’t update", "tone": "warning", "short": "Can’t update" } }))],
     );
     let (home, cx) = open(cx, stand_in.clone());
     computers(&home, cx);
@@ -303,11 +302,12 @@ fn update_now_for_the_windows_own_computer_asks_its_box(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_header_goes_once_every_computer_is_done(cx: &mut TestAppContext) {
+fn a_finished_fleet_still_waits_for_the_open_app(cx: &mut TestAppContext) {
+    installed(cx, "0.8.0-beta.35", false);
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.fleet_sample(false, true, NOW);
     let (_home, cx) = open(cx, stand_in);
-    assert!(!shown(cx, "fleet-chip") && !shown(cx, "update-chip"));
+    assert!(shown(cx, "fleet-chip") && !shown(cx, "fleet-chip-check"));
 }
 
 #[gpui::test]
@@ -361,14 +361,14 @@ fn states_that_need_nothing_offer_nothing(cx: &mut TestAppContext) {
     let (target, old) = ("0.8.0-beta.38", "0.8.0-beta.35");
     stand_in.more_computers(1);
     stand_in.fleet_update(
-        json!({ "target": target, "stage": "downloading", "done": 1, "updating": 1, "behind": 1, "failed": 1, "dismissed": false, "failures": [],
+        json!({ "target": target, "stage": "downloading", "phase": "switching", "done": 1, "updating": 1, "behind": 1, "failed": 1, "dismissed": false, "failures": [],
             "shown": true, "warning": false, "title": "Updating to beta.38 · 1 of 3 ready", "detail": "Everything works on beta.35 while your computers get ready." }),
         vec![
             // (Ahead of the release: up to date, on what it runs.)
-            ("key_stand_in", json!({ "current": "0.8.0-beta.40", "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.40 · Up to date", "tone": "done" } })),
-            ("key_devbox", json!({ "current": old, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "tone": "working" } })),
-            ("key_studio", json!({ "current": old, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "tone": "off" } })),
-            ("key_more_0", json!({ "current": old, "target": target, "state": "cannot", "reason": "beta.38 doesn’t run here.", "fixable": false, "canRetry": false, "line": { "words": "beta.35 · beta.38 doesn’t run here. · Updates with the next release", "tone": "blocked" } })),
+            ("key_stand_in", json!({ "current": "0.8.0-beta.40", "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.40 · Up to date", "phase": "done", "brief": "Up to date", "tone": "done" } })),
+            ("key_devbox", json!({ "current": old, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "phase": "getting-ready", "brief": "Getting ready…", "tone": "working" } })),
+            ("key_studio", json!({ "current": old, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "phase": "off", "brief": "Can’t be reached", "tone": "off" } })),
+            ("key_more_0", json!({ "current": old, "target": target, "state": "cannot", "reason": "beta.38 doesn’t run here.", "fixable": false, "canRetry": false, "line": { "words": "beta.35 · beta.38 doesn’t run here. · Updates with the next release", "brief": "Can’t update", "tone": "blocked" } })),
         ],
     );
     let (home, cx) = open(cx, stand_in);
@@ -461,24 +461,6 @@ fn the_checklist_says_each_rows_few_words_as_the_box_does(cx: &mut TestAppContex
         briefs(&home, cx),
         [("key_stand_in", "Up to date"), ("key_devbox", "Switching…"), ("key_studio", "Ready"), ("key_old", "Ready")].map(|(key, words)| (key.to_owned(), words.to_owned()))
     );
-}
-
-/// From a box before `brief` and `note`: a warning's few words at the right ("Can't update"), and
-/// no quiet line under a warning's title (its line there is the reason, said under its row).
-#[gpui::test]
-fn a_box_before_the_few_words_shows_each_rows_line_and_no_quiet_line_under_a_warning(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let target = "0.8.0-beta.38";
-    stand_in.fleet_update(
-        json!({ "target": target, "stage": "failed", "done": 0, "updating": 0, "behind": 0, "failed": 1, "dismissed": false, "failures": [],
-            "shown": true, "warning": true, "title": "This Mac can’t update to beta.38", "detail": "This Mac: There isn’t room." }),
-        vec![("key_stand_in", json!({ "current": "0.8.0-beta.35", "target": target, "state": "cannot", "reason": "There isn’t room.", "fixable": true, "canRetry": true, "line": { "words": "beta.35 · There isn’t room.", "tone": "warning", "short": "Can’t update" } }))],
-    );
-    let (home, cx) = open(cx, stand_in);
-    let words = briefs(&home, cx).into_iter().find(|(key, _)| key == "key_stand_in").map(|(_, words)| words);
-    assert_eq!(words.as_deref(), Some("Can’t update"));
-    click(cx, "fleet-chip");
-    assert!(shown(cx, "fleet-why-key_stand_in") && !shown(cx, "fleet-card-detail"));
 }
 
 /// A timer on another computer never establishes success for this app.

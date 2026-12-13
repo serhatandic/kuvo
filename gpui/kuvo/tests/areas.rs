@@ -95,7 +95,6 @@ fn sessions_comes_back_to_the_conversation_open_though_another_got_a_reply_meanw
     let stand_in = StandIn::at(Replies::Never, NOW);
     // (The box names its unread conversations across your computers, and nothing waits on you.)
     stand_in.share_setup_lists();
-    stand_in.name_unread_targets();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
     }
@@ -117,16 +116,16 @@ fn sessions_comes_back_to_the_conversation_open_though_another_got_a_reply_meanw
 }
 
 #[gpui::test]
-fn only_the_area_on_screen_asks_the_box(cx: &mut TestAppContext) {
+fn the_rail_reads_the_queue_badge_and_opening_the_area_reads_its_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in.clone());
     assert!(stand_in.seen_at("GET", "kuvo/bots").is_empty());
-    assert!(stand_in.seen_at("GET", "kuvo/work-queue").is_empty());
+    let view = "kuvo/work-queue?owner=all&counts=1&rows=100";
+    let reads = || stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).collect::<Vec<_>>();
+    assert_eq!(reads(), [view], "the rail badge");
     click(cx, "rail-queue");
-    // The Work Queue's view with its counts, across your computers: whole, as the queue itself
-    // shows, its first page of each status (#5334).
-    let asked: Vec<String> = stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).collect();
-    assert_eq!(asked, vec!["kuvo/work-queue?owner=all&counts=1&rows=100".to_owned()]);
+    assert_eq!(stand_in.seen_at("POST", "kuvo/work-queue/seen").len(), 1);
+    assert_eq!(reads(), [view, view, view], "refresh the badge and open the first page");
     assert!(stand_in.seen_at("GET", "kuvo/bots").is_empty());
 }
 
@@ -532,7 +531,9 @@ fn settle_entry_motion(cx: &mut VisualTestContext) {
 /// when the pointer leaves both the ring and card.
 #[gpui::test]
 fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_usage_sample(UsageSample::Cards);
+    let (workspace, cx) = open(cx, stand_in);
     // Settings, in a window short enough that its first sections are beside the rings.
     click(cx, "rail-settings");
     cx.simulate_resize(size(px(1000.), px(560.)));

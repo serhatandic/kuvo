@@ -178,13 +178,10 @@ pub struct Stamp {
 /// A note or a comment; a reply names the comment it answers by when that was written.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Note {
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its id, to edit or delete it by (`work-queue.notes.edit`; none from an older box).
-    #[serde(default)]
-    pub id: Option<String>,
-    /// Its number on the item, as the box gives it: it stays when another note is deleted.
-    #[serde(default)]
-    pub number: Option<u64>,
+    /// The id for editing or deleting this note.
+    pub id: String,
+    /// Its number on the item stays the same when another note is deleted.
+    pub number: u64,
     #[serde(default)]
     pub at: f64,
     /// When, as the box words it: "3h ago", "just now".
@@ -272,22 +269,13 @@ pub struct Told {
 /// asks for: the box lists that many of each, and says how many more each has.
 pub const PAGE: usize = 100;
 
-/// The feature of a box that keeps whether its computer's app shows the Work Queue.
-pub const QUEUE_PREFERENCES: &str = "work-queue.preferences";
-
-/// The box edits and deletes an item's notes (`noteEdit`, `noteDelete`): you any note, an agent
-/// its own.
-pub const NOTES_EDIT: &str = "work-queue.notes.edit";
-
 /// The Work Queue's choices as a box keeps them (`kuvo/work-queue/preferences`). `use_work_queue`
 /// is for all your computers: whether sessions work from their linked items and keep their status
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// up to date. None where the box doesn't say it (one from before it kept it).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// up to date.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuePreferences {
-    #[serde(default)]
-    pub use_work_queue: Option<bool>,
+    pub use_work_queue: bool,
 }
 
 /// Where an item is on its way to.
@@ -565,10 +553,9 @@ pub struct QueueSaid {
 
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
 /// filters, each a list of which any one may match: computers (by key; empty for the box asked),
-/// outside sources (by kind), owners (by `owner_filters` id), labels (by id), and statuses (by id; `removed` for Deleted,
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// ignored by an older box). And how far down some statuses it's been scrolled (`more`: by status
-/// id, or `removed`), past the first [`PAGE`] each lists.
+/// outside sources (by kind), owners (by `owner_filters` id), labels (by id), and statuses (by id,
+/// `removed` for Deleted). And how far down each status has scrolled (`more`, by status id),
+/// past the first [`PAGE`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Narrow {
     pub q: String,
@@ -693,24 +680,13 @@ fn item_route(item: &str) -> String {
 impl BoxClient {
     /// Tells this computer's box whether the app shows the Work Queue (`PATCH
     /// kuvo/work-queue/preferences`), so its agents, even with no app connected, use it only when
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// asked while it's hidden. Nothing on a box from before it took that
-    /// ([`QUEUE_PREFERENCES`]): whether it was told.
-    pub fn tell_work_queue_shown(&self, visible: bool) -> Result<bool> {
-        if !self.has_feature(QUEUE_PREFERENCES)? {
-            return Ok(false);
-        }
+    /// asked while it is hidden.
+    pub fn tell_work_queue_shown(&self, visible: bool) -> Result<()> {
         let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "visible": visible })) };
-        let _: Value = self.value(&request)?;
-        Ok(true)
+        self.done(&request)
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The Work Queue's choices as the box keeps them: none said by a box from before it kept them.
     pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
-        if !self.has_feature(QUEUE_PREFERENCES)? {
-            return Ok(QueuePreferences::default());
-        }
         self.get("kuvo/work-queue/preferences")
     }
 
@@ -854,13 +830,13 @@ impl BoxClient {
         Self::answered_item(answer)
     }
 
-    /// Changes what one of an item's notes says, by its id ([`NOTES_EDIT`]).
+    /// Changes what one of an item's notes says, by its id.
     pub fn edit_work_note(&self, item: &str, note: &str, text: &str) -> Result<Item> {
         let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(json!({ "noteEdit": { "id": note, "text": text } })) };
         self.item_answer(request)
     }
 
-    /// Deletes one of an item's notes, by its id ([`NOTES_EDIT`]): its activity says one was.
+    /// Deletes one of an item's notes, by its id: its activity says one was.
     pub fn delete_work_note(&self, item: &str, note: &str) -> Result<Item> {
         let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(json!({ "noteDelete": { "id": note } })) };
         self.item_answer(request)

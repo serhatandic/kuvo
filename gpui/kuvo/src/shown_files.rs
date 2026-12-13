@@ -82,9 +82,6 @@ pub struct ViewModel {
 pub enum InfoRead {
     Loading,
     Ready(FileInfo),
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Older box without `kuvo/file/info`: still render the card using the guessed kind.
-    Unsupported,
     /// `kuvo_box::Error::NotFound`.
     Missing,
     /// Any other error (computer offline / unreachable / refused).
@@ -128,13 +125,11 @@ impl Actions {
     }
 }
 
-/// Fetches file metadata from `client` off the UI thread, distinguishing `NotFound` from older
-/// boxes and real fetch failures.
+/// Read metadata off the UI thread, keeping missing files distinct from failed reads.
 pub fn read_info(client: &BoxClient, uri: &str) -> InfoRead {
     match client.file_info(uri) {
         Ok(info) => InfoRead::Ready(info),
         Err(kuvo_box::Error::NotFound) => InfoRead::Missing,
-        Err(kuvo_box::Error::Refused(refusal)) if refusal.older_box => InfoRead::Unsupported,
         Err(error) => InfoRead::Failed(error.to_string()),
     }
 }
@@ -175,7 +170,7 @@ pub fn adapt(
         }
     } else {
         match info {
-            Some(InfoRead::Ready(_) | InfoRead::Unsupported) => State::Ready {
+            Some(InfoRead::Ready(_)) => State::Ready {
                 picture: None,
                 opening: matches!(open, Some(OpenState::Opening)),
                 open_error: match open {
@@ -475,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn adapt_maps_document_states_loading_ready_missing_failed_and_older_box() {
+    fn adapt_maps_document_states_loading_ready_missing_and_failed() {
         let pdf = sample_shown("/Users/sam/docs/release/Q4-launch-report.pdf", FileKind::Pdf, Some("Summary"));
 
         let loading = adapt(&pdf, Some(&InfoRead::Loading), None, None);
@@ -503,10 +498,6 @@ mod tests {
 
         let failed = adapt(&pdf, Some(&InfoRead::Failed("The computer is offline.".into())), None, None);
         assert!(matches!(failed.state, State::Failed { again: true, .. }));
-
-        let older = adapt(&pdf, Some(&InfoRead::Unsupported), None, None);
-        assert!(matches!(older.state, State::Ready { picture: None, .. }));
-        assert_eq!(older.size, None);
     }
 
     #[test]

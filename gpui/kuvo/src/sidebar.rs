@@ -105,8 +105,7 @@ pub enum Line {
     /// A session; `section` tells apart the section where it shows (`project`, `chat`, `found`,
     /// `archived-project`, `archived-chat`), `nested`: under its project.
     Session { id: String, section: &'static str, nested: bool },
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// "Show N more" (or, from a box before it paged lists, fewer) under a project.
+    /// "Show N more" under a project or Chats.
     More(String),
     /// "Show fewer" under a list "Show more" opened.
     Fewer(String),
@@ -146,15 +145,16 @@ impl Line {
     }
 }
 
-/// The conversations a project (or Chats) lists open, of `all` it has: its box's page, else
-/// its first few with the pinned raised (all, once "Show all" opened them). What [`lines`] shows,
-/// and what a "Show more" mark is told apart from.
+/// The roots on the current page. Chats can still arrive without a page.
 fn listed_roots(workspace: &Workspace, key: &str, all: &[String]) -> Vec<String> {
     if let Some(shown) = workspace.project_list(key) {
         return shown.to_vec();
     }
+    if key != CHATS {
+        return all.to_vec();
+    }
     let ordered = raise_pinned(workspace.listing(), all);
-    let shown = if workspace.shows_all(key) { ordered.len() } else { ordered.len().min(SHOWN) };
+    let shown = if workspace.shows_all_chats() { ordered.len() } else { ordered.len().min(SHOWN) };
     ordered[..shown].to_vec()
 }
 
@@ -181,7 +181,7 @@ fn unread_hidden_under(workspace: &Workspace, key: &str) -> bool {
 /// waiting on you is): the conversation's own row carries the mark.
 fn unread_subagent_hidden(workspace: &Workspace, id: &str) -> bool {
     let opened = workspace.opened();
-    let mut targets = workspace.listing().unread_sessions().into_iter().flatten().filter(|target| target.root == id && target.session != id && opened != Some(target.session.as_str())).peekable();
+    let mut targets = workspace.listing().unread_sessions().iter().filter(|target| target.root == id && target.session != id && opened != Some(target.session.as_str())).peekable();
     if targets.peek().is_none() {
         return false;
     }
@@ -239,22 +239,13 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             lines.push(Line::Empty(group.directory.clone()));
             continue;
         }
-        // Its list as its box orders and pages it (pinned, then at work or waiting on you, then
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // newest; "Show more" adding the box's next page); a box before that: newest first, six,
-        // then all.
+        // The project’s page already puts pinned sessions first.
         let shown = listed_roots(workspace, &group.directory, &group.sessions);
         for id in &shown {
             lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
             lines.extend(subagent_lines(workspace, id));
         }
-        if workspace.project_list(&group.directory).is_some() {
-            lines.extend(list_end(workspace, &group.directory));
-            continue;
-        }
-        if group.sessions.len() > SHOWN {
-            lines.push(Line::More(group.directory.clone()));
-        }
+        lines.extend(list_end(workspace, &group.directory));
     }
     // Chats fold and show their first few as a project's list does, in their box's order; their
     // header shows with none too, for its + (a first chat).
@@ -706,9 +697,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         }
         Line::PageFailed { directory, why } => kuvo_ui::CouldntLoad::new(SharedString::from(format!("page-failed-{directory}")), format!("Couldn’t show more: {why}")).dense().into_any_element(),
         Line::More(directory) => {
-            let sidebar = workspace.listing().sidebar();
-            let count = if directory == CHATS { sidebar.chats.len() } else { sidebar.projects.iter().find(|group| &group.directory == directory).map_or(0, |group| group.sessions.len()) };
-            let label = if workspace.shows_all(directory) { "Show fewer".to_owned() } else { format!("Show all {count}") };
+            let count = workspace.listing().sidebar().chats.len();
+            let label = if workspace.shows_all_chats() { "Show fewer".to_owned() } else { format!("Show all {count}") };
             let toggle = directory.clone();
             let selector = format!("more-{directory}");
             let unread = unread_hidden_under(workspace, directory).then(|| hidden_unread_mark(format!("more-unread-{directory}"), cx));

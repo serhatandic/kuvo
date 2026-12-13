@@ -2779,10 +2779,6 @@ mod tests {
         assert_eq!((label.as_ref(), target), ("Starting a session", None));
         let (_, label, _) = call_label("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, false);
         assert_eq!(label.as_ref(), "Started a session");
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // From a box before titles: no id either.
-        let (_, label, target) = call_label("kuvo-browser_start_session", None, None, &state, false);
-        assert_eq!((label.as_ref(), target), ("Used a tool", None));
         // The engine's own keep their verbs.
         let (_, label, _) = call_label("read", None, None, &json!({ "input": { "filePath": "/a/b.ts" } }), false);
         assert_eq!(label.as_ref(), "Read");
@@ -3015,8 +3011,7 @@ mod tests {
     }
 
     /// A wake-up its box marked shows as a card of its own (#768): its summary folded, its note
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// whole once opened, never as your words. One an older box didn't mark is drawn as it was.
+    /// whole once opened. Text alone never identifies a wake-up.
     #[test]
     fn a_wake_up_is_a_card_with_its_summary_opening_to_its_note() {
         let note = "Pacing check: read plan_limits.\n\nReply only with the readings.";

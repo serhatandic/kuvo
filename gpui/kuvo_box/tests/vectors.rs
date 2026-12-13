@@ -22,6 +22,19 @@ fn vectors(name: &str) -> Value {
     serde_json::from_str(&text).expect("the vectors are JSON")
 }
 
+// The shared cases predate atWork. Give these rows the same explicit flag as the stand-in.
+fn session_lists() -> Value {
+    let mut lists = vectors("session-lists.json");
+    for case in lists["cases"].as_array_mut().unwrap() {
+        for facts in case["expect"]["sessions"].as_object_mut().unwrap().values_mut() {
+            if facts.get("atWork").is_none() {
+                facts["atWork"] = Value::Bool(facts["running"] == true);
+            }
+        }
+    }
+    lists
+}
+
 fn facts_and_projects(case: &Value) -> (HashMap<String, Facts>, HashMap<String, Project>) {
     let sessions: HashMap<String, Facts> = serde_json::from_value(case["expect"]["sessions"].clone()).expect("every fact the box answers is read");
     let projects: HashMap<String, Project> = serde_json::from_value(case["expect"]["projects"].clone()).expect("every project the box answers is read");
@@ -30,7 +43,7 @@ fn facts_and_projects(case: &Value) -> (HashMap<String, Facts>, HashMap<String, 
 
 #[test]
 fn every_case_of_the_box_answer_is_read_whole() {
-    let vectors = vectors("session-lists.json");
+    let vectors = session_lists();
     let cases = vectors["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());
     for case in cases {
@@ -45,11 +58,11 @@ fn every_case_of_the_box_answer_is_read_whole() {
 /// nothing counted or sorted here.
 #[test]
 fn needs_you_and_each_projects_sums_are_read_as_the_box_says_them() {
-    let vectors = vectors("session-lists.json");
+    let vectors = session_lists();
     let (mut asking, mut needing) = (0, 0);
     for case in vectors["cases"].as_array().unwrap() {
         let expect = &case["expect"];
-        let line: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "1", "full": true, "sessions": expect["sessions"], "projects": expect["projects"], "needsYou": expect["needsYou"] })).unwrap();
+        let line: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "1", "full": true, "sessions": expect["sessions"], "projects": expect["projects"], "needsYou": expect["needsYou"] })).unwrap();
         let mut listing = Listing::new();
         listing.take(line);
         let said: Vec<(String, String, String)> = expect["needsYou"]
@@ -82,7 +95,7 @@ fn numbers_as_floats(value: Value) -> Value {
 
 #[test]
 fn the_sidebar_follows_from_the_box_facts_alone() {
-    let vectors = vectors("session-lists.json");
+    let vectors = session_lists();
     let mut checked = 0;
     for case in vectors["cases"].as_array().unwrap() {
         let Some(expected) = case["expect"].get("sidebar").filter(|sidebar| !sidebar.is_null()) else { continue };
@@ -106,10 +119,10 @@ fn the_sidebar_follows_from_the_box_facts_alone() {
 
 #[test]
 fn a_list_taken_line_by_line_ends_as_the_box_says() {
-    let vectors = vectors("session-lists.json");
+    let vectors = session_lists();
     let case = &vectors["cases"][0];
     let (sessions, projects) = facts_and_projects(case);
-    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "1", "full": true, "sessions": case["expect"]["sessions"], "projects": case["expect"]["projects"] })).unwrap();
+    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "1", "full": true, "sessions": case["expect"]["sessions"], "projects": case["expect"]["projects"] })).unwrap();
     let mut listing = Listing::new();
     assert!(listing.take(whole));
     assert_eq!(listing.sidebar(), sessions::sidebar(&sessions, &projects));
@@ -123,7 +136,7 @@ fn a_list_taken_line_by_line_ends_as_the_box_says() {
     let mut facts = sessions[&changed].clone();
     facts.title = Some("Renamed".into());
     facts.updated += 1.0;
-    let line: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "2", "sessions": { changed.clone(): facts }, "gone": [gone.clone()], "projects": case["expect"]["projects"] })).unwrap();
+    let line: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "2", "sessions": { changed.clone(): facts }, "gone": [gone.clone()], "projects": case["expect"]["projects"] })).unwrap();
     assert!(listing.take(line));
     assert_eq!(listing.at(), Some("2"));
     assert_eq!(listing.sessions().len(), sessions.len() - 1);
@@ -133,19 +146,19 @@ fn a_list_taken_line_by_line_ends_as_the_box_says() {
     assert!(!listing.sessions().contains_key(&gone));
 
     // The same again changes nothing.
-    let same: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "3", "sessions": {}, "projects": case["expect"]["projects"] })).unwrap();
+    let same: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "3", "sessions": {}, "projects": case["expect"]["projects"] })).unwrap();
     assert!(!listing.take(same));
     assert_eq!(listing.at(), Some("3"));
 
     // A row said again as it is, and one already gone said gone: nothing changed either.
-    let again: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "4", "sessions": { changed.clone(): listing.sessions()[&changed] }, "gone": [gone.clone()], "projects": case["expect"]["projects"] })).unwrap();
+    let again: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "4", "sessions": { changed.clone(): listing.sessions()[&changed] }, "gone": [gone.clone()], "projects": case["expect"]["projects"] })).unwrap();
     assert!(!listing.take(again));
     // A whole line as the list is: nothing; with one more: changed.
     let mut all = serde_json::to_value(listing.sessions()).unwrap();
-    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "5", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
+    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "5", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
     assert!(!listing.take(whole));
     all[&gone] = serde_json::to_value(&sessions[&gone]).unwrap();
-    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "6", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
+    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "6", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
     assert!(listing.take(whole));
     assert!(listing.sessions().contains_key(&gone));
 }
@@ -318,9 +331,9 @@ fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
 #[test]
 fn a_needs_you_item_this_cant_read_leaves_the_list() {
     let line: Line = serde_json::from_value(serde_json::json!({
-        "archivedGroups": [], "at": "1", "full": true,
+        "archivedGroups": [], "unreadSessions": [], "at": "1", "full": true,
         "sessions": { "ses_a": { "kind": "project", "project": "/p", "directory": "/p", "created": 1, "updated": 2, "asked": 3 } },
-        "projects": { "/p": { "asking": "one", "working": 1 } },
+        "projects": { "/p": { "shown": ["ses_a"], "total": 1, "asking": "one", "working": 1 } },
         "needsYou": [{ "asks": "words" }, { "session": "ses_a", "asks": { "kind": "newer", "summary": "asks for a thing" } }],
     }))
     .expect("the line is read");
@@ -333,7 +346,7 @@ fn a_needs_you_item_this_cant_read_leaves_the_list() {
 #[test]
 fn archived_groups_are_required_and_group_only_changes_are_observed() {
     use kuvo_box::sessions::{Line, Listing};
-    let mut value = serde_json::json!({"at":"1", "full":true, "sessions":{}, "projects":{}});
+    let mut value = serde_json::json!({"at":"1", "full":true, "sessions":{}, "projects":{}, "unreadSessions":[]});
     assert!(serde_json::from_value::<Line>(value.clone()).is_err());
     value["archivedGroups"] = serde_json::json!([]);
     let mut listing = Listing::default();

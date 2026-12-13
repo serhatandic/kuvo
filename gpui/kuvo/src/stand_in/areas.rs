@@ -349,23 +349,32 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         }
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
-                _ if areas.empty => (Vec::new(), None),
+                _ if areas.empty => (Vec::new(), json!([])),
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
-                    (rows, Some(rail))
+                    (rows, rail)
                 }
-                sample => (accounts(now, sample), None),
+                sample => {
+                    let mut rows = accounts(now, sample);
+                    let mut rail = Vec::new();
+                    for row in &mut rows {
+                        let id = &row["id"];
+                        if row["ended"] != true && row["boxes"].as_array().is_some_and(|boxes| boxes.iter().any(|b| b["here"] == true)) {
+                            rail.push(json!({ "key": id, "rows": [id], "ring": id, "selected": id, "title": row["title"] }));
+                        }
+                        row["card"] = json!({ "title": row["title"], "name": row["title"] });
+                    }
+                    (rows, json!(rail))
+                }
             };
             let updated = rows.iter().filter_map(|row| row["usage"]["updatedAt"].as_f64()).max_by(f64::total_cmp);
             let mut data = json!({ "accounts": [], "services": ["claude", "codex", "copilot", "grok", "openrouter"],
                 "rows": rows, "usageUpdatedAt": updated, "refreshPending": areas.usage_refresh_pending,
                 "refreshCompletedAt": areas.usage_refresh_completed.then_some(now) });
-            if let Some(rail) = rail {
-                data["rail"] = rail;
-                data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
-            }
+            data["rail"] = rail;
+            data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
             if let Some((time, changes_at)) = &areas.usage_words {
                 say_moments(&mut data, time, *changes_at);
                 data["wordsChangeAt"] = json!(changes_at);
@@ -706,7 +715,7 @@ fn listed(areas: &Areas) -> Vec<Value> {
                 if let Some(target) = areas.fleet.as_ref().and_then(|summary| summary["target"].as_str()).filter(|_| !areas.fleet_rows.iter().any(|(key, _)| key == "key_old")) {
                     computer["fleetUpdate"] = json!({
                         "current": null, "target": target, "state": "behind", "canRetry": false,
-                        "line": { "words": "Getting beta.38 ready…", "tone": "working", "brief": "Getting ready…" },
+                        "line": { "words": "Getting beta.38 ready…", "phase": "getting-ready", "tone": "working", "brief": "Getting ready…" },
                     });
                 }
             }
@@ -1121,7 +1130,7 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
         Some(row) if row["canRetry"] == json!(true) => {
             let target = row["target"].as_str().unwrap_or_default().to_owned();
             let short = target.split_once('-').map_or(target.as_str(), |(_, pre)| pre).to_owned();
-            *row = json!({ "current": row["current"], "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": format!("Getting {short} ready…"), "tone": "working", "brief": "Getting ready…" } });
+            *row = json!({ "current": row["current"], "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": format!("Getting {short} ready…"), "phase": "getting-ready", "tone": "working", "brief": "Getting ready…" } });
             Some((202, row.clone()))
         }
         _ => Some((409, json!({ "message": "This computer has no update to retry." }))),

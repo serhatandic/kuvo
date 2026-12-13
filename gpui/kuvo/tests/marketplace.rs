@@ -1109,20 +1109,6 @@ fn past_five_computers_the_row_says_its_count_in_words(cx: &mut TestAppContext) 
     assert!(shown(cx, "market-short-linear"));
 }
 
-/// A box from before #5571: the row keeps its words, with no dots and no button.
-#[gpui::test]
-fn a_box_from_before_shows_its_count_in_words_and_no_dots(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Four);
-    stand_in.marketplace_many_integrations(false);
-    stand_in.marketplace_fleet_before_rows();
-    click(cx, "rail-marketplace");
-    let (dots, button, _) = row_missing(&workspace, cx, "mcp-cloudflare-com");
-    assert!(dots.is_empty() && button.is_none());
-    assert!(shown(cx, "market-status-mcp-cloudflare-com") && !shown(cx, "market-dots-mcp-cloudflare-com"));
-    let words = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).item_status("mcp-cloudflare-com"));
-    assert_eq!(words.as_deref(), Some("Signed in on 1 of 4 computers"));
-}
-
 /// A token works like a sign-in across computers (#5571): the row offers it as an OAuth row does,
 /// the sheet ticks every computer still missing it, the token is pasted once in a masked field and
 /// saved on each one ticked, and each row then says how it went in the box's words. The field is

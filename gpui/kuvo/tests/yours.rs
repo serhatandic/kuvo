@@ -1551,18 +1551,6 @@ fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut Test
     assert!(stand_in.uses_work_queue());
 }
 
-/// A computer that keeps no Work Queue choices has no Use the Work Queue switch.
-#[gpui::test]
-fn use_the_work_queue_is_hidden_where_the_computer_doesnt_say_it(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-agents");
-    assert!(!shown(cx, "row-use-work-queue"), "no switch");
-}
-
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
 /// hint under it.
 #[gpui::test]
@@ -1716,19 +1704,6 @@ fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
-    assert!(queue_told(&stand_in).is_empty());
-}
-
-/// A box from before it kept the choice (no `work-queue.preferences`) is told nothing.
-#[gpui::test]
-fn a_box_without_the_choice_is_told_nothing(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "setting-appearance");

@@ -153,7 +153,6 @@ fn a_bare_refusal_names_the_computer_without_a_status_code(cx: &mut TestAppConte
 fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.name_unread_targets();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
     }
@@ -173,7 +172,6 @@ fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut Tes
 fn mark_all_clears_the_rail_dot_for_a_folded_remote_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.name_unread_targets();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
     }
@@ -192,7 +190,6 @@ fn mark_all_clears_the_rail_dot_for_a_folded_remote_project(cx: &mut TestAppCont
 fn the_rail_does_not_count_an_unread_row_on_an_away_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.name_unread_targets();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
     }
@@ -213,7 +210,6 @@ fn a_folded_project_and_show_all_mark_an_unread_conversation_out_of_sight(cx: &m
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.name_unread_targets();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
     }

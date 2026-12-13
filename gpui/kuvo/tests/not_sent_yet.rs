@@ -49,7 +49,7 @@ fn lines(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<(St
 }
 
 fn queue(items: serde_json::Value) -> Queue {
-    serde_json::from_value(json!({ "paused": false, "items": items })).unwrap()
+    serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": items })).unwrap()
 }
 
 #[gpui::test]

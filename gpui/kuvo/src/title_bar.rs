@@ -480,7 +480,7 @@ fn fleet_chip(workspace: &Workspace, viewport: gpui::Size<Pixels>, cx: &Context<
     let menu = workspace.updates_menu(cx)?;
     let c = cx.theme().colors.clone();
     let open = workspace.fleet_card_open();
-    let phase = workspace.fleet_header().map(crate::fleet::setup_phase).unwrap_or(crate::fleet::SetupPhase::GettingReady);
+    let phase = workspace.fleet_header().and_then(crate::fleet::setup_phase).unwrap_or(crate::fleet::SetupPhase::GettingReady);
     let (mark, how) = match menu.heading.mark {
         Mark::Failed => (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning"),
         Mark::Current => (Icon::new(IconName::Check).size(IconSize::Large).color(c.success).into_any_element(), "check"),

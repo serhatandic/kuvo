@@ -42,9 +42,7 @@ pub struct Line {
     pub words: String,
     pub tone: Tone,
     pub short: Option<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The few words of every row at the right of the update's checklist; none from a box before.
-    pub brief: Option<String>,
+    pub brief: String,
     /// None where it can't update (its tone says so).
     pub phase: Option<Phase>,
 }
@@ -61,7 +59,7 @@ pub struct Standing {
 /// How a computer's update stands, as the box says it; none where it says nothing to draw.
 pub fn standing(computer: &Computer) -> Option<Standing> {
     let update = computer.fleet_update.as_ref()?;
-    let line = update.line.as_ref()?;
+    let line = &update.line;
     let tone = match line.tone.as_str() {
         "done" => Tone::Done,
         "working" => Tone::Working,
@@ -76,14 +74,7 @@ pub fn standing(computer: &Computer) -> Option<Standing> {
         Some("switching") => Some(Phase::Switching),
         Some("done") => Some(Phase::Done),
         Some("off") => Some(Phase::Off),
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // (A box from before phases: its tone, as near as it says.)
-        _ => match tone {
-            Tone::Done => Some(Phase::Done),
-            Tone::Working => Some(Phase::GettingReady(None)),
-            Tone::Off => Some(Phase::Off),
-            Tone::Warning | Tone::Blocked => None,
-        },
+        _ => None,
     };
     Some(Standing {
         line: Line { words: line.words.clone(), tone, short: line.short.clone(), brief: line.brief.clone(), phase },
@@ -101,10 +92,9 @@ pub fn short_words(line: &Line) -> Option<&str> {
     line.short.as_deref()
 }
 
-/// A row's words at the right of the update's checklist: the box's few words for it (from a box
-/// before them, a warning's few words, else its whole line).
+/// The short description at the right of a checklist row.
 pub fn brief_words(line: &Line) -> String {
-    line.brief.clone().or_else(|| line.short.clone()).unwrap_or_else(|| line.words.clone())
+    line.brief.clone()
 }
 
 pub fn color(line: &Line, cx: &App) -> Hsla {
@@ -195,21 +185,15 @@ pub enum SetupPhase {
     Done,
 }
 
-pub fn setup_phase(summary: &FleetUpdateSummary) -> SetupPhase {
-    match summary.phase.as_deref() {
-        Some("ready") => SetupPhase::Ready,
-        Some("switching") => SetupPhase::Switching,
-        Some("waiting") => SetupPhase::Waiting,
-        Some("done") => SetupPhase::Done,
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // (A box from before phases says only its stage.)
-        _ => match summary.stage.as_str() {
-            "finished" => SetupPhase::Done,
-            "switching" => SetupPhase::Switching,
-            "waiting" => SetupPhase::Ready,
-            _ => SetupPhase::GettingReady,
-        },
-    }
+pub fn setup_phase(summary: &FleetUpdateSummary) -> Option<SetupPhase> {
+    Some(match summary.phase.as_deref()? {
+        "getting-ready" => SetupPhase::GettingReady,
+        "ready" => SetupPhase::Ready,
+        "switching" => SetupPhase::Switching,
+        "waiting" => SetupPhase::Waiting,
+        "done" => SetupPhase::Done,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -219,7 +203,7 @@ mod tests {
     #[test]
     fn only_the_box_controls_whether_the_fleet_notifier_shows() {
         let summary: FleetUpdateSummary = serde_json::from_value(serde_json::json!({
-            "target": "0.8.0-beta.41", "stage": "finished", "done": 1, "updating": 0,
+            "target": "0.8.0-beta.41", "stage": "finished", "phase": "done", "done": 1, "updating": 0,
             "behind": 0, "failed": 0, "dismissed": true, "failures": [],
             "shown": true, "title": "Supplied by the box"
         })).unwrap();

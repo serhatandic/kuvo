@@ -63,9 +63,8 @@ pub struct LibraryItem {
     /// Where the file was handed over from, when `path` is the Library's own copy of it.
     #[serde(default, rename = "originalPath")]
     pub original_path: Option<String>,
-    /// Its file was deleted and the Library has no copy (said by newer boxes only).
-    #[serde(default)]
-    pub missing: Option<bool>,
+    /// The file is gone and the Library has no copy.
+    pub missing: bool,
     /// The Library keeps its own copy of it.
     #[serde(default)]
     pub stored: Option<bool>,
@@ -100,11 +99,8 @@ impl LibraryItem {
         self.computer.as_ref().is_none_or(|computer| computer.here)
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its file was deleted, with no copy kept: there's nothing to show or open. (An older box
-    /// doesn't say, and its items are drawn as they always were.)
     pub fn is_deleted(&self) -> bool {
-        self.missing == Some(true)
+        self.missing
     }
 
     /// Where it came from, when the box says: the file it was handed over as.
@@ -261,7 +257,7 @@ mod tests {
     fn another_computers_item_is_asked_of_it() {
         let item: LibraryItem = serde_json::from_value(serde_json::json!({
             "id": "lib_1", "name": "a.png", "kind": "image", "type": "image/png", "how": "generated", "path": "/a.png",
-            "at": 1.0, "there": true, "thumbnail": true, "computer": { "key": "k/1", "name": "Studio" }
+            "at": 1.0, "there": true, "missing": false, "thumbnail": true, "computer": { "key": "k/1", "name": "Studio" }
         }))
         .unwrap();
         assert!(!item.is_here());
@@ -269,14 +265,12 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_file_and_where_it_came_from_are_as_the_box_says_and_an_older_box_says_neither() {
+    fn a_deleted_file_and_where_it_came_from_are_as_the_box_says() {
         let item = |extra: serde_json::Value| -> LibraryItem {
             let mut value = serde_json::json!({ "id": "lib_1", "name": "a.png", "kind": "image", "type": "image/png", "how": "shown", "path": "/w/a.png", "at": 1.0, "there": false, "thumbnail": true });
             value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             serde_json::from_value(value).unwrap()
         };
-        let older = item(serde_json::json!({}));
-        assert_eq!((older.is_deleted(), older.came_from()), (false, None));
         let deleted = item(serde_json::json!({ "missing": true }));
         assert_eq!((deleted.is_deleted(), deleted.came_from()), (true, Some("/w/a.png")));
         let kept = item(serde_json::json!({ "missing": false, "there": true, "path": "/k/library/images/ab.png", "originalPath": "/w/a.png", "stored": true }));

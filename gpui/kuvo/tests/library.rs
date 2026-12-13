@@ -286,17 +286,12 @@ fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: imp
     }
 }
 
-/// The notes line's words under the tabs.
-fn note(cx: &mut VisualTestContext, words: &str) -> bool {
-    shown(cx, &format!("library-note-{words}"))
-}
-
 #[gpui::test]
 fn a_deleted_file_is_a_plain_tile_that_says_so_and_can_be_removed(cx: &mut TestAppContext) {
     // The Dark Sidebar picture's file was deleted, and the Library kept no copy of it.
     let (stand_in, _workspace, cx) = open_with(cx, |stand_in| {
         stand_in.library_sample(false);
-        stand_in.library_deleted(&["lib_04"], false);
+        stand_in.library_deleted(&["lib_04"]);
     });
     assert!(shown(cx, "library-item-lib_04"));
     assert!(shown(cx, "library-deleted-lib_04"));
@@ -321,7 +316,7 @@ fn a_deleted_file_is_a_plain_tile_that_says_so_and_can_be_removed(cx: &mut TestA
 fn in_the_list_a_deleted_file_says_so_beside_its_name(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open_with(cx, |stand_in| {
         stand_in.library_sample(false);
-        stand_in.library_deleted(&["lib_04"], false);
+        stand_in.library_deleted(&["lib_04"]);
     });
     click(cx, "library-list");
     assert!(shown(cx, "library-deleted-lib_04"));
@@ -335,20 +330,4 @@ fn a_kept_copy_says_where_it_came_from(cx: &mut TestAppContext) {
     right_click(cx, "library-item-lib_01");
     assert!(shown(cx, "menu-header-From /Users/sample/Library Items/Hero Dusk Coastline.png"));
     assert!(shown(cx, "menu-item-Open"));
-}
-
-#[gpui::test]
-fn an_older_box_that_doesnt_say_a_file_was_deleted_keeps_todays_tile(cx: &mut TestAppContext) {
-    // A box from before the Library kept copies: the file only isn't there.
-    let (_stand_in, _workspace, cx) = open_with(cx, |stand_in| {
-        stand_in.library_sample(false);
-        stand_in.library_deleted(&["lib_04"], true);
-    });
-    assert!(shown(cx, "library-item-lib_04"));
-    assert!(!shown(cx, "library-deleted-lib_04"));
-    // No "From" line, Open as before, and opening it says it's no longer there.
-    right_click(cx, "library-item-lib_04");
-    assert!(!shown(cx, "menu-header-From /Users/sample/Library Items/Dark Sidebar Hierarchy.png"));
-    click(cx, "menu-item-Open");
-    assert!(note(cx, "Dark Sidebar Hierarchy.png is no longer there to open."));
 }

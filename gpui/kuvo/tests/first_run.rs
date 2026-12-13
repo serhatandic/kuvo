@@ -727,18 +727,6 @@ fn going_on_with_a_sign_in_open_on_the_welcome_gives_it_up(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_box_before_the_welcomes_rows_shows_the_welcome_as_it_was(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
-    stand_in.set_first_run(|first_run| first_run.no_welcome = true);
-    let (workspace, cx) = open(cx, stand_in);
-    // What's signed in on one line, and Get Started: no rows of the box's to draw.
-    assert!(shown(cx, "first-run-signed-in") && !shown(cx, "agent-rows") && shown(cx, "first-run-next-primary"));
-    assert!(run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().is_none()));
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Agents);
-}
-
-#[gpui::test]
 fn this_computers_row_shows_only_while_its_kuvo_isnt_ready(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
     let (workspace, cx) = open(cx, stand_in);
