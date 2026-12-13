@@ -61,7 +61,7 @@ impl Worker {
     /// the home's lock, so no other can start beside it. It's kept, and recorded, only where this
     /// home's discovery record names that very process, by its number and its start (a number alone
     /// may be another home's box by now), it's the one named in the resident lock, and it serves
-    /// from a release of this home. A record without a start, from an earlier release, names no process
+    /// this home from its own release. A record without a start, from an earlier release, names no process
     /// for certain: nothing is kept by it. (On Windows a resident ends with its keeper's job.)
     #[cfg(unix)]
     pub fn adopt_unrecorded(home: &Path, record: &Path) -> io::Result<Option<Self>> {
@@ -104,7 +104,9 @@ impl Worker {
             .identity()
             .command_line()?
             .is_some_and(|line| line.args().get(1).is_some_and(|verb| verb == "serve"));
-        if !serves {
+        // Another home can run this same release. Even the PID and start match if its
+        // discovery record and lock were copied together.
+        if !serves || !process.identity().launched_for(home)? {
             return Ok(None);
         }
         write_record(record, &release, process.identity(), job_name())?;

@@ -556,6 +556,14 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
 
 #[cfg(target_os = "macos")]
 fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
+    Ok(bsd_info(pid)?.map(|record| (
+        format!("{}:{:06}", record.pbi_start_tvsec, record.pbi_start_tvusec),
+        record.pbi_status != libc::SZOMB,
+    )))
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: u32) -> io::Result<Option<libc::proc_bsdinfo>> {
     use std::mem::{MaybeUninit, size_of};
     let pid = i32::try_from(pid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid process ID"))?;
@@ -586,11 +594,7 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
         };
     }
     // SAFETY: proc_pidinfo returned the full size of the initialized structure.
-    let record = unsafe { record.assume_init() };
-    Ok(Some((
-        format!("{}:{:06}", record.pbi_start_tvsec, record.pbi_start_tvusec),
-        record.pbi_status != libc::SZOMB,
-    )))
+    Ok(Some(unsafe { record.assume_init() }))
 }
 
 #[cfg(target_os = "linux")]
@@ -637,6 +641,11 @@ fn linux_arguments(bytes: &[u8]) -> io::Result<Vec<OsString>> {
 /// account's can't be read.
 #[cfg(target_os = "macos")]
 pub(super) fn arguments(pid: u32) -> io::Result<Vec<OsString>> {
+    Ok(procargs(&argument_record(pid)?)?.0)
+}
+
+#[cfg(target_os = "macos")]
+fn argument_record(pid: u32) -> io::Result<Vec<u8>> {
     let pid = i32::try_from(pid).map_err(io::Error::other)?;
     let mut most: libc::c_int = 0;
     let mut size = size_of::<libc::c_int>();
@@ -653,13 +662,18 @@ pub(super) fn arguments(pid: u32) -> io::Result<Vec<OsString>> {
         return Err(io::Error::last_os_error());
     }
     buffer.truncate(size);
-    procargs(&buffer).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable process arguments"))
+    Ok(buffer)
+}
+
+#[cfg(target_os = "macos")]
+fn procargs(bytes: &[u8]) -> io::Result<(Vec<OsString>, &[u8])> {
+    split_procargs(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable process arguments"))
 }
 
 /// `KERN_PROCARGS2`'s layout: the argument count, the executable's path, padding, then the
 /// arguments, each ending in a zero byte (the environment follows).
 #[cfg(any(target_os = "macos", test))]
-fn procargs(bytes: &[u8]) -> Option<Vec<OsString>> {
+fn split_procargs(bytes: &[u8]) -> Option<(Vec<OsString>, &[u8])> {
     use std::os::unix::ffi::OsStrExt;
     let (count, rest) = bytes.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
@@ -685,7 +699,46 @@ fn procargs(bytes: &[u8]) -> Option<Vec<OsString>> {
         arguments.push(OsStr::from_bytes(&rest[..end]).to_owned());
         rest = &rest[end + 1..];
     }
-    Some(arguments)
+    Some((arguments, rest))
+}
+
+/// Only inspect the launch environment of a process of this account. Keep its contents private.
+#[cfg(target_os = "macos")]
+pub(super) fn launched_for(pid: u32, home: &Path) -> io::Result<bool> {
+    let Some(info) = bsd_info(pid)? else { return Ok(false) };
+    if info.pbi_uid != rustix::process::geteuid().as_raw()
+        || info.pbi_ruid != rustix::process::getuid().as_raw()
+    {
+        return Ok(false);
+    }
+    matches_home(procargs(&argument_record(pid)?)?.1, home)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn launched_for(pid: u32, home: &Path) -> io::Result<bool> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let Some(ids) = status.lines().find_map(|line| line.strip_prefix("Uid:")) else {
+        return Ok(false);
+    };
+    let mut ids = ids.split_whitespace().map(|id| id.parse::<u32>().ok());
+    if ids.next().flatten() != crate::platform::user_id()
+        || ids.next().flatten() != crate::platform::effective_user_id()
+    {
+        return Ok(false);
+    }
+    matches_home(&std::fs::read(format!("/proc/{pid}/environ"))?, home)
+}
+
+fn matches_home(environment: &[u8], home: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut homes = environment
+        .split_inclusive(|byte| *byte == 0)
+        .filter_map(|field| field.strip_prefix(b"KUVO_HOME="));
+    let Some(value) = homes.next().and_then(|value| value.strip_suffix(&[0])) else {
+        return Ok(false);
+    };
+    let path = Path::new(OsStr::from_bytes(value));
+    Ok(homes.next().is_none() && path.is_absolute() && path.canonicalize()? == home.canonicalize()?)
 }
 
 pub(super) struct Adopted {
@@ -854,11 +907,27 @@ mod tests {
     }
 
     #[test]
+    fn only_one_complete_absolute_kuvo_home_identifies_the_home() {
+        let home = std::path::Path::new("/");
+        assert!(super::matches_home(b"OTHER=/x\0KUVO_HOME=/\0", home).unwrap());
+        for environment in [
+            b"OTHER_KUVO_HOME=/\0".as_slice(),
+            b"KUVO_HOME=/",
+            b"KUVO_HOME=.\0",
+            b"KUVO_HOME=/\0KUVO_HOME=/x\0",
+        ] {
+            assert!(!super::matches_home(environment, home).unwrap());
+        }
+    }
+
+    #[test]
     fn the_kernels_argument_record_reads_as_its_arguments_with_spaces_kept() {
         let mut record = 2_i32.to_ne_bytes().to_vec();
         record.extend(b"/bin/bash\0\0\0\0\0\0\0sh\0a b\0HOME=/x\0");
-        assert_eq!(super::procargs(&record).unwrap(), ["sh", "a b"]);
-        assert_eq!(super::procargs(&record[..record.len() - 12]), None, "a cut-off record isn't read");
+        let (args, environment) = super::split_procargs(&record).unwrap();
+        assert_eq!(args, ["sh", "a b"]);
+        assert_eq!(environment, b"HOME=/x\0");
+        assert_eq!(super::split_procargs(&record[..record.len() - 12]), None, "a cut-off record isn't read");
     }
 }
 pub(super) fn awake_millis() -> io::Result<i64> {

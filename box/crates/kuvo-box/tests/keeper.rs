@@ -837,16 +837,21 @@ fn a_keeper_restarted_during_a_trial_keeps_the_resident_it_finds_and_confirms_th
 }
 
 /// After a power cut a home's discovery record and its lock can name a number that another home's
-/// resident has by now, even one that runs this home's own program. Only the start tells them
-/// apart. It's never taken for this home's, so it's never stopped, and this home serves again once
-/// that number is free.
+/// resident has by now, even one that runs this home's own program. A copy of the other home's
+/// discovery and lock even has the right start. Neither may cause this keeper to take it over.
 #[cfg(unix)]
 #[test]
 fn a_keeper_never_takes_another_homes_resident_for_its_own() {
-    for (case, names_a_start, trial) in [
-        ("another start, in a trial", true, true),
-        ("another start, with no trial", true, false),
-        ("no start, in a trial", false, true),
+    enum Start {
+        Copied,
+        Earlier,
+        Missing,
+    }
+    for (case, start, trial) in [
+        ("copied discovery and lock", Start::Copied, true),
+        ("another start, in a trial", Start::Earlier, true),
+        ("another start, with no trial", Start::Earlier, false),
+        ("no start, in a trial", Start::Missing, true),
     ] {
         let computer = Computer::new();
         computer.stage(INITIAL, "0.8.0-beta.1", true);
@@ -866,20 +871,25 @@ fn a_keeper_never_takes_another_homes_resident_for_its_own() {
         let mut stale: Value =
             serde_json::from_slice(&fs::read(other.home.join("run/serve.json")).unwrap()).unwrap();
         let fields = stale.as_object_mut().unwrap();
-        if names_a_start {
-            let earlier = format!("{}0", foreign.start_identity);
-            fields.insert("startIdentity".into(), earlier.into());
-        } else {
-            fields.remove("startIdentity");
+        match start {
+            Start::Copied => {}
+            Start::Earlier => {
+                let earlier = format!("{}0", foreign.start_identity);
+                fields.insert("startIdentity".into(), earlier.into());
+            }
+            Start::Missing => {
+                fields.remove("startIdentity");
+            }
         }
         fs::write(run.join("serve.json"), stale.to_string()).unwrap();
         let lock = run.join(".client-owner");
         fs::create_dir(&lock).unwrap();
-        fs::write(
-            lock.join(format!("owner-{}-0123456789abcdef", foreign.pid)),
-            "",
-        )
-        .unwrap();
+        let marker = fs::read_dir(other.home.join("run/.client-owner"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        fs::copy(marker.path(), lock.join(marker.file_name())).unwrap();
 
         let keeper = computer.keeper();
         computer.wait_for_keeper(&keeper);

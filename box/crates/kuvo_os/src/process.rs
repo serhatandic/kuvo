@@ -118,6 +118,15 @@ impl ProcessIdentity {
         }
     }
 
+    /// Check the live process's account and KUVO_HOME independently of files in the home.
+    #[cfg(unix)]
+    pub fn launched_for(&self, home: &Path) -> io::Result<bool> {
+        if self.state() != ProcessState::Live {
+            return Ok(false);
+        }
+        Ok(sys::launched_for(self.pid, home)? && self.state() == ProcessState::Live)
+    }
+
     pub fn state(&self) -> ProcessState {
         if self.start_identity.is_empty() {
             return ProcessState::Unknown;
