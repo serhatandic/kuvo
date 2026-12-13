@@ -296,6 +296,12 @@ impl Render for AccountView {
         let account = self.account.read(cx);
         let body: AnyElement = if !account.supported {
             div().pt(space::S8).text_ui(TypeSize::Body).text_color(c.text_muted).child("Your account comes with the next Kuvo update on your main computer.").into_any_element()
+        } else if let Some(offer) = &account.holder_away {
+            let sign_in = Button::new("account-sign-in", offer.label.clone()).size(ButtonSize::Row).outlined()
+                .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign in to Kuvo", cx)));
+            div().pt(space::S8)
+                .child(Self::row("account-holder-away", offer.title.clone(), offer.message.clone(), true, true).end_slot(sign_in))
+                .into_any_element()
         } else if let (None, Some(problem)) = (&account.me, account.problem.clone()) {
             // Never read: why, in the box's words, and Try Again.
             div()

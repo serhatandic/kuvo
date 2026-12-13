@@ -41,7 +41,7 @@ impl Sheet {
 pub(super) struct SignIn {
     account: Entity<Account>,
     title: &'static str,
-    description: &'static str,
+    description: String,
     email: Entity<TextField>,
     code: Entity<TextField>,
     focus_next: Option<Entity<TextField>>,
@@ -66,7 +66,8 @@ impl SignIn {
             })
         }).collect();
         Self {
-            account, title, description, focus_next: Some(email.clone()), email, code,
+            description: account.read(cx).holder_away.as_ref().map_or_else(|| description.to_owned(), |offer| offer.message.clone()),
+            account, title, focus_next: Some(email.clone()), email, code,
             key: kuvo_box::ids::sign_in(), challenge: None, busy: false, problem: None, _subscriptions: subscriptions,
         }
     }
