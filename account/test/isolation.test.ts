@@ -3,15 +3,16 @@
 // - the broker host answers its own claim and heartbeat and nothing else, in the service and in
 //   the nginx block in front of it;
 // - one rental's claim or key does nothing for another rental;
-// - the machine is made with a names-only outbound allowlist (so only 80 and 443, never port 25),
-//   inbound only from boat, no account secrets and no monitoring, and the settings refuse an
-//   allowlist that would open every port or reach the account API.
+// - the machine is made with open outbound (boat blocks port 25; the template's rules keep Kuvo's
+//   user off private and metadata addresses), no account secrets and no monitoring, and inbound
+//   only from boat unless BOAT_INBOUND=open says otherwise.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { it } from "node:test";
-import { parseBoat } from "../src/config.ts";
+import { BoatClient } from "../src/boat.ts";
+import { FakeBoat } from "./fake-boat.ts";
 import { ADMIN_KEY, boat, buy, call, deps, minuteJob, serviceBase, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
@@ -61,11 +62,11 @@ it("the broker host answers a rental's claim and heartbeat and nothing else", as
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim`, { claim, computerKey: key() })).status, 200);
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);
   // With a real boat, the account API's name doesn't answer them at all.
-  deps().config.boat!.live = true;
+  deps().config.rentals!.hostOnly = true;
   try {
     assert.equal((await call("POST", `/v1/rentals/${sandboxId}/heartbeat`, { body: { nonce: 1 } })).status, 404);
     assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);
-  } finally { deps().config.boat!.live = false; }
+  } finally { deps().config.rentals!.hostOnly = false; }
   // Not with a trailing slash, on any name.
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat/`, { nonce: 1 })).status, 404);
   assert.equal((await call("POST", `/v1/rentals/${sandboxId}/claim/`, { body: { claim, computerKey: key() } })).status, 404);
@@ -89,14 +90,14 @@ it("one rental's claim does nothing for another's", async () => {
   assert.equal((await call("POST", `/v1/rentals/${rentalA}/wake`, { token: b })).status, 404);
 });
 
-it("machines get a names-only allowlist, boat-only inbound, no account secrets, no monitoring", async () => {
+it("machines get open outbound, inbound only from boat, no account secrets, no monitoring", async () => {
   await setCapacity(4);
   const token = await signIn("tenant-a@example.com");
   const { sandboxId } = await buy(token, "starter");
   await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-a" } });
   await minuteJob();
   const create = boat().calls.find((c) => c.method === "POST" && c.path === "/sandboxes")!;
-  assert.deepEqual(create.body.network, { mode: "allow", allow: ["broker.test"], inbound: "boat-only" });
+  assert.deepEqual(create.body.network, { mode: "open", inbound: "boat-only" }, "open outbound like a person's computer; the template's rules keep Kuvo off private addresses");
   assert.equal(create.body.noEnv, true);
   assert.equal(create.body.monitoring, false);
   assert.equal(create.body.hostedPorts, undefined);
@@ -104,17 +105,15 @@ it("machines get a names-only allowlist, boat-only inbound, no account secrets, 
   assert.equal(JSON.stringify(create.body).includes(boat().key), false);
 });
 
-it("the settings refuse an allowlist that opens every port or reaches the account API", () => {
-  const account = { signinSecret: "s".repeat(40), adminKey: "a".repeat(40), publicBaseUrl: new URL("https://api.kuvo.run") };
-  const env = (allow: string) => ({ BOAT_LIVE: "1", BOAT_API_BASE: "https://boat.dev/api/v1", BOAT_API_KEY: "boat_placeholder_not_a_real_key_000",
-    BOAT_TEMPLATE: "kuvo-rental", BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run", BOAT_BROKER_SECRET: "b".repeat(40),
-    BOAT_RELAY_WAKE_SECRET: "r".repeat(40), BOAT_NETWORK_ALLOW: `sandbox-broker.kuvo.run,${allow}` });
-  assert.equal(parseBoat(env("link.kuvo.run"), account).problem, null);
-  for (const allow of ["203.0.113.5", "203.0.113.0/24", "smtp.example.com:25", "*", "*.kuvo.run", "api.kuvo.run", "*.boat.dev", "boat.dev", "https://github.com", "[2001:db8::1]"]) {
-    const { boat: config, problem } = parseBoat(env(allow), account);
-    assert.equal(config, null, allow);
-    assert.match(problem ?? "", /BOAT_NETWORK_ALLOW/, allow);
-  }
+it("inbound is opened only when BOAT_INBOUND=open says so", async () => {
+  const fake = new FakeBoat();
+  await fake.start();
+  try {
+    fake.expectNetwork = undefined;
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: false, exportHosts: [] });
+    await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
+    assert.equal(fake.calls.at(-1)!.body.network, undefined, "no network field: boat's default");
+  } finally { await fake.stop(); }
 });
 
 it("the nginx block for the broker host passes only the claim and heartbeat", () => {

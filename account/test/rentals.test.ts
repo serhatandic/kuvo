@@ -47,7 +47,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     demandRevision = answer.json.demandRevision;
     return answer.json;
   };
-  assert.equal((await heartbeat(false)).invitation, "opaque-encrypted-invitation");
+  const first = await heartbeat(false);
+  assert.equal(first.invitation, "opaque-encrypted-invitation");
+  assert.equal(first.idleSleepSeconds, 3600, "boat's machines sleep after an idle hour");
   assert.equal((await subscription()).state, "starting");
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
@@ -119,7 +121,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal((await read()).phase, "export");
   assert.equal(mail.to("renter@example.com").filter(m=>m.subject.endsWith("has ended")).length,1);
   const expiry = (await read()).exportUntil;
-  assert.equal(expiry, clock.now() + 14 * DAY);
+  assert.equal(expiry, clock.now() + 3 * DAY);
   assert.equal((await own("wake")).status, 409);
   boat().exportWrongHost=true;
   assert.notEqual((await call("GET", `${path}/export`, { token })).status,200);
@@ -133,17 +135,20 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,Math.floor(boat().exportBytes.length / 2)));
   const stranger = await signIn("stranger@example.com");
   assert.equal((await call("GET", `${path}/export`, { token: stranger })).status, 404);
-  clock.advance(7 * DAY);
+  // The window is three days: one more mail on its last day, then it's deleted.
+  clock.advance(DAY);
   await minuteJob();
+  assert.equal(mail.to("renter@example.com").filter(m=>m.subject.includes("left to export")).length,0);
+  clock.advance(DAY);
   await minuteJob();
-  await minuteJob();
-  assert.equal(boat().machines.size, 1);
-  assert.equal(mail.to("renter@example.com").filter(m=>m.subject.startsWith("7 days left")).length,1);
-  clock.advance(6 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   assert.equal(mail.to("renter@example.com").filter(m=>m.subject.startsWith("1 day left")).length,1);
-  clock.advance(DAY);
+  assert.equal(mail.to("renter@example.com").filter(m=>m.subject.includes("left to export")).length,1);
+  clock.advance(DAY - MINUTE);
+  await minuteJob();
+  assert.equal(boat().machines.size, 1, "kept to the last minute of the window");
+  clock.advance(MINUTE);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await read()).phase, "deleted");
@@ -202,7 +207,7 @@ it("renewal in the export window revives the same disk, not an erased one", asyn
   assert.equal([...boat().machines.values()][0].id, machine.id);
   await deliver(creem().setStatus(subscriptionId, "canceled"));
   await minuteJob();
-  clock.advance(14 * DAY);
+  clock.advance(3 * DAY);
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   await deliver(creem().renew(subscriptionId));

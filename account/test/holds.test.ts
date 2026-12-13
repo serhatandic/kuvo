@@ -41,20 +41,20 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false, launchPrice: true,
+          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 51, includesLicence: false, launchPrice: true,
           pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
           points: ["Works while your laptop sleeps", "Joins your Computers list"],
           note: "Personal projects only",
           recommended: false,
         },
         {
-          id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true, launchPrice: true,
+          id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 51, includesLicence: true, launchPrice: true,
           pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
           points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
           recommended: true,
         },
         {
-          id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true, launchPrice: true,
+          id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 111, includesLicence: true, launchPrice: true,
           pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
           points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
           recommended: false,
@@ -164,7 +164,7 @@ describe("capacity holds", () => {
     matches(numbers, { liveUnits: 4, overCapacitySales: 1 });
   });
 
-  it("each account: one open hold, three an hour, three sandboxes", async () => {
+  it("each account: one open hold, three an hour, ten sandboxes", async () => {
     await setCapacity(40);
     const [ana] = await accounts(1);
     const first = await hold(ana!, "starter");
@@ -178,12 +178,16 @@ describe("capacity holds", () => {
     assert.equal(fourth.status, 429);
     assert.equal(fourth.json.error, "too_many_holds");
 
-    for (let i = 0; i < 3; i++) {
+    // The tenth is sold; the eleventh is refused, whatever room there is.
+    for (let i = 0; i < 10; i++) {
       clock.advance(61 * MINUTE);
       await buy(ana!, "pro", "yearly");
     }
+    assert.equal((await overview()).liveUnits, 20);
     clock.advance(61 * MINUTE);
-    assert.equal((await hold(ana!, "starter")).json.error, "sandbox_limit");
+    const eleventh = await hold(ana!, "starter");
+    assert.equal(eleventh.status, 409);
+    assert.equal(eleventh.json.error, "sandbox_limit");
   });
 
   it("holds need a session, a known plan and a billing period", async () => {

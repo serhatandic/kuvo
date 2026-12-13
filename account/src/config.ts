@@ -1,8 +1,9 @@
 // The service's settings, read once from the environment at start and checked: a missing or weak
 // value stops the service from starting, with every problem listed.
 
-import type { BoatConfig } from "./boat.ts";
+import { ADAPTERS } from "./adapters.ts";
 import type { OpenPanelConfig } from "./analytics.ts";
+import type { ProviderAdapter, ProviderSetup, RentalsConfig } from "./providers.ts";
 import { PRODUCTS, productKey, type Product } from "./plans.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -57,9 +58,10 @@ export interface Config {
   thresholds: Thresholds;
   /** Optional, write-only client on our private OpenPanel network. */
   openPanel: OpenPanelConfig | null;
-  boat: BoatConfig | null;
-  /** Why rentals are off although some BOAT_* setting is set: logged once at start. */
-  boatProblem: string | null;
+  /** Rented computers: null when off. */
+  rentals: RentalsConfig | null;
+  /** Why rentals, or one provider, are off although some of their settings are set: logged once at start. */
+  rentalsProblem: string | null;
 }
 
 export class ConfigError extends Error {}
@@ -175,7 +177,7 @@ export function parseConfig(env: Env): Config {
     }
   }
 
-  const { boat, problem: boatProblem } = parseBoat(env, { signinSecret, adminKey, publicBaseUrl });
+  const { rentals, problem: rentalsProblem } = parseRentals(env, { signinSecret, adminKey, publicBaseUrl });
   const port = whole("PORT", 8791);
   if (problems.length > 0 || !publicBaseUrl || !successUrl || !websiteUrl) throw new ConfigError(problems.join("; "));
   return {
@@ -202,87 +204,66 @@ export function parseConfig(env: Env): Config {
     websiteUrl,
     thresholds,
     openPanel,
-    boat,
-    boatProblem,
+    rentals,
+    rentalsProblem,
   };
 }
 
-/** Every setting the rental broker reads. Any of them set turns the broker on, if they all check out. */
-export const BOAT_SETTINGS = ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_NETWORK_ALLOW",
-  "BOAT_BROKER_URL", "BOAT_BROKER_SECRET", "BOAT_RELAY_WAKE_SECRET", "BOAT_EXPORT_HOSTS"] as const;
+/** The broker's own settings, whichever providers are on. */
+export const BROKER_SETTINGS = { url: "RENTAL_BROKER_URL", secret: "RENTAL_BROKER_SECRET", relayWakeSecret: "RENTAL_RELAY_WAKE_SECRET" } as const;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
-const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
-const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
-const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
-
-/** Whether a host-enforced allowlist entry (`host` or `*.host`) lets a guest reach `host`. */
-export function allowCovers(entry: string, host: string): boolean {
-  if (!entry.startsWith("*.")) return entry === host;
-  const apex = entry.slice(2);
-  return host === apex || host.endsWith(`.${apex}`);
-}
 
 /**
- * The rental broker's settings. Never fatal: with none set, rentals are off; with any set but not
- * all valid, rentals are off too and `problem` says why in one line, so a stray variable can't stop
- * sign-in and billing. A real provider (anything but a loopback stand-in) also needs BOAT_LIVE=1.
+ * Rentals' settings. Never fatal: with none set, rentals are off; a provider whose settings don't
+ * all check out is off and `problem` says why in one line, and so is every rental without a valid
+ * broker, so a stray variable can't stop sign-in and billing. The broker's settings may still use
+ * a provider's older names (its `brokerAliases`) when the new ones aren't set.
  */
-export function parseBoat(env: Env, account: { signinSecret: string; adminKey: string; publicBaseUrl: URL | null }): { boat: BoatConfig | null; problem: string | null } {
-  if (!BOAT_SETTINGS.some((name) => env[name])) return { boat: null, problem: null };
-  const problems: string[] = [];
-  const live = env.BOAT_LIVE === "1";
-  if (env.BOAT_LIVE && env.BOAT_LIVE !== "1" && env.BOAT_LIVE !== "0") problems.push('BOAT_LIVE must be "1" or "0"');
-  const cleanUrl = (name: string): URL | null => {
-    let value: URL;
-    try { value = new URL(env[name] ?? ""); } catch { problems.push(`${name} must be a URL`); return null; }
-    const loopback = value.protocol === "http:" && LOOPBACK.has(value.hostname);
-    if ((value.protocol !== "https:" && !loopback) || value.username || value.password || value.search || value.hash) {
-      problems.push(`${name} must be an https URL without credentials, query or fragment`);
-      return null;
-    }
-    return value;
+export function parseRentals(env: Env, account: { signinSecret: string; adminKey: string; publicBaseUrl: URL | null },
+  adapters: readonly ProviderAdapter[] = ADAPTERS): { rentals: RentalsConfig | null; problem: string | null } {
+  const names = (key: keyof typeof BROKER_SETTINGS) => [BROKER_SETTINGS[key], ...adapters.flatMap((a) => a.brokerAliases ? [a.brokerAliases[key]] : [])];
+  const read = (key: keyof typeof BROKER_SETTINGS) => {
+    const name = names(key).find((n) => env[n]) ?? BROKER_SETTINGS[key];
+    return { name, value: env[name] ?? "" };
   };
-  const secret = (name: string): string => {
-    const value = env[name] ?? "";
-    if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
-    return value;
-  };
+  const brokerSet = (Object.keys(BROKER_SETTINGS) as (keyof typeof BROKER_SETTINGS)[]).some((key) => names(key).some((n) => env[n]));
+  const wanted = adapters.filter((a) => a.settings.some((name) => env[name]));
+  if (!brokerSet && wanted.length === 0) return { rentals: null, problem: null };
 
-  const base = cleanUrl("BOAT_API_BASE");
-  const standIn = base !== null && LOOPBACK.has(base.hostname);
-  if (base && !standIn && !live) problems.push("a real boat API needs BOAT_LIVE=1 (only a loopback stand-in runs without it)");
-  const apiKey = env.BOAT_API_KEY ?? "";
-  if (!/^\S{16,512}$/.test(apiKey)) problems.push("BOAT_API_KEY is missing");
-  else if (!standIn && !/^(boat|box)_/.test(apiKey)) problems.push("BOAT_API_KEY isn't a boat key (boat_…)");
-  const template = env.BOAT_TEMPLATE ?? "";
-  if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
-
-  const brokerUrl = cleanUrl("BOAT_BROKER_URL");
-  if (brokerUrl && brokerUrl.pathname !== "/") problems.push("BOAT_BROKER_URL must be an origin, like https://sandbox-broker.kuvo.run");
-  if (brokerUrl && account.publicBaseUrl && brokerUrl.hostname === account.publicBaseUrl.hostname) problems.push("BOAT_BROKER_URL must use a separate guest-only host");
-  const brokerSecret = secret("BOAT_BROKER_SECRET");
-  const relayWakeSecret = secret("BOAT_RELAY_WAKE_SECRET");
-  if (new Set([account.signinSecret, account.adminKey, brokerSecret, relayWakeSecret]).size !== 4) problems.push("BOAT_BROKER_SECRET and BOAT_RELAY_WAKE_SECRET must differ from each other and from the account's secrets");
-
-  // Host-enforced outbound allowlist. Only names: boat opens every port to an IP or CIDR entry,
-  // port 25 included, while a name opens only 80 and 443.
-  const allow = (env.BOAT_NETWORK_ALLOW ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  if (!allow.length) problems.push("BOAT_NETWORK_ALLOW must list the hosts a sandbox may reach");
-  if (allow.length > 100) problems.push("BOAT_NETWORK_ALLOW takes at most 100 entries");
-  for (const entry of allow) {
-    if (!DOMAIN.test(entry)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} must be a host name or *.name (no IPs, ports or paths: they would open every port)`);
-    else if (account.publicBaseUrl && allowCovers(entry, account.publicBaseUrl.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach the account API`);
-    else if (base && !standIn && allowCovers(entry, base.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach boat's API`);
+  const providers: ProviderSetup[] = [];
+  const off: string[] = [];
+  for (const adapter of wanted) {
+    const { config, problem } = adapter.parse(env);
+    if (config) providers.push({ adapter, config });
+    else off.push(`${adapter.id}: ${problem}`);
   }
-  if (brokerUrl && !allow.includes(brokerUrl.hostname)) problems.push("BOAT_NETWORK_ALLOW must list the broker's host exactly");
 
-  // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
-  const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
-  for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
+  const problems: string[] = [];
+  const url = read("url");
+  let brokerUrl: URL | null = null;
+  try {
+    brokerUrl = new URL(url.value);
+    const loopback = brokerUrl.protocol === "http:" && LOOPBACK.has(brokerUrl.hostname);
+    if ((brokerUrl.protocol !== "https:" && !loopback) || brokerUrl.username || brokerUrl.password || brokerUrl.search || brokerUrl.hash) {
+      problems.push(`${url.name} must be an https URL without credentials, query or fragment`);
+      brokerUrl = null;
+    }
+  } catch { problems.push(`${url.name} must be a URL`); }
+  if (brokerUrl && brokerUrl.pathname !== "/") problems.push(`${url.name} must be an origin, like https://sandbox-broker.kuvo.run`);
+  if (brokerUrl && account.publicBaseUrl && brokerUrl.hostname === account.publicBaseUrl.hostname) problems.push(`${url.name} must use a separate guest-only host`);
+  const secret = read("secret");
+  const wake = read("relayWakeSecret");
+  for (const { name, value } of [secret, wake]) if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
+  if (new Set([account.signinSecret, account.adminKey, secret.value, wake.value]).size !== 4) problems.push(`${secret.name} and ${wake.name} must differ from each other and from the account's secrets`);
+  if (!providers.length && !off.length) problems.push("no provider is set up");
 
-  if (problems.length || !base || !brokerUrl) return { boat: null, problem: `Rentals are off: ${problems.join("; ")}` };
-  return { boat: { live: !standIn, base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret, exportHosts }, problem: null };
+  if (problems.length || !brokerUrl || !providers.length) return { rentals: null, problem: `Rentals are off: ${[...off, ...problems].join("; ")}` };
+  return {
+    rentals: { brokerUrl, brokerSecret: secret.value, relayWakeSecret: wake.value,
+      hostOnly: providers.some((p) => p.adapter.live(p.config)), providers },
+    problem: off.length ? `Some rental providers are off: ${off.join("; ")}` : null,
+  };
 }
 
 /** Creem's product id for `product`. */

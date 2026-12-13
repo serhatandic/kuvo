@@ -2,12 +2,19 @@
 // https://docs.boat.dev/api/v1 (read 12-05): base https://boat.dev/api/v1, `Authorization: Bearer
 // boat_…`, every answer `{ok, type, …}`, errors `{ok:false, code, error:{code, message, details}}`,
 // `Retry-After` on every 429 (and on 409 sandbox_stopping). Recorded shapes: test/boat-samples/.
-import type { BoatSize } from "./plans.ts";
+// The one file that knows boat: its settings, sizes, states and errors become the provider seam's
+// (providers.ts) here, and nowhere else.
+import type { Db } from "./db.ts";
+import type { PlanId } from "./plans.ts";
+import {
+  ProviderError, type MachineState, type ProviderAdapter, type ProviderAlarm, type ProviderCapabilities,
+  type ProviderErrorCode, type ProviderMachine, type ProvisionRequest, type ReleaseReason, type SandboxProvider,
+} from "./providers.ts";
 
-export type BoatAlarmKind = "boat_balance" | "boat_refused" | "boat_starts";
-export interface BoatAlarm { kind: BoatAlarmKind; reason: string }
-export interface BoatWatch { alarms(): Promise<BoatAlarm[]> }
-export const noBoatWatch: BoatWatch = { alarms: async () => [] };
+/** boat's machine sizes. */
+export type BoatSize = "small" | "default" | "large";
+/** The size each plan runs on at boat (plans.ts › spec says what that gives). */
+export const BOAT_SIZE: Record<PlanId, BoatSize> = { starter: "small", pro: "default", max: "large" };
 
 export interface BoatConfig {
   /** A real provider (BOAT_LIVE=1), not a loopback stand-in. */
@@ -16,11 +23,11 @@ export interface BoatConfig {
   apiKey: string;
   /** The saved snapshot every rental starts from (scripts: account/boat-template/). */
   template: string;
-  brokerUrl: URL;
-  brokerSecret: string;
-  relayWakeSecret: string;
-  /** Host-enforced allowlist, not an in-guest firewall. Names only: each opens 80 and 443. */
-  allow: string[];
+  /**
+   * Whether creates ask boat to take inbound connections only from boat itself: yes unless
+   * BOAT_INBOUND=open says otherwise. Open outbound either way (boat blocks port 25 in every mode).
+   */
+  inboundBoatOnly: boolean;
   /** Hosts snapshot download links may point at; none: exports are refused. */
   exportHosts: string[];
 }
@@ -54,7 +61,7 @@ function retryAfter(header: string | null, body: any): number {
   return Math.min(3600, Math.max(1, Math.ceil(given ?? 30)));
 }
 
-export class BoatClient implements BoatWatch {
+export class BoatClient {
   private refused = false;
   private readonly config: BoatConfig;
   private readonly weeklySpend: () => number;
@@ -112,15 +119,17 @@ export class BoatClient implements BoatWatch {
   /**
    * Makes the rental's machine from the template, under an idempotency key per claim (boat keeps
    * keys 24 hours; a retry sends the same body). No account secrets (`noEnv`), boat keeps no
-   * process lists or output (`monitoring: false`), inbound only from boat, outbound only to the
-   * allowlist. The claim reaches the guest's service through a file boat writes at first start.
+   * process lists or output (`monitoring: false`). Outbound is open, like a person's own computer:
+   * boat blocks port 25, and the template's own rules (boat-template/firewall.nft) keep Kuvo's
+   * user off private and metadata addresses. Inbound only from boat, unless BOAT_INBOUND=open.
+   * The claim reaches the guest's service through a file boat writes at first start.
    */
   async create(rental: string, size: BoatSize, ttlSeconds: number, claim: string, broker: string, idempotencyKey: string): Promise<Machine> {
     const settings = { KUVO_RENTAL_ID: rental, KUVO_RENTAL_CLAIM: claim, KUVO_RENTAL_BROKER: broker };
     // Only in the file, not in `env` too: one place boat holds the claim, the one the template reads.
     const answer = await this.watch(this.request("POST", "/sandboxes", {
       type: size, ttlSeconds, from: this.config.template, noEnv: true, monitoring: false,
-      network: { mode: "allow", allow: this.config.allow, inbound: "boat-only" },
+      ...(this.config.inboundBoatOnly ? { network: { mode: "open", inbound: "boat-only" } } : {}),
       labels: { "kuvo-rental": rental }, name: rental,
       files: [{ path: RENTAL_ENV_FILE, content: Object.entries(settings).map(([k, v]) => `${k}=${v}\n`).join(""), encoding: "utf8" }],
     }, { "idempotency-key": idempotencyKey }));
@@ -175,29 +184,151 @@ export class BoatClient implements BoatWatch {
       chunks,inventory:manifest.inventory ? {signedUrl:url(manifest.inventory.signedUrl)} : null};
   }
   /** `GET /limits`: whether boat can start more, the wallet, and the start windows. */
-  async alarms(): Promise<BoatAlarm[]> {
-    const alarms: BoatAlarm[] = this.refused ? [{ kind: "boat_refused", reason: "Boat refused provisioning" }] : [];
+  async alarms(): Promise<ProviderAlarm[]> {
+    const alarms: ProviderAlarm[] = this.refused ? [{ kind: "refused", reason: "Boat refused provisioning" }] : [];
     this.refused = false;
     try {
       const limits = await this.request("GET", "/limits");
       if (limits.canStart !== true || limits.startWindowFull === true ||
           (Number.isFinite(limits.maxActiveSandboxes) && limits.activeSandboxes >= limits.maxActiveSandboxes)) {
-        alarms.push({ kind: "boat_refused", reason: "Boat cannot start more machines" });
+        alarms.push({ kind: "refused", reason: "Boat cannot start more machines" });
       }
       // Included hours are counted in the default size ($0.036 an hour); they end with boat's billing period.
       const forecast = this.weeklySpend();
       const credit = (Number(limits.planIncluded?.vmHoursRemaining) || 0) * 0.036;
       if (typeof limits.wallet?.balanceDollars === "number" && limits.wallet.balanceDollars + credit < forecast) {
-        alarms.push({ kind: "boat_balance", reason: "Boat funds below seven days of reserved compute" });
+        alarms.push({ kind: "balance", reason: "Boat funds below seven days of reserved compute" });
       }
       if (limits.starts?.unlimited !== true && ["minute", "hour", "day"].some(window => {
         const start = limits.starts?.[window];
         return start && start.limit > 0 && start.used >= 0.8 * start.limit;
-      })) alarms.push({ kind: "boat_starts", reason: "Boat starts near included limits" });
+      })) alarms.push({ kind: "rate_limit", reason: "Boat starts near included limits" });
     } catch {
-      alarms.push({ kind: "boat_refused", reason: "Boat limits could not be checked" });
+      alarms.push({ kind: "refused", reason: "Boat limits could not be checked" });
     }
     return alarms;
   }
   private path(id: string): string { return `/sandboxes/${encodeURIComponent(id)}`; }
 }
+
+/** boat's states as the seam names them. Anything unknown waits, like a machine still being made. */
+function machineState(state: string): MachineState {
+  if (state === "ready" || state === "idle" || state === "running") return "running";
+  if (state === "archived" || state === "stopped") return "stopped";
+  if (state === "archiving") return "stopping";
+  if (state === "error") return "error";
+  if (state === "cancelled") return "gone";
+  return "provisioning";
+}
+
+/** boat's answers to a create that mean it made nothing (not a timeout, a conflict or a rate limit). */
+const REFUSED_CREATE = new Set([400, 401, 402, 403, 404, 422]);
+
+function providerError(error: unknown, create = false): unknown {
+  if (!(error instanceof BoatError)) return error;
+  const { status, code } = error;
+  const kind: ProviderErrorCode =
+    status === 0 || status >= 500 ? "unavailable"
+    : status === 429 || code === "rate_limited" ? "rate_limited"
+    : status === 402 || code === "billing_required" || code === "credit_required" ? "billing_required"
+    : code === "limit_reached" || code === "no_ready_machine" ? "capacity_exhausted"
+    : status === 404 ? "not_found"
+    : status === 409 ? "conflict"
+    : "refused";
+  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status));
+}
+
+async function mapped<T>(work: Promise<T>, create = false): Promise<T> {
+  try { return await work; } catch (error) { throw providerError(error, create); }
+}
+
+/** boat behind the seam: machines that sleep and wake, a lease, and a disk to refresh weekly. */
+export class BoatProvider implements SandboxProvider {
+  readonly id = "boat";
+  readonly capabilities: ProviderCapabilities = { sleep: true, leaseTtl: true, stoppedRefreshDays: 7, resize: true, export: true };
+  readonly client: BoatClient;
+  constructor(client: BoatClient) { this.client = client; }
+  available(): boolean { return true; }
+  async findByRental(rentalId: string): Promise<ProviderMachine | null> {
+    const machine = await mapped(this.client.find(rentalId));
+    return machine ? { id: machine.id, state: machineState(machine.state) } : null;
+  }
+  async provision(request: ProvisionRequest): Promise<ProviderMachine> {
+    const machine = await mapped(this.client.create(request.rentalId, BOAT_SIZE[request.plan], request.ttlSeconds,
+      request.claim, request.brokerUrl, request.idempotencyKey), true);
+    return { id: machine.id, state: machineState(machine.state) };
+  }
+  async inspect(machineId: string): Promise<ProviderMachine> {
+    try { return { id: machineId, state: machineState((await this.client.get(machineId)).state) }; }
+    catch (error) {
+      if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
+      throw providerError(error);
+    }
+  }
+  sleep(machineId: string): Promise<void> { return mapped(this.client.stop(machineId)); }
+  wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped(this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
+  renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped(this.client.lease(machineId, ttlSeconds)); }
+  exportManifest(machineId: string): Promise<unknown> { return mapped(this.client.exportManifest(machineId)); }
+  release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped(this.client.delete(machineId)); }
+  alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
+}
+
+/** What a week of every live boat rental costs, in dollars, at the default size's rate. */
+function weeklySpend(db: Db): number {
+  const units = db.get<{ units: number }>(`SELECT COALESCE(SUM(s.units),0) AS units FROM sandboxes s
+    JOIN holds h ON h.id = s.hold_id WHERE s.state = 'live' AND h.provider = 'boat'`)?.units ?? 0;
+  return 7 * 24 * 0.018 * units;
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
+const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
+const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
+
+/**
+ * boat's settings. Never fatal: with any set but not all valid, boat is off and `problem` says
+ * why. A real boat (anything but a loopback stand-in) also needs BOAT_LIVE=1.
+ */
+export function parseBoat(env: Record<string, string | undefined>): { config: BoatConfig | null; problem: string | null } {
+  const problems: string[] = [];
+  const live = env.BOAT_LIVE === "1";
+  if (env.BOAT_LIVE && env.BOAT_LIVE !== "1" && env.BOAT_LIVE !== "0") problems.push('BOAT_LIVE must be "1" or "0"');
+  let base: URL | null = null;
+  try {
+    base = new URL(env.BOAT_API_BASE ?? "");
+    const loopback = base.protocol === "http:" && LOOPBACK.has(base.hostname);
+    if ((base.protocol !== "https:" && !loopback) || base.username || base.password || base.search || base.hash) {
+      problems.push("BOAT_API_BASE must be an https URL without credentials, query or fragment");
+      base = null;
+    }
+  } catch { problems.push("BOAT_API_BASE must be a URL"); }
+  const standIn = base !== null && LOOPBACK.has(base.hostname);
+  if (base && !standIn && !live) problems.push("a real boat API needs BOAT_LIVE=1 (only a loopback stand-in runs without it)");
+  const apiKey = env.BOAT_API_KEY ?? "";
+  if (!/^\S{16,512}$/.test(apiKey)) problems.push("BOAT_API_KEY is missing");
+  else if (!standIn && !/^(boat|box)_/.test(apiKey)) problems.push("BOAT_API_KEY isn't a boat key (boat_…)");
+  const template = env.BOAT_TEMPLATE ?? "";
+  if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
+
+  // Outbound is open (boat blocks port 25 in every mode). BOAT_NETWORK_ALLOW, the old allowlist,
+  // is no longer read. Inbound stays limited to boat, as it always was, unless BOAT_INBOUND=open.
+  const inbound = env.BOAT_INBOUND ?? "";
+  if (inbound !== "" && inbound !== "boat-only" && inbound !== "open") problems.push('BOAT_INBOUND must be "boat-only", "open" or unset');
+
+  // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
+  const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
+
+  if (problems.length || !base) return { config: null, problem: problems.join("; ") };
+  return { config: { live: !standIn, base, apiKey, template, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
+}
+
+export const boatAdapter: ProviderAdapter<BoatConfig> = {
+  id: "boat",
+  settings: ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND", "BOAT_EXPORT_HOSTS"],
+  // The broker's settings had boat's names before there was more than one provider.
+  brokerAliases: { url: "BOAT_BROKER_URL", secret: "BOAT_BROKER_SECRET", relayWakeSecret: "BOAT_RELAY_WAKE_SECRET" },
+  parse: parseBoat,
+  live: (config) => config.live,
+  create: (config, deps) => new BoatProvider(new BoatClient(config, () => weeklySpend(deps.db))),
+};

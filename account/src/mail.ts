@@ -1,7 +1,7 @@
 // Sending mail: one small interface, the messages the service sends, and the senders.
 
 import type { Config } from "./config.ts";
-import { LICENCE, PLANS, type PlanId } from "./plans.ts";
+import { EXPORT_DAYS, LICENCE, PLANS, type PlanId } from "./plans.ts";
 import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
 
 export interface Mail {
@@ -135,7 +135,7 @@ export function paymentFailedMail(to: string, plan: PlanId | null, portalLink: s
 
 export function planEndedMail(to: string, plan: PlanId | null): Mail {
   const name = subscriptionName(plan);
-  const data = plan ? "\n\nThe sandbox is stopped. Its files are kept for 14 days: renew in that time and it comes back as it was.\n" : "\n";
+  const data = plan ? `\n\nThe sandbox is stopped. Its files are kept for ${EXPORT_DAYS} days: renew in that time and it comes back as it was.\n` : "\n";
   return { to, subject: `Your ${name} has ended`, text: `Your ${name} has ended.${data}` };
 }
 

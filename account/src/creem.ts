@@ -34,6 +34,8 @@ export interface NewCheckout {
   requestId: string;
   email: string;
   successUrl: string;
+  /** How many of the product: the subscription bills its price that many times. Unset: one. */
+  units?: number;
   metadata: Record<string, string>;
 }
 
@@ -155,6 +157,7 @@ export class CreemClient implements Creem {
         request_id: input.requestId,
         customer: { email: input.email },
         success_url: input.successUrl,
+        ...(input.units === undefined ? {} : { units: input.units }),
         metadata: input.metadata,
       }),
       "a checkout",

@@ -16,8 +16,8 @@ export class FakeBoat {
   readonly calls: { method: string; path: string; body: any; headers: Record<string, string | string[] | undefined> }[] = [];
   readonly key = "boat_test_not_a_real_key";
   readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
-  /** What a create must send as its outbound allowlist. */
-  expectAllow = ["broker.test"];
+  /** What a create must send as its network: inbound only from boat unless set otherwise (none: boat's default, open both ways). */
+  expectNetwork: object | undefined = { mode: "open", inbound: "boat-only" };
   exportBadDigest = false;
   exportWrongHost = false;
   exportMissingBase = false;
@@ -101,7 +101,7 @@ export class FakeBoat {
       assert.equal(body.noEnv, true);
       assert.equal(body.monitoring, false);
       assert.equal(body.visibility, undefined, "visibility is for organization sandboxes only");
-      assert.deepEqual(body.network, { mode: "allow", allow: this.expectAllow, inbound: "boat-only" });
+      assert.deepEqual(body.network, this.expectNetwork);
       assert.deepEqual(body.files.map((f: any) => f.path), ["/tmp/kuvo-rental.env"]);
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
       // What the guest reads from its file, kept as `env` for the scenarios.

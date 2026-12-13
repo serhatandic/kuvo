@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -61,9 +61,28 @@ describe("template build", () => {
       assert.ok(script.includes(PACK_URL));
       assert.ok(script.includes("Environment=KUVO_RENTAL_CGROUP_CONFINED=1"));
       assert.ok(script.includes("install-linux hold"));
-      assert.ok(script.includes("systemctl enable kuvo-rental.service"));
       assert.equal(script.includes(boat.key), false, "the build key never goes into the template");
       assert.equal(/KUVO_RENTAL_CLAIM=|kuvo-1-|token/i.test(script), false, "no claim, invitation or sign-in in the template");
+      // Kuvo runs as `kuvo`, made without sudo; boat's own `user` home is closed to it.
+      assert.match(script, /useradd --create-home --shell \/bin\/bash --user-group kuvo/);
+      assert.match(script, /chmod 0700 \/home\/user/);
+      assert.equal(/usermod[^\n]*-aG|adduser kuvo sudo|sudoers\.d\/kuvo[^\n]*tee|NOPASSWD/.test(script), false, "kuvo is never given sudo");
+      assert.match(script, /^User=kuvo$/m);
+      assert.match(script, /^Environment=KUVO_HOME=\/home\/kuvo\/\.kuvo-code$/m);
+      assert.equal(/^User=user$/m.test(script), false);
+      // The outbound rules: installed, checked on the builder, enabled for every boot, and needed by Kuvo's service.
+      const rules = readFileSync(new URL("../boat-template/firewall.nft", import.meta.url), "utf8");
+      assert.ok(script.includes(rules.trimEnd()), "the rules go in as they are");
+      assert.match(script, /nft -c -f \/opt\/kuvo-rental\/firewall\.nft/);
+      assert.match(script, /systemctl enable kuvo-firewall\.service kuvo-rental\.service/);
+      assert.match(script, /^Requires=kuvo-firewall\.service$/m);
+      assert.match(script, /^ExecStartPre=\+\/usr\/sbin\/nft -f \/opt\/kuvo-rental\/firewall\.nft$/m, "Kuvo's start applies them again");
+      // The packages: nftables for the rules, then the baseline the owner confirms.
+      const install = script.split("\n").find((line) => line.includes("apt-get install"))!;
+      for (const name of ["nftables", "git", "curl", "ca-certificates", "build-essential", "pkg-config", "libssl-dev", "unzip", "xz-utils"]) {
+        assert.ok(install.split(" ").includes(name), name);
+      }
+      assert.ok(script.indexOf("apt-get install") < script.indexOf("useradd"), "packages before anything uses them");
       // The script and the files it installs are valid shell.
       const path = join(folder, "setup.sh");
       writeFileSync(path, script);
