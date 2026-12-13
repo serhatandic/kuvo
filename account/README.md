@@ -650,7 +650,20 @@ bearer authenticates the claim). A rental of this account and that setup whose p
 stopped and can't take main back, so it's erased at its window's end with no hold, or at the next
 minute if its hold has started. It never changes a live rental, even asleep, or another setup's;
 after a resubscribe only the rental's own signed heartbeat says it's main again. A malformed value
-is ignored. Its reply says,
+is ignored. A computer sends it only on the relay's word (the holder of a lease that hasn't lapsed),
+never from its own records, as one back from away may still take itself for main.
+
+`POST .../wake` with `{"handover": true}` starts a rental whose plan has ended only to hand main
+over: one of the owner's computers asks when it can't take main back because this rental took it
+while it was away and stopped since (only the rental has what it wrote as main). It's started only
+while its last heartbeat said it's main and it's still kept (its export window, or its erase held),
+never after a chargeback or an asked-for erase; one start at a time (asked again meanwhile, nothing
+more), at most one every 30 minutes (429), each for at most 10 minutes, and it's stopped at the next
+minute once a heartbeat says it's main no more. It may do no work, export waits for it to stop again
+and nothing about resubscribing changes. Without the field, or once it's no longer main, an ended
+rental's wake answers 409 as before.
+
+The heartbeat's reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
 drains). A box that doesn't read it keeps its own 15 minutes. It also says `endsAt` (ms) while a

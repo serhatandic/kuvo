@@ -24,6 +24,12 @@ const EXPORT = EXPORT_WINDOW;
  * owner's main computer, for main to move to another of their computers; then it's erased anyway.
  */
 export const MAIN_HOLD = 7 * DAY;
+/**
+ * How long a kept rental whose plan ended while it was main runs when it's started to hand main to
+ * one of its owner's computers, and how long before another such start may be asked for.
+ */
+export const HANDOVER_WAKE = 10 * MINUTE;
+export const HANDOVER_AGAIN = 30 * MINUTE;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
 const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
@@ -39,6 +45,7 @@ type Row = {
   deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
   is_main: number; erase_held_at: number | null; erase_hold_mailed: number;
+  handover_until: number | null; handover_asked_at: number | null;
 };
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
@@ -223,9 +230,10 @@ export class Rentals {
     const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
-      phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main)`,
+      phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main),
+      handover_until=CASE WHEN ? = 0 THEN NULL ELSE handover_until END`,
     nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined),
-    isMain === undefined ? null : Number(isMain));
+    isMain === undefined ? null : Number(isMain), isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
     // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
     // its owner's main computer hands main back while it still runs (null otherwise).
@@ -245,10 +253,31 @@ export class Rentals {
     if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
     return manifest;
   }
-  async wake(who: Signedin, id: string) {
+  /**
+   * `handover`: asked by one of the owner's computers that can't take main back from this rental,
+   * which took it while that computer was away. Once its plan has ended it's started only for that,
+   * while it's still kept and its last heartbeat said it's main: one start at a time, at most one
+   * every HANDOVER_AGAIN, each lasting HANDOVER_WAKE (it's stopped as soon as it says it's main no
+   * more). Nothing else changes: no work, no resubscribe, and export waits for it to stop again.
+   */
+  async wake(who: Signedin, id: string, body: Body = {}) {
     const row = this.own(who, id);
-    if (!this.paid(row)) throw new ApiError("subscription_ended");
-    return this.requestWake(id);
+    if (this.paid(row)) return this.requestWake(id);
+    const now = this.deps.clock.now();
+    if (body.handover !== true || !this.mayHandOver(row, now)) throw new ApiError("subscription_ended");
+    if (row.handover_until !== null && row.handover_until > now) return { accepted: true };
+    if (row.handover_asked_at !== null && now < row.handover_asked_at + HANDOVER_AGAIN) throw new ApiError("rate_limited");
+    this.update(id, "handover_until=?, handover_asked_at=?", now + HANDOVER_WAKE, now);
+    const previous = this.inFlight.get(id);
+    if (previous) void previous.then(() => this.reconcile(id));
+    else void this.reconcile(id);
+    return { accepted: true };
+  }
+  /** Ended while it was its owner's main computer, and still kept (its export window, or its erase held). */
+  private mayHandOver(row: Row, now: number): boolean {
+    return !this.paid(row, now) && row.is_main === 1 && row.joined_at !== null && row.machine_id !== null &&
+      row.ended_at !== null && row.ended_reason !== "chargeback" && row.erase_requested === 0 && row.deleted_at === null &&
+      now < row.ended_at + EXPORT + MAIN_HOLD;
   }
   wakeFromRelay(authorization: string | null, body: Body) {
     const key = authorization?.match(/^Bearer (\S+)$/)?.[1];
@@ -367,9 +396,14 @@ export class Rentals {
           this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
           return;
         }
-        if (info.state === "running" && can.sleep) {
+        // (Started to hand main over: it runs until it says it's main no more, or its time is up.)
+        const handover = row.handover_until !== null && row.handover_until > now && this.mayHandOver(row, now) && provider.wake !== undefined;
+        if (info.state === "running" && can.sleep && !handover) {
           await provider.sleep!(row.machine_id);
-          this.update(id, "stopped_at=NULL, refreshed=0");
+          this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
+        } else if (info.state === "stopped" && handover) {
+          await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
+          this.update(id, "stopped_at=NULL");
         } else if (info.state === "stopped") {
           if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
           // Refresh stopped disk mid-export window too, so a full window is actually retained.

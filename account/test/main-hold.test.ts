@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
 import { mainComputerHeldMail } from "../src/mail.ts";
-import { EXPORT_WINDOW, MAIN_HOLD } from "../src/rentals.ts";
+import { EXPORT_WINDOW, HANDOVER_AGAIN, HANDOVER_WAKE, MAIN_HOLD } from "../src/rentals.ts";
 import { boat, buy, call, clock, creem, DAY, db, deliver, mail, MINUTE, minuteJob, overview, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
@@ -241,4 +241,59 @@ it("a plan that won't renew tells its rental when it ends, so a main sandbox can
   // Ended: nothing more to hand back before.
   await r.end();
   assert.equal(await endsAt(), null);
+});
+
+it("ended while main: started only to hand main over, one start at a time and at most one per half hour, stopped once it's main no more or its time is up", async () => {
+  const r = await rental("handover@example.com");
+  // (Joined its setup, as only a joined one can be main.)
+  db().run("UPDATE rentals SET joined_at = ? WHERE sandbox_id = ?", clock.now(), r.sandboxId);
+  await r.beat(true);
+  await r.end();
+  const machine = () => boat().machines.get(r.machineId)!;
+  const handover = () => db().get<{ handover_until: number | null }>("SELECT handover_until FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.handover_until;
+  const wake = (body?: object) => call("POST", `/v1/rentals/${r.sandboxId}/wake`, { token: r.token, body });
+  assert.equal(machine().state, "archived");
+
+  // A wake as for work, or one another account asks for, starts nothing once the plan has ended.
+  assert.equal((await wake()).status, 409);
+  assert.equal((await wake({ handover: false })).status, 409);
+  const other = await signIn("someone-else@example.com");
+  assert.equal((await call("POST", `/v1/rentals/${r.sandboxId}/wake`, { token: other, body: { handover: true } })).status, 404);
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+
+  // Asked to hand main over: started, for that only. Asked again meanwhile, nothing more; the
+  // minute keeps it running; export waits for it to stop again.
+  const asked = clock.now();
+  assert.equal((await wake({ handover: true })).status, 202);
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  assert.equal(handover(), asked + HANDOVER_WAKE);
+  assert.equal((await wake({ handover: true })).status, 202);
+  assert.equal(handover(), asked + HANDOVER_WAKE, "one start at a time");
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  assert.notEqual((await call("GET", `/v1/rentals/${r.sandboxId}/export`, { token: r.token })).status, 200);
+  assert.equal(r.state().phase, "export");
+
+  // Its time is up without handing main over: stopped, still main and kept.
+  clock.at = asked + HANDOVER_WAKE;
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+  assert.equal(handover(), null);
+  assert.equal(r.state().is_main, 1);
+
+  // Not again within half an hour of the last ask; then again, and once it says it's main no
+  // more it's stopped at the next minute, and never started for it again.
+  assert.equal((await wake({ handover: true })).status, 429);
+  clock.at = asked + HANDOVER_AGAIN;
+  assert.equal((await wake({ handover: true })).status, 202);
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  await r.beat(false);
+  assert.equal(handover(), null);
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+  clock.advance(HANDOVER_AGAIN);
+  assert.equal((await wake({ handover: true })).status, 409);
 });

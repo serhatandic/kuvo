@@ -382,7 +382,12 @@ export function createService(deps: Deps): Service {
     if (c.url.pathname !== "/v1/rentals/wake-from-relay" || PROXIED.some((name) => c.header(name) !== null)) throw new ApiError("not_found");
     return json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202);
   });
-  route("POST", "/v1/rentals/:id/wake", async c => json(await requireRentals().wake(c.signedIn(), c.param("id")), 202));
+  // (A body is optional: `{handover: true}` asks to start an ended one only to hand main over.)
+  route("POST", "/v1/rentals/:id/wake", async c => {
+    const who = c.signedIn();
+    const body = c.header("content-type") === null ? {} : await c.body();
+    return json(await requireRentals().wake(who, c.param("id"), body), 202);
+  });
   // A rented computer's own two routes: exactly these paths, and with a real provider only on the
   // broker's host (the account API's name never answers them).
   const guestRoute = (c: Ctx) => {

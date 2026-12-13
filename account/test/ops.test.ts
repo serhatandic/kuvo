@@ -252,7 +252,7 @@ describe("migrations", () => {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
         // Columns added by later migrations are left out.
-        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
         assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
@@ -345,9 +345,9 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed }) => ({ is_main, erase_held_at, erase_hold_mailed })),
-          [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0 }]);
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at }) => ({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at })),
+          [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0, handover_until: null, handover_asked_at: null }], "never started to hand main over");
       } finally {
         db.close();
       }
