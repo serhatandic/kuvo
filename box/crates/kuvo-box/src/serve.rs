@@ -1001,16 +1001,11 @@ pub async fn run(
     let work_watch = work.watch();
     let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone(), Some({
-        let (engine, reader) = (engine.clone(), peers.reader());
+        let engine = engine.clone();
         kuvo_services::usage::settings::CapFacts {
             meters: Arc::new(move |session: String| -> kuvo_services::usage::settings::MetersRead {
                 let engine = engine.clone();
                 Box::pin(async move { engine.plan_meters(&session).await })
-            }),
-            main: Arc::new(move || -> Option<String> {
-                let view = reader.view();
-                let main = view.roster.main.as_ref()?;
-                view.roster.members.iter().find(|member| member.key == *main).map(|member| member.name.clone())
             }),
         }
     }));

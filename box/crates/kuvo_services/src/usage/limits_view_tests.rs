@@ -588,12 +588,12 @@ pub(super) fn known_service_and_window_names_are_projected_by_the_resident() {
         m.entry.account.service = service;
         m.entry.account.account = native.then(|| "default".into());
         let (account, row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
-        let title = if native { format!("{name} · Plan not checked · Terminal account") } else { name.to_owned() };
-        assert_eq!(account["title"], title);
-        assert_eq!(row["title"], title);
+        assert_eq!(account["title"], row["title"]);
+        assert_eq!(row["service"], json!(m.entry.account.service));
+        assert!(pin_allowed(&row));
         assert_eq!(row["windows"][0]["title"], window_name);
         let card = card(&m.entry, &row, NOW, 1, 1);
-        let card_name = if native { "Plan not checked · Terminal account".to_owned() } else { format!("{name} 1") };
+        let card_name = if native { row["shortName"].as_str().unwrap().to_owned() } else { format!("{name} 1") };
         assert_eq!(card["name"], card_name);
     }
 }
@@ -1266,8 +1266,11 @@ fn account_titles_follow_the_plan_and_distinguish_the_login() {
     assert_eq!(row["shortName"], "Plan not checked · one@example.test");
     m.entry.account.login = None;
     let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW + 60 * MINUTE);
-    assert_eq!(row["title"], "Claude Code · Plan not checked · Terminal account");
-    assert_eq!(row["shortName"], "Plan not checked · Terminal account");
+    assert_eq!(row["account"], "default");
+    assert!(row.get("currentPlan").is_none());
+    let (_, current) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    assert_eq!(current["shortName"], current["currentPlan"]);
+    assert_ne!(row["shortName"], current["shortName"]);
 }
 
 fn max_account(

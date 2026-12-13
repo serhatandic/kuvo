@@ -7,6 +7,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
+- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
+
+- Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
+
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
 - When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
@@ -56,7 +60,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
 - When a bot asks for an API key and Vault has none, you can paste it on the request, rename it and allow one use. The key stays out of chat.
 
-- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
+- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents uses the same picker for the fallback model and thinking level, without a second agent menu or access controls.
 - When an integration call fails because the computer running your conversation needs you to sign in, choose Sign In under the failed step to open that computer’s row. The browser opens here when you choose Sign In on the row.
 
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.
