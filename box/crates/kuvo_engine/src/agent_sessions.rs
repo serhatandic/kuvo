@@ -634,6 +634,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Creation time of a transcript row in milliseconds, when known.
+    fn message_created<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Whether the conversation's transcript has this message.
     fn has_message<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async { Ok(false) })

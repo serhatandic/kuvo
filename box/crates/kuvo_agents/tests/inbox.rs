@@ -49,6 +49,7 @@ enum Steering {
 }
 
 struct Script {
+    sink: Option<std::sync::Weak<dyn TurnSink>>,
     mode: Mode,
     steering: Steering,
     receipts: bool,
@@ -83,6 +84,7 @@ type Shared = Arc<Mutex<Script>>;
 fn script() -> Shared {
     Arc::new(Mutex::new(Script {
         mode: Mode::Replies,
+        sink: None,
         steering: Steering::Never,
         receipts: false,
         gate: None,
@@ -211,6 +213,7 @@ impl Thread for StandThread {
             let (release, released) = oneshot::channel();
             let mode = {
                 let mut script = script.lock().unwrap();
+                script.sink = Some(Arc::downgrade(&sink));
                 script.runs.push(text.clone());
                 script.turns.push((input.id.clone(), input.model.id.clone()));
                 script.instructions.push(input.instructions.clone());
@@ -3154,6 +3157,80 @@ async fn the_line_waits_for_the_boxs_answer_after_a_turn_and_holds_no_other_conv
     assert_eq!(case.runs(), ["first", "beside", "second", "third"]);
     let left: Vec<_> = case.inbox(&id).await.into_iter().map(|input| input.id).collect();
     assert_eq!(left, waiting[2..]);
+}
+
+async fn busy_mail(kind: AgentKind, initially: Steering) {
+    let mut case = Case::new_on(kind).await;
+    let id = case.create_on("ses_mail", kind.provider());
+    case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = initially;
+    });
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let turn = case.runs.current_turn(id.clone()).await.unwrap().unwrap();
+    let created = case.store.message_created(&id, &turn).await.unwrap().unwrap();
+    assert_eq!(case.rows(&id).await[0]["time"]["created"], created);
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    if initially == Steering::Takes {
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    if initially == Steering::Never {
+        let sink = case.with(|s| {
+            s.steering = Steering::Takes;
+            s.sink.take().unwrap().upgrade().unwrap()
+        });
+        sink.event(EventEnvelope {
+            position: None,
+            delivery: kuvo_agents::session::Delivery::Live,
+            event: TurnEvent::StepBoundary,
+        }).await.unwrap();
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    assert_eq!(case.runs().len(), 1);
+    let line = case.inbox(&id).await;
+    assert_eq!(deliveries(&line), [Delivery::Queue]);
+    assert_eq!(line[0].id, queued);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+}
+
+#[tokio::test]
+async fn busy_mail_claude() {
+    busy_mail(AgentKind::Claude, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_codex() {
+    busy_mail(AgentKind::Codex, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_acp_when_steering_opens() {
+    busy_mail(AgentKind::Antigravity, Steering::Never).await;
+}
+
+#[tokio::test]
+async fn busy_mail_cursor_waits_for_the_end_without_interrupting() {
+    let mut case = Case::new_on(AgentKind::Cursor).await;
+    let id = case.create_on("ses_cursor", AgentKind::Cursor.provider());
+    case.with(|s| s.mode = Mode::Works);
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Steer, Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert_eq!(case.with(|s| (s.asked, s.stops)), (0, 0));
 }
 
 #[tokio::test]

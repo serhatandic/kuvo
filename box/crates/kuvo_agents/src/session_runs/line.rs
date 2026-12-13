@@ -2948,7 +2948,8 @@ pub(super) fn with_yours(home: &std::path::Path, conversation: String) -> String
     };
     let yours = kuvo_store::your_instructions::told(&given);
     let skills = crate::skills::told(home).unwrap_or_default();
-    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue]
+    let commands = "Run commands that may take more than about a minute in the background, including builds, test batches and scenario runs. Never wait for them in the foreground or in a sleep loop. You can read steered messages only between steps.";
+    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue, commands]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()

@@ -712,22 +712,42 @@ impl Work {
                     data["id"] = json!(target.session);
                     self.note_told(&caller.session, &data);
                 }
-                delivery = match &went {
+                delivery = match &went.delivery {
                     LetterDelivery::Steered => Some("steered"),
                     LetterDelivery::Started => Some("started a turn"),
-                    LetterDelivery::Queued(_) if timing != LetterTiming::Now => Some("queued"),
+                    LetterDelivery::Queued(_) => Some("queued"),
                     _ => None,
                 };
-                match went {
-                    LetterDelivery::Accepted
-                    | LetterDelivery::Steered
-                    | LetterDelivery::Started => format!(
+                let now = kuvo_store::now_ms_u64();
+                let tool = went.step.map(|step| {
+                    let what = if step.command { "command" } else { "tool call" };
+                    match step.tool_started {
+                        Some(started) => format!(" Its current {what} has been running for {}.", elapsed_since(now, started)),
+                        None => format!(" It is running a {what}."),
+                    }
+                }).unwrap_or_default();
+                match went.delivery {
+                    LetterDelivery::Steered => format!(
+                        "{} received your message for its next step.{} Its answer, if it writes one, comes to you as a message.",
+                        target.name, tool
+                    ),
+                    LetterDelivery::Accepted | LetterDelivery::Started => format!(
                         "Sent to {}. Its answer, if it writes one, comes to you as a message.",
                         target.name
                     ),
                     LetterDelivery::Queued(reason) => {
                         result = SendResult::on_its_way(&target.name);
-                        named_reason(&reason, &target.name)
+                        if let Some(started) = went.turn_started {
+                            let until = if timing == LetterTiming::Turn {
+                                "the end of its current turn"
+                            } else {
+                                "its next available step or the end of this turn"
+                            };
+                            format!("Your message to {} is waiting for {until}. The turn has been running for {}.{tool}",
+                                target.name, elapsed_since(now, started))
+                        } else {
+                            format!("{}{tool}", named_reason(&reason, &target.name))
+                        }
                     },
                 }
             }
@@ -1049,6 +1069,14 @@ fn starter_words(name: &str, data: &Value) -> String {
     format!(
         "Not sent: Kuvo sends {name} your result by itself, once you're done. Report by ending your turn when your work and checks are done, or {ask}."
     )
+}
+
+fn elapsed_since(now: u64, start: u64) -> String {
+    match now.saturating_sub(start) / 60_000 {
+        0 => "less than a minute".into(),
+        1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
 }
 
 /// Why a message waits, naming the conversation it waits in.

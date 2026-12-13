@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.

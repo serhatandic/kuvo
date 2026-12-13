@@ -226,7 +226,7 @@ pub(crate) struct Inbox {
     #[serde(default)]
     preparing: bool,
     #[serde(default)]
-    unconfirmed: bool,
+    pub(crate) unconfirmed: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
     #[serde(rename = "type")]
