@@ -2656,9 +2656,11 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
     const judged = spawnSync("/bin/sh", [keep, "start-guard", selected, String(keeper.child.pid)], {
       cwd: home,
       env: { ...env, PATH: `${tools}:${env.PATH}`, KUVO_FIXTURE_CLOCK: path.join(root, "clock") },
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: 30000,
     });
-    assert.equal(judged.status, 1, judged.error?.message ?? judged.stdout + judged.stderr);
+    // The guard also exits 1 on SIGTERM if the test times out before it writes the refusal.
+    assert.ifError(judged.error);
+    assert.equal(judged.status, 1, judged.stdout + judged.stderr);
     assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
     assert.equal(fs.readFileSync(path.join(home, "run/update-cannot"), "utf8"), "1121 0.8.0 123456789abc\n");
     assert.match(fs.readFileSync(path.join(home, "run/update-cannot-reason"), "utf8"), /0\.8\.0 123456789abc.*120 seconds.*no resident answered/is);
