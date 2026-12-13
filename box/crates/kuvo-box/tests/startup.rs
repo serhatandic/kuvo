@@ -24,13 +24,17 @@ impl Drop for Running {
 }
 
 fn answer(record: &Value, path: &str) -> (u16, Value) {
+    request(record, "GET", path, "")
+}
+
+fn request(record: &Value, method: &str, path: &str, body: &str) -> (u16, Value) {
     let port = record["port"].as_u64().unwrap() as u16;
     let token = STANDARD.encode(format!("opencode:{}", record["password"].as_str().unwrap()));
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(60)))
         .unwrap();
-    write!(socket, "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\n\r\n").unwrap();
+    write!(socket, "{method} /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     let mut reply = String::new();
     socket.read_to_string(&mut reply).unwrap();
     let (head, body) = reply.split_once("\r\n\r\n").unwrap();
@@ -76,6 +80,18 @@ fn start(home: &Path, user: &Path) -> (Running, Value) {
     (process, record)
 }
 
+#[cfg(all(unix, debug_assertions))]
+fn hold_reader(pipe: std::path::PathBuf) -> fs::File {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(fs::OpenOptions::new().write(true).open(pipe));
+    });
+    receive
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap()
+        .unwrap()
+}
+
 /// Hold the inventory open until a real health request returns, then verify cleanup runs.
 #[cfg(all(unix, debug_assertions))]
 #[test]
@@ -97,14 +113,7 @@ fn health_answers_before_attachments_are_swept() {
     fs::write(orphan.join("picture.png"), b"png").unwrap();
 
     let (_process, record) = start(&home, &scratch.path().join("user"));
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(fs::OpenOptions::new().write(true).open(pipe));
-    });
-    let writer = receive
-        .recv_timeout(Duration::from_secs(60))
-        .unwrap()
-        .unwrap();
+    let writer = hold_reader(pipe);
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     assert!(orphan.exists());
 
@@ -118,6 +127,114 @@ fn health_answers_before_attachments_are_swept() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(answer(&record, "kuvo/info").0, 200);
+}
+
+/// The only surviving copy of a deleted parent's attachment reference moves from a
+/// branch to a new branch as the user branches and edits the first conversation.
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn a_branch_made_during_startup_keeps_its_inherited_attachment() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let chat = home.join("chats/chat_1");
+    fs::create_dir_all(&chat).unwrap();
+    put(&home, "folder-version.json", json!({"version":23}));
+    let fifo = |name: &str| {
+        let path = home.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        path
+    };
+    let start_pipe = fifo("run/sweep.pipe");
+    let file = home.join("attachments/ses_parent/copy/notes.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"kept").unwrap();
+    // A later orphan lets us observe completion even when the inherited file survives.
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    put(
+        &home,
+        "agents/sessions/ses_source/session.json",
+        json!({
+            "id":"ses_source","projectID":"fixture","agent":"build","location":{"directory":chat},
+            "model":{"providerID":"opencode","id":"fixture"},"time":{"created":1,"updated":1},
+            "metadata":{"kuvo":{"branchedFrom":"ses_parent"}}
+        }),
+    );
+    let store = kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions"));
+    assert!(store.write_messages("ses_source", vec![
+        json!({"id":"msg_first","type":"user","text":"Earlier","time":{"created":1}}),
+        json!({"id":"msg_file","type":"user","text":"Read","metadata":{"kuvo":{"parts":{"words":"Read","paths":[file]}}},"time":{"created":2}}),
+        json!({"id":"msg_last","type":"user","text":"Later","time":{"created":3}}),
+        json!({"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":4}}),
+    ]).await.unwrap());
+
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let start_writer = hold_reader(start_pipe);
+    // Pause the first transcript read after the inventory, before ses_source is read.
+    put(
+        &home,
+        "agents/sessions/ses_aaa/session.json",
+        json!({
+            "id":"ses_aaa","metadata":{"kuvo":{"branchedFrom":"ses_missing"}}
+        }),
+    );
+    let gate = fifo("agents/sessions/ses_aaa/messages.json");
+    drop(start_writer);
+    let mut reader = hold_reader(gate.clone());
+    fs::remove_file(&gate).unwrap();
+    fs::write(&gate, b"[]").unwrap();
+
+    let (status, copy) = request(
+        &record,
+        "POST",
+        "kuvo/agents/api/kuvo/branch/ses_source",
+        &json!({"before":"msg_last"}).to_string(),
+    );
+    assert_eq!(status, 200, "{copy}");
+    let branch = copy["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        copy["data"]["metadata"]["kuvo"]["branchedFrom"],
+        "ses_source"
+    );
+    let (status, edit) = request(
+        &record,
+        "POST",
+        "kuvo/agents/api/session/ses_source/edit-resend",
+        &json!({"messageID":"msg_first","id":"msg_replace","text":"Replacement"}).to_string(),
+    );
+    assert_eq!(status, 200, "{edit}");
+    assert_eq!(edit["data"]["id"], "msg_replace");
+    assert!(
+        !store
+            .retention_transcript("ses_source")
+            .await
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "msg_file")
+    );
+
+    reader.write_all(b"[]").unwrap();
+    drop(reader);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let rows = store.retention_transcript(branch).await.unwrap().unwrap();
+    assert_eq!(rows[1]["id"], "msg_file");
+    assert_eq!(
+        rows[1]["metadata"]["kuvo"]["parts"]["paths"][0],
+        json!(file)
+    );
+    assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
 }
 
 #[test]
