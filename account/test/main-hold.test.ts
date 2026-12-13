@@ -226,3 +226,16 @@ it("being main is only taken from a heartbeat that signs it", async () => {
   await r.beat(false);
   assert.equal(r.state().is_main, 0);
 });
+
+it("a plan that won't renew tells its rental when it ends, so a main sandbox can hand main back while it still runs", async () => {
+  const r = await rental("ends@example.com");
+  const periodEnd = () => db().get<{ period_end: number }>("SELECT period_end FROM subscriptions WHERE id = ?", r.subscriptionId)!.period_end;
+  const endsAt = async () => { const answer = await r.send(true); assert.equal(answer.status, 200, answer.text); return answer.json.endsAt; };
+  assert.equal(await endsAt(), null, "a plan that renews says no end");
+  const cancelled = await call("POST", `/v1/subscriptions/${r.subscriptionId}/cancel`, { token: r.token });
+  assert.equal(cancelled.status, 200, cancelled.text);
+  assert.equal(await endsAt(), periodEnd());
+  // Ended: nothing more to hand back before.
+  await r.end();
+  assert.equal(await endsAt(), null);
+});

@@ -652,7 +652,9 @@ after a resubscribe only the rental's own signed heartbeat says it's main again.
 is ignored. Its reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
-drains). A box that doesn't read it keeps its own 15 minutes. The export answer
+drains). A box that doesn't read it keeps its own 15 minutes. It also says `endsAt` (ms) while a
+paid plan won't renew (a scheduled cancel): when its period ends, so that a rental that's its
+owner's main computer hands main back while it still runs; null otherwise. The export answer
 gives short-lived provider chunk links to the owner during the data window only; the service never
 downloads or keeps the files, and the owning computer checks each chunk's length and SHA-256.
 If a create can't be confirmed before its claim expires, the broker stops retrying rather than

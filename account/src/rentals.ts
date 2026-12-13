@@ -32,7 +32,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  billing_end: number | null; period_end: number | null;
+  billing_end: number | null; period_end: number | null; sub_status: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
@@ -42,7 +42,7 @@ type Row = {
 };
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
-  sub.period_end, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
+  sub.period_end, sub.status AS sub_status, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
 function integer(value: unknown): number {
@@ -227,7 +227,10 @@ export class Rentals {
     nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined),
     isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
-    return { paid, mayWork, paidUntil: paid ? row.period_end : null, serverAt: now, idleSleepSeconds,
+    // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
+    // its owner's main computer hands main back while it still runs (null otherwise).
+    const endsAt = paid && row.sub_status === "scheduled_cancel" ? row.period_end : null;
+    return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
       demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   async exportManifest(who: Signedin, id: string) {
