@@ -82,6 +82,13 @@ pub struct BotMade {
     pub session: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BotStart {
+    New,
+    Import,
+}
+
+impl EventEmitter<BotStart> for MarketplaceView {}
 impl EventEmitter<BotMade> for MarketplaceView {}
 
 #[derive(Clone)]
@@ -1818,12 +1825,26 @@ impl MarketplaceView {
 
     // ---- The page ----
 
+    fn bot_starts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let start = |key: &'static str, title: &'static str, words: &'static str, action: BotStart| {
+            ListRow::new(key, title).selector(key).inset().tab_stop().description(words)
+                .opens(cx.listener(move |_, _, _, cx| cx.emit(action)))
+        };
+        div().flex().flex_col()
+            .child(start("market-new-bot", "New Bot", "Start from scratch and tell your bot what to do.", BotStart::New))
+            .when(self.client.imports_bots(), |rows| rows
+                .child(Divider::horizontal())
+                .child(start("market-import-bots", "Bring Your Bots Over", "Import bots from another app on this computer.", BotStart::Import)))
+    }
+
     fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.integrations() {
             return self.chips_header(cx);
         }
         let c = cx.theme().colors.clone();
+        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
+            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
             (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
             (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
             _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
@@ -1846,7 +1867,7 @@ impl MarketplaceView {
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                     // (One that couldn't be read, or that the main computer didn't answer for,
                     // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
             )
             .when(!filters.is_empty(), |d| d.child(self.filters(filters, cx)));
         let search = self.search_box(cx);
@@ -1856,6 +1877,7 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S4)
             .child(top)
+            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
             .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
             .when(searchable, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
             .into_any_element()
@@ -1915,7 +1937,9 @@ impl MarketplaceView {
     /// the right, Search, then the filter chips.
     fn chips_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
+            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
             (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
             (Reading::Failed(why), _) => (self.section_label(self.section).to_owned(), why.clone(), true),
             _ => (self.section_label(self.section).to_owned(), "Loading…".to_owned(), false),
@@ -1937,7 +1961,7 @@ impl MarketplaceView {
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                     // (One that couldn't be read, or that the main computer didn't answer for,
                     // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
             )
             .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
@@ -1947,9 +1971,10 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S3)
             .child(top)
+            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
             .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
             .when(searchable, |d| d.child(search))
-            .when_some(area, |d, area| d.child(self.chips(&area, cx)))
+            .when_some(area.filter(|_| !empty_bots), |d, area| d.child(self.chips(&area, cx)))
             .into_any_element()
     }
 
@@ -2164,6 +2189,9 @@ impl MarketplaceView {
         let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
         let mut out = Vec::new();
         let chips = self.integrations();
+        if section == Section::Agents && area.count == 0 {
+            return out;
+        }
         if chips {
             // One list, narrowed by the chips over it: what's shown, and the way back to all.
             let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));

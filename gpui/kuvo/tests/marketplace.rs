@@ -43,6 +43,7 @@ fn open_computers(cx: &mut TestAppContext, sample: Sample, older: bool, layout: 
         kuvo::bind_keys(cx);
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_import();
     if older {
         stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
     }
@@ -1674,6 +1675,8 @@ fn empty_bot_catalog_keeps_scratch_creation_and_browse(cx: &mut TestAppContext) 
     click(cx, "new-marketplace");
     assert_eq!(title(&workspace, cx), (Some("Bots".into()), Some("Marketplace".into())));
     assert!(shown(cx, "market-empty"));
+    click(cx, "market-new-bot");
+    assert!(shown(cx, "new-name-field"));
 }
 
 #[gpui::test]
@@ -1743,6 +1746,7 @@ fn loading(cx: &mut VisualTestContext) -> bool {
 #[gpui::test]
 fn bots_still_being_checked_are_loading_until_the_catalog_is_known_to_be_empty(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open_bots(cx, vec![], CatalogCheck::Checking, false);
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
     assert!(loading(cx));
     later(cx, 1100);
     assert!(loading(cx), "read again, and still being checked");
@@ -1786,6 +1790,7 @@ fn integrations_still_being_read_leave_bots_as_they_are(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_bot_catalog_that_couldnt_be_checked_says_so_and_try_again_checks_it(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open_bots(cx, vec![], CatalogCheck::Failed, false);
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
     assert!(shown(cx, "market-stale") && !shown(cx, "market-empty") && !shown(cx, "market-chips"), "not empty, and no count of none");
     click(cx, "market-section-apps");
     assert!(!shown(cx, "market-stale") && shown(cx, "market-chips"), "Integrations are read as ever");
@@ -1850,6 +1855,7 @@ fn a_late_answer_to_an_earlier_search_never_shows_for_the_one_typed_after(cx: &m
     assert!(loading(cx), "the bot \"garden\" found isn't shown for \"gardenx\"");
     later(cx, 300);
     assert!(shown(cx, "market-empty") && !shown(cx, "market-item-garden-log"));
+    assert!(shown(cx, "market-new-bot") && shown(cx, "market-import-bots"));
 }
 
 /// A bot with a look of its own, and one without, as Marketplace draws their rows.
@@ -1913,4 +1919,11 @@ fn a_bots_own_face_lasts_through_loading_search_and_reading_again(cx: &mut TestA
 #[gpui::test]
 fn the_face_made_from_a_bots_id_lasts_through_the_same_on_an_older_box(cx: &mut TestAppContext) {
     faces_last_through_reads(cx, true, face_for_garden_log());
+}
+
+#[gpui::test]
+fn marketplace_bots_opens_import_even_while_the_catalog_is_loading(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_bots(cx, vec![], CatalogCheck::Checking, false);
+    click(cx, "market-import-bots");
+    assert!(shown(cx, "bot-import"));
 }
