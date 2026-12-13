@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Full Access uses a key icon. The lightning bolt still means Fast.
 - Browser sign-in requests now appear in the conversation that asked, including when it runs on another computer.
 - When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.

@@ -1949,7 +1949,7 @@ pub fn approval_icon(approval: &Approval) -> IconName {
     match approval {
         Approval::AskFirst => IconName::Hand,
         Approval::AcceptEdits => IconName::Pencil,
-        Approval::FullAccess => IconName::Bolt,
+        Approval::FullAccess => IconName::Key,
         Approval::Auto | Approval::Other(_) => IconName::Shield,
     }
 }

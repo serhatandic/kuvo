@@ -3050,7 +3050,7 @@ impl Composer {
                 .bg(c.sunken)
                 .border_1()
                 .border_color(c.border)
-                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(IconName::Bolt).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
+                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(crate::model_picker::approval_icon(&Approval::FullAccess)).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(FULL_ACCESS_CONFIRMATION))
                 .child(
                     div()
