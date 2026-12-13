@@ -82,7 +82,7 @@ impl Reference {
     /// there: the label's glyphs are the text's (its number, its title), drawn over this; this is
     /// the chip's face (its fill, edge and, on its first line, status mark), its hover card and its
     /// click. A label that wraps is a box on each line, open where the line broke.
-    pub fn inline_chip(&self, size: gpui::Size<Pixels>, part: ItemPart, open: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> AnyElement {
+    pub fn inline_chip(&self, size: gpui::Size<Pixels>, part: ItemPart, compact: bool, open: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let number = self.item.number;
         let id = ElementId::from(("inline-item", number.unwrap_or_default() as usize));
@@ -107,13 +107,14 @@ impl Reference {
             .h(size.height)
             .flex()
             .items_center()
-            .pl(px(2.))
-            .bg(c.sunken)
-            .border_t_1()
-            .border_b_1()
-            .when(part.first, |d| d.border_l_1().rounded_l(radius::SMALL))
-            .when(part.last, |d| d.border_r_1().rounded_r(radius::SMALL))
-            .border_color(c.border)
+            .when(!compact, |d| d
+                .pl(space::S0_5)
+                .bg(c.sunken)
+                .border_t_1()
+                .border_b_1()
+                .when(part.first, |d| d.border_l_1().rounded_l(radius::SMALL))
+                .when(part.last, |d| d.border_r_1().rounded_r(radius::SMALL))
+                .border_color(c.border))
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
             .on_click(move |_, window, cx| {

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
+
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
