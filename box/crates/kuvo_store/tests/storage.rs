@@ -447,6 +447,48 @@ fn launch_lock_reclaims_a_dead_owner_and_only_one_breaker_takes_over() {
 }
 
 #[test]
+fn opens_and_extends_a_wal_store_created_with_rusqlite_0_37() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use flate2::read::ZlibDecoder;
+
+    // A closed open_wal database from libsqlite3-sys 0.35, compressed for this fixture.
+    let bytes = STANDARD
+        .decode(concat!(
+            "eNrt18FKw0AQxvHZrRRbKCteeiiBPepFEV/AWFYQK2jMwZ5CJCsEYoNuBG+9+2I+keDRRAyCBx+g",
+            "/n/sMDMLC3v9bq4XZePtff30kDf2WHZEazmxVkR0WwP5odra+rUr+ZuWg9fdifkQbdZi1uZNAAAA",
+            "AAD4f87UcBpFKm/yu8oHH0JZr0Lf9TxxcepsGp8unO1v98rCpu42tVfJ+WWcLO2FW+4f6uF0Hikp",
+            "V4V/CY9Vm+mz/Lmpv/asf5od9VOX67e7D0y6EG/epT0AAAAAAGCTjJSeBR+yuirG5H8AAAAAADbT",
+            "eDAbfef/TwBwPAI=",
+        ))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    io::copy(
+        &mut ZlibDecoder::new(bytes.as_slice()),
+        &mut File::create(&path).unwrap(),
+    )
+    .unwrap();
+    let db = sqlite::open_wal(
+        &path,
+        WAIT,
+        "example",
+        &[|_| panic!("schema already applied")],
+    )
+    .unwrap();
+    db.execute("INSERT INTO sessions VALUES ('ses_new')", [])
+        .unwrap();
+    drop(db);
+    let db = sqlite::open_index(&path, WAIT).unwrap();
+    let mut query = db.prepare("SELECT id FROM sessions ORDER BY id").unwrap();
+    let ids = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ids, ["ses_new", "ses_old"]);
+}
+
+#[test]
 fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("insights.sqlite");

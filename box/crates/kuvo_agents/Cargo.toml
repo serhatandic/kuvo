@@ -24,7 +24,7 @@ kuvo_telemetry = { path = "../kuvo_telemetry" }
 percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-rusqlite = "0.37"
+rusqlite = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.10"
