@@ -2067,9 +2067,10 @@ mod tests {
             "recent
 "
         );
-        // A later pass removes the now entirely expired store.
+        // Undo refreshes the private index. Expire even the newest tree it kept.
+        let latest = *read_roots(&store).unwrap().trees.values().max().unwrap();
         snapshots
-            .prune(Some(&[]), now + RETENTION_MS + 1000)
+            .prune(Some(&[]), latest + RETENTION_MS + 1)
             .await
             .unwrap();
         assert!(!store.exists());

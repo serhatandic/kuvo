@@ -1321,20 +1321,26 @@ async fn an_agent_that_cannot_start_fails_the_message_and_the_next_starts_again(
     let mut case = Case::new().await;
     case.with(|script| script.fails_to_open = true);
     let id = case.create("ses_broken");
+    let mut events = case.runs.events();
     let first = case.send(&id, "first", Delivery::Steer).await;
-    case.settled(&id, 1).await;
+    // The failure row can be visible while the inbox is still starting the turn.
+    // A message queued then would wait for an explicit resume after the error.
+    turn_idle(&mut events, &id).await;
     let rows = case.rows(&id).await;
     assert_eq!(rows[0]["id"], first.as_str());
-    assert_eq!(rows[0]["text"], "first");
-    assert_eq!(rows.last().unwrap()["outcome"], "failed");
-    assert_eq!(
-        rows.last().unwrap()["error"]["message"],
-        "It couldn't start."
-    );
+    let failed = rows.last().unwrap();
+    assert_eq!(failed["outcome"], "failed");
+    assert_eq!(failed["error"]["type"], "agent");
+
     case.with(|script| script.fails_to_open = false);
-    case.send(&id, "second", Delivery::Steer).await;
-    case.settled(&id, 2).await;
-    assert_eq!(case.runs(), ["second"]);
+    let second = case.send(&id, "second", Delivery::Steer).await;
+    turn_idle(&mut events, &id).await;
+    let turns = case.with(|script| script.turns.clone());
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].0, second);
+    let ends = case.idles(&id).await;
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[1]["outcome"], "succeeded");
 }
 
 // "a message sent twice goes once"
