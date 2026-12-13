@@ -9,6 +9,7 @@ pub(crate) mod events;
 mod native_sign_ins;
 mod migration;
 pub use migration::migrate;
+mod own_runs;
 mod rewind;
 mod shell_output;
 pub mod server;
@@ -104,23 +105,32 @@ pub struct OpenCodeFactory {
     carried: Arc<carried::Carried>,
     /// OpenCode's titles, taken whenever it gives them.
     titles: Option<Arc<titles::Titles>>,
+    /// The turns it begins by itself, found whenever it does.
+    own: Option<Arc<own_runs::OwnRuns>>,
 }
 
 impl OpenCodeFactory {
     /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
     pub fn new(home: Home, server: Option<Server>) -> Self {
         let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
-        let titles = server.clone().map(|server| {
-            let store =
-                crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
-            titles::Titles::follow(server, store)
-        });
+        let (titles, own) = server
+            .clone()
+            .map(|server| {
+                let store =
+                    crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+                (
+                    titles::Titles::follow(server.clone(), store.clone()),
+                    own_runs::OwnRuns::follow(server, store),
+                )
+            })
+            .unzip();
         Self {
             home,
             server,
             feed: None,
             carried,
             titles,
+            own,
         }
     }
 
@@ -171,6 +181,7 @@ impl Factory for OpenCodeFactory {
             feed: self.feed.clone(),
             threads: Mutex::default(),
             carried: self.carried.clone(),
+            own: self.own.clone(),
         }))
     }
 }
@@ -182,6 +193,7 @@ struct OpenCode {
     feed: Option<crate::feed::Feed>,
     threads: Mutex<HashMap<String, thread::Conversation>>,
     carried: Arc<carried::Carried>,
+    own: Option<Arc<own_runs::OwnRuns>>,
 }
 
 impl OpenCode {
@@ -290,6 +302,8 @@ impl Agent for OpenCode {
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move {
             let server = self.installed().cloned().ok_or_else(not_set_up)?;
+            let own = self.own.clone().ok_or_else(not_set_up)?;
+            own.connect(context.own_turns.clone());
             let mut threads = self.threads.lock().await;
             let thread = threads
                 .entry(context.session_id.clone())
@@ -303,6 +317,7 @@ impl Agent for OpenCode {
                         context,
                         Box::new(move |used| keep.from(used)),
                         self.carried.clone(),
+                        own,
                     )
                 })
                 .clone();

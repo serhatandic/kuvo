@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When OpenCode resumes work after a background command finishes, the conversation shows what it does and any permission requests.
+
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
 - Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
 
