@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -41,3 +41,17 @@ for (const { name, contents, expected, status } of cases) {
     }
   });
 }
+
+it("the edge skips Marketplace access logs even on redirects and rate limits", () => {
+  const api = readFileSync(new URL("../nginx/kuvo-account.conf", import.meta.url), "utf8");
+  const common = readFileSync(new URL("../../relay/nginx/01-kuvo-common.conf", import.meta.url), "utf8");
+  const map = common.match(/map \$uri \$kuvoaccount_log_limited \{([^}]+)\}/)?.[1];
+  assert.match(map ?? "", /^\s*\/v1\/marketplace\s+0;/m);
+  assert.match(map ?? "", /^\s*~\^\/analytics\/\s+0;/m);
+  for (const line of api.match(/^\s*access_log .*;/gm) ?? []) {
+    assert.match(line, /access_log (off|.* kuvolink_noaddr if=\$kuvoaccount_log_limited);/);
+  }
+  const location = api.match(/location = \/v1\/marketplace \{([\s\S]+?)\n    \}/)?.[1] ?? "";
+  assert.match(location, /access_log off;/);
+  assert.match(location, /error_log \/dev\/null crit;/);
+});

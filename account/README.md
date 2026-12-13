@@ -223,8 +223,10 @@ Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. ng
 the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
 edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
 five-minute cache, noindex and no request address logging. A missing file answers 404.
-Install the updated `nginx/kuvo-account.conf` in the edge proxy, validate its configuration
-and reload as usual; publishing the list needs no reload or account service rebuild.
+Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
+`../relay/nginx/01-kuvo-common.conf` together so rate limits and redirects also skip
+the access log. Validate the edge configuration and reload as usual. Publishing the list
+needs no reload or account service rebuild.
 
 From the repository checkout on the VPS, install the publish command and make the catalog
 available:
@@ -271,8 +273,10 @@ Before enabling it, the deployer must:
   logging of this path at Cloudflare or any other proxy. Set OpenPanel API and worker
   `LOG_LEVEL=warn` (or silence logs), disable verbose client logging, and do not export
   OpenPanel logs to another service.
-- Set the agreed OpenPanel retention (raw events 30 days, daily totals 13 months) and verify a
-  test event and its properties in the dashboard before opening ingestion to release builds.
+- Set the agreed OpenPanel retention (events with their shortened addresses and location
+  estimates for 30 days, daily totals and event names, times and counts without IDs, addresses
+  or other details for 13 months). Verify a test event and its properties in the dashboard
+  before opening ingestion to release builds.
 
 The account service returns 202 with accepted/dropped event counts and dropped property count,
 400 for malformed batches, 413 for oversized batches, and 429 with Retry-After for quotas.
@@ -283,10 +287,11 @@ address by a random, process-local HMAC, never logged or stored on disk. Inactiv
 expire after a day; maps have hard caps. It sends only the validated payload, with the setup ID as
 OpenPanel's profile ID, `platform` from `os`, `event_schema_version` from `schema`,
 a clamped timestamp, and a shortened client address (IPv4 `/24`, IPv6 `/48`, or `0.0.0.0` for
-private, loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`
-so OpenPanel can work out the country and roughly the region (kept with the events for 30 days; the
-full address never leaves the account service and is never stored). Frame names must be known Kuvo
-steps, and model names must be `other`, on the server's shipped price lists, or a slash-free name
+6to4, private, loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`
+so OpenPanel can work out the country and roughly the region or city. Cloudflare sees
+the whole address when forwarding the request. The account service never stores it or
+passes it on. Frame names must be known Kuvo steps, and model names must be `other`,
+on the server's shipped price lists, or a slash-free name
 starting with a known maker's model family (custom providers never carry a model other than
 `other`). Domain checking follows the
 box’s bounded host-label and country-suffix approximation, not a complete public suffix list. No client headers are forwarded.
