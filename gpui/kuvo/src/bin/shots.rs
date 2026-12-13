@@ -1129,6 +1129,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
+    Screen { slug: "c4-plans", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
+    Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "c3-rail-rented", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
     Screen { slug: "computer-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
@@ -2680,6 +2683,16 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     workspace.show_area(Area::Bots, window, cx);
 }
 /// Add a Computer where the box rents them: the two ways, a computer joining over both.
+/// Yearly, three Pro counted.
+fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| {
+            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
+            plans.set_count("pro", 3, cx);
+        });
+    }
+}
 fn c3_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     pick(workspace, Area::Settings, "add", window, cx);
@@ -6252,7 +6265,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.more_computers(40);
             }
             // #5368 and #5112: the setup's account, its sandboxes, and its one update.
-            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") {
+            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") || screen.slug.starts_with("c4-") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
                     Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
@@ -6260,7 +6273,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),

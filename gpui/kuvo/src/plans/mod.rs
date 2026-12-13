@@ -111,7 +111,7 @@ impl Account {
 
     /// The rented sandboxes, those not ended.
     pub fn sandboxes(&self) -> Vec<(&Subscription, &Rental)> {
-        self.subscriptions.iter().filter_map(|subscription| subscription.sandbox.as_ref().map(|sandbox| (subscription, sandbox))).filter(|(_, sandbox)| sandbox.state != "ended").collect()
+        self.subscriptions.iter().flat_map(|subscription| subscription.rentals().map(move |sandbox| (subscription, sandbox))).filter(|(_, sandbox)| sandbox.state != "ended").collect()
     }
 
     pub fn subscription(&self, id: &str) -> Option<&Subscription> {
@@ -127,11 +127,16 @@ impl Account {
         }
     }
 
-    /// A plan's price as it's said: "$49 a month".
+    /// A plan's price as the box says it: "$49 a month".
     pub fn plan_price(&self, plan: &str, billing: Billing) -> Option<String> {
         let Reading::Ready(availability) = &self.availability else { return None };
-        let offer = availability.plan(plan)?;
-        Some(format!("{} {}", money(offer.price.cents(billing), &offer.price.currency), per(billing)))
+        availability.plan(plan)?.shown.as_ref()?.billed(billing).total(1).map(str::to_owned)
+    }
+
+    /// The licence's price on its own as the box says it: "$12 a month".
+    pub fn licence_price(&self, billing: Billing) -> Option<String> {
+        let Reading::Ready(availability) = &self.availability else { return None };
+        availability.licence_shown.as_ref().map(|shown| shown.price(billing).to_owned())
     }
 
     pub fn plan_name(&self, plan: &str) -> String {
@@ -151,11 +156,10 @@ impl Account {
         matches!(&self.availability, Reading::Ready(availability) if availability.open())
     }
 
-    /// The lowest monthly price on sale: "$19 a month".
+    /// The lowest price on sale, as the box says it: "$19 a month".
     pub fn from_price(&self) -> Option<String> {
         let Reading::Ready(availability) = &self.availability else { return None };
-        let cheapest = availability.plans.iter().filter(|plan| plan.price.monthly_cents > 0).min_by_key(|plan| plan.price.monthly_cents)?;
-        Some(format!("{} a month", money(cheapest.price.monthly_cents, &cheapest.price.currency)))
+        availability.from.clone()
     }
 }
 
@@ -169,35 +173,12 @@ pub enum Held {
     Included(String),
 }
 
-/// Cents as people read a price: "$19", "$19.50"; another currency by its code.
-pub fn money(cents: u64, currency: &str) -> String {
-    let whole = cents / 100;
-    let amount = if cents % 100 == 0 { whole.to_string() } else { format!("{whole}.{:02}", cents % 100) };
-    match currency {
-        "" | "USD" => format!("${amount}"),
-        other => format!("{amount} {other}"),
-    }
-}
-
-pub fn per(billing: Billing) -> &'static str {
-    match billing {
-        Billing::Monthly => "a month",
-        Billing::Yearly => "a year",
-    }
-}
-
 /// A day the service writes (ISO, `2026-12-28…`) as people read it: "28 December 2026".
 pub fn long_day(iso: &str) -> Option<String> {
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let days = crate::time::parse_day(iso.get(..10)?)?;
     let (year, month, day) = crate::time::civil(days);
     Some(format!("{day} {} {year}", MONTHS[(month as usize).clamp(1, 12) - 1]))
-}
-
-/// A sandbox's size, as far as the service says it: "4 CPUs · 8 GB memory · 80 GB disk".
-pub fn size(cpus: Option<u32>, memory: Option<u32>, disk: Option<u32>) -> Option<String> {
-    let parts: Vec<String> = [cpus.map(|n| format!("{n} CPUs")), memory.map(|n| format!("{n} GB memory")), disk.map(|n| format!("{n} GB disk"))].into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn capitalised(word: &str) -> String {
@@ -210,13 +191,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prices_and_days_read_as_people_say_them() {
-        assert_eq!(money(1900, "USD"), "$19");
-        assert_eq!(money(49000, "USD"), "$490");
-        assert_eq!(money(1950, "USD"), "$19.50");
+    fn days_read_as_people_say_them() {
         assert_eq!(long_day("2026-12-28T00:00:00.000Z").as_deref(), Some("28 December 2026"));
         assert_eq!(long_day("soon"), None);
-        assert_eq!(size(Some(4), Some(8), Some(80)).as_deref(), Some("4 CPUs · 8 GB memory · 80 GB disk"));
-        assert_eq!(size(None, None, None), None);
     }
 }

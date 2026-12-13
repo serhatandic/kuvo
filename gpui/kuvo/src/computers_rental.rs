@@ -22,7 +22,7 @@ use kuvo_ui::{
     theme::space,
 };
 
-use super::{ComputersEvent, ComputersView};
+use super::ComputersView;
 
 /// The exports this app is writing now, by rental id, and the file each last went to (Try Again
 /// writes there again).
@@ -207,8 +207,13 @@ impl ComputersView {
             let primary = state != Some("saved");
             actions.push(div().debug_selector(|| "sandbox-export".into()).child(button("export", label).when(primary, |b| b.primary()).disabled(writing).on_click(cx.listener(move |_, _, _, cx| export_from(client.clone(), id.clone(), name.clone(), false, cx)))).into_any_element());
         }
+        if let Some(label) = banner.billing_label.clone() {
+            let id = rental.clone();
+            actions.push(div().debug_selector(|| "sandbox-billing".into()).child(button("billing", label).on_click(cx.listener(move |this, _, _, cx| this.open_billing(id.clone(), cx)))).into_any_element());
+        }
         if let Some(label) = banner.resubscribe_label.clone() {
-            actions.push(div().debug_selector(|| "sandbox-resubscribe".into()).child(button("resubscribe", label).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into())))))).into_any_element());
+            let id = rental.clone();
+            actions.push(div().debug_selector(|| "sandbox-resubscribe".into()).child(button("resubscribe", label).on_click(cx.listener(move |this, _, _, cx| this.resubscribe(id.clone(), cx)))).into_any_element());
         }
         let note = (!here || banner.export_label.is_none()).then(|| banner.export_note.clone()).flatten();
         // Why the last try didn't begin, until the next.

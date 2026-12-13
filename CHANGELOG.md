@@ -9,6 +9,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
 - Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.
 - Adding a computer offers two ways: connect one of yours, or get one from Kuvo. A cloud button in the rail shows the plans, and once you rent a computer it lists the ones you rent. The offer at the sidebar’s foot can be closed for good, and checkout shows what you’re buying.
+- Plans shows each size with its specs, its own count and its own button, so you can get up to ten at once. Changing a sandbox's plan uses the same cards, and Resubscribe brings back the same computer with its data; a plan that ended over a failed payment offers Update Payment instead.
+- An ended plan's export line turns red only on its last day.
+- A rented computer kept past its export window because it's still your main computer says so, and to open Kuvo on your Mac, instead of a day already gone.
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
 - Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
 

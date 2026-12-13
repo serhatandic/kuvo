@@ -997,6 +997,22 @@ impl ComputersView {
         }
     }
 
+    /// Update Payment on an ended sandbox whose subscription is unpaid or paused: billing in the
+    /// browser.
+    pub(crate) fn open_billing(&mut self, rental: String, cx: &mut Context<Self>) {
+        self.manage(Manage { what: What::Billing, key: rental, confirm: None, does: None }, cx);
+    }
+
+    /// Resubscribe on an ended sandbox: Plans, paying to bring that same sandbox back on its plan.
+    pub(crate) fn resubscribe(&mut self, rental: String, cx: &mut Context<Self>) {
+        let Reading::Ready(computers) = &self.computers else { return };
+        let Some(sandbox) = computers.iter().filter_map(|computer| computer.sandbox.as_ref()).find(|sandbox| sandbox.id == rental).cloned() else { return };
+        cx.emit(ComputersEvent::Select(Some("plans".into())));
+        if let Some(plans) = self.plans.clone() {
+            plans.update(cx, |plans, cx| plans.resubscribe(sandbox.id, sandbox.plan, sandbox.billing, cx));
+        }
+    }
+
     fn other(&self, key: &str) -> Option<Computer> {
         match &self.computers {
             Reading::Ready(computers) => computers.iter().find(|computer| !computer.here && computer.key == key).cloned(),
@@ -1377,7 +1393,7 @@ impl ComputersView {
             items.push(Item::Summary { words, busy: working > 0, open: computer.here && working > 0, last: true });
         }
         // A rented sandbox's plan.
-        if let Some(plan) = self.plan_item(&computer, cx) {
+        if let Some(plan) = self.plan_item(&computer) {
             items.push(Item::Group("Plan".into()));
             items.push(plan);
         }
@@ -1436,14 +1452,9 @@ impl ComputersView {
     /// A rented sandbox that needs something: its renewal unpaid, paused, or never made.
     fn sandbox_notice(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
-        let billing = |label: &str| Some(NoticeAction { row: What::Billing.row(), label: label.into(), act: Ok(Manage { what: What::Billing, key: computer.key.clone(), confirm: None, does: None }), busy: self.busy.get(&(computer.key.clone(), What::Billing.row())).map(|(words, _)| words.clone()) });
-        let (title, words, action) = match sandbox.state.as_str() {
-            "renewal_failed" => ("Its renewal didn’t go through", "Update your payment method before it’s paused.", billing("Open Billing")),
-            "paused" => ("It’s paused", "Its renewal wasn’t paid. Pay it to start it again.", billing("Open Billing")),
-            "failed" => ("It couldn’t be made", "", None),
-            _ => return None,
-        };
-        Some(Item::Notice { key: format!("notice-sandbox-{}", sandbox.state), tone: Tone::Attention, title: title.into(), words: words.into(), action })
+        let notice = sandbox.notice.as_ref()?;
+        let action = notice.billing_label.as_ref().map(|label| NoticeAction { row: What::Billing.row(), label: label.clone(), act: Ok(Manage { what: What::Billing, key: computer.key.clone(), confirm: None, does: None }), busy: self.busy.get(&(computer.key.clone(), What::Billing.row())).map(|(words, _)| words.clone()) });
+        Some(Item::Notice { key: format!("notice-sandbox-{}", sandbox.state), tone: Tone::Attention, title: notice.title.clone(), words: notice.words.clone(), action })
     }
 
     /// A rented sandbox whose plan ended: its banner, as its box says it, with its export.
@@ -1455,7 +1466,7 @@ impl ComputersView {
 
     /// A rented sandbox's plan: its price and renewal, and Change Plan; a granted one, its one
     /// plain line in their place; an ended one, none (its banner says it).
-    fn plan_item(&self, computer: &Computer, cx: &App) -> Option<Item> {
+    fn plan_item(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
         if sandbox.banner.is_some() {
             return None;
@@ -1463,31 +1474,8 @@ impl ComputersView {
         if let Some(grant) = &sandbox.grant {
             return Some(Item::Plan { title: grant.title.clone(), words: grant.words.clone(), change: None });
         }
-        let (name, price, licence) = match &self.account {
-            Some(account) => {
-                let account = account.read(cx);
-                (account.plan_name(&sandbox.plan), account.plan_price(&sandbox.plan, sandbox.billing), account.includes_licence(&sandbox.plan))
-            }
-            None => (capital(&sandbox.plan), None, false),
-        };
-        let title = price.map_or_else(|| name.clone(), |price| format!("{name} · {price}"));
-        let mut words: Vec<String> = Vec::new();
-        if sandbox.pending_plan.is_some() || sandbox.pending_billing.is_some() {
-            let plan = sandbox.pending_plan.as_deref().unwrap_or(&sandbox.plan);
-            let plan = self.account.as_ref().map_or_else(|| capital(plan), |account| account.read(cx).plan_name(plan));
-            // (Its billing too, where that changes with it: monthly or yearly, as the box says.)
-            let billed = sandbox.pending_billing.map(|billing| format!(", billed {},", billing.id())).unwrap_or_default();
-            words.push(if billed.is_empty() { format!("Changes to {plan} at renewal") } else { format!("Changes to {plan}{billed} at renewal") });
-        }
-        words.extend(sandbox.renews.as_deref().and_then(crate::plans::long_day).map(|day| format!("Renews {day}")));
-        if licence {
-            words.push("includes your work licence".into());
-        }
-        let mut words = words.join(" · ");
-        if let Some(first) = words.get(..1) {
-            words = format!("{}{}", first.to_uppercase(), &words[1..]);
-        }
-        Some(Item::Plan { title, words, change: sandbox.subscription_id.clone().filter(|_| !sandbox.getting_ready()) })
+        let line = sandbox.plan_line.as_ref()?;
+        Some(Item::Plan { title: line.title.clone(), words: line.words.clone(), change: sandbox.subscription_id.clone().filter(|_| !sandbox.getting_ready()) })
     }
 
     /// Details: what it is, its size and region where it's rented, which computer
@@ -1497,7 +1485,7 @@ impl ComputersView {
         let main = self.main_key.as_deref().map(|key| if key == computer.key { computer.name.clone() } else { self.listed_name(key) }).filter(|name| !name.is_empty());
         let _ = cx;
         [
-            ("fact-size", "Size", sandbox.and_then(|sandbox| crate::plans::size(sandbox.cpus, sandbox.memory_gb, sandbox.disk_gb))),
+            ("fact-size", "Size", sandbox.and_then(|sandbox| sandbox.size.clone())),
             ("fact-region", "Region", sandbox.and_then(|sandbox| sandbox.region.clone())),
             ("fact-system", "System", computer.system.clone()),
             ("fact-main", "Main computer", main),
@@ -1564,22 +1552,11 @@ impl ComputersView {
         }
         // A rented sandbox is cancelled, not removed (a granted one has no payment to cancel, an
         // ended one nothing left to).
-        if let Some(subscription) = computer.sandbox.as_ref().filter(|sandbox| sandbox.grant.is_none() && sandbox.banner.is_none()).and_then(|sandbox| sandbox.subscription_id.clone()) {
-            let ends = computer.sandbox.as_ref().and_then(|sandbox| sandbox.renews.as_deref()).and_then(crate::plans::long_day);
-            let confirm = Confirm {
-                title: format!("Cancel {}?", computer.name),
-                message: match &ends {
-                    Some(day) => format!("It keeps working until {day}, then it and everything on it are deleted."),
-                    None => "It keeps working until the end of what you paid for, then it and everything on it are deleted.".into(),
-                },
-                label: "Cancel Sandbox".into(),
-            };
+        if let Some((subscription, cancel)) = computer.sandbox.as_ref().filter(|sandbox| sandbox.grant.is_none() && sandbox.banner.is_none()).and_then(|sandbox| Some((sandbox.subscription_id.clone()?, sandbox.cancel.clone()?))) {
+            let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone() };
             let cancelling = self.busy.get(&(subscription.clone(), What::CancelSandbox.row())).map(|(words, _)| words.clone());
-            let line = match &ends {
-                Some(day) => format!("It keeps working until {day}, then it’s deleted."),
-                None => "It keeps working until the end of what you paid for, then it’s deleted.".into(),
-            };
-            last.push(Quiet { key: What::CancelSandbox.row(), title: "Cancel this sandbox".into(), line: Some(line), removes: true, label: "Cancel Sandbox…".into(), act: Ok(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), busy: cancelling });
+            let line = Some(cancel.line).filter(|line| !line.is_empty());
+            last.push(Quiet { key: What::CancelSandbox.row(), title: cancel.heading, line, removes: true, label: format!("{}…", cancel.label), act: Ok(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), busy: cancelling });
         }
         quiet.extend(last);
         let whys = quiet.iter().filter_map(|quiet| quiet.act.as_ref().err().cloned()).collect();
