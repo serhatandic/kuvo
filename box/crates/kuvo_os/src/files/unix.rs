@@ -546,7 +546,7 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
-    remove_after_check(anchor, relative, expected, idle)
+    remove_after_check(anchor, relative, expected, idle, |_| Ok(()))
 }
 
 fn remove_after_check(
@@ -554,35 +554,54 @@ fn remove_after_check(
     relative: &Path,
     expected: &super::FileStamp,
     idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+    before_unlink: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<bool> {
-    use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
+    use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags};
     use std::path::Component;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory = flags | OFlags::DIRECTORY;
+    let nofollow = AtFlags::SYMLINK_NOFOLLOW;
     let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let open_parent = || -> io::Result<_> {
-        let directory = flags | OFlags::DIRECTORY;
-        let mut parent = rfs::open(anchor, directory, Mode::empty())?;
-        for part in relative.parent().ok_or(io::ErrorKind::InvalidInput)?.components() {
-            let Component::Normal(part) = part else {
-                return Err(io::ErrorKind::InvalidInput.into());
-            };
-            parent = rfs::openat(&parent, part, directory, Mode::empty())?;
-        }
-        Ok(parent)
+    let mut parent = rfs::open(anchor, directory, Mode::empty())?;
+    let root = rfs::fstat(&parent)?;
+    // Keep every directory open. A replacement ancestor can contain the very
+    // same downloads directory, so checking only its final inode isn't enough.
+    let mut parents = Vec::new();
+    for part in relative
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .components()
+    {
+        let Component::Normal(part) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let child = rfs::openat(&parent, part, directory, Mode::empty())?;
+        parents.push((parent, part, rfs::fstat(&child)?));
+        parent = child;
+    }
+    let same_directory = |current: rfs::Stat, pinned: &rfs::Stat| {
+        FileType::from_raw_mode(current.st_mode) == FileType::Directory
+            && current.st_dev == pinned.st_dev
+            && current.st_ino == pinned.st_ino
     };
-    let parent = open_parent()?;
-    let pinned = rfs::fstat(&parent)?;
-    // An open directory descriptor survives a move outside the downloads tree.
-    // Walk again after each process scan, which can take appreciable time.
     let still_here = || -> io::Result<bool> {
-        let current = rfs::fstat(open_parent()?)?;
-        Ok(current.st_dev == pinned.st_dev && current.st_ino == pinned.st_ino)
+        if !same_directory(rfs::statat(rfs::CWD, anchor, nofollow)?, &root) {
+            return Ok(false);
+        }
+        for (fd, part, pinned) in &parents {
+            if !same_directory(rfs::statat(fd, *part, nofollow)?, pinned) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
     let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
         Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
     };
     let meta = open(name)?.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || &stamp(&meta) != expected
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || &stamp(&meta) != expected
         || !idle(&anchor.join(relative), expected)?
     {
         return Ok(false);
@@ -605,13 +624,28 @@ fn remove_after_check(
         let moved = open(private.as_ref())?.metadata()?;
         let mut after = stamp(&moved);
         after.changed_ns = expected.changed_ns; // rename changes ctime
-        if !moved.is_file() || moved.nlink() != 1 || &after != expected
+        if !moved.is_file()
+            || moved.nlink() != 1
+            || &after != expected
             || !idle(&anchor.join(relative).with_file_name(&private), expected)?
         {
             return Ok(false);
         }
         let now = open(private.as_ref())?.metadata()?;
-        if now.nlink() != 1 || stamp(&now) != stamp(&moved) || !still_here()? {
+        if now.nlink() != 1 || stamp(&now) != stamp(&moved) {
+            return Ok(false);
+        }
+        before_unlink(private.as_ref())?;
+        if !still_here()? {
+            return Ok(false);
+        }
+        // Check and unlink the same private name relative to the same descriptor.
+        let entry = rfs::statat(&parent, private.as_str(), nofollow)?;
+        if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile
+            || entry.st_nlink != 1
+            || entry.st_dev as u64 != now.dev()
+            || entry.st_ino != now.ino()
+        {
             return Ok(false);
         }
         rfs::unlinkat(&parent, private.as_str(), AtFlags::empty())?;
@@ -692,7 +726,7 @@ fn idle(_: &Path, expected: &super::FileStamp) -> io::Result<bool> {
 }
 
 #[test]
-fn moved_download_folder_is_not_cleaned_through_a_pinned_descriptor() {
+fn download_folder_moved_during_idle_check_is_not_cleaned() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path();
     let folder = home.join("browser/downloads");
@@ -701,14 +735,78 @@ fn moved_download_folder_is_not_cleaned_through_a_pinned_descriptor() {
     let name = Path::new("browser/downloads/report");
     fs::write(home.join(name), "mine").unwrap();
     let expected = file_stamp(&home.join(name)).unwrap();
-    let result = remove_after_check(home, name, &expected, |path, _| {
-        if path != home.join(name) {
-            // A folder move during the second open-file check.
-            fs::rename(&folder, &outside)?;
-            fs::create_dir(&folder)?;
-        }
-        Ok(true)
-    });
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |path, _| {
+            if path != home.join(name) {
+                // A folder move during the second open-file check.
+                fs::rename(&folder, &outside)?;
+                fs::create_dir(&folder)?;
+            }
+            Ok(true)
+        },
+        |_| Ok(()),
+    );
     assert!(!matches!(result, Ok(true)));
     assert_eq!(fs::read(outside.join("report")).unwrap(), b"mine");
+}
+
+#[test]
+fn download_directory_swap_after_check_preserves_both_files() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path();
+    let folder = home.join("browser/downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder)?;
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "original")?;
+    let expected = file_stamp(&home.join(name))?;
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |_, _| Ok(true),
+        |private| {
+            fs::rename(&folder, &outside)?;
+            fs::create_dir(&folder)?;
+            fs::write(folder.join(private), "replacement")
+        },
+    )?;
+    assert!(!result);
+    assert_eq!(fs::read(outside.join("report"))?, b"original");
+    let replacement = fs::read_dir(folder)?.next().unwrap()?;
+    assert_eq!(fs::read(replacement.path())?, b"replacement");
+    Ok(())
+}
+
+#[test]
+fn download_parent_swap_preserving_the_downloads_inode_stops_removal() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path();
+    let browser = home.join("browser");
+    let folder = browser.join("downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder)?;
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "original")?;
+    let expected = file_stamp(&home.join(name))?;
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |path, _| {
+            if path != home.join(name) {
+                fs::rename(&browser, &outside)?;
+                fs::create_dir(&browser)?;
+                fs::rename(outside.join("downloads"), &folder)?;
+            }
+            Ok(true)
+        },
+        |_| Ok(()),
+    )?;
+    assert!(!result);
+    assert_eq!(fs::read(home.join(name))?, b"original");
+    Ok(())
 }
