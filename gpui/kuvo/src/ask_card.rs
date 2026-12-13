@@ -187,6 +187,12 @@ pub struct AskCard {
     /// What's shown moved on since it was last drawn (see [`AskCard::moved_on`]).
     refocus: bool,
     focus: FocusHandle,
+    /// A card beside a message box it doesn't take the place of (a group chat's): its keys answer
+    /// only while it has the keyboard (clicked), so its numbers show only then; and its parts are
+    /// named under this, so one card is told from another.
+    beside: Option<String>,
+    /// Whether its numbers show, as last drawn ([`AskCard::numbered_keys`]).
+    numbers: bool,
     tasks: Vec<Task<()>>,
     _words: Subscription,
 }
@@ -257,9 +263,31 @@ impl AskCard {
             quiet_since: None,
             refocus: false,
             focus: cx.focus_handle(),
+            beside: None,
+            numbers: true,
             tasks: Vec::new(),
             _words: subscription,
         }
+    }
+
+    /// A card beside a message box, named `name` (see `beside`).
+    pub fn beside(mut self, name: impl Into<String>) -> Self {
+        self.beside = Some(name.into());
+        self
+    }
+
+    /// One of its parts' names, under the card's own where it's beside a message box.
+    fn named(&self, part: &str) -> String {
+        match &self.beside {
+            Some(card) => format!("{card}-{part}"),
+            None => part.to_owned(),
+        }
+    }
+
+    /// Whether its number keys answer now, so its numbers show: always where it takes the message
+    /// box's place; beside one, only while the card has the keyboard.
+    fn numbered_keys(&self, window: &Window) -> bool {
+        self.beside.is_none() || self.focus.is_focused(window)
     }
 
     /// What the box says waits now.
@@ -700,7 +728,7 @@ impl AskCard {
                 .text_ui(TypeSize::Caption)
                 .text_color(c.text_faint)
                 .child(Button::icon_only("ask-before", IconName::ChevronLeft, "Ask Before").size(ButtonSize::Small).disabled(index == 0).on_click(cx.listener(move |this, _, _, cx| this.show(index.saturating_sub(1), cx))))
-                .child(div().debug_selector(|| "ask-pager".into()).child(words))
+                .child(div().debug_selector({ let pager = self.named("ask-pager"); move || pager }).child(words))
                 .child(Button::icon_only("ask-after", IconName::ChevronRight, "Ask After").size(ButtonSize::Small).disabled(index + 1 >= count).on_click(cx.listener(move |this, _, _, cx| this.show(index + 1, cx))))
         });
         div()
@@ -712,7 +740,7 @@ impl AskCard {
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
             .children(pager.map(|p| div().flex_none().child(p)))
-            .when(dismiss, |d| d.child(div().flex_none().debug_selector(|| "ask-dismiss".into()).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))))
+            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))))
             .into_any_element()
     }
 
@@ -722,14 +750,18 @@ impl AskCard {
         let c = cx.theme().colors.clone();
         let busy = self.answering.is_some();
         let (hover, pressed) = (c.hover, c.pressed);
-        let selector = id.to_string();
+        let selector = self.named(id.as_ref());
         let on_click = Rc::new(on_click);
         let mut text_row = TextRow::wrapping(id, title.clone())
-            .debug_selector(selector)
+            .debug_selector(selector.clone())
             .gap(space::S2)
             .text_size(TypeSize::Small)
-            .text_color(if busy { c.text_faint } else { c.text })
-            .leading(kuvo_ui::KeyCap::new(number.to_string()));
+            .text_color(if busy { c.text_faint } else { c.text });
+        // Its number, only where that key answers it now.
+        if self.numbers {
+            let key = format!("{selector}-key");
+            text_row = text_row.leading(div().flex_none().debug_selector(move || key).child(kuvo_ui::KeyCap::new(number.to_string())));
+        }
         if let Some(checked) = checked {
             text_row = text_row.leading(
                 div()
@@ -796,10 +828,12 @@ impl AskCard {
             if choice.answer == "instead" && self.instead {
                 let placeholder = choice.placeholder.clone().unwrap_or_default();
                 self.words.update(cx, |field, _| field.set_placeholder(placeholder));
+                let mut input = kuvo_ui::TextInput::new(&self.words).selector(self.named("ask-instead"));
+                if self.numbers {
+                    input = input.leading(kuvo_ui::KeyCap::new((at + 1).to_string()));
+                }
                 choices.push(
-                    kuvo_ui::TextInput::new(&self.words)
-                        .selector("ask-instead")
-                        .leading(kuvo_ui::KeyCap::new((at + 1).to_string()))
+                    input
                         .trailing(Button::new("ask-instead-send", "Send").size(ButtonSize::Small).accent().disabled(self.words.read(cx).text().trim().is_empty()).on_click(cx.listener(|this, _, _, cx| this.submit_words(cx))))
                         .into_any_element(),
                 );
@@ -854,7 +888,7 @@ impl AskCard {
             return parts;
         }
         if let Some(note) = &vault.note {
-            parts.push(div().debug_selector(|| "ask-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
+            parts.push(div().debug_selector({ let note = self.named("ask-note"); move || note }).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
         }
         parts.push(self.choice_rows(&vault.choices, cx));
         parts
@@ -886,7 +920,7 @@ impl AskCard {
         if asked.custom {
             let placeholder = if asked.options.is_empty() { "Write your answer" } else { "Or write your own response" };
             self.words.update(cx, |field, _| field.set_placeholder(placeholder));
-            parts.push(kuvo_ui::TextInput::new(&self.words).selector("ask-words").into_any_element());
+            parts.push(kuvo_ui::TextInput::new(&self.words).selector(self.named("ask-words")).into_any_element());
         }
         let index = self.question;
         let count = question.questions.len();
@@ -944,6 +978,7 @@ impl Render for AskCard {
         if std::mem::take(&mut self.refocus) && self.words.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
+        self.numbers = self.numbered_keys(window);
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let parts: Vec<AnyElement> = match self.shown().cloned() {
@@ -958,9 +993,12 @@ impl Render for AskCard {
             Some(Ask::Unknown) | None => Vec::new(),
         };
         let failed = self.failed.clone().filter(|_| self.failed_for.as_deref() == self.place.shown()).map(|why| kuvo_ui::Notice::said("ask-failed", kuvo_ui::Tone::Warning, why));
+        // Beside a message box, the card that has the keyboard says so, as a focused field does.
+        let ring = (self.beside.is_some() && self.numbers).then(|| kuvo_ui::button::focus_ring(c.focus_ring));
+        let selector = self.named("ask-card");
         div()
             .id("ask-card")
-            .debug_selector(|| "ask-card".into())
+            .debug_selector(move || selector)
             .key_context("AskCard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
@@ -972,7 +1010,7 @@ impl Render for AskCard {
             .bg(c.surface)
             .border_1()
             .border_color(c.border_strong)
-            .shadow(theme.card_shadow())
+            .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
             .children(parts)
             .children(failed)
     }

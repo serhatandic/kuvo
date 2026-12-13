@@ -207,6 +207,7 @@ mod tests {
             directory: "".into(),
             agents: true,
             computer: None,
+            key: None,
             joinable: true,
         }
     }

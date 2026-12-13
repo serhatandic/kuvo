@@ -424,6 +424,9 @@ fn member(bot: &Value) -> Value {
     if let Some(computer) = bot["computer"].as_str() {
         member["computer"] = json!(computer);
         member["directory"] = json!("");
+        if let Some(key) = bot["box"].as_str().filter(|key| !key.is_empty()) {
+            member["box"] = json!(key);
+        }
     }
     member
 }

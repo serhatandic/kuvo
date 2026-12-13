@@ -411,7 +411,7 @@ impl AreaView {
         bots.groups_failed = None;
         let all = bots.bots.clone();
         if let Some(view) = &self.groups {
-            view.update(cx, |view, cx| view.set_listed(groups, all, cx));
+            view.update(cx, |view, cx| view.set_listed(groups, all, &bots.elsewhere, cx));
         }
         cx.notify();
     }
@@ -800,7 +800,7 @@ impl AreaView {
                     && bots.groups_failed.is_none()
                 {
                     let (chats, all) = (bots.groups.clone(), bots.bots.clone());
-                    groups.update(cx, |groups, cx| groups.set_listed(chats, all, cx));
+                    groups.update(cx, |groups, cx| groups.set_listed(chats, all, &bots.elsewhere, cx));
                 }
                 if let Some(key) = rehomed {
                     self.select(Some(key), cx);

@@ -19,6 +19,10 @@ pub struct Member {
     pub agents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    /// Its computer's key, beside its name: where a client reaches the bot's conversation and
+    /// answers what it asks.
+    #[serde(rename = "box", skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(skip)]
     pub joinable: bool,
 }
@@ -41,6 +45,7 @@ impl Member {
             directory: path,
             agents: bot.agents,
             computer: None,
+            key: None,
             joinable: true,
         }
     }
@@ -63,6 +68,7 @@ pub fn members(home: &Path, network: Option<&super::peer::Network>) -> Vec<Membe
                     directory: String::new(),
                     agents: false,
                     computer: Some(bot.computer),
+                    key: Some(kuvo_wire::keys::encode(&bot.key)),
                     joinable: bot.takes_groups,
                     look: Some(bot.look.unwrap_or_else(
                         || json!({"color":"graphite","shape":"round","face":"calm"}),

@@ -1000,6 +1000,7 @@ const SCREENS: &[Screen] = &[
     // What its bots ask you in its turns, in the chat: one, two at once, and the line once answered.
     Screen { slug: "group-ask-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-ask-two-clicked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_card_clicked) },
     Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
@@ -1223,6 +1224,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
     Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-night-request", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_night_request) },
     // The bell a box words, with each row's time and Update All; and after Clear All, the ask and
     // the update at work left.
     Screen { slug: "bell-times-update-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_times_update_all) },
@@ -1884,6 +1886,15 @@ fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<G
 }
 fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_launch", window, cx);
+}
+/// The same, Release Captain's card clicked: it has the keyboard, so its numbers show.
+fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    group_chat(workspace, window, cx);
+    let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
+    let card = chat.read(cx).asking_cards(cx).into_iter().find(|(bot, _)| bot == "bot_release").map(|(_, card)| card);
+    if let Some(card) = card {
+        window.focus(&card.read(cx).focus_handle_any(cx), cx);
+    }
 }
 /// "&" in a chat's composer: its bots.
 fn group_mention(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3079,6 +3090,34 @@ fn bell_times_update_all(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
 }
 fn bell_after_clear_all(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     bell_worded(w, cx, true);
+}
+/// The morning after: a bot's request from the night, hours old, still in the bell with when it
+/// came; the rest already cleared.
+fn bell_night_request(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let open = serde_json::json!({ "id": "open", "title": "Open" });
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [
+            { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
+            { "computer": { "id": "key_hetzner", "name": "hetzner" }, "telling": true, "away": false },
+        ],
+        "notices": [
+            { "id": "ntc_night", "at": 1, "computer": { "id": "key_hetzner", "name": "hetzner" }, "notice": { "title": "Scout", "body": "Scout needs the staging deploy token: deploy the release to staging.", "category": "question", "thread": "ses_scout", "data": { "session": "ses_scout", "request": "q_staging" } } },
+            { "id": "ntc_perm", "at": 2, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1" } } },
+        ],
+        "bell": [
+            { "id": "ntc_perm", "at": 2, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "atWords": "3h ago", "seen": true, "action": open },
+            { "id": "ntc_night", "at": 1, "computer": "key_hetzner", "session": "ses_scout", "title": "Scout", "detail": "Scout needs the staging deploy token: deploy the release to staging.", "atWords": "7h ago", "seen": true, "action": open },
+        ],
+        "bellCount": 2,
+        "unseenCount": 0,
+        "clearable": 0,
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, client, cx));
+    w.toggle_notifications(cx);
 }
 fn bell_vault_ask(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     bell_vault(w, cx, false);
@@ -6036,7 +6075,7 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_asks("ses_mira", vec![ours(vault, "ses_mira")]);
                     stand_in.group_asking("grp_launch", true);
                 }
-                if screen.slug == "group-ask-two" {
+                if screen.slug.starts_with("group-ask-two") {
                     stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
                 }
             }

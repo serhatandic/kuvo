@@ -52,7 +52,11 @@ const rowFor = (frame, request) => {
 };
 
 async function addKey(ask, name, value) {
-  const added = await ask("POST", VAULT + "/items", { kind: "key", name, values: { value } }, header);
+  // A newly joined computer can be connected before the first Vault list is ready.
+  const added = await until(async () => {
+    const reply = await ask("POST", VAULT + "/items", { kind: "key", name, values: { value } }, header);
+    return reply.status === 503 ? undefined : reply;
+  }, "The Vault didn't become ready.", 30000, 500);
   assert.equal(added.status, 200, added.text);
   return added.json.item;
 }

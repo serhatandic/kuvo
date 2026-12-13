@@ -182,6 +182,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
 - Group chat leads hand out work in their own turn without an extra prompt or reply. Passing is explicit, so an ordinary message that starts with “PASS” stays in the group.
 
+- Pending requests stay in the bell without repeat notifications. In a group chat, you can answer a bot on another computer. Number shortcuts appear only when its card has keyboard focus.
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.
 

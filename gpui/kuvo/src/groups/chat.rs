@@ -214,16 +214,17 @@ impl GroupChatView {
     fn follow_asks(&mut self, cx: &mut Context<Self>) {
         let Some(group) = self.group.clone().filter(|_| self.asking.is_empty()) else { return };
         for member in group.members.iter().filter(|member| !member.session.is_empty()) {
-            let answers = match &member.computer {
-                Some(key) => match self.client.peer(key) {
-                    Some(client) => client,
-                    None => continue,
-                },
+            // A bot on another computer: asked through this one's box, and answered on its own
+            // computer, reached by its key (one that's away says so when an answer can't go).
+            let owner = member.key.as_deref();
+            let answers = match owner {
+                Some(key) => self.client.peer_for_owner(key, member.computer.as_deref().unwrap_or(key)),
+                None if member.computer.is_some() => continue, // Waiting for the bot list to name the key.
                 None => self.client.clone(),
             };
-            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), member.computer.as_deref(), cx));
+            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), owner, cx).beside(format!("group-ask-{}", member.id)));
             let (follow, task) = if self.live {
-                let follow = match &member.computer {
+                let follow = match owner {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
                     None => self.client.follow_asks(&member.session),
                 };
@@ -348,7 +349,7 @@ impl GroupChatView {
             self.take(read, cx);
         }
         let redraw = authors(self.group.as_ref(), &self.bots) != authors(group.as_ref(), &bots);
-        let sessions = |group: Option<&Group>| group.map(|group| group.members.iter().map(|member| (member.session.clone(), member.computer.clone())).collect::<Vec<_>>());
+        let sessions = |group: Option<&Group>| group.map(|group| group.members.iter().map(|member| (member.session.clone(), member.key.clone(), member.computer.clone())).collect::<Vec<_>>());
         let refollow = sessions(self.group.as_ref()) != sessions(group.as_ref());
         self.group = group;
         self.bots = bots;
