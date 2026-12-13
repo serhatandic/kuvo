@@ -200,6 +200,10 @@ impl Living {
             } else {
                 readable = None;
             }
+            // A page that closed itself has nothing to wait for.
+            if !self.tabs.lock().await.open(&p.target) {
+                break;
+            }
             sleep(Duration::from_millis(150)).await;
         }
         sleep(Duration::from_millis(if navigated { 500 } else { 350 })).await;
@@ -209,6 +213,9 @@ impl Living {
         let target = self
             .destination(input)
             .ok_or_else(|| bad(format!("Not an address or search: {input}")))?;
+        if let Some(allowed) = self.tabs.lock().await.submitted.get_mut(&p.target) {
+            *allowed = Some(target.clone());
+        }
         self.pipe
             .call("Page.navigate", json!({"url":target}), Some(&p.session))
             .await
@@ -338,6 +345,8 @@ impl<'a> Context<'a> {
         }
         self.guard.take();
         self.live.tabs.lock().await.working.remove(&self.p.target);
+        // The step may have changed the page's title with no navigation.
+        self.live.learn_title(&self.p.target).await;
         self.live.tell(
             "Kuvo.status",
             json!({"working":false,"pages":[],"workers":[]}),
@@ -345,6 +354,31 @@ impl<'a> Context<'a> {
         self.live.publish().await;
         self.live.dirty(&self.p.target);
         self.live.restore_after_idle(&self.p.target).await;
+    }
+    /// Lets the page settle after a step in it. A page the step closed (a sign-in window's last
+    /// button) leaves the agent on the tab it goes on in, as its next step would.
+    async fn settle(&mut self, navigated: bool) -> io::Result<()> {
+        self.live.settle(&self.p, navigated).await;
+        if self.left_closed().await? {
+            self.live.settle(&self.p, false).await;
+        }
+        Ok(())
+    }
+    /// Whether the page had closed, and the agent is on another now.
+    async fn left_closed(&mut self) -> io::Result<bool> {
+        if self
+            .live
+            .refresh_targets()
+            .await?
+            .iter()
+            .any(|t| t.target_id == self.p.target)
+        {
+            return Ok(false);
+        }
+        self.disengage().await;
+        self.p = self.live.choose(self.caller, &self.rights, &mut self.permit).await?;
+        self.engage().await?;
+        Ok(true)
     }
     async fn pause(&mut self) {
         self.disengage().await;
@@ -608,20 +642,9 @@ fn describe(target: &Target, rights: &Access) -> String {
 }
 async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::Result<String> {
     let targets = live.refresh_targets().await?;
+    live.publish().await;
     let state = live.tabs.lock().await;
-    let active = caller
-        .and_then(|caller| {
-            state
-                .claims
-                .iter()
-                .filter(|(_, c)| c.session == caller)
-                .max_by_key(|(_, c)| c.used)
-                .map(|(id, _)| id)
-        })
-        .or(state
-            .active
-            .as_ref()
-            .filter(|id| !state.panel_tabs.contains_key(*id)));
+    let active = state.active.as_ref();
     if targets.is_empty() {
         return Ok("No tabs are open.".into());
     }
@@ -636,6 +659,8 @@ async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::R
                 describe(t, rights),
                 if state.panel_tabs.contains_key(&t.target_id) {
                     " (user’s tab)"
+                } else if state.busy_for(&t.target_id, caller) {
+                    " (busy with another bot’s task)"
                 } else {
                     ""
                 },
@@ -669,6 +694,11 @@ impl Browser {
             Ok(lease) => lease,
             Err(error) => return text(format!("The browser couldn't start: {error}"), true),
         };
+        if let Some(session) = session
+            && server.bot_session(session).await
+        {
+            lease.live.tabs.lock().await.tasks.insert(session.to_owned());
+        }
         let result = perform(&lease.live, server, session, session_bound, params, &cancel).await;
         match result {
             Ok(value) => value,

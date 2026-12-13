@@ -553,7 +553,7 @@ impl Panel {
             let tabs = live.tabs.lock().await;
             (
                 tabs.targets.iter().any(|t| &t.target_id == target),
-                tabs.loading.contains(target),
+                tabs.loading.contains_key(target),
             )
         };
         if !exists {
@@ -591,6 +591,74 @@ async fn command(
         .or_else(|| view.as_ref().map(|v| v.key.target.as_str()));
     match name {
         "Kuvo.pages" => return Ok(live.page_facts().await),
+        "Kuvo.preview" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let expected = params["url"].as_str().unwrap_or_default();
+            let page = live.attach(id).await?;
+            let size = live.tabs.lock().await.sizes.get(id).copied().unwrap_or_default();
+            let result = async {
+                if live.address(&page).await != expected {
+                    return None;
+                }
+                let metrics = live
+                    .pipe
+                    .call("Page.getLayoutMetrics", json!({}), Some(&page.session))
+                    .await
+                    .ok()?;
+                let viewport = &metrics["cssVisualViewport"];
+                let width = viewport["clientWidth"].as_f64().unwrap_or(size.width as f64).max(1.);
+                let height = viewport["clientHeight"].as_f64().unwrap_or(size.height as f64).max(1.);
+                let scale = (512. / width).min(384. / height).min(size.scale) / size.scale;
+                let clip = json!({"width":width,"height":height,"scale":scale,
+                    "x":viewport["pageX"].as_f64().unwrap_or_default(),"y":viewport["pageY"].as_f64().unwrap_or_default()});
+                let picture = live
+                    .pipe
+                    .call(
+                        "Page.captureScreenshot",
+                        json!({"format":"jpeg","quality":58,"captureBeyondViewport":false,"clip":clip}),
+                        Some(&page.session),
+                    )
+                    .await
+                    .ok()?;
+                if live.address(&page).await != expected {
+                    return None;
+                }
+                picture["data"]
+                    .as_str()
+                    .filter(|data| local || data.len() < 55000)
+                    .map(str::to_owned)
+            };
+            let data = tokio::time::timeout(Duration::from_secs(2), result)
+                .await
+                .ok()
+                .flatten();
+            return Ok(json!({"preview":{"targetId":id,"url":expected,"data":data}}));
+        }
+        "Kuvo.moveTab" | "Kuvo.pinTab" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let pin = if name == "Kuvo.pinTab" {
+                Some(
+                    params["pinned"]
+                        .as_bool()
+                        .ok_or_else(|| bad("Choose whether to pin the tab."))?,
+                )
+            } else {
+                None
+            };
+            let mut tabs = live.tabs.lock().await;
+            tabs.arrange(id, pin, params["before"].as_str())?;
+            drop(tabs);
+            live.publish().await;
+            return Ok(json!({}));
+        }
+        "Kuvo.closeTab" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let _gate = live.panel_gate.lock().await;
+            if live.tabs.lock().await.open(id) {
+                live.close_page(id).await?;
+            }
+            return Ok(json!({}));
+        }
         "Kuvo.newPanelTab" => {
             let group = params["panel"]
                 .as_str()
@@ -691,7 +759,13 @@ async fn command(
                 }
                 return Ok(json!({}));
             };
-            let p = live.use_page(target, None).await?;
+            // A viewer following another viewer or a bot must not steal
+            // selection back when a delayed resize arrives.
+            let p = if params["follow"] == true {
+                live.attach(target).await?
+            } else {
+                live.use_page(target, None).await?
+            };
             live.tabs.lock().await.seen.insert(target.to_owned());
             let width = finite(&params["width"], 1280., 100., 3840.).round() as u32;
             let height = finite(&params["height"], 800., 100., 2160.).round() as u32;
@@ -803,18 +877,9 @@ async fn command(
             };
             let _gate = live.panel_gate.lock().await;
             let mut tabs = live.tabs.lock().await;
-            let ok = !tabs.panel_tabs.contains_key(&target)
-                && tabs.claims.get(&target).is_none_or(|c| {
-                    c.session == session || c.used.elapsed() > Duration::from_secs(90)
-                });
+            let ok = !tabs.busy_for(&target, Some(session));
             if ok {
-                tabs.claims.insert(
-                    target.clone(),
-                    super::Claim {
-                        session: session.into(),
-                        used: Instant::now(),
-                    },
-                );
+                tabs.use_for_session(&target, session);
             }
             drop(tabs);
             live.publish().await;

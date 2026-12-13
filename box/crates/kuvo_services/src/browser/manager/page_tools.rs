@@ -46,10 +46,28 @@ pub(super) async fn perform(
                 false,
             ));
         };
+        let mut state = live.tabs.lock().await;
+        let directed = action == "switch" && args["userRequested"] == true;
+        if action == "close" && (state.panel_tabs.contains_key(&chosen.target_id)
+            || state.claims.get(&chosen.target_id).is_some_and(|c| Some(c.session.as_str()) != caller))
+        {
+            return Ok(text(format!("Tab [{number}] belongs to someone else. Leave it open."), false));
+        }
+        if state.busy_for(&chosen.target_id, caller) && !directed {
+            return Ok(text(format!(
+                "Another bot is using tab [{number}]. If the user asked you to use this tab, switch with userRequested set to true."
+            ), false));
+        }
+        // An explicit pause from an older viewer is different from merely watching.
+        if state.held.contains_key(&chosen.target_id) && !directed {
+            return Ok(text(format!("The user paused work in tab [{number}]."), false));
+        }
         if let Some(file) = rights.outside(&chosen.url) {
             return Ok(text(
                 if rights.is_secret(&file) {
-                    format!("Tab [{number}] shows one of Kuvo’s own private files, which Kuvo’s browser never opens. Pick another, or open one with browser_new_tab.")
+                    format!(
+                        "Tab [{number}] shows one of Kuvo’s own private files, which Kuvo’s browser never opens. Pick another, or open one with browser_new_tab."
+                    )
                 } else {
                     format!(
                         "Tab [{number}] shows a file outside this conversation's folder, which this session asks about before reading. Pick another, or open one with browser_new_tab."
@@ -58,29 +76,14 @@ pub(super) async fn perform(
                 false,
             ));
         }
-        let state = live.tabs.lock().await;
-        if state.panel_tabs.contains_key(&chosen.target_id)
-            || state.held.contains_key(&chosen.target_id)
-        {
-            return Ok(text(
-                format!(
-                    "The user took tab [{number}] over and has it now. Pick another, or carry on without it."
-                ),
-                false,
-            ));
-        }
-        if let Some(caller) = caller
-            && state
-                .claims
-                .get(&chosen.target_id)
-                .is_some_and(|c| c.session != caller && c.used.elapsed() < Duration::from_secs(90))
-        {
-            return Ok(text(
-                format!(
-                    "Another conversation's agent is using tab [{number}]. Pick another, or open one with browser_new_tab."
-                ),
-                false,
-            ));
+        if directed {
+            if state.held.remove(&chosen.target_id).is_some() {
+                state.hold_macs.remove(&chosen.target_id);
+                live.changed.notify_waiters();
+            }
+            if caller.is_none() {
+                state.claims.remove(&chosen.target_id);
+            }
         }
         drop(state);
         drop(panel_gate);
@@ -229,7 +232,13 @@ pub(super) async fn run_tool(
                 .into_iter()
                 .map(|t| t.target_id)
                 .collect();
-            let outcome = ctx.action("click", json!({"index":index})).await?;
+            let outcome = ctx.action("click", json!({"index":index})).await;
+            // (The click closed its page before it could answer.)
+            if outcome.is_err() && ctx.left_closed().await? {
+                ctx.live.settle(&ctx.p, false).await;
+                return say(format!("Clicked [{index}].\n\n{}", ctx.snapshot().await));
+            }
+            let outcome = outcome?;
             if outcome != "ok" {
                 return say(outcome);
             }
@@ -254,7 +263,7 @@ pub(super) async fn run_tool(
                 ctx.live.settle(&ctx.p, true).await;
             } else {
                 let changed = ctx.live.address(&ctx.p).await != before;
-                ctx.live.settle(&ctx.p, changed).await;
+                ctx.settle(changed).await?;
             }
             say(format!("Clicked [{index}].\n\n{}", ctx.snapshot().await))
         }
@@ -268,7 +277,7 @@ pub(super) async fn run_tool(
             if outcome != "ok" {
                 return say(outcome);
             }
-            ctx.live.settle(&ctx.p, submit).await;
+            ctx.settle(submit).await?;
             say(format!(
                 "Typed into [{index}]{}.\n\n{}",
                 if submit { " and submitted" } else { "" },
@@ -308,7 +317,7 @@ pub(super) async fn run_tool(
             if outcome != "ok" {
                 return say(outcome);
             }
-            ctx.live.settle(&ctx.p, key == "Enter").await;
+            ctx.settle(key == "Enter").await?;
             say(format!("Pressed {key}.\n\n{}", ctx.snapshot().await))
         }
         "browser_back" | "browser_forward" => {

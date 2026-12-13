@@ -208,6 +208,13 @@ impl ToolServer {
         }
     }
 
+    pub(super) async fn bot_session(&self, session: &str) -> bool {
+        match self.bots.get() {
+            Some(bots) => bots.is_bot(session).await,
+            None => false,
+        }
+    }
+
     fn routes_for(&self, bot: bool) -> &str {
         if bot { &self.definitions.routes_bot } else { &self.definitions.routes_plain }
     }

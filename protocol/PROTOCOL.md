@@ -1485,7 +1485,14 @@ closes the socket.
   resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
-  without launching an unused browser. Agents list personal tabs but cannot claim or close them.
+  without launching an unused browser. Agents may work in personal tabs while the user watches. They stay personal and survive the task.
+- With `browser.tab-overview`, one panel view follows the computer's selection. `Kuvo.pages`
+  reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
+  a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page
+  unless `follow: true` requests pictures without selecting. `Kuvo.preview {targetId, url}`
+  returns `{preview: {targetId, url, data}}` with a base64 JPEG or null for unavailable data.
+  `Kuvo.pinTab {targetId, pinned}`, `Kuvo.moveTab {targetId, before?}` and `Kuvo.closeTab {targetId}`
+  act on Chrome target IDs. Omit `before` to move to the end of the pinned or unpinned group.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
