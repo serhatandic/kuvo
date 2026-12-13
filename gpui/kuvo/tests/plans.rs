@@ -30,7 +30,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entit
         workspace.read_at_once(cx);
     });
     cx.run_until_parked();
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
     (workspace, page, cx)
 }
 
@@ -40,6 +40,13 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> 
 
 fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
     bounds(cx, selector).is_some()
+}
+
+/// Settings, where your computers are (its rail pressed again would fold its sidebar).
+fn to_settings(cx: &mut VisualTestContext) {
+    if !shown(cx, "settings-add-machine") {
+        click(cx, "rail-settings");
+    }
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
@@ -104,8 +111,8 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
     cx.run_until_parked();
     assert_eq!(sheet(&page, cx), None);
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::All);
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
 }
 
 /// A declined card says so with one next step; Cancel lets the checkout go, and nothing's bought.
@@ -166,9 +173,9 @@ fn a_sandbox_changing_its_plan_or_billing_at_renewal_says_so(cx: &mut TestAppCon
     let (workspace, page, cx) = open(cx, stand_in);
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
-    click(cx, "rail-computers");
+    to_settings(cx);
     let plan = |cx: &mut VisualTestContext, key: &str| {
-        click(cx, &format!("computer-key_sb_{key}"));
+        click(cx, &format!("settings-computer-key_sb_{key}"));
         page.read_with(cx, |page, _| page.said("sandbox-plan")).map(|(_, words)| words).unwrap_or_default()
     };
     assert!(plan(cx, "ci-runner").starts_with("Changes to Max, billed monthly, at renewal"), "plan and billing");
@@ -188,12 +195,12 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "rail-bots");
     assert!(!shown(cx, "plans-card"), "no offer once a sandbox is rented");
-    click(cx, "rail-computers");
-    assert!(shown(cx, "computer-key_sb_ci-runner") && shown(cx, "computer-sandbox:sb_scratch"));
-    let row = |cx: &mut VisualTestContext, key: &str| page.read_with(cx, |page, _| page.said(&format!("computers-row-{key}")));
-    assert_eq!(row(cx, "key_sb_ci-runner").map(|(tag, _)| tag).as_deref(), Some("Pro"));
-    assert_eq!(row(cx, "sandbox:sb_scratch").map(|(_, status)| status).as_deref(), Some(r#"Busy("Getting ready…")"#));
-    click(cx, "computer-key_sb_ci-runner");
+    to_settings(cx);
+    assert!(shown(cx, "settings-computer-key_sb_ci-runner") && shown(cx, "settings-computer-sandbox:sb_scratch"));
+    // One getting ready says so on its row, a spinner beside it; one that's ready says nothing.
+    assert!(shown(cx, "settings-computer-sandbox:sb_scratch-standing") && !shown(cx, "settings-computer-sandbox:sb_scratch-dot"));
+    assert!(!shown(cx, "settings-computer-key_sb_ci-runner-standing"));
+    click(cx, "settings-computer-key_sb_ci-runner");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · $490 a year".into(), "Renews 28 December 2026 · includes your work licence".into())));
     assert!(!shown(cx, "action-remove"), "a sandbox is cancelled, not removed");
     // Change Plan: Plans for this sandbox, its plan marked, then the box changes it.
@@ -452,14 +459,14 @@ fn a_sandbox_page_follows_it_when_it_joins(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_in(three(), Licence::Included));
     let (workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-computers");
-    click(cx, "computer-sandbox:sb_scratch");
+    to_settings(cx);
+    click(cx, "settings-computer-sandbox:sb_scratch");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("sandbox:sb_scratch".into()));
     stand_in.sandbox_joins("scratch");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_scratch".into()));
-    assert!(shown(cx, "computer-head") && !shown(cx, "computer-missing"));
+    assert!(shown(cx, "computer-head-name") && !shown(cx, "computer-missing"));
 }
 
 /// Settings › Account reads the account again each time it opens: a sign-in made on another
@@ -492,8 +499,8 @@ fn a_granted_plan_says_so_and_offers_no_cancel_or_change(cx: &mut TestAppContext
     let grant = serde_json::json!({ "granted": true, "grant": { "title": "Pro · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(grant, serde_json::json!({}), "ready"), Licence::Included));
     let (_, page, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    click(cx, "computer-key_sb_Sandbox");
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
     assert!(!shown(cx, "sandbox-change-plan"), "no Change Plan on a granted plan");
     assert!(!shown(cx, "action-cancel-sandbox-button"), "no Cancel Sandbox on a granted plan");
@@ -507,11 +514,9 @@ fn a_sandbox_on_standby_is_available_not_away(cx: &mut TestAppContext) {
     let row = serde_json::json!({ "reach": "away", "title": "Available", "reachTitles": { "away": "Available" }, "atWork": [], "working": 0 });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(standby, row, "ready"), Licence::Included));
     let (_, page, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    let status = page.read_with(cx, |page, _| page.said("computers-row-key_sb_Sandbox").map(|(_, status)| status));
-    assert_eq!(status.as_deref(), Some("Quiet"), "on standby it's available, not away");
-    assert!(!shown(cx, "computer-meta-key_sb_Sandbox"), "the sidebar says nothing of it being away");
-    click(cx, "computer-key_sb_Sandbox");
+    to_settings(cx);
+    assert!(!shown(cx, "settings-computer-key_sb_Sandbox-standing"), "on standby it's available: the sidebar says nothing of it being away");
+    click(cx, "settings-computer-key_sb_Sandbox");
     assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Standby · wakes automatically".into()));
 }
 
@@ -525,8 +530,8 @@ fn an_ended_plan_lists_its_days_and_offers_its_export(cx: &mut TestAppContext) {
     let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
     let (_, page, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    click(cx, "computer-key_sb_Sandbox");
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
     assert!(shown(cx, "sandbox-ended") && shown(cx, "sandbox-export") && shown(cx, "sandbox-resubscribe"));
     assert!(!shown(cx, "computer-head-line"), "its banner says it ended: the header doesn't again");
     assert!(!shown(cx, "sandbox-change-plan") && !shown(cx, "action-cancel-sandbox-button"), "an ended plan has nothing to change or cancel");
@@ -543,8 +548,8 @@ fn an_ended_plan_in_its_last_days_says_so_in_red(cx: &mut TestAppContext) {
     let row = serde_json::json!({ "reach": "away", "title": "Deletes in 2 days", "atWork": [], "working": 0 });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
     let (_, page, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    click(cx, "computer-key_sb_Sandbox");
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
     assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Deletes in 2 days".into()));
     assert!(page.read_with(cx, |page, _| page.shown_line_urgent()), "red, as its row says it");
 }
@@ -640,8 +645,8 @@ fn the_sandbox_offer_says_it_wakes_for_work_not_that_it_never_sleeps(cx: &mut Te
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
     let (_workspace, page, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    click(cx, "computers-add-row");
+    to_settings(cx);
+    click(cx, "settings-add-machine");
     assert!(shown(cx, "sandbox-offer"));
     let words = page.read_with(cx, |page, _| page.said("sandbox-offer")).map(|(words, _)| words);
     assert_eq!(words.as_deref(), Some("Or rent a sandbox: a Linux computer Kuvo runs for you. It rests when idle and wakes by itself when there’s work."));

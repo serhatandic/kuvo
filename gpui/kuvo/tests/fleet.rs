@@ -54,7 +54,7 @@ fn read_again(home: &Entity<Home>, cx: &mut VisualTestContext) {
 }
 
 fn computers(home: &Entity<Home>, cx: &mut VisualTestContext) {
-    workspace(home, cx).update_in(cx, |workspace, window, cx| workspace.show_area(Area::Computers, window, cx));
+    workspace(home, cx).update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
     cx.run_until_parked();
 }
 
@@ -176,7 +176,7 @@ fn the_checklist_lists_each_computer_with_its_state_at_the_right(cx: &mut TestAp
     assert!(!shown(cx, "fleet-card-news") && shown(cx, "fleet-card-open"));
     click(cx, "fleet-card-open");
     let area = workspace(&home, cx).read_with(cx, |workspace, _| workspace.area());
-    assert_eq!(area, Area::Computers, "Open Computers opens them");
+    assert_eq!(area, Area::Settings, "Open in Settings opens them");
 }
 
 /// M1, one can't update: the reason only under its row, in the box's words, with Try Again beside
@@ -295,7 +295,7 @@ fn update_now_for_the_windows_own_computer_asks_its_box(cx: &mut TestAppContext)
     let (home, cx) = open(cx, stand_in.clone());
     computers(&home, cx);
     // (Said once on its page, plainly: it's behind, why in the box's words, and Try Again.)
-    click(cx, "computers-row-this");
+    click(cx, "settings-computer-here");
     click(cx, "notice-behind-action");
     assert_eq!(stand_in.seen_at("POST", "kuvo/update/retry").len(), 1);
     assert!(!shown(cx, "manage-problem"));
@@ -317,14 +317,12 @@ fn try_again_on_the_computers_page_asks_the_box_that_lists_your_computers(cx: &m
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (home, cx) = open(cx, stand_in.clone());
     computers(&home, cx);
-    // Updating, up to date and behind-but-not-stuck have no button; failed does, on its page,
-    // and its row says it's behind.
-    assert!(shown(cx, "computers-status-key_devbox"));
-    click(cx, "computers-row-this");
+    // Updating, up to date and behind-but-not-stuck have no button; failed does, on its page.
+    click(cx, "settings-computer-here");
     assert!(!shown(cx, "notice-behind-action"));
-    click(cx, "computer-key_studio");
+    click(cx, "settings-computer-key_studio");
     assert!(!shown(cx, "notice-behind-action"));
-    click(cx, "computer-key_devbox");
+    click(cx, "settings-computer-key_devbox");
     click(cx, "notice-behind-action");
     let asked = stand_in.seen_at("POST", "kuvo/update/retry");
     assert_eq!(asked.len(), 1, "the box that lists your computers is asked");
@@ -428,7 +426,7 @@ fn a_machine_still_joining_shows_one_quiet_line_and_tries_again_at_once(cx: &mut
     assert!(shown(cx, "joining-line-mac-mini-Finishing the update…"));
     assert!(!shown(cx, "joining-retry-mac-mini"));
     assert!(shown(cx, "joining-line-lokum-lokum is busy, trying again in 4 minutes"));
-    assert!(shown(cx, "computer-joining-lokum"), "the sidebar lists it too");
+    assert!(shown(cx, "settings-joining-lokum"), "the sidebar lists it too");
     assert!(!shown(cx, "fleet-chip-failed") && !shown(cx, "notice-update"), "nothing alarming");
 
     // Try Again: the box tries at once, and its line says so.

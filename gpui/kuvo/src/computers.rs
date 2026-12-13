@@ -129,9 +129,6 @@ enum Item {
     Notice { key: String, tone: Tone, title: String, words: String, action: Option<NoticeAction> },
     PairingCheck(String),
     Fact { key: String, title: String, value: String, first: bool, last: bool },
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Sessions at work there, as an older box counts them; `open`: they're this window's.
-    Working { title: String, open: bool },
     /// Something at work there (or waiting for it, where it's away), which opens it.
     Work { key: String, session: String, title: String, line: String, waiting: bool, first: bool, last: bool },
     /// A sandbox wakes by itself for work: said once, on an away computer that has work waiting.
@@ -150,8 +147,11 @@ enum Item {
     /// Its settings, kept on it by its box: the row that opens them (`place`, the settings' key),
     /// over Details.
     Settings { place: String },
-    /// Details, folded by default: what it is, which computer is main.
-    Details { open: bool },
+    /// Details, folded by default: what it is in a line, which computer is main.
+    Details { open: bool, line: String },
+    /// Running Here's first row: what's at work there in a line, with Show in Sessions where
+    /// they're this window's; `busy`: something is; `last`: nothing listed under it.
+    Summary { words: String, busy: bool, open: bool, last: bool },
     /// The address field; `can`: the box adds computers.
     AddForm { can: bool },
     /// The hosts the box suggests, those that go with what's typed.
@@ -189,11 +189,23 @@ enum Status {
     Said(String),
 }
 
+/// What of a computer's page Settings draws where: its page, or what can be done with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Page,
+    Manage,
+}
+
 /// A quiet button at the foot of a computer's page: its key, words, what it does (or why it can't
 /// be done now, in the box's words), and its words while it's under way.
 #[derive(Clone, Debug, PartialEq)]
 struct Quiet {
     key: &'static str,
+    /// Its row: what it's about, and what it does.
+    title: String,
+    line: Option<String>,
+    /// It takes the computer away: last, in a card of its own.
+    removes: bool,
     label: String,
     act: Result<Manage, String>,
     busy: Option<String>,
@@ -456,6 +468,39 @@ impl ComputersView {
         &self.shown
     }
 
+    /// The key of what's shown, as [`Shown::from_key`] reads it.
+    pub fn shown_key(&self) -> String {
+        match &self.shown {
+            Shown::All => String::new(),
+            Shown::This => "this".into(),
+            Shown::Computer(key) => format!("computer:{key}"),
+            Shown::Plans(None) => "plans".into(),
+            Shown::Plans(Some(subscription)) => format!("plans:{subscription}"),
+            Shown::Add => "add".into(),
+        }
+    }
+
+    /// The computer whose page is shown.
+    fn shown_computer(&self) -> Option<Computer> {
+        match &self.shown {
+            Shown::This => Some(self.this()),
+            Shown::Computer(key) => self.listed(key),
+            _ => None,
+        }
+    }
+
+    /// The shown computer's key, where its box offers renaming it now.
+    pub fn rename_offered(&self) -> Option<String> {
+        let computer = self.shown_computer()?;
+        computer.actions.iter().any(|action| action.id == "rename" && action.why.is_none()).then_some(computer.key)
+    }
+
+    /// Its name's field while it's being renamed, and whether the new name is on its way.
+    pub fn renaming_field(&self) -> Option<(Entity<TextField>, bool)> {
+        let computer = self.shown_computer()?;
+        self.renaming.as_ref().filter(|(key, _)| *key == computer.key).map(|(_, field)| (field.clone(), self.rename_busy.is_some()))
+    }
+
     /// What the page says under `key`, as it draws it: a notice's title and words, a fact's value, a
     /// note's words (the title alone).
     /// The line under the shown computer's name (tests).
@@ -475,7 +520,6 @@ impl ComputersView {
         self.items.iter().find_map(|item| match item {
             Item::Notice { key: at, title, words, .. } if at == key => Some((title.clone(), words.clone())),
             Item::Fact { key: at, title, value, .. } if at == key => Some((title.clone(), value.clone())),
-            Item::Working { title, .. } if key == "fact-at-work" => Some((title.clone(), String::new())),
             Item::Note { key: at, words, .. } if at == key => Some((words.clone(), String::new())),
             Item::Failed { key: at, words } if at == key => Some((words.clone(), String::new())),
             Item::Work { key: at, title, line, .. } if at == key => Some((title.clone(), line.clone())),
@@ -731,8 +775,8 @@ impl ComputersView {
             self.sheet = None;
             self.sheet_problem = None;
             self.renaming = None;
-            // (What the box said of a removal is said once, over all your computers.)
-            if self.shown != Shown::All {
+            // (What the box said of a removal is said once, on this computer's Overview.)
+            if !matches!(self.shown, Shown::All | Shown::This) {
                 self.removed = None;
             }
             // Each page opens at its top.
@@ -930,7 +974,13 @@ impl ComputersView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut items = match self.shown.clone() {
             Shown::All => self.all_items(cx),
-            Shown::This => self.page_items(self.this(), cx),
+            // (The window's own computer's Overview also says what's about all of them.)
+            Shown::This => {
+                let mut items = self.page_items(self.this(), cx);
+                let setup = self.setup_items();
+                items.splice(1.min(items.len())..1.min(items.len()), setup);
+                items
+            }
             Shown::Computer(key) => match self.other(&key).or_else(|| self.paired(&key)) {
                 // (A sandbox that joined since: the page follows it to its new key.)
                 Some(computer) if computer.key != key => {
@@ -1010,6 +1060,35 @@ impl ComputersView {
         }
         items.push(Item::End);
         items
+    }
+
+    /// What's about all your computers, said on the window's own computer's Overview: the setup's
+    /// one update, what this box did with a machine no longer listed, what the box said of a
+    /// removal just asked, and where the main computer can't do its part.
+    fn setup_items(&self) -> Vec<Item> {
+        let mut items: Vec<Item> = self.update_item().into_iter().collect();
+        if let (Reading::Ready(adding), Reading::Ready(computers)) = (&self.adding, &self.computers) {
+            let gone = adding.tries.iter().filter(|tried| tried.kind != "add" && !tried.under_way() && !computers.iter().any(|computer| !computer.here && Self::about(tried, computer)));
+            items.extend(gone.map(|tried| Item::Try(Box::new(tried.clone()))));
+        }
+        if let Some((title, words, tone)) = &self.removed {
+            items.push(Item::Notice { key: "removed".into(), tone: *tone, title: title.clone(), words: words.clone(), action: None });
+        }
+        if let Some(warning) = self.leadership_warning() {
+            items.push(Item::Notice { key: "notice-leadership".into(), tone: Tone::Attention, title: warning, words: String::new(), action: None });
+        }
+        // Machines still joining, each in the box's words, with Try Again where it offers it.
+        if !self.joining.is_empty() {
+            items.push(Item::Group("Joining".into()));
+            let count = self.joining.len();
+            items.extend(self.joining.iter().enumerate().map(|(ix, machine)| Item::Row { computer: Box::new(machine.clone()), tag: None, status: self.status(machine), first: ix == 0, last: ix + 1 == count, line: None }));
+        }
+        items
+    }
+
+    /// Machines still joining, as the box said them.
+    pub fn joining(&self) -> &[Computer] {
+        &self.joining
     }
 
     /// The setup's one update, said once: where it stands, and the computers that are behind or
@@ -1184,7 +1263,6 @@ impl ComputersView {
     /// Details, and a few quiet actions.
     fn page_items(&mut self, computer: Computer, cx: &App) -> Vec<Item> {
         self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
-        let name = computer.name.clone();
         let renaming = self.renaming.as_ref().is_some_and(|(key, _)| *key == computer.key);
         let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
         // (Not answering: the box's line under its head, before anything kept of it; the head
@@ -1228,8 +1306,13 @@ impl ComputersView {
         let away = computer.reach == "away" && !computer.here;
         let work: Vec<&kuvo_box::areas::AtWork> = computer.at_work.iter().collect();
         if !work.is_empty() {
-            items.push(Item::Group(if away { "Waiting".into() } else { "At Work".into() }));
             let count = work.len();
+            items.push(Item::Group(if away { "Waiting".into() } else { "Running Here".into() }));
+            if !away {
+                let working = computer.working.unwrap_or(count).max(count);
+                let words = computer.working_title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| format!("{working} at work"));
+                items.push(Item::Summary { words, busy: true, open: computer.here, last: false });
+            }
             items.extend(work.iter().enumerate().map(|(ix, at)| {
                 let ago = at.since_short.clone().filter(|ago| ago != "now");
                 let (title, first) = match (&at.bot, &at.title) {
@@ -1239,7 +1322,7 @@ impl ComputersView {
                 };
                 let when = ago.map(|ago| if at.waiting || away { format!("waiting {ago}") } else { ago });
                 let line = first.into_iter().chain(when).collect::<Vec<_>>().join(" · ");
-                Item::Work { key: format!("work-{}", at.id), session: at.id.clone(), title, line, waiting: at.waiting || away, first: ix == 0, last: ix + 1 == count }
+                Item::Work { key: format!("work-{}", at.id), session: at.id.clone(), title, line, waiting: at.waiting || away, first: ix == 0 && away, last: ix + 1 == count }
             }));
             let more = computer.working.unwrap_or_default().saturating_sub(count);
             if more > 0 && !away {
@@ -1252,12 +1335,13 @@ impl ComputersView {
             }
         } else if let Some(working) = computer.working.filter(|_| !away) {
             // (A box that counts its work but doesn't list it.)
-            items.push(Item::Group("At Work".into()));
-            if working == 0 {
-                items.push(Item::Note { key: "at-work-none".into(), words: format!("Nothing is at work on {name} now."), busy: false });
-            } else {
-                items.push(Item::Working { title: computer.working_title.clone().unwrap_or_default(), open: computer.here });
-            }
+            items.push(Item::Group("Running Here".into()));
+            let words = match computer.working_title.clone().filter(|title| !title.is_empty()) {
+                Some(title) => title,
+                None if working == 0 => "Nothing at work now".into(),
+                None => format!("{working} at work"),
+            };
+            items.push(Item::Summary { words, busy: working > 0, open: computer.here && working > 0, last: true });
         }
         // A rented sandbox's plan.
         if let Some(plan) = self.plan_item(&computer, cx) {
@@ -1270,9 +1354,10 @@ impl ComputersView {
         if !computer.key.starts_with("sandbox:") {
             items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         }
-        items.push(Item::Details { open: self.details });
+        let facts = self.details_facts(&computer, cx);
+        let line = facts.iter().filter(|(key, ..)| matches!(*key, "fact-system" | "fact-region" | "fact-size")).map(|(_, _, value)| value.clone()).chain(computer.version.clone().map(|version| format!("Kuvo {version}"))).collect::<Vec<_>>().join(" · ");
+        items.push(Item::Details { open: self.details, line });
         if self.details {
-            let facts = self.details_facts(&computer, cx);
             let count = facts.len();
             items.extend(facts.into_iter().enumerate().map(|(ix, (key, title, value))| Item::Fact { key: key.into(), title: title.into(), value, first: false, last: ix + 1 == count }));
         }
@@ -1403,11 +1488,18 @@ impl ComputersView {
     fn quiet_actions(&self, computer: &Computer, card_row: Option<&'static str>) -> (Vec<Quiet>, Vec<String>) {
         let mut quiet: Vec<Quiet> = Vec::new();
         let busy = |row: &'static str| self.busy.get(&(computer.key.clone(), row)).map(|(words, _)| words.clone());
+        let name = &computer.name;
         if let Some(label) = self.make_main(&computer.key) {
-            quiet.push(Quiet { key: What::MakeMain.row(), label, act: Ok(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), busy: None });
+            // COMPAT(2027-03-11): the row's words, where its box doesn't say them.
+            let (title, line) = ("Main computer".to_owned(), Some("The main computer decides what your computers share. Another takes over while it’s away.".to_owned()));
+            quiet.push(Quiet { key: What::MakeMain.row(), title, line, removes: false, label, act: Ok(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), busy: None });
         }
         let mut last = Vec::new();
         for action in &computer.actions {
+            // (Renamed from its head: the pencil beside its name.)
+            if action.id == "rename" {
+                continue;
+            }
             let label = if action.confirm.is_some() { format!("{}…", action.label) } else { action.label.clone() };
             let act = |what| as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does: None });
             let opened = |what| as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: None, does: None });
@@ -1423,8 +1515,19 @@ impl ComputersView {
             if Some(what.row()) == card_row {
                 continue;
             }
-            let button = Quiet { key: what.row(), label, act, busy: busy(what.row()) };
-            if what == What::Remove { last.push(button) } else { quiet.push(button) }
+            // COMPAT(2027-03-11): the row's words, where its box doesn't say them.
+            let (title, line) = match what {
+                What::Connect => ("Connection".to_owned(), format!("Connect {name} again if it moved to another network or was set up afresh.")),
+                What::SetUp => (format!("Kuvo on {name}"), format!("Sets Kuvo up on {name} again.")),
+                What::Uninstall => (format!("Kuvo on {name}"), format!("Removes Kuvo from {name}.")),
+                What::Remove => ("Remove from this setup".to_owned(), format!("{name} stops sharing with your other computers.")),
+                _ => (action.label.clone(), String::new()),
+            };
+            let title = action.title.clone().unwrap_or(title);
+            let line = action.line.clone().or(Some(line)).filter(|line| !line.is_empty());
+            let removes = what == What::Remove;
+            let button = Quiet { key: what.row(), title, line, removes, label, act, busy: busy(what.row()) };
+            if removes { last.push(button) } else { quiet.push(button) }
         }
         // A rented sandbox is cancelled, not removed (a granted one has no payment to cancel, an
         // ended one nothing left to).
@@ -1432,14 +1535,18 @@ impl ComputersView {
             let ends = computer.sandbox.as_ref().and_then(|sandbox| sandbox.renews.as_deref()).and_then(crate::plans::long_day);
             let confirm = Confirm {
                 title: format!("Cancel {}?", computer.name),
-                message: match ends {
+                message: match &ends {
                     Some(day) => format!("It keeps working until {day}, then it and everything on it are deleted."),
                     None => "It keeps working until the end of what you paid for, then it and everything on it are deleted.".into(),
                 },
                 label: "Cancel Sandbox".into(),
             };
             let cancelling = self.busy.get(&(subscription.clone(), What::CancelSandbox.row())).map(|(words, _)| words.clone());
-            last.push(Quiet { key: What::CancelSandbox.row(), label: "Cancel Sandbox…".into(), act: Ok(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), busy: cancelling });
+            let line = match &ends {
+                Some(day) => format!("It keeps working until {day}, then it’s deleted."),
+                None => "It keeps working until the end of what you paid for, then it’s deleted.".into(),
+            };
+            last.push(Quiet { key: What::CancelSandbox.row(), title: "Cancel this sandbox".into(), line: Some(line), removes: true, label: "Cancel Sandbox…".into(), act: Ok(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), busy: cancelling });
         }
         quiet.extend(last);
         let whys = quiet.iter().filter_map(|quiet| quiet.act.as_ref().err().cloned()).collect();
@@ -1659,9 +1766,34 @@ impl ComputersView {
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let body = self.item_body(ix, cx);
+        // Each item in a column as wide as a page's cards, in the middle.
+        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
+    }
+
+    /// A computer's page, or what can be done with it, as Settings draws them on its Overview.
+    pub fn part(&mut self, part: Part, cx: &mut Context<Self>) -> AnyElement {
+        let manage = |item: &Item| matches!(item, Item::Foot(_)) || matches!(item, Item::Note { key, .. } if key.starts_with("manage-why"));
+        let shown: Vec<usize> = (0..self.items.len())
+            .filter(|ix| {
+                let item = &self.items[*ix];
+                match part {
+                    Part::Manage => manage(item),
+                    Part::Page => !manage(item) && !matches!(item, Item::End | Item::Head { .. } | Item::Settings { .. }),
+                }
+            })
+            .collect();
+        let selector = match part {
+            Part::Page => "computer-page",
+            Part::Manage => "computer-manage",
+        };
+        div().debug_selector(move || selector.into()).flex().flex_col().children(shown.into_iter().map(|ix| self.item_body(ix, cx))).into_any_element()
+    }
+
+    fn item_body(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
-        let body: AnyElement = match item {
+        match item {
             Item::Title { title, line, add } => div()
                 .debug_selector(|| "computers-title".into())
                 .pt(space::S8)
@@ -1705,7 +1837,9 @@ impl ComputersView {
                     .into_any_element()
             }
             Item::Row { computer, tag, status, first, last, line } => self.row(&computer, tag, status, first, last, line, cx),
-            Item::Head { computer, line, urgent, renaming } => self.head(&computer, line, urgent, renaming, cx),
+            // (Settings draws a computer's name, its rename and its tabs over its page; a computer
+            // that's fine says nothing more.)
+            Item::Head { .. } => div().into_any_element(),
             Item::Stale { key, line } => {
                 let retrying = self.busy.contains_key(&(key.clone(), What::Connect.row()));
                 let act = Manage { what: What::Connect, key, confirm: None, does: None };
@@ -1772,12 +1906,6 @@ impl ComputersView {
                     .child(div().debug_selector(move || value_selector).flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(value));
                 ListRow::new(SharedString::from(key.clone()), "").selector(key).body(fact).spacing(RowSpacing::Dense).in_card(first, last).into_any_element()
             }
-            Item::Working { title, open } => ListRow::new("fact-at-work", title)
-                .selector("fact-at-work")
-                .in_card(true, true)
-                .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(spinner("at-work-spin", IconSize::Nav, c.text_muted)))
-                .when(open, |row| row.end_slot(Button::new("at-work-show", "Show in Sessions").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Sessions)))))
-                .into_any_element(),
             Item::Work { key, session, title, line, waiting, first, last } => {
                 let mark: AnyElement = if waiting {
                     Icon::new(IconName::Clock).color(c.icon).into_any_element()
@@ -1802,43 +1930,65 @@ impl ComputersView {
                 .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
                 .child(div().debug_selector(|| "sandbox-offer-plans".into()).flex_none().child(Button::new("sandbox-offer-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into())))))))
                 .into_any_element(),
+            Item::Summary { words, busy, open, last } => ListRow::new("running-summary", words)
+                .selector("running-summary")
+                .in_card(true, last)
+                .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(kuvo_ui::StatusDot::new(if busy { c.success } else { c.text_faint }).size(kuvo_ui::DotSize::Medium)))
+                .when(open, |row| row.end_slot(div().debug_selector(|| "at-work-show".into()).child(Button::new("at-work-show", "Show in Sessions").outlined().size(ButtonSize::Row).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Sessions))))))
+                .into_any_element(),
             Item::Plan { title, words, change } => ListRow::new("sandbox-plan", title)
                 .selector("sandbox-plan")
                 .in_card(true, true)
                 .description(words)
                 .when_some(change, |row, subscription| {
-                    row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").size(ButtonSize::Small).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
+                    row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").outlined().size(ButtonSize::Row).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
                 })
                 .into_any_element(),
             Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, cx),
-            Item::Foot(quiet) => div()
-                .debug_selector(|| "computer-actions".into())
-                .pt(space::S4)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::S2)
-                .children(quiet.into_iter().map(|quiet| {
-                    let (key, button_key) = (quiet.key, format!("{}-button", quiet.key));
-                    let button = Button::new(SharedString::from(button_key.clone()), quiet.busy.clone().unwrap_or(quiet.label)).ghost().size(ButtonSize::Small);
-                    let button = match quiet.act {
-                        Ok(_) if quiet.busy.is_some() => button.disabled(true).loading(true),
-                        Ok(act) => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
-                        Err(why) => button.disabled(true).tooltip(why),
-                    };
-                    div().debug_selector(move || key.into()).child(div().debug_selector(move || button_key).child(button))
-                }))
-                .into_any_element(),
-            Item::Settings { place } => ListRow::new("computer-settings", "Settings")
-                .selector("computer-settings")
-                .in_card(true, false)
-                .opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(place.clone())))))
-                .into_any_element(),
-            Item::Details { open } => {
-                let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. }));
+            // Manage: a row for each, its button at the end; those that take it away last, apart.
+            Item::Foot(quiet) => {
+                let (removing, kept): (Vec<Quiet>, Vec<Quiet>) = quiet.into_iter().partition(|quiet| quiet.removes);
+                let card = |quiet: Vec<Quiet>| {
+                    let total = quiet.len();
+                    quiet
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, quiet)| {
+                            let (key, button_key) = (quiet.key, format!("{}-button", quiet.key));
+                            let button = Button::new(SharedString::from(button_key.clone()), quiet.busy.clone().unwrap_or(quiet.label)).size(ButtonSize::Row);
+                            let button = if quiet.removes { button.removal() } else { button.outlined() };
+                            let button = match quiet.act {
+                                Ok(_) if quiet.busy.is_some() => button.disabled(true).loading(true),
+                                Ok(act) => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
+                                Err(why) => button.disabled(true).tooltip(why),
+                            };
+                            ListRow::new(SharedString::from(format!("manage-{key}")), quiet.title)
+                                .selector(key)
+                                .when_some(quiet.line, |row, line| row.description(line))
+                                .end_slot(div().debug_selector(move || button_key).child(button))
+                                .in_card(at == 0, at + 1 == total)
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let (kept, removing) = (card(kept), card(removing));
+                div()
+                    .debug_selector(|| "computer-actions".into())
+                    .pt(space::S4)
+                    .flex()
+                    .flex_col()
+                    .child(ListHeader::new("computer-manage", "Manage"))
+                    .child(div().flex().flex_col().children(kept))
+                    .when(!removing.is_empty(), |d| d.child(div().pt(space::S4).flex().flex_col().children(removing)))
+                    .into_any_element()
+            }
+            // (Its settings are the tabs over its page.)
+            Item::Settings { .. } => div().into_any_element(),
+            Item::Details { open, line } => {
                 ListRow::new("computer-details", "Details")
                     .selector("computer-details")
-                    .in_card(alone, !open)
+                    .when(!line.is_empty(), |row| row.description(line))
+                    .in_card(true, !open)
                     .end_slot(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.details = !this.details;
@@ -1880,9 +2030,7 @@ impl ComputersView {
                 .into_any_element(),
             Item::Try(tried) => self.try_card(&tried, cx),
             Item::End => div().h(space::S10).into_any_element(),
-        };
-        // Each item in a column as wide as a page's cards, in the middle.
-        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
+        }
     }
 
     /// A computer among all of them: its tile, its name with a quiet tag, and how it stands at the
@@ -2296,6 +2444,56 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     crate::shot_points::capture(shot_name, tile).into_any_element()
 }
 
+/// The mark beside how a computer stands in Settings' sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Under way: a spinner (getting ready, updating).
+    Busy,
+    Dot(DotTone),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotTone {
+    /// Not answering, or a plan that ended: quiet.
+    Away,
+    /// Something new for it (its update).
+    Accent,
+    /// Something for you to do (a payment).
+    Warning,
+}
+
+/// How a computer stands beside its name in Settings' sidebar, as its box says it, and its mark:
+/// none for one that's fine (what's at work there isn't a standing).
+pub fn standing_mark(computer: &Computer) -> Option<(String, Mark)> {
+    // (A rented computer whose plan ended: its own line, its days.)
+    if let Some(sandbox) = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_some()) {
+        let words = sandbox.line.as_ref().map(|line| line.words.clone()).filter(|words| !words.is_empty())?;
+        return Some((words, Mark::Dot(DotTone::Away)));
+    }
+    // (On standby a sandbox is available: it wakes when it's used.)
+    if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some()) && !computer.status.as_ref().is_some_and(|status| status.tone == "busy") {
+        return None;
+    }
+    let Some(status) = &computer.status else {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        if computer.joining.is_some() || computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.state == "starting") {
+            return Some(("Getting ready…".into(), Mark::Busy));
+        }
+        let reached = computer.here || computer.reach == "connected" && !computer.is_older();
+        return (!reached).then(|| (state_word(computer), Mark::Dot(DotTone::Away)));
+    };
+    let working = computer.working.filter(|working| *working > 0).map(|working| format!("{working} at work"));
+    match status.tone.as_str() {
+        "quiet" => None,
+        "busy" => Some((status.words.clone(), Mark::Busy)),
+        "away" => Some((state_word(computer), Mark::Dot(DotTone::Away))),
+        _ if status.words.is_empty() || Some(&status.words) == working.as_ref() => None,
+        _ if computer.sandbox.is_some() => Some((status.words.clone(), Mark::Dot(DotTone::Warning))),
+        _ if computer.reach == "connected" || computer.here => Some((status.words.clone(), Mark::Dot(DotTone::Accent))),
+        _ => Some((status.words.clone(), Mark::Dot(DotTone::Away))),
+    }
+}
+
 /// What a computer's dot says on hover: how it stands, in the box's words ("Connected",
 /// "Can’t be reached"), or none where the box says none.
 pub(crate) fn dot_words(computer: &Computer) -> String {
@@ -2342,6 +2540,11 @@ impl Render for ComputersView {
                 cx.notify();
             }), cx)
         });
+        // A computer's page is drawn in Settings, on its Overview: here only its confirm and sheets.
+        if matches!(self.shown, Shown::This | Shown::Computer(_)) {
+            let over: Vec<AnyElement> = confirm.into_iter().chain(self.sheet_view(window, cx)).collect();
+            return div().id("computers-over").when(!over.is_empty(), |d| d.absolute().inset_0()).children(over);
+        }
         let loading = self.items.iter().all(|item| matches!(item, Item::Title { .. } | Item::Top | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
         let page = match loading {

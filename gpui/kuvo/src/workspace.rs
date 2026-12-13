@@ -640,12 +640,6 @@ impl Workspace {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
-                Go::AddMachine => {
-                    if let Some(view) = this.area_view(Area::Computers).cloned() {
-                        view.update(cx, |view, cx| view.select(Some("add".into()), cx));
-                    }
-                    this.show_area(Area::Computers, window, cx);
-                }
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
@@ -1044,7 +1038,6 @@ impl Workspace {
                             view.update(cx, |view, cx| view.read_list(cx));
                         }
                     }
-                    Area::Computers => self.read_computers(cx),
                     Area::Insights => self.insights.update(cx, |view, cx| view.read_again(cx)),
                     Area::Library => self.library.update(cx, |view, cx| view.read_again(cx)),
                     Area::Marketplace => self.marketplace.update(cx, |view, cx| view.read_again(cx)),
@@ -1492,7 +1485,7 @@ impl Workspace {
     /// Hands the Computers area what brings each of your other computers up to date from here
     /// (`update_offer`), and the box that does it.
     fn sync_offers(&self, cx: &mut Context<Self>) {
-        let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
+        let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
         let offers: HashMap<String, HeldUpdate> = self
             .switching
             .iter()
@@ -1511,9 +1504,9 @@ impl Workspace {
         });
     }
 
-    /// Shows a computer in Computers: Add a Machine with `add_at` typed in, else its page.
+    /// Shows a computer in Settings: Add a Computer with `add_at` typed in, else its Overview.
     pub fn show_computer(&mut self, key: &str, add_at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             if let Some(address) = add_at
                 && let Some(page) = view.read(cx).computers_page().cloned()
             {
@@ -1522,9 +1515,10 @@ impl Workspace {
             if let Some(page) = view.read(cx).computers_page().cloned() {
                 page.update(cx, |page, cx| page.tries_changed(cx));
             }
-            view.update(cx, |view, cx| view.select(Some(if add_at.is_some() { "add".into() } else { format!("computer:{key}") }), cx));
+            let place = if add_at.is_some() { "add".into() } else if key.is_empty() { "this".into() } else { format!("computer:{key}") };
+            view.update(cx, |view, cx| view.select(Some(place), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The box that lists your computers, which Update Now asks.
@@ -1637,10 +1631,10 @@ impl Workspace {
         if let Some(key) = key {
             return self.show_computer(key, None, window, cx);
         }
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
-            view.update(cx, |view, cx| view.select(None, cx));
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
+            view.update(cx, |view, cx| view.select(Some("this".into()), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     pub fn notifications_open(&self) -> bool {
@@ -1782,7 +1776,6 @@ impl Workspace {
         let reachability = match self.area {
             Area::Bots | Area::Queue => self.area_view(self.area)
                 .map_or(Reachability::Unanswered, |view| view.read(cx).reachability()),
-            Area::Computers => self.computers_reachability,
             Area::Insights => self.insights.read(cx).reachability(),
             Area::Library => self.library.read(cx).reachability(),
             Area::Marketplace => self.marketplace.read(cx).reachability(),
@@ -3575,7 +3568,7 @@ impl Workspace {
                     state => Some(state.clone()),
                 }
             });
-            if let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) {
+            if let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) {
                 page.update(cx, |page, cx| page.set_pairing(pairing, cx));
             }
             self.switching = switching;
@@ -3774,8 +3767,8 @@ impl Workspace {
                     }
                     view.update(cx, |view, cx| view.shown(cx));
                 }
-                // Computers opens on the list as it is now, where it isn't followed.
-                if area == Area::Computers && self._computers_follow.is_none() {
+                // Settings opens on your computers as they are now, where they aren't followed.
+                if area == Area::Settings && self._computers_follow.is_none() {
                     self.read_computers(cx);
                 }
                 // The keyboard stays in the window, where the areas' keys are (in a bot's
@@ -3796,7 +3789,7 @@ impl Workspace {
         }
         self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
-        if matches!(area, Area::Settings | Area::Computers) {
+        if area == Area::Settings {
             self.note_settings_place(cx);
         }
         cx.notify();
@@ -4095,7 +4088,7 @@ impl Workspace {
         // Machines still joining, beside them in the Computers area (kept while a read fails), and
         // what the box said with them: the setup's one update, its main, the quiet offer.
         let read = read.map(|said| {
-            if let Some(view) = self.area_view(Area::Computers).cloned() {
+            if let Some(view) = self.area_view(Area::Settings).cloned() {
                 view.update(cx, |view, cx| {
                     view.set_joining(said.joining, cx);
                     view.set_said(said.setup_update, said.main_computer, said.offer_sandbox, cx);
@@ -4115,7 +4108,7 @@ impl Workspace {
                 run.update(cx, |run, cx| run.set_computers(computers, cx));
             }
             // (Bots: a bot on a computer that's away is drawn offline.)
-            for area in [Area::Computers, Area::Settings, Area::Bots] {
+            for area in [Area::Settings, Area::Bots] {
                 if let Some(view) = self.area_view(area).cloned() {
                     let computers = computers.clone();
                     view.update(cx, |view, cx| view.set_computers(computers, cx));
@@ -4151,7 +4144,7 @@ impl Workspace {
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
             view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
@@ -4317,7 +4310,7 @@ impl Workspace {
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | "new-group") && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
                 picked.insert(area.slug().to_owned(), selected.to_owned());
             }
@@ -4550,8 +4543,7 @@ impl Workspace {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
             let area = self.area.name();
-            // (Computers names its place once: Computers, Plans or Add a Computer, no crumb.)
-            let beside = (title.as_ref() != area && self.area != Area::Computers).then(|| SharedString::from(area));
+            let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);
         }
         match self.opened() {
@@ -4566,9 +4558,10 @@ impl Workspace {
         }
     }
 
-    /// A place in Computers: Plans (`plans`, `plans:<subscription>`) or a computer's page.
+    /// A place of your computers', in Settings: Plans (`plans`, `plans:<subscription>`), Add a
+    /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`).
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             // (Remove Kuvo or a sandbox's Cancel, asked from a computer's Advanced tab: its page,
             // what was asked open on it.)
             let asked = key.strip_prefix("remove:").map(|computer| (computer, false)).or_else(|| key.strip_prefix("cancel-sandbox:").map(|computer| (computer, true)));
@@ -4584,7 +4577,7 @@ impl Workspace {
                 None => view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx)),
             }
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The setup's account, as the box holds it.
@@ -5708,7 +5701,7 @@ impl Render for Workspace {
         // The quiet sandbox offer at the sidebar's foot, while nothing's rented (#5112): not in
         // Computers or Settings, which list your sandboxes and plans already.
         let any_sandbox = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.sandbox.is_some()));
-        let offer = (!compact && !matches!(sidebar_area, Area::Computers | Area::Settings) && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
+        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
             let workspace = cx.entity().downgrade();
             crate::plans::card::card(self.account.read(cx), move |_, window, cx| {
                 workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
@@ -5774,7 +5767,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| this.show_area(Area::Sessions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_area(Area::Computers, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))

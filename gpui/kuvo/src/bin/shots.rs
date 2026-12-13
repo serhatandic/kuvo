@@ -1745,7 +1745,7 @@ fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 }
 /// Computers, build-server's page.
 fn site_computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build_server", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build_server", window, cx);
 }
 
 /// An area's row, picked: what its page shows.
@@ -2494,23 +2494,23 @@ fn queue_item_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 
 fn computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_devbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
 }
 
 fn computers_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_area(Area::Computers, window, cx);
+    workspace.show_in_computers("this", window, cx);
 }
 fn computer_this(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "this", window, cx);
+    pick(workspace, Area::Settings, "this", window, cx);
 }
 fn computer_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_studio", window, cx);
+    pick(workspace, Area::Settings, "computer:key_studio", window, cx);
 }
 fn computer_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_old", window, cx);
+    pick(workspace, Area::Settings, "computer:key_old", window, cx);
 }
 fn computer_shared(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build", window, cx);
 }
 /// The setup's account read again, as the window does once it's connected.
 fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -2557,7 +2557,7 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
 /// #5065: the rented sandbox's page.
 fn r5065_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_Sandbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_Sandbox", window, cx);
 }
 /// #5065: a conversation on the rented sandbox, opened while it's on standby: its last copy at
 /// once, and its box's words for waking it.
@@ -2607,7 +2607,7 @@ fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut 
 /// A rented sandbox's page, its Details open.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_ci-runner", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_ci-runner", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.open_details(cx));
     }
@@ -2678,11 +2678,11 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 }
 /// Add a Machine, its field waiting.
 fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "add", window, cx);
+    pick(workspace, Area::Settings, "add", window, cx);
 }
 /// Computers' page, as the window shows it.
 fn computers_page(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::computers::ComputersView>> {
-    workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())
+    workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())
 }
 fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
@@ -2703,7 +2703,7 @@ fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     }
 }
 fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_more_2", window, cx);
+    pick(workspace, Area::Settings, "computer:key_more_2", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
@@ -2790,7 +2790,7 @@ fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 fn computer_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computer_away(workspace, window, cx);
-    workspace.rail_pressed(Area::Computers, window, cx);
+    workspace.rail_pressed(Area::Settings, window, cx);
 }
 
 fn usage(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8145,7 +8145,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     home.read_at_once(cx);
                     if let Some(pairing) = pairing.clone() {
                         home.workspace().clone().update(cx, |workspace, cx| {
-                            workspace.show_area(Area::Computers, window, cx);
+                            workspace.show_in_computers("this", window, cx);
                             let mut switching = workspace.switching().cloned().expect("stand-in computers were read");
                             switching.pairing = pairing;
                             workspace.set_switching(Some(switching), cx);
@@ -8214,7 +8214,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
-                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(Area::Computers, window, cx)),
+                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx)),
                         "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_more_0", None, window, cx)),
                         "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
                         _ => {}

@@ -73,7 +73,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 /// The settings on screen: your own in Settings, or a computer's under Computers › that computer.
 fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
     workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == Area::Computers { Area::Computers } else { Area::Settings };
+        let area = Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().cloned())
     }).expect("Settings")
 }

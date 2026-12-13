@@ -138,7 +138,7 @@ fn control_one_to_five_switch_areas_from_anywhere_in_the_window(cx: &mut TestApp
     for (keys, expected, shown) in [
         ("ctrl-1", Area::Bots, "bot-bot_inbox"),
         ("ctrl-3", Area::Queue, "label-lbl_bug"),
-        ("ctrl-4", Area::Computers, "computer-key_devbox"),
+        ("ctrl-4", Area::Settings, "computer-page"),
         ("ctrl-5", Area::Settings, "setting-general"),
         ("ctrl-2", Area::Sessions, "session-project-ses_limits"),
     ] {
@@ -207,8 +207,8 @@ fn a_folded_sidebar_stays_folded_as_you_switch_areas(cx: &mut TestAppContext) {
     // Until you bring it back: then it's out, in every area.
     click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_some());
-    click(cx, "rail-computers");
-    assert!(bounds(cx, "computer-this").is_some());
+    click(cx, "rail-settings");
+    assert!(bounds(cx, "settings-computer-here").is_some());
 }
 
 #[gpui::test]
@@ -393,18 +393,17 @@ fn a_bots_row_shows_what_the_box_says_its_doing_now(cx: &mut TestAppContext) {
 fn computers_lists_yours_as_the_box_does(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-computers");
-    let this = bounds(cx, "computer-this").expect("this one");
-    let devbox = bounds(cx, "computer-key_devbox").expect("devbox");
-    let studio = bounds(cx, "computer-key_studio").expect("one that's away");
-    // The box says how each is reached: a dot for each it lists.
-    assert!(bounds(cx, "computer-dot-this").is_some() && bounds(cx, "computer-dot-key_studio").is_some());
-    assert!(this.top() < devbox.top() && devbox.top() < studio.top() && studio.top() < bounds(cx, "computer-key_old").expect("an older one").top());
+    click(cx, "rail-settings");
+    let this = bounds(cx, "settings-computer-here").expect("this one");
+    let devbox = bounds(cx, "settings-computer-key_devbox").expect("devbox");
+    let studio = bounds(cx, "settings-computer-key_studio").expect("one that's away");
+    // Only one that isn't fine says how it stands: the one that's away.
+    assert!(bounds(cx, "settings-computer-key_studio-dot").is_some() && bounds(cx, "settings-computer-here-dot").is_none() && bounds(cx, "settings-computer-key_devbox-dot").is_none());
+    assert!(this.top() < devbox.top() && devbox.top() < studio.top() && studio.top() < bounds(cx, "settings-computer-key_old").expect("an older one").top());
     assert!(stand_in.seen_at("GET", "kuvo/machines").is_empty());
-    click(cx, "computer-key_devbox");
-    // (The title bar names the place once: Computers, the page its name.)
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Computers"));
-    assert!(bounds(cx, "computer-head").is_some());
+    click(cx, "settings-computer-key_devbox");
+    assert!(title(&workspace, cx).is_some());
+    assert!(bounds(cx, "computer-head-name").is_some() && bounds(cx, "computer-page").is_some());
 }
 
 /// While the box's list can't be read, the computer this window shows is still there: the window
@@ -414,20 +413,20 @@ fn computers_keeps_this_one_while_the_list_cant_be_read(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.computers_readable(false);
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-computers");
-    assert!(bounds(cx, "computer-this").is_some());
-    assert!(bounds(cx, "computer-key_devbox").is_none());
+    click(cx, "rail-settings");
+    assert!(bounds(cx, "settings-computer-here").is_some());
+    assert!(bounds(cx, "settings-computer-key_devbox").is_none());
     // Nothing is claimed of its reach, which only the list says: no dot.
-    assert!(bounds(cx, "computer-dot-this").is_none());
+    assert!(bounds(cx, "settings-computer-here-dot").is_none());
 }
 
 
 #[gpui::test]
 fn a_box_alone_lists_itself(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::empty(Replies::Never));
-    click(cx, "rail-computers");
-    assert!(bounds(cx, "computer-this").is_some());
-    assert!(bounds(cx, "computer-key_devbox").is_none());
+    click(cx, "rail-settings");
+    assert!(bounds(cx, "settings-computer-here").is_some());
+    assert!(bounds(cx, "settings-computer-key_devbox").is_none());
 }
 
 #[gpui::test]
@@ -723,7 +722,7 @@ fn a_held_older_box_shows_each_areas_title_and_one_quiet_line_with_what_moves_it
     // (Beside its line, never under a page's middle.)
     let (line, action) = (bounds(cx, "area-quiet-line").unwrap(), bounds(cx, "blocked-action").expect("Update Now"));
     assert!(action.top() >= line.top() && action.bottom() <= line.bottom());
-    for (rail, empty, name) in [("rail-bots", "bots-empty", "Bots"), ("rail-queue", "queue-empty", "Work Queue"), ("rail-computers", "computers-page", "Computers")] {
+    for (rail, empty, name) in [("rail-bots", "bots-empty", "Bots"), ("rail-queue", "queue-empty", "Work Queue")] {
         click(cx, rail);
         assert!(bounds(cx, "update-chip").is_some());
         assert!(bounds(cx, "area-quiet-line").is_some(), "{rail}: one quiet line");
