@@ -133,6 +133,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::replace).map_err(|error| at("replacing", path, error))
 }
 
+/// Check for outside edits after the draft is flushed, just before replacing the file.
+/// This narrows the race with an external writer, which can still write between check and rename.
+pub fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    publish(path, bytes, None, |from, to| {
+        check()?;
+        platform::replace(from, to)
+    })
+    .map_err(|error| at("replacing", path, error))
+}
+
 pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = parent(path)?;
     private_folder(folder)?;
@@ -224,7 +238,7 @@ fn publish(
     path: &Path,
     bytes: &[u8],
     through: Option<&Path>,
-    operation: fn(&Path, &Path) -> io::Result<()>,
+    operation: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     publish_prepared(path, through, operation, platform::private_file, |file| {
         file.write_all(bytes)
@@ -265,7 +279,7 @@ pub fn write_generated_new(
 fn publish_prepared(
     path: &Path,
     through: Option<&Path>,
-    operation: fn(&Path, &Path) -> io::Result<()>,
+    operation: impl FnOnce(&Path, &Path) -> io::Result<()>,
     prepare: impl FnOnce(&fs::File) -> io::Result<()>,
     generate: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {

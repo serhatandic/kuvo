@@ -366,6 +366,22 @@ fn read_text(path: &Path) -> io::Result<String> {
     })
 }
 
+/// An edit while memories were being copied leaves the import pending for another pass.
+fn unchanged(path: &Path, before: &str) -> io::Result<()> {
+    if plain_file(path) && read_text(path)? == before {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{} changed during import", path.display())))
+    }
+}
+
+fn update_text(path: &Path, before: Option<&str>, text: &str) -> io::Result<()> {
+    match before {
+        None => kuvo_store::files::write_new(path, text.as_bytes()),
+        Some(old) => kuvo_store::files::write_atomic_checked(path, text.as_bytes(), || unchanged(path, old)),
+    }
+}
+
 /// A file of memories put in `memory/` as `name`, or beside it where `name` holds something
 /// else: the name it has there, and whether it was put there now.
 fn place_file(
@@ -495,7 +511,7 @@ pub fn bring_over(
     // Claude Code's own list in the bot's folder, from when it kept its memory there: its lines in
     // the one list, and itself word for word beside it.
     let former = memory.join("MEMORY.md");
-    if plain_file(&former) {
+    let copied = if plain_file(&former) {
         let text = read_text(&former)?;
         let (kept, new) = place_file(&memory, "claude-code-earlier.md", text.as_bytes(), step)?;
         changed |= new;
@@ -503,7 +519,10 @@ pub fn bring_over(
             add(line, &mut listed);
         }
         add(&format!("- [Its earlier list, as it was]({kept})"), &mut listed);
-    }
+        Some((memory.join(kept), text))
+    } else {
+        None
+    };
     let slug = project_slug(&folder.join("workspace"));
     let mut sources: Vec<&PathBuf> = claude.iter().collect();
     sources.sort();
@@ -546,8 +565,8 @@ pub fn bring_over(
     let list = memory.join(LIST);
     let header: Vec<&str> = words.list.lines().collect();
     let mut kept: Vec<String> = Vec::new();
-    if plain_file(&list) {
-        let text = read_text(&list)?;
+    let previous = plain_file(&list).then(|| read_text(&list)).transpose()?;
+    if let Some(text) = &previous {
         if text.lines().next() == header.first().copied() {
             kept = text
                 .lines()
@@ -572,10 +591,10 @@ pub fn bring_over(
         }
     }
     let brought = !all.is_empty();
-    if brought && (all != kept || !plain_file(&list)) {
+    if brought && (all != kept || previous.is_none()) {
         let text = format!("{}\n\n{}\n", words.list.trim_end(), all.join("\n"));
         step()?;
-        kuvo_store::files::write_atomic(&list, text.as_bytes())?;
+        update_text(&list, previous.as_deref(), &text)?;
         changed |= all != kept;
     }
     if brought {
@@ -585,14 +604,15 @@ pub fn bring_over(
         let text = if plain_file(&main) { Some(read_text(&main)?) } else { None };
         let free = main.symlink_metadata().is_err();
         if (free || text.is_some()) && !text.as_deref().unwrap_or_default().contains(&pointer) {
-            let text = text.unwrap_or_default();
+            let before = text.as_deref();
+            let text = before.unwrap_or_default();
             let text = if text.trim().is_empty() {
                 format!("{}\n", words.pointer)
             } else {
                 format!("{}\n\n{}\n", text.trim_end(), words.pointer)
             };
             step()?;
-            kuvo_store::files::write_atomic(&main, text.as_bytes())?;
+            update_text(&main, before, &text)?;
             changed = true;
         }
         // (Asked the first time anything is brought, and again only for what's new.)
@@ -602,8 +622,10 @@ pub fn bring_over(
         }
     }
     // (Its lines are in the one list now, and it's word for word beside it.)
-    if plain_file(&former) {
+    if let Some((backup, original)) = copied {
         step()?;
+        unchanged(&backup, &original)?;
+        unchanged(&former, &original)?;
         kuvo_store::files::remove_file_synced(&former)?;
     }
     step()?;

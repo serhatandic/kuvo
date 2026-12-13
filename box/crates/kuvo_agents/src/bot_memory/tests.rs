@@ -333,3 +333,49 @@ fn a_leaving_bot_takes_its_old_computers_memories_and_gets_the_new_ones_there() 
     assert_eq!(text(&there.join("MEMORY.md")).matches("memory/claude-code.md").count(), 1);
     assert_eq!(text(&there.join(BROUGHT)), "2\n");
 }
+
+#[test]
+fn a_move_keeps_an_edit_to_the_old_list_while_copying_memories() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    let old = bot.join("memory/MEMORY.md");
+    let edit = "- [New decision](owner.md)\n";
+    let mut edited = false;
+    let result = bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Leaving, &mut || {
+        if !edited && bot.join("memory/claude-code-earlier.md").exists() {
+            write(&old, edit);
+            edited = true;
+        }
+        Ok(())
+    });
+    assert!(edited);
+    assert_eq!(fs::read_to_string(&old).ok().as_deref(), Some(edit));
+    assert!(result.is_err());
+    assert!(!bot.join(BROUGHT).exists());
+    bring(&fixture).unwrap();
+    assert!(text(&bot.join("memory").join(LIST)).contains(edit));
+    assert_eq!(text(&bot.join("memory/claude-code-earlier.md")), OLD_LIST);
+}
+
+#[test]
+fn a_first_turn_keeps_an_edit_made_while_adding_the_memory_link() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    let main = bot.join("MEMORY.md");
+    let edit = "New instructions.\n";
+    let mut edited = false;
+    let result = bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Turn, &mut || {
+        if !edited && bot.join("memory").join(LIST).exists() {
+            write(&main, edit);
+            edited = true;
+        }
+        Ok(())
+    });
+    assert!(edited);
+    assert_eq!(text(&main), edit);
+    assert!(result.is_err());
+    assert!(!bot.join(BROUGHT).exists());
+    bring(&fixture).unwrap();
+    assert!(text(&main).starts_with(edit));
+    assert_eq!(text(&main).matches("memory/claude-code.md").count(), 1);
+}
