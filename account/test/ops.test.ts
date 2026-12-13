@@ -251,7 +251,8 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
-        assert.deepEqual(after.map(({ provider, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        // Columns added by later migrations are left out.
+        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
         assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
@@ -315,6 +316,38 @@ describe("migrations", () => {
           VALUES ('sbx_3', 'acc_1', 'hld_none', 'pro', 'monthly', 2, 'live', 0, 8)`), /FOREIGN KEY/);
         assert.throws(() => db.run("UPDATE holds SET quantity = 11 WHERE id = 'hld_1'"), /CHECK/);
         assert.throws(() => db.run("DELETE FROM sandboxes WHERE id = 'sbx_1'"), /FOREIGN KEY/, "its rental still names it");
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("rentals made before a box could say it's main keep every column and read as not main", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = join(scratch, "account.sqlite");
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = ON");
+      const before = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).sort().slice(0, 13);
+      for (const file of before) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      old.exec(`PRAGMA user_version = 13;
+        INSERT INTO accounts (id, email, created_at) VALUES ('acc_1', 'owner@example.com', 1);
+        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, state, provider) VALUES ('hld_1', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'sold', 'boat');
+        INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at, ended_at, ended_reason)
+          VALUES ('sbx_1', 'acc_1', 'hld_1', 'pro', 'monthly', 2, 'ended', 0, 5, 6, 'plan_ended');
+        INSERT INTO rentals (sandbox_id, provider, machine_id, guest_key, phase, ended_at) VALUES ('sbx_1', 'boat', 'bx_1', 'key1', 'export', 6);`);
+      const rentalsBefore = old.prepare("SELECT * FROM rentals").all();
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed }) => ({ is_main, erase_held_at, erase_hold_mailed })),
+          [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0 }]);
       } finally {
         db.close();
       }

@@ -10,7 +10,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode } from "./errors.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
-import { EXPORT_WINDOW } from "./rentals.ts";
+import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
 import { answerCounts, releaseListCounts, type AnswerCounts, type ReleaseListCounts } from "./release-lists.ts";
@@ -381,6 +381,20 @@ export interface Overview extends SalesState {
   providerPauses: ProviderPauseView[];
   flags: FlagView[];
   alerts: AlertView[];
+  /** Rentals past their export window kept because their last heartbeat says they're their owner's main computer. */
+  mainHolds: MainHoldView[];
+}
+
+export interface MainHoldView {
+  sandboxId: string;
+  accountId: string;
+  provider: string;
+  /** When the erase was first held. */
+  heldSince: string;
+  /** When it's erased anyway, if main hasn't moved by then. */
+  erasesAt: string;
+  /** Whether the owner has been mailed about it. */
+  mailed: boolean;
 }
 
 /** The admin's numbers. */
@@ -419,5 +433,12 @@ export function overview(deps: Deps): Overview {
     providerPauses: listProviderPauses(deps),
     flags: listFlags(deps),
     alerts: activeAlerts(deps),
+    mainHolds: deps.db.all<{ sandbox_id: string; account_id: string; provider: string; erase_held_at: number; ended_at: number; erase_hold_mailed: number }>(
+      `SELECT r.sandbox_id, s.account_id, r.provider, r.erase_held_at, r.ended_at, r.erase_hold_mailed
+       FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
+       WHERE r.erase_held_at IS NOT NULL AND r.is_main = 1 AND r.deleted_at IS NULL AND r.erase_requested = 0 AND r.ended_at IS NOT NULL
+       ORDER BY r.erase_held_at, r.sandbox_id`,
+    ).map((r) => ({ sandboxId: r.sandbox_id, accountId: r.account_id, provider: r.provider, heldSince: iso(r.erase_held_at),
+      erasesAt: iso(r.ended_at + EXPORT_WINDOW + MAIN_HOLD), mailed: r.erase_hold_mailed === 1 })),
   };
 }
