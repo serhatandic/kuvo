@@ -83,7 +83,7 @@ function box(t) {
   return { binary, home, release, key, body, update, env: { ...env, KUVO_HOME: home } };
 }
 
-test("publishing signs one switch time fifteen minutes after publication without changing packs", t => {
+test("publishing signs the publication time as the switch time without changing packs", t => {
   const { release, key, body } = box(t);
   const signed = signEnvelope({ ...body, released: "2020-01-01T00:00:00Z" }, key);
   const file = path.join(release, "boxes.json");
@@ -100,7 +100,7 @@ test("publishing signs one switch time fifteen minutes after publication without
   assert.equal(published.signature, signEnvelope(manifest, key).signature);
   assert.deepEqual(manifest.pack, body.pack);
   assert.ok(Date.parse(manifest.released) >= started && Date.parse(manifest.released) <= Date.now());
-  assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 15 * 60_000);
+  assert.equal(manifest.switchAt, manifest.released);
 });
 
 test("an update from a stranger or with a changed signature cannot stage code", t => {

@@ -406,7 +406,7 @@ async function served(address, version, folder) {
   checkManifest(manifest, version, address, keys, channel("boxes.json"));
   if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel("boxes.json"));
   if (manifest) {
-    if (!(Date.parse(manifest.switchAt) > Date.parse(manifest.released))) fault(`${channel("boxes.json")} has no switch time after its release.`);
+    if (!(Date.parse(manifest.switchAt) >= Date.parse(manifest.released))) fault(`${channel("boxes.json")} needs a valid switch time at or after its release.`);
     for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {}), ...(bridge ? [["(bridge)", bridge.pack]] : [])]) {
       const data = await fetched(entry.url);
       if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
