@@ -65,6 +65,14 @@ export function authenticate(deps: Deps, authorization: string | null): Signedin
   return { sessionId: row.id, accountId: row.account_id, email: row.email };
 }
 
+/** A queued operation may outlive the session that requested it. */
+export function requireActiveSession(deps: Deps, who: Signedin): void {
+  if (!deps.db.get(
+    "SELECT 1 FROM sessions WHERE id = ?1 AND account_id = ?2 AND revoked_at IS NULL",
+    who.sessionId, who.accountId,
+  )) throw new ApiError("signed_out");
+}
+
 export function listSessions(deps: Deps, who: Signedin): SessionView[] {
   return deps.db
     .all<{ id: string; label: string; created_at: number; last_used_at: number }>(
