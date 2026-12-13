@@ -352,6 +352,9 @@ struct Conversation {
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
     between_turns: std::sync::Weak<()>,
+    // Resuming the queue lets routine timers run again while a late
+    // autonomous continuation from the stopped turn is still declined.
+    routine_stopped: bool,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -1819,7 +1822,7 @@ impl Service {
                 if conversation.routine_timer == Some(at) {
                     conversation.routine_timer = None;
                     conversation.routine_ready = conversation.routine_ready.max(at);
-                    if !conversation.decline_own {
+                    if !conversation.routine_stopped {
                         self.wake(state, &session).await;
                     }
                 }
@@ -2262,6 +2265,7 @@ impl Service {
             .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode);
         if !matches!(input.kind, TurnKind::AgentStarted) {
             conversation.decline_own = false;
+            conversation.routine_stopped = false;
         }
         conversation.asked = None;
         conversation.doing = Doing::Starting {

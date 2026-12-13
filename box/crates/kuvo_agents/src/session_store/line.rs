@@ -51,6 +51,8 @@ struct QueueAdmission {
     #[serde(default, rename = "formatVersion")]
     version: Option<Value>,
     #[serde(default)]
+    paused: bool,
+    #[serde(default)]
     held: Vec<String>,
     #[serde(default)]
     waiting: Vec<Value>,
@@ -80,7 +82,14 @@ impl SessionStore {
                         kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
                             .map_err(io::Error::other)?;
                         let in_turn = !state.waiting.is_empty() || !state.held.is_empty() || !state.order.is_empty();
-                        (state.held, in_turn)
+                        // Stop may have caught a queued result before it was
+                        // steered. Its timer also stays paused across restart.
+                        let mut held = state.held;
+                        if state.paused {
+                            held.extend(line.inputs.iter().filter(|input| input.is_routine())
+                                .map(|input| input.id.clone()));
+                        }
+                        (held, in_turn)
                     }
                     None => (line.held.clone(), line.in_turn),
                 };

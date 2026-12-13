@@ -15,6 +15,23 @@ pub fn has_automated_opening(text: &str) -> bool {
     AUTOMATED.iter().any(|opening| text.starts_with(opening))
 }
 
+/// A proven self-edit has no deadline. Older deferred watches did not
+/// distinguish self-edits from a model verdict, so keep those quiet too.
+pub fn routine_deadline(kuvo: &serde_json::Value) -> Option<u64> {
+    let at = kuvo.get("routineAt")?.as_u64()?;
+    if kuvo["routineDeferred"] == true {
+        if let Some(until) = kuvo["routineDeferredUntil"].as_u64() {
+            return Some(until);
+        }
+        if kuvo.pointer("/wake/occurrence").and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id.starts_with("watch:"))
+        {
+            return None;
+        }
+    }
+    Some(at)
+}
+
 /// A fixed window, not a debounce: continuous news cannot postpone a turn indefinitely.
 pub fn routine_at() -> u64 {
     // A fixture clock for the process-level scenarios, whose waits predate gathering.

@@ -259,6 +259,13 @@ impl Inbox {
         self.kind.as_deref() != Some("compaction")
     }
 
+    // As on the agent's line, an explicit Send Now or an already staged
+    // handoff has left the gathering window, even if it still has a deadline.
+    fn is_routine(&self) -> bool {
+        !self.send_now && !self.preparing && !self.unconfirmed
+            && self.metadata().and_then(|m| m.pointer("/kuvo/routineAt")).is_some_and(Value::is_u64)
+    }
+
     pub(crate) fn routine_deferred(&self) -> bool {
         self.metadata().and_then(|m| m.pointer("/kuvo/routineDeferred")) == Some(&Value::Bool(true))
     }
@@ -868,6 +875,18 @@ impl Queue {
             }
         }
         value
+    }
+
+    // While the agent gathers news, it mustn't block a later queued message
+    // or a failure. Keep the person's order within each group.
+    fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
+        self.order(inbox).into_iter().min_by_key(|id| {
+            // The first timer wakes the whole batch. A known result has none.
+            inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
+                item.metadata().and_then(|m| kuvo_store::message_origin::routine_deadline(&m["kuvo"]))
+                    .unwrap_or(u64::MAX)
+            })
+        })
     }
 
     fn order<'a>(&'a self, inbox: &'a [Inbox]) -> Vec<&'a str> {
@@ -1491,6 +1510,17 @@ pub(crate) async fn advance(
     id: &str,
     how: Advance,
 ) -> Result<bool, Refusal> {
+    advance_batch(engine, target, session, id, how, &[]).await
+}
+
+async fn advance_batch(
+    engine: &Engine,
+    target: Target<'_>,
+    session: &str,
+    id: &str,
+    how: Advance,
+    entries: &[Inbox],
+) -> Result<bool, Refusal> {
     let running = is_running(engine, target, session)
         .await
         .map_err(queue_failed)?;
@@ -1507,8 +1537,10 @@ pub(crate) async fn advance(
         .queues
         .put(session, |queue| {
             if how == Advance::AfterTurn && queue.paused { return; }
-            queue.held.retain(|held| held != id);
-            queue.came_held.retain(|held| held != id);
+            let routine = |held: &String| entries.iter().any(|item| item.id == *held && item.is_routine());
+            queue.held.retain(|held| held != id && !routine(held));
+            queue.came_held.retain(|held| held != id && !routine(held));
+            queue.order.retain(|ordered| !routine(ordered));
             if matches!(how, Advance::Now | Advance::RetryNow) {
                 if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
                     row.send_now = true;
@@ -1548,8 +1580,9 @@ pub(crate) async fn advance(
     if item.unconfirmed && how != Advance::RetryNow {
         return Ok(false);
     }
-    let now = matches!(how, Advance::Now | Advance::RetryNow) || !running;
-    // (With nothing running, what's steered starts now.)
+    // Releasing routine news lets the agent's timer or next prompt take it.
+    // Only an explicit Send Now may override its deadline or deferral.
+    let now = matches!(how, Advance::Now | Advance::RetryNow) || (!running && !item.is_routine());
     match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -1618,9 +1651,7 @@ async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result
         .map_err(queue_failed)?
     {
         let inbox = inbox(engine, target, session).await.map_err(queue_failed)?;
-        if let Some(id) = saved.order(&inbox).first() {
-            advance(engine, target, session, id, Advance::AfterTurn).await?;
-        }
+        advance_next(engine, target, session, &saved, &inbox).await?;
     }
     Ok(engine
         .queues
@@ -3296,13 +3327,24 @@ async fn drain(
     if limit::hold_at_cap(engine, target, session).await? {
         return Ok(true);
     }
-    let order = queue.order(entries);
-    let Some(id) = order.first() else {
-        return Ok(true);
-    };
-    advance(engine, target, session, id, Advance::AfterTurn)
+    advance_next(engine, target, session, queue, entries)
         .await
         .map_err(|_| io::Error::other("The next waiting message could not be sent."))
+}
+
+/// Release routine news together. A deferred result may never start its own
+/// turn, so it must be free to accompany the message that does.
+async fn advance_next(
+    engine: &Engine,
+    target: Target<'_>,
+    session: &str,
+    queue: &Queue,
+    entries: &[Inbox],
+) -> Result<bool, Refusal> {
+    let Some(id) = queue.next(entries) else {
+        return Ok(true);
+    };
+    advance_batch(engine, target, session, id, Advance::AfterTurn, entries).await
 }
 
 pub(crate) fn sendable(files: &[Value]) -> Vec<Value> {
