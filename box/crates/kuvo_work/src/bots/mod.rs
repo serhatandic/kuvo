@@ -2,6 +2,7 @@
 
 mod added;
 mod edit;
+pub(crate) use edit::deleting;
 pub mod elsewhere;
 mod held;
 mod import;

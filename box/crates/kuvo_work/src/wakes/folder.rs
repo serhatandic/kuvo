@@ -42,7 +42,7 @@ impl Roots {
         for id in names(&self.bots) {
             let folder = self.bots.join(&id);
             if text(&folder.join("session")).trim() == session {
-                return Some(folder);
+                return bot_active(&folder).then_some(folder);
             }
         }
         let own = self.sessions.join(session);
@@ -58,12 +58,18 @@ impl Roots {
     pub fn folders(&self) -> impl Iterator<Item = (Kind, PathBuf)> + '_ {
         let bots = names(&self.bots)
             .into_iter()
-            .map(|name| (Kind::Bot, self.bots.join(name)));
+            .map(|name| (Kind::Bot, self.bots.join(name)))
+            .filter(|(_, folder)| bot_active(folder));
         let sessions = names(&self.sessions)
             .into_iter()
             .map(|name| (Kind::Session, self.sessions.join(name)));
         bots.chain(sessions)
     }
+}
+
+/// Only run a bot's schedule when its deletion record can be checked.
+pub(super) fn bot_active(folder: &Path) -> bool {
+    matches!(crate::bots::deleting(folder), Ok(false))
 }
 
 /// Whose a folder is: a bot's (in `bots`), or a conversation's own (in `wakes`).

@@ -711,11 +711,12 @@ impl View {
                                 .find(|(_, bot)| bot.session == row.id)
                         })
                         .flatten();
-                    let id = row
-                        .facts
-                        .bot
-                        .clone()
-                        .or_else(|| bot.map(|(id, _)| id.clone()));
+                    // A conversation can outlive its bot while deletion finishes.
+                    // Only the current bot list can confirm the bot's identity.
+                    if row.facts.kind == lists::Kind::Bot && self.local.bots.is_some() && bot.is_none() {
+                        return None;
+                    }
+                    let id = bot.map(|(id, _)| id.clone()).or_else(|| row.facts.bot.clone());
                     let bot = bot.map(|(_, bot)| bot);
                     let is_bot = row.facts.kind == lists::Kind::Bot;
                     Some(AnnouncedAgent {

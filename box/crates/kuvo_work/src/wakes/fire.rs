@@ -76,7 +76,7 @@ pub use kuvo_store::now_secs as now;
 
 /// Client changes and rounds use the same owner-marked lock, recoverable as soon as
 /// the previous resident exits, not after a stale clock timeout.
-pub(super) async fn lock(folder: &Path, name: &str, deadline: Duration) -> io::Result<OwnedLock> {
+pub(crate) async fn lock(folder: &Path, name: &str, deadline: Duration) -> io::Result<OwnedLock> {
     let root = folder.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let path = root.join(name);
     let until = tokio::time::Instant::now() + deadline;
@@ -307,6 +307,9 @@ impl<R: Reach> Round<'_, R> {
             };
             for name in names(root) {
                 let folder = root.join(name);
+                if kind == Kind::Bot && !folder::bot_active(&folder) {
+                    continue;
+                }
                 if folder.is_dir() {
                     self.folder(&folder, kind).await;
                 }
@@ -637,6 +640,9 @@ impl<R: Reach> Round<'_, R> {
             };
             for name in names(root) {
                 let folder = root.join(name);
+                if kind == Kind::Bot && !folder::bot_active(&folder) {
+                    continue;
+                }
                 if folder.join("paused").exists() || !folder.join("watches").is_dir() {
                     continue;
                 }

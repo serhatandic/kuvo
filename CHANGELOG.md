@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.
+
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
 - When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.

@@ -1600,6 +1600,24 @@ mod announced_tests {
         assert_eq!(tell(&here, &mut there, "", 6_000), ["ses_lead"]);
     }
 
+    #[test]
+    fn a_deleted_bot_is_not_advertised_by_a_lingering_session_after_restart() {
+        let (owner, peer) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let start = || Resident::load(owner.path().to_owned(), other_computer(), None).view;
+        let mut here = start();
+        let mut there = Resident::load(peer.path().to_owned(), other_computer(), None).view;
+        with_two_bots(&mut here, []);
+        assert_eq!(tell(&here, &mut there, "", 1_000), ["ses_lead", "ses_quiet"]);
+
+        // The folder is gone, but conversation cleanup is still pending on restart.
+        let mut restarted = start();
+        with_two_bots(&mut restarted, [("ses_quiet".into(), json!({"kind":"bot","bot":"bot_quiet"}))]);
+        let mut local = (*restarted.local).clone();
+        local.bots.as_mut().unwrap().remove("bot_quiet");
+        hold(&mut restarted, local);
+        assert_eq!(tell(&restarted, &mut there, "", 2_000), ["ses_lead"]);
+    }
+
     /// The list is cut too when it doesn't fit in a mail: its conversations go, not its bots.
     #[test]
     fn a_quiet_bot_stays_listed_when_the_mail_is_full() {

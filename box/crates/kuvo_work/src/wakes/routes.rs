@@ -507,6 +507,9 @@ impl Wakes {
         if folder::moving(&folder) || self.roots().away().contains(session) {
             return Err(refused(StatusCode::CONFLICT, MOVING));
         }
+        if self.roots().folder_of(session).as_ref() != Some(&folder) {
+            return Err(empty(StatusCode::NOT_FOUND));
+        }
         let wanted = given.get("wake").and_then(Value::as_str);
         let listing = folder::read(&folder, Detail::Line);
         let wake = wanted.and_then(|wanted| listing.wakes.into_iter()

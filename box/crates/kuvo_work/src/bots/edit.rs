@@ -47,12 +47,34 @@ struct DeleteIntent {
 }
 
 impl DeleteIntent {
+    fn read(file: &Path, id: &str) -> io::Result<Option<Self>> {
+        let Some(bytes) = kuvo_store::files::read(file)? else { return Ok(None) };
+        let intent: Self = serde_json::from_slice(&bytes)?;
+        if !intent.valid(id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid bot deletion intent"));
+        }
+        Ok(Some(intent))
+    }
+
     fn valid(&self, id: &str) -> bool {
         self.id == id && super::here::bot_id(id)
             && (self.session.is_empty() || (self.session.starts_with("ses_") && self.session.len() > 4 && crate::wakes::folder::folder_name(&self.session)))
             && !self.trash.is_empty() && self.trash.len() <= 80
             && self.trash.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     }
+}
+
+/// The saved decision takes effect before the folder can move to trash. A
+/// retired receipt only describes cleanup and must not hide a restored bot.
+pub(crate) fn deleting(folder: &Path) -> io::Result<bool> {
+    let Some(id) = folder.file_name().and_then(|name| name.to_str()).filter(|id| super::here::bot_id(id))
+        else { return Ok(false) };
+    let Some(home) = folder.parent().and_then(Path::parent) else { return Ok(false) };
+    let file = home.join("run/bots-deleting").join(format!("{id}.json"));
+    let Some(intent) = DeleteIntent::read(&file, id)? else { return Ok(false) };
+    if intent.retired { return Ok(false); }
+    let session = kuvo_store::files::read_text(&folder.join("session"))?.unwrap_or_default();
+    Ok(session.trim() == intent.session)
 }
 
 type Answer = Result<Value, (u16, String)>;
@@ -625,11 +647,7 @@ impl Bots {
     fn delete_intent(&self, id: &str) -> io::Result<Option<DeleteIntent>> {
         if !super::here::bot_id(id) { return Err(io::ErrorKind::InvalidInput.into()) }
         let file = self.intent_file(id);
-        let Some(bytes) = kuvo_store::files::read(&file)? else { return Ok(None) };
-        let intent: DeleteIntent = serde_json::from_slice(&bytes)?;
-        if !intent.valid(id) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid bot deletion intent"));
-        }
+        let Some(intent) = DeleteIntent::read(&file, id)? else { return Ok(None) };
         kuvo_store::files::sync_file_through(&file, &self.inner.home)?;
         Ok(Some(intent))
     }
@@ -644,9 +662,18 @@ impl Bots {
     /// or touching the conversation. An interrupted deletion resumes from it.
     pub(super) async fn delete(&self, id: &str) -> Answer {
         let saved = self.delete_intent(id).map_err(|error| (503, error.to_string()))?;
-        let session = saved.as_ref().map(|intent| intent.session.clone())
-            .or_else(|| BotHere::read_any(&self.inner.bots, id).map(|here| here.session))
-            .ok_or_else(|| (404, BOT_GONE.to_owned()))?;
+        // A 404 completes a held delete on the sending computer. An unreadable
+        // bot is still here, so keep the request pending until it can be read.
+        let read = || BotHere::read_any(&self.inner.bots, id).ok_or_else(|| {
+            match self.inner.bots.join(id).try_exists() {
+                Ok(false) => (404, BOT_GONE.to_owned()),
+                _ => (503, "The bot can't be read. Try again in a moment.".to_owned()),
+            }
+        });
+        let session = match &saved {
+            Some(intent) => intent.session.clone(),
+            None => read()?.session,
+        };
         let _one = self.one_at_a_time(if session.is_empty() { id } else { &session }).await;
         // The mover uses the same lock to publish its paused marker. Either
         // the move owns the bot, or deletion does, never both.
@@ -660,7 +687,7 @@ impl Bots {
             }
             Some(intent) => intent,
             None => {
-                let here = BotHere::read_any(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
+                let here = read()?;
                 if here.moving() { return no(409, MOVING); }
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
                 // The backup folder name uses the local calendar and time zone.
@@ -678,10 +705,19 @@ impl Bots {
                     id: id.into(), session: here.session.clone(), trash, retired: false, groups: true,
                     conversation: !here.session.is_empty(),
                 };
+                // As for Cancel, let any delivery already in progress finish.
+                // The next round will see the intent even if moving to trash fails.
+                let wait = std::time::Duration::from_secs(2);
+                let _firing = crate::wakes::fire::lock(&here.folder, ".firing", wait).await
+                    .map_err(|error| (503, error.to_string()))?;
+                let _watching = crate::wakes::fire::lock(&here.folder, ".watching", wait).await
+                    .map_err(|error| (503, error.to_string()))?;
                 if super::primary::is_primary(id) {
                     self.seal_primary(id).map_err(|error| (503, error.to_string()))?;
                 }
                 self.keep_delete(&intent).map_err(|error| (503, error.to_string()))?;
+                self.changed();
+                self.inner.wakes.changed();
                 intent
             }
         };

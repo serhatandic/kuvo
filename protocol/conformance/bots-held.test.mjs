@@ -117,11 +117,12 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   await until(async () => (await listed(main)).held?.length === 0, "Studio still held the delete.", 60000, 500);
 });
 
-async function heldPair(t) {
+async function heldPair(t, second = false) {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   bot(studio, "bot_far1", "Far");
+  if (second) bot(studio, "bot_far2", "Second");
   let studioBox = studio.start();
   const studioAsk = studio.connect(await studioBox.ready());
   const setup = await studioAsk("GET", "kuvo/setup");
@@ -172,4 +173,29 @@ test("a refused held bot edit isn't discarded before its refusal can be kept", {
   await until(() => labBox.log().includes("could not keep a refused bot edit") || !fs.existsSync(held), "Lab never received the refusal.", 30000);
   assert.ok(fs.existsSync(held), "Lab discarded the held change before it could keep the refusal.");
   assert.equal((await listed(ask)).held[0].bot, "bot_far1");
+});
+
+test("a held delete survives an unreadable bot on the other computer", { timeout: 150000 }, async t => {
+  const { studio, ask } = await heldPair(t, true);
+  const folder = path.join(studio.home, "bots", "bot_far1");
+  const description = path.join(folder, "bot.json");
+  const original = fs.readFileSync(description);
+  write(description, "{");
+  for (const id of ["bot_far1", "bot_far2"]) {
+    const deleting = await ask("DELETE", "kuvo/bots/" + id);
+    assert.equal(deleting.status, 202);
+    assert.equal(deleting.json.held.bot, id);
+  }
+  const first = studio.start();
+  await first.ready();
+  // The second delete, sent after the first, can complete on this start.
+  await until(async () => !(await listed(ask)).held.some(row => row.bot === "bot_far2"),
+    "The second request never completed", 30000);
+  await first.stop();
+  assert.deepEqual((await listed(ask)).held.map(row => row.bot), ["bot_far1"]);
+
+  write(description, original);
+  await studio.start().ready();
+  await until(async () => !(await listed(ask)).held.length, "Delete did not finish", 90000);
+  assert.equal(fs.existsSync(folder), false);
 });
