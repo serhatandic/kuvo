@@ -331,7 +331,10 @@ export function createService(deps: Deps): Service {
     if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
     // An ended sandbox of the account's to bring back, with its machine, instead of a new one.
     const resubscribe = input.resubscribe === undefined ? null : text(input.resubscribe, 100);
-    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe), 201);
+    // Several sandboxes of the plan in one checkout (1 to 10).
+    const count = input.count === undefined ? 1 : input.count;
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 10) invalid();
+    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe, count), 201);
   });
 
   // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.

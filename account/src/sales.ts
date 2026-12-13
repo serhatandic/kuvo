@@ -70,6 +70,9 @@ export interface HoldView {
   id: string;
   plan: PlanId;
   billing: Billing;
+  /** How many sandboxes of the plan it's for. */
+  quantity: number;
+  /** The capacity units it holds: the plan's units × quantity. */
   units: number;
   expiresAt: string;
 }
@@ -84,8 +87,8 @@ const BUYER_REFUSAL = `
 /**
  * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
  * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash, ?6 the admin's grant it uses (or
- * NULL): a grant skips only the pauses. ?12 is 0 when no provider can take it. The insert and the
- * explanation both run exactly this.
+ * NULL): a grant skips only the pauses. ?12 is 0 when no provider can take it, ?15 how many
+ * sandboxes it's for. The insert and the explanation both run exactly this.
  */
 const HOLD_VERDICT = `
   WITH verdict AS (
@@ -95,7 +98,7 @@ const HOLD_VERDICT = `
       WHEN ?12 = 0 THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'
-      WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') >= ${HOLD_RULES.sandboxesPerAccount}
+      WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') + ?15 > ${HOLD_RULES.sandboxesPerAccount}
         THEN 'sandbox_limit'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND created_at > ?4) >= ${HOLD_RULES.perAccountPerHour}
         THEN 'too_many_holds'
@@ -127,8 +130,11 @@ export function resumable(deps: Deps, who: Signedin, sandboxId: string, plan: Pl
   return { sandboxId, provider: provider.id, grantId: row.grant_id };
 }
 
-export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null, grantId: string | null = null, resumes: Resume | null = null): HoldView {
-  const { units } = PLANS[plan];
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null,
+  grantId: string | null = null, resumes: Resume | null = null, quantity = 1): HoldView {
+  // One sandbox comes back at a time.
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > HOLD_RULES.sandboxesPerAccount || (resumes && quantity !== 1)) throw new ApiError("invalid_request");
+  const units = PLANS[plan].units * quantity;
   const now = deps.clock.now();
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw (the provider's pauses included).
@@ -137,16 +143,17 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
     const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
-      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null, resumes?.sandboxId ?? null] as const;
+      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes)
-       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13, ?14 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes, quantity)
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13, ?14, ?15 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
       ...params,
     );
-    if (hold) return { id: hold.id, plan, billing, units, expiresAt: iso(hold.expires_at) };
-    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...params.slice(0, 12));
+    if (hold) return { id: hold.id, plan, billing, quantity, units, expiresAt: iso(hold.expires_at) };
+    // The verdict names ?15, the last, so it takes every parameter the insert does.
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...params);
     if (!why?.refusal) throw new Error("a hold was refused without a reason");
     throw new ApiError(parseErrorCode(why.refusal));
   });
@@ -192,16 +199,18 @@ export async function expireHolds(deps: Deps): Promise<number> {
 }
 
 export interface Sale {
-  sandboxId: string;
-  /** Paid after its hold had ended while sales were full: it still gets its sandbox. */
+  /** The hold's sandboxes: as many as it was for, or the one it brought back. */
+  sandboxIds: string[];
+  /** Paid after its hold had ended while sales were full: it still gets its sandboxes. */
   overCapacity: boolean;
 }
 
 /**
- * Once a payment is confirmed: the hold becomes a live sandbox. It never goes through the capacity
- * check (a payment always gets its sandbox) and is safe to repeat. A hold that names an ended
- * sandbox brings that one back if its machine is still kept; if not, it gets a new one. The caller
- * links the subscription in the same transaction, so the rental reads paid the moment it's live.
+ * Once a payment is confirmed: the hold becomes live sandboxes, as many as it was for. It never
+ * goes through the capacity check (a payment always gets its sandboxes) and is safe to repeat. A
+ * hold that names an ended sandbox brings that one back if its machine is still kept; if not, it
+ * gets a new one. The caller links the subscription in the same transaction, so a rental reads
+ * paid the moment it's live.
  */
 export function recordSale(deps: Deps, holdId: string): Sale {
   const now = deps.clock.now();
@@ -212,7 +221,7 @@ export function recordSale(deps: Deps, holdId: string): Sale {
          over_capacity = CASE WHEN h.state = 'open' AND h.expires_at > ?2 THEN 0
               WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + h.units > ${CAPACITY} THEN 1 ELSE 0 END
        FROM holds h
-       WHERE h.id = ?1 AND h.state <> 'sold' AND sandboxes.id = h.resumes AND sandboxes.account_id = h.account_id
+       WHERE h.id = ?1 AND h.state <> 'sold' AND h.quantity = 1 AND sandboxes.id = h.resumes AND sandboxes.account_id = h.account_id
          AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
          AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
            AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > ?2)
@@ -225,31 +234,35 @@ export function recordSale(deps: Deps, holdId: string): Sale {
       // Its export window is over: the rental is paid again, and its next look wakes it on demand.
       deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = 'sleeping' WHERE sandbox_id = ?1", revived.id);
       deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
-      return { sandboxId: revived.id, overCapacity: revived.over_capacity === 1 };
+      return { sandboxIds: [revived.id], overCapacity: revived.over_capacity === 1 };
     }
-    const made = deps.db.get<{ id: string; over_capacity: number }>(
-      `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
-       SELECT ?1, h.account_id, h.id, h.plan, h.billing, h.units, 'live',
-         CASE WHEN h.state = 'open' AND h.expires_at > ?3 THEN 0
-              WHEN ${LIVE_UNITS} + ${heldUnits("?3")} + h.units > ${CAPACITY} THEN 1
-              ELSE 0 END,
-         ?3
-       FROM holds h WHERE h.id = ?2 AND h.state <> 'sold'
-       RETURNING id, over_capacity`,
-      randomId("sbx"),
+    // Decided once for all of them, before any is counted as live.
+    const hold = deps.db.get<{ account_id: string; plan: PlanId; billing: Billing; quantity: number; over_capacity: number }>(
+      `SELECT account_id, plan, billing, quantity,
+         CASE WHEN state = 'open' AND expires_at > ?2 THEN 0
+              WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + units > ${CAPACITY} THEN 1 ELSE 0 END AS over_capacity
+       FROM holds WHERE id = ?1 AND state <> 'sold'`,
       holdId,
       now,
     );
-    if (made) {
+    if (hold) {
+      const sandboxIds = Array.from({ length: hold.quantity }, () => randomId("sbx"));
+      for (const id of sandboxIds) {
+        deps.db.run(
+          `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'live', ?7, ?8)`,
+          id, hold.account_id, holdId, hold.plan, hold.billing, PLANS[hold.plan].units, hold.over_capacity, now,
+        );
+      }
       deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
-      return { sandboxId: made.id, overCapacity: made.over_capacity === 1 };
+      return { sandboxIds, overCapacity: hold.over_capacity === 1 };
     }
-    const earlier = deps.db.get<{ id: string; over_capacity: number }>(
-      "SELECT id, over_capacity FROM sandboxes WHERE hold_id = ?1",
+    const earlier = deps.db.all<{ id: string; over_capacity: number }>(
+      "SELECT id, over_capacity FROM sandboxes WHERE hold_id = ?1 ORDER BY created_at, rowid",
       holdId,
     );
-    if (!earlier) throw new ApiError("not_found");
-    return { sandboxId: earlier.id, overCapacity: earlier.over_capacity === 1 };
+    if (!earlier.length) throw new ApiError("not_found");
+    return { sandboxIds: earlier.map((s) => s.id), overCapacity: earlier.some((s) => s.over_capacity === 1) };
   });
 }
 

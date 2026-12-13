@@ -37,7 +37,7 @@ export interface GrantView {
   sandboxes: { id: string; state: "live" | "ended"; phase: string | null }[];
 }
 
-const USED = "(SELECT COUNT(*) FROM holds h WHERE h.grant_id = g.id AND h.state IN ('open', 'sold') AND h.resumes IS NULL)";
+const USED = "(SELECT COALESCE(SUM(h.quantity), 0) FROM holds h WHERE h.grant_id = g.id AND h.state IN ('open', 'sold') AND h.resumes IS NULL)";
 
 function view(deps: Deps, row: GrantRow): GrantView {
   const used = deps.db.get<{ n: number }>(`SELECT ${USED} AS n FROM grants g WHERE g.id = ?1`, row.id)?.n ?? 0;
@@ -64,12 +64,12 @@ export function listGrants(deps: Deps): GrantView[] {
   return deps.db.all<GrantRow>("SELECT * FROM grants ORDER BY created_at").map((row) => view(deps, row));
 }
 
-/** The account's standing grant for `plan` with a sandbox left on it, if any. */
-function standingGrant(deps: Deps, email: string, plan: PlanId): string | null {
+/** The account's standing grant for `plan` with `quantity` sandboxes left on it, if any. */
+function standingGrant(deps: Deps, email: string, plan: PlanId, quantity = 1): string | null {
   return deps.db.get<{ id: string }>(
-    `SELECT g.id FROM grants g WHERE g.email = ?1 AND g.plan = ?2 AND g.revoked_at IS NULL AND ${USED} < g.count
+    `SELECT g.id FROM grants g WHERE g.email = ?1 AND g.plan = ?2 AND g.revoked_at IS NULL AND ${USED} + ?3 <= g.count
      ORDER BY g.created_at LIMIT 1`,
-    email, plan,
+    email, plan, quantity,
   )?.id ?? null;
 }
 
@@ -86,16 +86,16 @@ export function grantedPlans(deps: Deps, who: Signedin): Set<PlanId> {
  * and the hold already reads `paid`.
  */
 export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, rentalSetup: string | null,
-  resumes: Resume | null = null): (HoldView & { checkoutUrl: string; state: "paid" }) | null {
+  resumes: Resume | null = null, quantity = 1): (HoldView & { checkoutUrl: string; state: "paid" }) | null {
   return deps.db.transaction(() => {
     // A sandbox coming back uses its own grant again, if that still stands for this plan; else it's paid for.
     const grant = resumes
       ? (resumes.grantId !== null && deps.db.get("SELECT 1 FROM grants WHERE id = ?1 AND plan = ?2 AND revoked_at IS NULL", resumes.grantId, plan) ? resumes.grantId : null)
-      : standingGrant(deps, who.email, plan);
+      : standingGrant(deps, who.email, plan, quantity);
     if (!grant) return null;
     const now = deps.clock.now();
-    const hold = createHold(deps, who, plan, billing, "", rentalSetup, grant, resumes);
-    const sale = recordSale(deps, hold.id);
+    const hold = createHold(deps, who, plan, billing, "", rentalSetup, grant, resumes, quantity);
+    recordSale(deps, hold.id);
     deps.db.run(
       `INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at, grant_id)
        VALUES (?1, ?2, ?3, 'sandbox', ?1, ?4, ?5, '', ?6, ?7)`,
@@ -107,7 +107,7 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
        VALUES (?1, ?2, ?3, 'sandbox', ?4, 'active', ?5, ?6, ?5, ?5, ?7)`,
       subscription, who.accountId, hold.id, productId(deps.config, { kind: "sandbox", plan, billing }), now, now + PERIOD, grant,
     );
-    deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1", sale.sandboxId, subscription);
+    deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", hold.id, subscription);
     return { ...hold, checkoutUrl: deps.config.creem.successUrl, state: "paid" as const };
   });
 }
@@ -167,8 +167,9 @@ export async function renewGrants(deps: Deps): Promise<void> {
     for (const sub of deps.db.all<{ id: string }>(
       "SELECT id FROM subscriptions WHERE grant_id IS NOT NULL AND status = 'scheduled_cancel' AND period_end <= ?1", now)) {
       deps.db.run("UPDATE subscriptions SET status = 'canceled', checked_at = ?2 WHERE id = ?1", sub.id, now);
-      const sandbox = deps.db.get<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", sub.id);
-      if (sandbox && endSandbox(deps, sandbox.id, "plan_ended")) freed = true;
+      for (const sandbox of deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", sub.id)) {
+        if (endSandbox(deps, sandbox.id, "plan_ended")) freed = true;
+      }
     }
     return freed;
   });

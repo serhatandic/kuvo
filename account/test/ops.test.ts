@@ -277,6 +277,52 @@ describe("migrations", () => {
     }
   });
 
+  it("sandboxes made before a checkout could buy several keep every column, their rentals and the holds naming them", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = join(scratch, "account.sqlite");
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = ON");
+      const before = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).sort().slice(0, 12);
+      for (const file of before) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      old.exec(`PRAGMA user_version = 12;
+        INSERT INTO accounts (id, email, created_at) VALUES ('acc_1', 'owner@example.com', 1);
+        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, state, provider) VALUES
+          ('hld_1', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'sold', 'boat'), ('hld_2', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'sold', 'boat');
+        INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at)
+          VALUES ('hld_1', 'ch_1', 'acc_1', 'sandbox', 'hld_1', 'pro', 'monthly', '', 3);
+        INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at)
+          VALUES ('sub_1', 'acc_1', 'hld_1', 'sandbox', 'prod_pro_monthly', 'active', 3, 5, 3, 3);
+        INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at, ended_at,
+          subscription_id, pending_plan, pending_billing, pending_from, ended_reason) VALUES
+          ('sbx_1', 'acc_1', 'hld_1', 'pro', 'monthly', 2, 'ended', 1, 5, 6, 'sub_1', 'max', 'yearly', 7, 'plan_ended');
+        INSERT INTO rentals (sandbox_id, provider, machine_id, guest_key, phase) VALUES ('sbx_1', 'boat', 'bx_1', 'key1', 'export');
+        UPDATE holds SET resumes = 'sbx_1' WHERE id = 'hld_2';`);
+      const sandboxesBefore = old.prepare("SELECT * FROM sandboxes").all();
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r })));
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+        assert.deepEqual(db.all<{ quantity: number }>("SELECT quantity FROM holds ORDER BY id").map((r) => r.quantity), [1, 1]);
+        assert.equal(db.get<{ machine_id: string }>("SELECT machine_id FROM rentals WHERE sandbox_id = 'sbx_1'")?.machine_id, "bx_1");
+        // A hold and a subscription may now each have several; the references still hold.
+        db.run(`INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at, subscription_id)
+          VALUES ('sbx_2', 'acc_1', 'hld_1', 'pro', 'monthly', 2, 'live', 0, 8, 'sub_1')`);
+        assert.throws(() => db.run(`INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+          VALUES ('sbx_3', 'acc_1', 'hld_none', 'pro', 'monthly', 2, 'live', 0, 8)`), /FOREIGN KEY/);
+        assert.throws(() => db.run("UPDATE holds SET quantity = 11 WHERE id = 'hld_1'"), /CHECK/);
+        assert.throws(() => db.run("DELETE FROM sandboxes WHERE id = 'sbx_1'"), /FOREIGN KEY/, "its rental still names it");
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("single opt-in: entries still waiting for their confirmation link count, with their place, and the links' columns go", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {

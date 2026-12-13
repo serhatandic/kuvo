@@ -68,13 +68,13 @@ export interface SandboxCheckout extends HoldView {
  * `resubscribe` names the account's ended sandbox to bring back instead of making a new one.
  */
 export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null,
-  resubscribe: string | null = null): Promise<SandboxCheckout> {
+  resubscribe: string | null = null, quantity = 1): Promise<SandboxCheckout> {
   const resumes = resubscribe === null ? null : resumable(deps, who, resubscribe, plan);
-  // The admin's grant comes first: no checkout, the sandbox is made (or comes back) at once.
-  const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes);
+  // The admin's grant comes first: no checkout, the sandboxes are made (or one comes back) at once.
+  const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes, quantity);
   if (granted) return granted;
   const ipHash = ipHashOf(deps, ip);
-  const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes);
+  const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes, quantity);
   let checkout: { id: string; url: string };
   try {
     checkout = await deps.creem.createCheckout({
@@ -82,6 +82,8 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
       requestId: hold.id,
       email: who.email,
       successUrl: deps.config.creem.successUrl,
+      // Several of one plan: one subscription billing the price that many times.
+      ...(quantity > 1 ? { units: quantity } : {}),
       metadata: { kuvoRequestId: hold.id, kuvoHoldId: hold.id, kuvoAccountId: who.accountId },
     });
   } catch (error) {
@@ -256,38 +258,48 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     let plan: PlanId | null = null;
 
     if (product.kind === "sandbox" && checkout.hold_id) {
-      let sandbox = deps.db.get<SandboxRow>(
-        "SELECT id, plan, billing, state, ended_reason, pending_from FROM sandboxes WHERE hold_id = ?1",
+      // One subscription bills every sandbox its checkout bought (one, or several of one plan).
+      const holdSandboxes = () => deps.db.all<SandboxRow>(
+        "SELECT id, plan, billing, state, ended_reason, pending_from FROM sandboxes WHERE hold_id = ?1 ORDER BY created_at, rowid",
         checkout.hold_id,
       );
-      if (!sandbox && sub.status === "active") {
-        // The payment is confirmed (a trial has paid nothing yet): the hold becomes a sandbox, over capacity or not.
-        const sale = recordSale(deps, checkout.hold_id);
-        deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1", sale.sandboxId, sub.id);
-        sandbox = deps.db.get<SandboxRow>("SELECT id, plan, billing, state, ended_reason, pending_from FROM sandboxes WHERE id = ?1", sale.sandboxId);
+      let sandboxes = holdSandboxes();
+      if (!sandboxes.length && sub.status === "active") {
+        // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
+        recordSale(deps, checkout.hold_id);
+        deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
+        sandboxes = holdSandboxes();
       }
-      if (!sandbox) return;
-      deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1 AND subscription_id IS NULL", sandbox.id, sub.id);
-      plan = applyPlan(deps, sandbox, product, sub, known?.period_end ?? null);
-      if (PLANS[plan].units < PLANS[sandbox.plan].units) effects.push({ kind: "room_freed" });
+      if (!sandboxes.length) return;
+      let freed = false;
+      let ended = false;
+      for (const sandbox of sandboxes) {
+        deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1 AND subscription_id IS NULL", sandbox.id, sub.id);
+        plan = applyPlan(deps, sandbox, product, sub, known?.period_end ?? null);
+        if (PLANS[plan].units < PLANS[sandbox.plan].units) freed = true;
 
-      if (sandbox.ended_reason === "chargeback") {
-        // Stays stopped whatever Creem says next.
-      } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - EXPORT_WINDOW)) {
-        // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
-        // for support to resolve the billing; never present a blank replacement as the old disk.
-        endSandbox(deps, sandbox.id, "plan_ended");
-      } else if (isRunning && sandbox.state === "ended") {
-        // Renewed within the window: it comes back with its data, outside the capacity check.
-        deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
-      } else if (!isRunning && sandbox.state === "live") {
-        endSandbox(deps, sandbox.id, "plan_ended");
-        effects.push({ kind: "room_freed" }, { kind: "plan_ended", accountId: checkout.account_id, plan });
+        if (sandbox.ended_reason === "chargeback") {
+          // Stays stopped whatever Creem says next.
+        } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - EXPORT_WINDOW)) {
+          // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
+          // for support to resolve the billing; never present a blank replacement as the old disk.
+          endSandbox(deps, sandbox.id, "plan_ended");
+        } else if (isRunning && sandbox.state === "ended") {
+          // Renewed within the window: it comes back with its data, outside the capacity check.
+          deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
+        } else if (!isRunning && sandbox.state === "live") {
+          endSandbox(deps, sandbox.id, "plan_ended");
+          freed = true;
+          ended = true;
+        }
+        if (isRunning && sub.periodEnd !== null && sub.periodEnd > now) {
+          deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at>?",
+            sandbox.id, now - EXPORT_WINDOW);
+        }
       }
-      if (isRunning && sub.periodEnd !== null && sub.periodEnd > now) {
-        deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at>?",
-          sandbox.id, now - EXPORT_WINDOW);
-      }
+      // Said once for the subscription, however many sandboxes it bills.
+      if (freed) effects.push({ kind: "room_freed" });
+      if (ended) effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan });
     } else if (wasRunning && !isRunning) {
       effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });
     }
@@ -388,15 +400,14 @@ function applyDispute(deps: Deps, disputeId: string, subscriptionId: string): Ef
       now,
     );
     deps.db.run("UPDATE accounts SET blocked_at = ?2, blocked_reason = 'chargeback' WHERE id = ?1 AND blocked_at IS NULL", sub.account_id, now);
-    const sandbox = deps.db.get<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", subscriptionId);
     const effects: Effect[] = [{ kind: "dispute", subscriptionId }];
-    if (sandbox) {
+    let freed = false;
+    for (const sandbox of deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", subscriptionId)) {
       if (!endSandbox(deps, sandbox.id, "chargeback")) {
         deps.db.run("UPDATE sandboxes SET ended_reason = 'chargeback' WHERE id = ?1", sandbox.id);
-      } else {
-        effects.unshift({ kind: "room_freed" });
-      }
+      } else freed = true;
     }
+    if (freed) effects.unshift({ kind: "room_freed" });
     return effects;
   });
 }
@@ -517,6 +528,19 @@ async function readBack(deps: Deps, subscriptionId: string, ask: () => Promise<C
 // ---------------------------------------------------------------------------------------------
 // The account's subscriptions
 
+export interface SandboxView {
+  id: string;
+  plan: PlanId;
+  billing: Billing;
+  state: "live" | "ended" | "starting" | "ready";
+  computerKey?: string | null;
+  /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
+  exportUntil?: string | null;
+  pendingPlan: PlanId | null;
+  pendingBilling: Billing | null;
+  overCapacity: boolean;
+}
+
 export interface SubscriptionView {
   id: string;
   kind: Kind;
@@ -526,23 +550,16 @@ export interface SubscriptionView {
   periodEnd: string | null;
   /** An admin's grant: no checkout, no renewal charge, nothing to cancel or change. */
   granted: boolean;
-  sandbox: {
-    id: string;
-    plan: PlanId;
-    billing: Billing;
-    state: "live" | "ended" | "starting" | "ready";
-    computerKey?: string | null;
-    /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
-    exportUntil?: string | null;
-    pendingPlan: PlanId | null;
-    pendingBilling: Billing | null;
-    overCapacity: boolean;
-  } | null;
+  /** Its first sandbox, as before a subscription could bill several. */
+  sandbox: SandboxView | null;
+  /** Every sandbox it bills: one, or several of one plan bought in one checkout. */
+  sandboxes: SandboxView[];
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
   const product = productFor(deps.config, row.product_id);
-  const sandbox = deps.db.get<{
+  const rentals = deps.providers.enabled();
+  const sandboxes = deps.db.all<{
     id: string;
     plan: PlanId;
     billing: Billing;
@@ -550,33 +567,34 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     pending_plan: PlanId | null;
     pending_billing: Billing | null;
     over_capacity: number;
-  }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1", row.id);
-  const rentals = deps.providers.enabled();
-  const rental = rentals && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
-    "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
-  // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
-  const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
-    ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
+  }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1 ORDER BY created_at, rowid", row.id)
+    .map((sandbox): SandboxView => {
+      const rental = rentals ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
+        "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+      // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
+      const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
+        ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
+      return {
+        id: sandbox.id,
+        plan: sandbox.plan,
+        billing: sandbox.billing,
+        state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
+          row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
+        ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
+        pendingPlan: sandbox.pending_plan,
+        pendingBilling: sandbox.pending_billing,
+        overCapacity: sandbox.over_capacity === 1,
+      };
+    });
   return {
     id: row.id,
     kind: row.kind,
     status: row.status,
-    billing: product?.billing ?? sandbox?.billing ?? "monthly",
+    billing: product?.billing ?? sandboxes[0]?.billing ?? "monthly",
     periodEnd: row.period_end === null ? null : new Date(row.period_end).toISOString(),
     granted: isGranted(deps, row.id),
-    sandbox: sandbox
-      ? {
-          id: sandbox.id,
-          plan: sandbox.plan,
-          billing: sandbox.billing,
-          state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
-            row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
-          ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
-          pendingPlan: sandbox.pending_plan,
-          pendingBilling: sandbox.pending_billing,
-          overCapacity: sandbox.over_capacity === 1,
-        }
-      : null,
+    sandbox: sandboxes[0] ?? null,
+    sandboxes,
   };
 }
 
@@ -632,12 +650,14 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
   const targetId = productId(deps.config, target);
   if (targetId === row.product_id) throw new ApiError("same_plan");
 
-  const sandbox = deps.db.get<{ plan: PlanId; billing: Billing; provider: string | null }>(
+  // Every sandbox it bills runs the same plan; the first stands for them.
+  const billed = deps.db.all<{ plan: PlanId; billing: Billing; provider: string | null }>(
     `SELECT s.plan, s.billing, COALESCE(r.provider, h.provider) AS provider FROM sandboxes s
-     JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id WHERE s.subscription_id = ?1`, id);
+     JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id WHERE s.subscription_id = ?1 ORDER BY s.created_at, s.rowid`, id);
+  const sandbox = billed[0];
   // A machine whose provider can't change its size keeps its plan; the billing period can still change.
-  if (target.kind === "sandbox" && sandbox && target.plan !== sandbox.plan && sandbox.provider !== null &&
-      deps.providers.get(sandbox.provider)?.capabilities.resize === false) throw new ApiError("plan_change_unsupported");
+  if (target.kind === "sandbox" && sandbox && target.plan !== sandbox.plan &&
+      billed.some((s) => s.provider !== null && deps.providers.get(s.provider)?.capabilities.resize === false)) throw new ApiError("plan_change_unsupported");
   const upgrade = target.kind === "sandbox" && sandbox !== undefined && target.billing === sandbox.billing && PLANS[target.plan].units > PLANS[sandbox.plan].units;
   await readBack(deps, id, () => callCreem(async () => {
     if (upgrade && sandbox) {
