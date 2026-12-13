@@ -224,11 +224,27 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
 /// A conversation's agent that takes what's sent, and whose newest rows are as a test sets them.
 #[derive(Default)]
 struct Ran {
+    busy: bool,
+    line_changed: Option<tokio::sync::watch::Sender<u64>>,
+    observed: tokio::sync::Notify,
+    waiting: std::sync::Mutex<Vec<Value>>,
     sent: std::sync::Mutex<Vec<String>>,
     rows: std::sync::Mutex<Vec<Value>>,
 }
 
 impl AgentSessionSource for Ran {
+    fn running_changes(&self) -> Option<tokio::sync::watch::Receiver<Arc<std::collections::BTreeSet<String>>>> {
+        self.busy.then(|| tokio::sync::watch::channel(Arc::new([SESSION.to_owned()].into())).1)
+    }
+
+    fn current_turn<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<String>> {
+        Box::pin(async move { Ok(self.busy.then(|| "msg_work".into())) })
+    }
+
+    fn message_created<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(async move { Ok((id == "msg_work").then_some(1000)) })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -240,12 +256,27 @@ impl AgentSessionSource for Ran {
     }
 
     fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
-        Box::pin(async { Ok(Some(vec![])) })
+        Box::pin(async move {
+            let waiting = self.waiting.lock().unwrap().clone();
+            if !waiting.is_empty() {
+                self.observed.notify_one();
+            }
+            Ok(Some(waiting))
+        })
+    }
+
+    fn line_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.line_changed.as_ref().map(|watch| watch.subscribe())
     }
 
     fn put_in_line<'a>(&'a self, _: &'a str, prompt: crate::AgentLinePrompt) -> AgentCall<'a, ()> {
         Box::pin(async move {
-            self.sent.lock().unwrap().push(prompt.id);
+            if self.busy && (prompt.queue || self.line_changed.is_some()) {
+                let delivery = if prompt.queue { "queue" } else { "steer" };
+                self.waiting.lock().unwrap().push(json!({"id":prompt.id, "delivery":delivery}));
+            } else {
+                self.sent.lock().unwrap().push(prompt.id);
+            }
             Ok(())
         })
     }
@@ -780,4 +811,79 @@ async fn a_delete_given_up_on_leaves_the_queue_open() {
     drop(leaving);
     decided(true);
     keep(&engine, SESSION, "msg_after").await;
+}
+
+#[tokio::test]
+async fn busy_mail_accepted_step_is_not_reported_as_waiting() {
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran { busy: true, ..Default::default() });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    *agents.rows.lock().unwrap() = vec![json!({
+        "id":"msg_msg_work_42", "type":"assistant", "time":{"created":2000,"completed":2300},
+        "content":[{"type":"tool","id":"tool_current","name":"shell",
+            "time":{"created":2100,"ran":2200},"state":{"status":"running"}}]
+    })];
+    let letter = || LetterPrompt {
+        id: "msg_step".into(), immediate: LetterText { text: "news".into(), metadata: None },
+        when_queued: None, from: "Lead".into(), words: "news".into(), timing: LetterTiming::Step,
+    };
+    for _ in 0..2 {
+        let report = engine.deliver_letter_checked(SESSION, letter()).await.ok().unwrap();
+        assert!(matches!(report.delivery, LetterDelivery::Steered));
+        assert_eq!(report.turn_started, Some(1000));
+        let step = report.step.unwrap();
+        assert_eq!(step.id, "msg_msg_work_42");
+        assert_eq!((step.started, step.tool_started, step.command), (2000, Some(2200), true));
+    }
+    let queued = LetterPrompt { id: "msg_later".into(), timing: LetterTiming::Turn, ..letter() };
+    let report = engine.deliver_letter_checked(SESSION, queued).await.ok().unwrap();
+    assert!(matches!(report.delivery, LetterDelivery::Queued(_)));
+    assert_eq!(report.turn_started, Some(1000));
+    assert_eq!(report.step.unwrap().id, "msg_msg_work_42");
+    assert_eq!(agents.waiting.lock().unwrap()[0]["id"], "msg_later");
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_step"]);
+}
+
+#[tokio::test]
+async fn busy_mail_follows_the_steered_id_until_the_adapter_answers() {
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran {
+        busy: true,
+        line_changed: Some(tokio::sync::watch::channel(0).0),
+        ..Default::default()
+    });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    for (id, accepted) in [("msg_taken", true), ("msg_declined", false)] {
+        let letter = LetterPrompt {
+            id: id.into(), immediate: LetterText { text: "news".into(), metadata: None },
+            when_queued: None, from: "Lead".into(), words: "news".into(), timing: LetterTiming::Step,
+        };
+        let answer = async {
+            agents.observed.notified().await;
+            let mut line = agents.waiting.lock().unwrap();
+            assert_eq!(line[0]["id"], id);
+            if accepted {
+                line.clear();
+                agents.sent.lock().unwrap().push(id.into());
+            } else {
+                line[0]["delivery"] = json!("queue");
+            }
+            agents.line_changed.as_ref().unwrap().send_modify(|n| *n += 1);
+        };
+        let (report, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(engine.deliver_letter_checked(SESSION, letter), answer)
+        }).await.unwrap();
+        let report = report.ok().unwrap();
+        if accepted {
+            assert!(matches!(report.delivery, LetterDelivery::Steered));
+        } else {
+            assert!(matches!(report.delivery, LetterDelivery::Queued(_)));
+        }
+    }
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_taken"]);
+    assert_eq!(agents.waiting.lock().unwrap()[0]["id"], "msg_declined");
 }

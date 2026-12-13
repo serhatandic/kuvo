@@ -41,7 +41,7 @@ for (const [name, provider] of Object.entries(providers)) {
     await until(async () => texts(await acp.rows(target)).join("").includes("Working first"), "First turn didn't start");
     const answer = await sendLetter(acp, "Now letter");
     assert.equal(answer.status, 200, answer.text);
-    assert.equal(answer.json.delivery, "steered", answer.text);
+    assert.equal(answer.json.delivery, "queued", answer.text);
     assert.equal(heard(acp, "Now letter").length, 0);
     assert.equal(acp.sent("session/cancel").length, 0);
     acp.go("first-done");
@@ -192,7 +192,7 @@ test("Codex: a confirmed native refusal waits without stopping the running turn"
   write(path.join(codex.root, "codex-refuses-steers"), "");
   const answer = await sendLetter(codex, "Now letter");
   assert.equal(answer.status, 200, answer.text);
-  assert.equal(answer.json.delivery, "steered", answer.text);
+  assert.equal(answer.json.delivery, "queued", answer.text);
   await until(() => codex.sent("turn/steer").length === 1, "Codex never saw the steer");
   assert.equal(codex.sent("turn/start").length, 1);
   assert.equal(codex.sent("turn/interrupt").length, 0);
@@ -272,7 +272,7 @@ test("Cursor: messages for Send Now, next-step and after-turn do not cut off a r
   await until(async () => texts(await cur.rows(target)).join("").includes("Working first"), "Cursor first turn didn't start");
   const nowAns = await sendLetter(cur, "Cursor now letter");
   assert.equal(nowAns.status, 200, nowAns.text);
-  assert.equal(nowAns.json.delivery, "steered", nowAns.text);
+  assert.equal(nowAns.json.delivery, "queued", nowAns.text);
   assert.equal(cur.sent().filter(e => e.text.includes("Cursor now letter")).length, 0);
   assert.equal(cur.cancels().length, 0);
   cur.go("cursor-first-ended");

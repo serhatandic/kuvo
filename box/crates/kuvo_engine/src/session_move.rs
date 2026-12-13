@@ -432,6 +432,59 @@ impl LetterTiming {
     }
 }
 
+pub struct LetterReport {
+    pub delivery: LetterDelivery,
+    pub turn_started: Option<u64>,
+    pub step: Option<RunningStep>,
+}
+
+/// Only timing and identity leave the conversation, never the tool's arguments.
+pub struct RunningStep {
+    pub id: String,
+    pub started: u64,
+    pub tool_started: Option<u64>,
+    pub command: bool,
+}
+
+impl RunningStep {
+    async fn in_turn(source: &dyn crate::AgentSessionSource, session: &str, turn: &str) -> Option<Self> {
+        // Parallel calls can outlast several steps, and steers add user rows.
+        const PAGE: u32 = 32;
+        let prefix = format!("msg_{turn}_");
+        let mut rows = source.recent(session, PAGE).await.ok()?;
+        loop {
+            for row in &rows {
+                if row["type"] == "idle" || row["id"] == turn {
+                    return None;
+                }
+                if row["type"] != "assistant" {
+                    continue;
+                }
+                let id = row["id"].as_str()?;
+                if !id.starts_with(&prefix) {
+                    return None;
+                }
+                // Claude may close the model step before the command finishes.
+                if let Some(tool) = row["content"].as_array()?.iter().rev().find(|part| {
+                    part["type"] == "tool" && part["state"]["status"] == "running"
+                }) {
+                    return Some(Self {
+                        id: id.to_owned(),
+                        started: row["time"]["created"].as_u64()?,
+                        tool_started: tool["time"]["ran"].as_u64(),
+                        command: tool["name"] == "shell",
+                    });
+                }
+            }
+            if rows.len() < PAGE as usize {
+                return None;
+            }
+            let before = rows.last()?["id"].as_str()?;
+            rows = source.before(session, before, PAGE).await.ok()??;
+        }
+    }
+}
+
 pub enum LetterDelivery {
     Accepted,
     Steered,
@@ -525,12 +578,78 @@ impl Engine {
     ) -> Result<LetterDelivery, Refusal> {
         self.deliver_letter_checked(session, letter)
             .await
+            .map(|report| report.delivery)
             .map_err(LetterDeliveryError::refusal)
     }
 
     /// The caller of send_message needs the acceptance boundary, not just the
     /// HTTP refusal. Other callers keep their existing same-ID retry protocol.
     pub async fn deliver_letter_checked(
+        &self,
+        session: &str,
+        letter: LetterPrompt,
+    ) -> Result<LetterReport, LetterDeliveryError> {
+        let id = letter.id.clone();
+        let timing = letter.timing;
+        let delivery = self.admit_letter(session, letter).await?;
+        let mut report = LetterReport { delivery, turn_started: None, step: None };
+        if !matches!(report.delivery, LetterDelivery::Accepted)
+            || matches!(timing, LetterTiming::Legacy { .. })
+        {
+            return Ok(report);
+        }
+
+        // Admission returns before the adapter answers. Follow this ID outside
+        // the queue lock, subscribing before reading so a fast steer can't race us.
+        let Some(source) = self.agent_source() else { return Ok(report) };
+        let mut changes = source.line_changes();
+        let until = Instant::now() + Duration::from_secs(2);
+        let target = queue::Target(source.as_ref());
+        let waiting = loop {
+            let line = target.inbox(self, session).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+            let Some(item) = line.iter().find(|item| item.id == id) else {
+                if !target.has_message(self, session, &id).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?
+                {
+                    return Err(LetterDeliveryError::Accepted(fence_failure("Missing delivery receipt")));
+                }
+                break false;
+            };
+            if !item.is_queued() && timing != LetterTiming::Turn
+                && let Some(watch) = changes.as_mut()
+                && Instant::now() < until
+            {
+                if !matches!(tokio::time::timeout_at(until, watch.changed()).await, Ok(Ok(()))) {
+                    changes = None;
+                }
+                continue; // Read once more even after the deadline.
+            }
+            if item.unconfirmed {
+                return Err(LetterDeliveryError::Accepted(fence_failure("Unconfirmed handoff")));
+            }
+            break true;
+        };
+        let turn = source.current_turn(session).await.ok().flatten();
+        report.delivery = if waiting {
+            LetterDelivery::Queued("Your message is waiting in that conversation.".into())
+        } else if turn.as_deref() == Some(&id) {
+            LetterDelivery::Started
+        } else {
+            LetterDelivery::Steered
+        };
+        if let Some(turn) = turn.filter(|turn| turn != &id) {
+            let created = source.message_created(session, &turn).await.ok().flatten();
+            let step = RunningStep::in_turn(source.as_ref(), session, &turn).await;
+            if source.current_turn(session).await.ok().flatten().as_ref() == Some(&turn) {
+                report.turn_started = created;
+                report.step = step;
+            }
+        }
+        Ok(report)
+    }
+
+    async fn admit_letter(
         &self,
         session: &str,
         letter: LetterPrompt,
@@ -558,8 +677,7 @@ impl Engine {
         let outcome = || match letter.timing {
             LetterTiming::Legacy { .. } => LetterDelivery::Accepted,
             _ if !running => LetterDelivery::Started,
-            LetterTiming::Now => LetterDelivery::Steered,
-            _ => LetterDelivery::Queued(queue.letter_wait_reason(&self.home)),
+            _ => LetterDelivery::Accepted,
         };
         if saved_here {
             if queue::limit::release_ready(self, target, session, &queue).await
