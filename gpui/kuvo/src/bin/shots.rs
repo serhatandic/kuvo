@@ -4857,6 +4857,12 @@ fn stage_reply_items(stand_in: &StandIn) {
     let first = "I checked #954 first: it's under way, and #820 is done, so the list is clear.";
     let mention = |needle: &str, number: u64| { let start = first.find(needle).unwrap(); json!({ "start": start, "end": start + needle.len(), "number": number }) };
     stand_in.work_queue_mention_fixture(first, json!([mention("#954", 954), mention("#820", 820)]));
+    let next = "Moved it to In progress. Next I'll take the composer changes.\n\n- Ready to try on a narrow screen: #237, #238, #239, #240, #241 and #242.";
+    let mentions: Vec<_> = (237..=242).zip(next.match_indices('#')).map(|(number, (start, _))| {
+        stand_in.work_item_fixture(&format!("wqi_{number}"), json!({ "owner": "ses_dark", "status": "in-review" }), None);
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(next, json!(mentions));
     stand_in.add_message("ses_dark", json!({
         "type": "user", "id": "msg_ri_u1", "time": { "created": NOW - 120_000.0 },
         "text": "Where are we on the polish items? Mark the slash commands one as in progress."
@@ -4867,7 +4873,7 @@ fn stage_reply_items(stand_in: &StandIn) {
         "content": [
             { "type": "text", "text": first },
             { "type": "tool", "id": "call_ri_q", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#954", "status": "in-progress" } } },
-            { "type": "text", "text": "Moved it to In progress. Next I'll take the composer changes." }
+            { "type": "text", "text": next }
         ]
     }));
     stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_ri_end", "time": { "created": NOW - 60_000.0 }, "outcome": "succeeded" }));

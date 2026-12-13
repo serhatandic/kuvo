@@ -125,6 +125,47 @@ fn an_item_named_in_a_reply_is_a_chip_where_its_written_and_opens_the_item(cx: &
     shows_item_234(&workspace, cx);
 }
 
+#[gpui::test]
+fn only_crowded_paragraphs_and_bullets_shorten_their_item_chips(cx: &mut TestAppContext) {
+    let reply = "Next #231 and #232, with `#234`.\n\nThen #233,\n**#234** and #235.\n\n- #236\n- #237 #238 #239 #240 #241 #242";
+    let stand_in = with_turn(json!([text(reply)]));
+    for number in 231..=242 {
+        stand_in.work_item_fixture(&format!("wqi_{number}"), json!({
+            "owner": SESSION, "title": "Adding a computer that has its own Kuvo work and settings", "status": "todo"
+        }), None);
+    }
+    let mentions: Vec<_> = reply.match_indices('#').map(|(start, _)| {
+        let number = reply[start + 1..start + 4].parse::<u64>().unwrap();
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(reply, json!(mentions));
+    let (workspace, view, cx) = open(cx, stand_in);
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        view.update(cx, |_, cx| {
+            Theme::set_appearance(appearance, cx);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(480.), px(1400.)));
+        cx.run_until_parked();
+        let full = bounds(cx, "item-chip-231").unwrap();
+        for number in [231, 232, 236] {
+            assert!(bounds(cx, &format!("item-chip-{number}")).unwrap().size.width > full.size.width / 2.);
+        }
+        for number in [233, 234, 235, 237, 238, 239, 240, 241, 242] {
+            let compact = bounds(cx, &format!("item-chip-{number}")).unwrap();
+            assert!(compact.size.width < full.size.width / 2., "item {number} should be compact");
+            assert_eq!(compact.size.height, full.size.height);
+            assert!(bounds(cx, &format!("item-chip-{number}-line-1")).is_none());
+        }
+    }
+    hover(cx, "item-chip-234");
+    cx.executor().advance_clock(Duration::from_millis(320));
+    cx.run_until_parked();
+    assert!(bounds(cx, "queue-hover-title").is_some());
+    click(cx, "item-chip-234");
+    shows_item_234(&workspace, cx);
+}
+
 /// The user's (12-04): a chip whose label is wider than the line ran onto the next line with its box
 /// left behind on the first, the words after it running into it. It's a box on each line it's on,
 /// each round its own part of the label, and the words after it stay outside.

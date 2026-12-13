@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
+- When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.

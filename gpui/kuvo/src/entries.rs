@@ -973,7 +973,7 @@ fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::Inline
     let c = &cx.theme().colors;
     let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, c.text_muted));
     let mut items: Vec<(Range<usize>, kuvo_ui::selection::ItemOverlay)> = match (inline, &runs) {
-        (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| Some((label.range, draw(label.number, cx)?))).collect(),
+        (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| draw(&label, cx).map(|overlay| (label.range, overlay))).collect(),
         _ => Vec::new(),
     };
     for name in names {
