@@ -1043,17 +1043,30 @@ async fn late_task_end_scenario(root: PathBuf) {
     let before = holder(&runtime).await;
     runs.hand_over(Default::default()).await.unwrap();
     assert!(agents.prepare_replacement().await.is_empty());
+    // Make the late frame the next resident's responsibility, even on a slow machine.
+    fs::write(root.join("end-late-task"), "go").unwrap();
+    let journal = root
+        .join("run/agents/hold")
+        .join(format!("{}.journal", before.id));
+    while !fs::read_to_string(&journal)
+        .is_ok_and(|text| text.contains("late fixture task completed"))
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let (runtime, agents, runs) = open_resident(&root).await;
     let store = runtime.sessions();
     let mut events = runs.events();
     let after = holder(&runtime).await;
     assert_eq!((before.pid, before.child), (after.pid, after.child));
     assert_ne!(before.generation, after.generation);
-    while !store.background().work(false).contains_key(SESSION) {
+    while holder(&runtime)
+        .await
+        .meta
+        .get("claudeTasks")
+        .is_some_and(|tasks| tasks["live"].as_array().is_some_and(|ids| !ids.is_empty()))
+    {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-
-    fs::write(root.join("end-late-task"), "go").unwrap();
     // A second continuation would hold the work until its own turn ended.
     while store.background().work(false).contains_key(SESSION) {
         tokio::time::sleep(Duration::from_millis(10)).await;
