@@ -397,14 +397,18 @@ pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
 }
 
 pub fn open_payload(path: &Path) -> io::Result<File> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        GetFileInformationByHandle,
-    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    single_file(file)
+}
+
+fn single_file(file: File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+    };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file is open and info is valid writable storage for its metadata.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
@@ -591,3 +595,56 @@ pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> 
         };
     }
 }
+
+/// Deny sharing and mark the verified handle itself for deletion. Keep every parent pinned.
+pub fn remove_idle_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+) -> io::Result<bool> {
+    use std::path::Component;
+    use windows_sys::Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        Storage::FileSystem::{
+            FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FileDispositionInfo,
+        },
+    };
+    let mut path = anchor.to_owned();
+    let mut held = Vec::new();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        held.push(hold_directory(&path)?);
+        path.push(name);
+    }
+    let file = match OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(false),
+        result => result?,
+    };
+    let file = single_file(file)?;
+    if &opened_file_stamp(&file)? != expected {
+        return Ok(false);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the exclusive handle and its disposition are live through the call.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+pub use publish_new as place_exclusive;

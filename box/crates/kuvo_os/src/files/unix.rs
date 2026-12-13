@@ -539,3 +539,274 @@ pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> 
         return Ok(());
     }
 }
+
+/// Keep the directory pinned through unlink. Never recurse or follow a replacement link.
+pub fn remove_idle_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+) -> io::Result<bool> {
+    remove_after_check(anchor, relative, expected, idle, |_| Ok(()))
+}
+
+fn remove_after_check(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+    before_unlink: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
+) -> io::Result<bool> {
+    use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags};
+    use std::path::Component;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory = flags | OFlags::DIRECTORY;
+    let nofollow = AtFlags::SYMLINK_NOFOLLOW;
+    let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut parent = rfs::open(anchor, directory, Mode::empty())?;
+    let root = rfs::fstat(&parent)?;
+    // Keep every directory open. A replacement ancestor can contain the very
+    // same downloads directory, so checking only its final inode isn't enough.
+    let mut parents = Vec::new();
+    for part in relative
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .components()
+    {
+        let Component::Normal(part) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let child = rfs::openat(&parent, part, directory, Mode::empty())?;
+        parents.push((parent, part, rfs::fstat(&child)?));
+        parent = child;
+    }
+    let same_directory = |current: rfs::Stat, pinned: &rfs::Stat| {
+        FileType::from_raw_mode(current.st_mode) == FileType::Directory
+            && current.st_dev == pinned.st_dev
+            && current.st_ino == pinned.st_ino
+    };
+    let still_here = || -> io::Result<bool> {
+        if !same_directory(rfs::statat(rfs::CWD, anchor, nofollow)?, &root) {
+            return Ok(false);
+        }
+        for (fd, part, pinned) in &parents {
+            if !same_directory(rfs::statat(fd, *part, nofollow)?, pinned) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
+        Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
+    };
+    let meta = open(name)?.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || &stamp(&meta) != expected
+        || !idle(&anchor.join(relative), expected)?
+    {
+        return Ok(false);
+    }
+    // Unix unlinks by name. Claim this entry under a private random name first,
+    // so a writer reopening the original name cannot lose the new file. Recheck
+    // the claimed inode and its users. Restore without replacing on any doubt.
+    use std::io::Read;
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    let private = format!(".kuvo-remove-{}", hex::encode(nonce));
+    let move_entry = |from: &std::ffi::OsStr, to: &std::ffi::OsStr| {
+        rfs::renameat_with(&parent, from, &parent, to, rfs::RenameFlags::NOREPLACE)
+    };
+    if !still_here()? {
+        return Ok(false);
+    }
+    move_entry(name, private.as_ref())?;
+    let remove = || -> io::Result<bool> {
+        let moved = open(private.as_ref())?.metadata()?;
+        let mut after = stamp(&moved);
+        after.changed_ns = expected.changed_ns; // rename changes ctime
+        if !moved.is_file()
+            || moved.nlink() != 1
+            || &after != expected
+            || !idle(&anchor.join(relative).with_file_name(&private), expected)?
+        {
+            return Ok(false);
+        }
+        let now = open(private.as_ref())?.metadata()?;
+        if now.nlink() != 1 || stamp(&now) != stamp(&moved) {
+            return Ok(false);
+        }
+        before_unlink(private.as_ref())?;
+        if !still_here()? {
+            return Ok(false);
+        }
+        // Check and unlink the same private name relative to the same descriptor.
+        let entry = rfs::statat(&parent, private.as_str(), nofollow)?;
+        if FileType::from_raw_mode(entry.st_mode) != FileType::RegularFile
+            || entry.st_nlink != 1
+            || entry.st_dev as u64 != now.dev()
+            || entry.st_ino != now.ino()
+        {
+            return Ok(false);
+        }
+        rfs::unlinkat(&parent, private.as_str(), AtFlags::empty())?;
+        Ok(true)
+    };
+    let result = remove();
+    if !matches!(result, Ok(true)) {
+        move_entry(private.as_ref(), name)?;
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn idle(path: &Path, _: &super::FileStamp) -> io::Result<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn proc_listpidspath(
+            kind: u32,
+            info: u32,
+            path: *const libc::c_char,
+            flags: u32,
+            buffer: *mut libc::c_void,
+            size: i32,
+        ) -> i32;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let mut pid = 0i32;
+    // SAFETY: a live C path and space for one pid. PROC_ALL_PIDS, include even readers.
+    let bytes = unsafe {
+        proc_listpidspath(
+            1,
+            0,
+            path.as_ptr(),
+            0,
+            (&raw mut pid).cast(),
+            size_of::<i32>() as i32,
+        )
+    };
+    Ok(bytes == 0)
+}
+
+#[cfg(target_os = "linux")]
+fn idle(_: &Path, expected: &super::FileStamp) -> io::Result<bool> {
+    // Chrome runs as this account. Check by inode, including descriptors opened before a rename.
+    for process in fs::read_dir("/proc")? {
+        let process = process?;
+        if process
+            .file_name()
+            .to_string_lossy()
+            .parse::<u32>()
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(meta) = process.metadata() else {
+            continue;
+        };
+        // SAFETY: geteuid takes no arguments.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            continue;
+        }
+        let descriptors = match fs::read_dir(process.path().join("fd")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        for entry in descriptors {
+            match fs::metadata(entry?.path()) {
+                Ok(m) if m.dev() == expected.device && u128::from(m.ino()) == expected.file => {
+                    return Ok(false);
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn download_folder_moved_during_idle_check_is_not_cleaned() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
+    let folder = home.join("browser/downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder).unwrap();
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "mine").unwrap();
+    let expected = file_stamp(&home.join(name)).unwrap();
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |path, _| {
+            if path != home.join(name) {
+                // A folder move during the second open-file check.
+                fs::rename(&folder, &outside)?;
+                fs::create_dir(&folder)?;
+            }
+            Ok(true)
+        },
+        |_| Ok(()),
+    );
+    assert!(!matches!(result, Ok(true)));
+    assert_eq!(fs::read(outside.join("report")).unwrap(), b"mine");
+}
+
+#[test]
+fn download_directory_swap_after_check_preserves_both_files() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path();
+    let folder = home.join("browser/downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder)?;
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "original")?;
+    let expected = file_stamp(&home.join(name))?;
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |_, _| Ok(true),
+        |private| {
+            fs::rename(&folder, &outside)?;
+            fs::create_dir(&folder)?;
+            fs::write(folder.join(private), "replacement")
+        },
+    )?;
+    assert!(!result);
+    assert_eq!(fs::read(outside.join("report"))?, b"original");
+    let replacement = fs::read_dir(folder)?.next().unwrap()?;
+    assert_eq!(fs::read(replacement.path())?, b"replacement");
+    Ok(())
+}
+
+#[test]
+fn download_parent_swap_preserving_the_downloads_inode_stops_removal() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path();
+    let browser = home.join("browser");
+    let folder = browser.join("downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder)?;
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "original")?;
+    let expected = file_stamp(&home.join(name))?;
+    let result = remove_after_check(
+        home,
+        name,
+        &expected,
+        |path, _| {
+            if path != home.join(name) {
+                fs::rename(&browser, &outside)?;
+                fs::create_dir(&browser)?;
+                fs::rename(outside.join("downloads"), &folder)?;
+            }
+            Ok(true)
+        },
+        |_| Ok(()),
+    )?;
+    assert!(!result);
+    assert_eq!(fs::read(home.join(name))?, b"original");
+    Ok(())
+}
