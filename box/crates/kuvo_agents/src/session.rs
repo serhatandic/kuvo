@@ -501,7 +501,42 @@ pub struct TurnError {
     pub limit: Option<Limit>,
 }
 
+impl std::fmt::Display for TurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TurnError {}
+
 impl TurnError {
+    /// A plan refusal won't go away at a usage reset. Prefer the adapter's
+    /// code. Older agents sometimes supply only a generic failure and prose.
+    pub(crate) fn billing(code: Option<&str>, status: Option<u16>, words: &str) -> Option<Self> {
+        let code = code.unwrap_or_default().to_ascii_lowercase();
+        let refused = status == Some(402) || match code.as_str() {
+            "billing_error" | "billingerror" | "provider.billing" | "payment_required"
+            | "paymentrequired" | "subscription_required" | "subscription_expired"
+            | "insufficient_credits" | "insufficient_quota" => true,
+            "" | "unknown" | "other" | "provider.unknown" | "invalid_request"
+            | "api_error" | "error" if !matches!(status, Some(401 | 429)) => {
+                let lower = words.to_ascii_lowercase().replace('’', "'");
+                lower.contains("can't use your claude subscription")
+                    || lower.contains("payment is past due")
+                    || lower.contains("subscription_required")
+                    || lower.contains("your subscription has expired")
+                    || lower.contains("credit balance is too low")
+            }
+            _ => false,
+        };
+        refused.then(|| Self {
+            kind: kuvo_store::plan_refusal::KIND.into(),
+            message: "This account’s plan is inactive.".into(),
+            status,
+            limit: None,
+        })
+    }
+
     /// As clients read it: `{type, message, status?, limit?}`.
     pub fn reason(&self) -> Value {
         let mut reason = serde_json::json!({"type":self.kind,"message":self.message});

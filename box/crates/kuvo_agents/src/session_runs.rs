@@ -285,6 +285,20 @@ struct Live {
     compacting: bool,
 }
 
+/// The account the turn actually ran on, even if another model was
+/// selected while it ran. Settings watches the integration feed.
+fn note_plan(run: &std::path::Path, provider: &str, outcome: &Outcome, feed: &crate::feed::Feed) {
+    let refused = match outcome {
+        Outcome::Failed(error) if error.kind == kuvo_store::plan_refusal::KIND => true,
+        Outcome::Succeeded => false,
+        _ => return,
+    };
+    if kuvo_store::plan_refusal::active(run, provider) != refused {
+        kuvo_store::plan_refusal::set(run, provider, refused);
+        feed.emit("integration.updated", serde_json::json!({"integrationID":provider}));
+    }
+}
+
 /// What a conversation is doing now.
 #[derive(Default)]
 enum Doing {
@@ -2469,6 +2483,10 @@ impl Service {
             && !live.compacting
         {
             let model = &live.turn.control().model.provider;
+            let run = self.settings.home.join("run");
+            if let Ok(Some(outcome)) = &result {
+                note_plan(&run, model, outcome, self.agents.feed());
+            }
             if crate::accounts::Provider::of_model(model)
                 .is_some_and(|provider| provider.kind != crate::accounts::AgentKind::OpenCode)
             {
@@ -3211,4 +3229,26 @@ fn stopped() -> io::Error {
         ErrorKind::BrokenPipe,
         "The resident's coding-agent sessions are stopping.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_success_on_the_same_account_clears_a_plan_stop() {
+        let run = tempfile::tempdir().unwrap();
+        let feed = crate::feed::Feed::default();
+        let mut settings = feed.subscribe();
+        let provider = "claude-code";
+        let refused = crate::session::TurnError::billing(Some("billing_error"), None, "").unwrap();
+        note_plan(run.path(), provider, &Outcome::Failed(refused), &feed);
+        assert_eq!(settings.try_recv().unwrap().data["integrationID"], provider);
+        note_plan(run.path(), provider, &Outcome::Interrupted, &feed);
+        note_plan(run.path(), "claude-code@5e9389de", &Outcome::Succeeded, &feed);
+        assert!(kuvo_store::plan_refusal::active(run.path(), provider));
+        note_plan(run.path(), provider, &Outcome::Succeeded, &feed);
+        assert!(!kuvo_store::plan_refusal::active(run.path(), provider));
+        assert_eq!(settings.try_recv().unwrap().data["integrationID"], provider);
+    }
 }
