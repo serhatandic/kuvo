@@ -97,6 +97,7 @@ test("native packs sign together with a separately signed stored bridge", t => {
   assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), signedBytes]),
     crypto.createPublicKey(privateKey), Buffer.from(record.signature, "base64")));
   const manifest = JSON.parse(signedBytes);
+  assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
   assert.equal(manifest.launch, "rust");
   assert.equal(manifest.bridge, bridge);
   assert.equal(manifest.pack.sha256, manifest.packs["aarch64-apple-darwin"].sha256);

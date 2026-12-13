@@ -525,7 +525,7 @@ const key = crypto.createPublicKey({ key: Buffer.concat([
 assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key, Buffer.from(envelope.signature, "base64")));
 assert.equal(manifest.version, version);
 assert.equal(manifest.spreads, true);
-assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 15 * 60_000);
+assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
 assert.equal(manifest.pack.url, `${base}/box-${version}.tar.gz`);
 assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFileSync(packFile)).digest("hex"));
 // The Rust release built from the version's folders: every target's pack and the bridge's, served

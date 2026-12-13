@@ -707,7 +707,7 @@ EOF
     [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $COMMIT): the beta channel's fixed tag")
     [[ "$beta_state" != draft ]] || die "the beta tag's release is a draft: it has to be published. Nothing was done."
     for name in KuvoCode.dmg KuvoSetup-x64.exe KuvoSetup-arm64.exe appcast.xml boxes.json install.sh; do
-        if [[ "$name" == boxes.json ]]; then plan+=("sign boxes.json as published now (computers switch 15 minutes later), and put it on beta")
+        if [[ "$name" == boxes.json ]]; then plan+=("sign boxes.json as published now (each computer switches when ready), and put it on beta")
         else plan+=("put $name on beta (uploaded beside it, checked, then renamed in place of the one there)"); fi
     done
     plan+=("check the release from its links, as a computer sees it")

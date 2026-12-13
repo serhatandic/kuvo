@@ -57,9 +57,8 @@ function signedAlready(file) {
 if (process.argv[2] === "--schedule") {
   if (process.argv.length !== 4) throw new Error("Give the signed manifest and its release signing key.");
   const { body, print } = signedAlready(process.argv[3]);
-  const published = new Date();
-  body.released = published.toISOString();
-  body.switchAt = new Date(published.getTime() + 15 * 60_000).toISOString();
+  body.released = new Date().toISOString();
+  body.switchAt = body.released;
   print();
   process.exit(0);
 }
@@ -214,13 +213,12 @@ if (targets.length) {
 // (box/resources/install/kuvo-install reads this with `sed`, on a computer with nothing to parse JSON
 // yet: one line, with `version`, `engine` and `sha256` each named once, and each system's builds
 // as objects of `url` and `integrity`. Keep it so, or change that script with it.)
-const published = new Date();
-const switchAt = new Date(published.getTime() + 15 * 60_000).toISOString();
+const published = new Date().toISOString();
 const manifest = Buffer.from(JSON.stringify({
   kuvo: "box/1",
   version,
-  released: published.toISOString(),
-  switchAt,
+  released: published,
+  switchAt: published,
   engine: box.engine,
   ...(layout ? { layout: Number(layout[1]) } : {}),
   linux: box.linux,
