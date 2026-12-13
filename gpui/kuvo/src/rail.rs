@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
+use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardFreshness, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
@@ -408,7 +408,17 @@ impl Rings {
     fn grey_on_time(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         let arcs = self.rail.iter().flatten().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now);
-        let next = arcs.chain(self.accounts.iter().flatten().filter_map(|account| account.next_old_at(now))).min_by(f64::total_cmp);
+        let deadlines = self.accounts.iter().flatten().filter_map(|account| account.next_old_at(now));
+        // While the card is open, tick the ages even when no more answers arrive.
+        let ages = self.card.and_then(|ix| self.rail.as_ref()?.get(ix)).into_iter()
+            .flat_map(|item| &item.rows)
+            .filter_map(|id| self.accounts.as_ref()?.iter().find(|row| row.id.as_ref() == Some(id)))
+            .filter_map(|account| account.card.as_ref())
+            .flat_map(|card| &card.lines)
+            .filter(|line| line.fresh_until.is_none_or(|until| until <= now))
+            .filter_map(|line| time::relative(line.age.as_ref()?.at?, now, time::Direction::Past).changes_at)
+            .map(|at| at as f64);
+        let next = arcs.chain(deadlines).chain(ages).min_by(f64::total_cmp);
         self.greying = next.map(|until| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis((until - now).ceil() as u64)).await;
@@ -772,6 +782,7 @@ impl Rings {
             if self.card.is_some() {
                 if self.card != Some(ix) {
                     self.card = Some(ix);
+                    self.grey_on_time(cx);
                     self.forget_selection();
                     self.read_pin_receipt(cx);
                 }
@@ -782,6 +793,7 @@ impl Rings {
                     this.update(cx, |this, cx| {
                         if this.on_ring == Some(ix) {
                             this.card = Some(ix);
+                            this.grey_on_time(cx);
                             this.forget_selection();
                             this.read_pin_receipt(cx);
                             cx.notify();
@@ -902,6 +914,7 @@ impl Rings {
         self.forget_selection();
         self.on_ring = None;
         self.card = Some(ix);
+        self.grey_on_time(cx);
         self.more = ix >= self.drawn;
         self.select_account(row.to_owned(), cx);
         true
@@ -1424,7 +1437,7 @@ fn tone_color(tone: CardTone, cx: &App) -> Option<Hsla> {
     }
 }
 
-/// A word as written here: its text, then its moment in this computer's time.
+/// Age words put the duration before the suffix.
 ///
 /// The box's words whole, where it sends them. Once a countdown or an age has changed since, it's
 /// counted on from its moment by the same rule until the box is read again.
@@ -1436,6 +1449,11 @@ pub(crate) fn written(word: &CardWord, now: f64) -> String {
     match word.at {
         Some(at) if word.written_as.as_deref() == Some("date") => format!("{}{}", word.text, time::date(at, now)),
         Some(at) if word.written_as.as_deref() == Some("in") => format!("{}{}", word.text, time::relative(at, now, time::Direction::Future).short),
+        Some(at) if word.written_as.as_deref() == Some("age") => {
+            let age = time::relative(at, now, time::Direction::Past);
+            let short = if now - at < 60_000. { "<1m" } else { &age.short };
+            format!("{short}{}", word.text)
+        }
         Some(at) if word.written_as.as_deref() == Some("ago") => format!("{}{}", word.text, time::relative(at, now, time::Direction::Past).words),
         Some(at) if word.written_as.as_deref() == Some("day") => format!("{}{}", word.text, time::day_at(at, now)),
         Some(at) => format!("{}{}", word.text, time::moment(at, now)),
@@ -1630,8 +1648,8 @@ fn ledger_row() -> gpui::Div {
 }
 
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
-/// the box says it ("Updated 3m ago"; where they aren't current, when they're from, as a bare
-/// faint time), and its ↻, which reads them again (turning while it does).
+/// the box says it ("Updated 3m ago" or "1 of 4 limits current"), and its ↻, which reads
+/// them again (turning while it does).
 fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<String>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
@@ -1689,12 +1707,23 @@ fn resets_of(line: &CardLine, now: f64) -> Option<String> {
     line.resets.as_ref().map(|word| written(word, now))
 }
 
+fn freshness(card: &Card, now: f64) -> Option<&CardFreshness> {
+    card.freshness.iter().rev().find(|words| words.at <= now)
+}
+
+fn line_stale(account: &Account, line: &CardLine, now: f64) -> bool {
+    if account.card.as_ref().is_some_and(|card| !card.freshness.is_empty()) {
+        return line.stale || line.fresh_until.is_none_or(|until| now >= until);
+    }
+    // Before per-line deadlines, only the two ring windows had one.
+    line.stale || account.each_ring().any(|ring| ring.window == line.window && ring.current_at(now) == Some(false))
+}
+
 /// A window's bar, % and reset columns, coloured as the box says it stands; an old reading muted.
 /// Named for tests from `prefix`: its bar "…-muted" or "…-toned", its % "…-percent-<how>".
 fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx: &App) -> Vec<AnyElement> {
     let c = cx.theme().colors.clone();
-    // (Old as the box said it, or its ring's reading went past its `freshUntil` since.)
-    let stale = line.stale || account.each_ring().any(|ring| ring.window == line.window && ring.current_at(now) == Some(false));
+    let stale = line_stale(account, line, now);
     let bar_selector = format!("{prefix}-{}", if stale { "muted" } else { "toned" });
     // (Started over since it was read: the box's words in the numbers' place.)
     if account.windows.iter().any(|window| window.id == line.window && window.expired) {
@@ -1750,9 +1779,9 @@ fn group_heading(account: &Account, lead: &str, first: &CardLine, cx: &App) -> A
 /// A window's name as its row says it: under a heading, its span alone, set in from it; else its
 /// lead and its span, the lead shortened first where the row is too narrow for both, so the span
 /// always shows ("Claude and… · 5-hour"); else its title.
-fn window_name(line: &CardLine, cx: &App) -> gpui::Div {
+fn window_name(line: &CardLine, stale: bool, cx: &App) -> gpui::Div {
     let c = cx.theme().colors.clone();
-    let color = if line.stale { c.text_muted } else { c.text };
+    let color = if stale { c.text_muted } else { c.text };
     let name = div().flex_1().min_w_0().overflow_hidden().text_color(color);
     match (line.lead.as_deref(), line.span.as_deref()) {
         (Some(_), Some(span)) if line.grouped => name.child(div().pl(GROUP_INDENT).truncate().child(span.to_owned())),
@@ -1768,9 +1797,23 @@ fn window_name(line: &CardLine, cx: &App) -> gpui::Div {
 fn window_row(account: &Account, line: &CardLine, now: f64, cx: &App) -> AnyElement {
     let prefix = format!("card-{}-line-{}", account_key(account), line.window);
     let selector = prefix.clone();
+    let stale = line_stale(account, line, now);
+    let label = account.card.as_ref().and_then(|card| freshness(card, now)).and_then(|words| {
+        if stale {
+            line.age.as_ref().map(|age| written(age, now))
+        } else {
+            words.current.clone()
+        }
+    });
+    let c = cx.theme().colors.clone();
     ledger_row()
         .debug_selector(move || selector)
-        .child(window_name(line, cx))
+        .child(window_name(line, stale, cx))
+        .children(label.map(|text| {
+            let selector = format!("{prefix}-freshness-{text}");
+            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption)
+                .text_color(if stale { c.text_muted } else { c.text }).child(text)
+        }))
         .children(window_columns(account, line, &prefix, now, cx))
         .into_any_element()
 }
@@ -1801,7 +1844,8 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: boo
     let columns: Vec<AnyElement> = shown.map(|line| window_columns(account, line, &prefix, now, cx)).unwrap_or_default();
     // (Nothing to count yet, or not now: the box's words for why, in the numbers' place; selected,
     // its details say them in full.)
-    let note = card.note.clone().filter(|_| !selected && shown.is_none() && action.is_none());
+    let note = card.note.clone().or_else(|| freshness(card, now).map(|words| words.header.clone()))
+        .filter(|_| !selected && shown.is_none() && action.is_none());
     let tip: Option<String> = (!card.tip.is_empty()).then(|| card.tip.iter().map(|word| written(word, now)).collect());
     let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
     let note_selector = format!("{prefix}-note");
@@ -1954,11 +1998,21 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
 /// foot naming what needs you.
 fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let rows = window_rows(account, &card.lines, now, cx);
+    let status = freshness(card, now);
+    let old = if status.is_none() { bare_time(card, now) } else { None };
+    let updated = status.map(|words| words.header.clone()).or_else(|| {
+        // Older boxes dated mixed cards from their newest reading.
+        if card.lines.iter().any(|line| line_stale(account, line, now)) {
+            None
+        } else {
+            first_written(&card.updated, now)
+        }
+    });
     let rest = account_rest(account, card, now, state, true, cx);
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&account.service, card.title.clone(), bare_time(card, now), first_written(&card.updated, now), None, state.refreshing, cx))
+        .child(ledger_head(&account.service, card.title.clone(), old, updated, None, state.refreshing, cx))
         .children(rows)
         .children(rest)
         .children(ledger_foot(&card.insights, &[(account, card)], now, cx))
@@ -1998,10 +2052,18 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
     }
     let details: Vec<AnyElement> = marked.iter().map(|(account, card, _)| plan_details(account, card, now, state, cx)).collect();
     let scroll = format!("ledger-rows-{}", item.key);
+    let updated = marked.get(selected).and_then(|(_, card, _)| freshness(card, now))
+        .map(|words| words.header.clone()).or_else(|| {
+            if marked.iter().any(|(account, card, _)| card.lines.iter().any(|line| line_stale(account, line, now))) {
+                None
+            } else {
+                first_written(&item.updated, now)
+            }
+        });
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.pin_said.clone(), state.refreshing, cx))
+        .child(ledger_head(&service, item.title.clone(), None, updated, state.pin_said.clone(), state.refreshing, cx))
         // (Past six, the list scrolls: its height is the same whichever is selected.)
         .child(
             div()

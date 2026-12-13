@@ -1,0 +1,248 @@
+// The real store and its deletion, with stand-in files under a managed account's home in a
+// disposable folder. Never the default accounts: their homes are the user's own.
+use super::*;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const ID: &str = "ses_kuvo";
+const OTHER: &str = "ses_other";
+const FIRST: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SECOND: &str = "22222222-2222-4222-8222-222222222222";
+const THIRD: &str = "33333333-3333-4333-8333-333333333333";
+const WORK: &str = "codex-cli@work";
+const HOME: &str = "codex-cli@home";
+
+fn put(path: &Path, data: impl AsRef<[u8]>) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+}
+
+fn box_home() -> (tempfile::TempDir, SessionStore) {
+    let home = tempfile::tempdir().unwrap();
+    accounts(home.path(), &["work", "home"]);
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    (home, store)
+}
+
+fn accounts(home: &Path, ids: &[&str]) {
+    let listed: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"kind":"codex","id":id,"folder":format!("codex/accounts/{id}")}))
+        .collect();
+    put(&home.join("agents/accounts.json"), json!(listed).to_string());
+}
+
+/// Codex's own file of its thread `native`, in that account's home.
+fn rollout(home: &Path, account: &str, native: &str) -> PathBuf {
+    let file = home.join(format!(
+        "agents/codex/accounts/{account}/sessions/2026/12/02/rollout-2026-12-02T13-00-00-{native}.jsonl"
+    ));
+    put(&file, "native");
+    file
+}
+
+async fn create(store: &SessionStore, id: &str) {
+    let header = json!({"id":id,"location":{"directory":"/work"},
+        "model":{"providerID":WORK,"id":"test"},"time":{"created":1,"updated":1}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    store
+        .write_messages(id, vec![json!({"type":"user","id":format!("msg_{id}"),"text":"A request"})])
+        .await
+        .unwrap();
+}
+
+fn codex(native: &str) -> Map<String, Value> {
+    json!({"codexThread":native}).as_object().unwrap().clone()
+}
+
+async fn fresh(store: &SessionStore, id: &str, provider: &str, native: &str) {
+    assert!(store.save_fresh_state(id, provider, codex(native)).await.unwrap());
+}
+
+fn record(home: &Path, id: &str) -> PathBuf {
+    home.join("agents/sessions").join(id).join("agent.json")
+}
+
+fn saved(home: &Path, id: &str) -> Value {
+    serde_json::from_slice(&fs::read(record(home, id)).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_takes_the_threads_it_had_before_starting_fresh() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    let ours = [FIRST, SECOND, THIRD].map(|native| {
+        (native, rollout(home.path(), "work", native))
+    });
+    let terminal = rollout(home.path(), "work", "44444444-4444-4444-8444-444444444444");
+    for (native, _) in &ours {
+        fresh(&store, ID, WORK, native).await;
+    }
+    // Saving the same thread again isn't a fresh start.
+    assert!(store.save_state(ID, WORK, codex(THIRD)).await.unwrap());
+    assert_eq!(
+        saved(home.path(), ID)[KEY],
+        json!([{"provider":WORK,"id":FIRST},{"provider":WORK,"id":SECOND}])
+    );
+    // Starting fresh itself removes nothing, and the conversation's own messages stay.
+    assert!(ours.iter().all(|(_, file)| file.exists()));
+    let page = store
+        .message_page(ID, None, 10, crate::session_store::MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.messages[0]["text"], "A request");
+    assert!(store.delete(ID).await.unwrap());
+    for (_, file) in &ours {
+        assert!(!file.exists(), "left {}", file.display());
+    }
+    assert!(terminal.exists(), "a thread no conversation here had stays");
+}
+
+#[tokio::test]
+async fn a_thread_another_conversation_names_stays_until_the_last_of_them_goes() {
+    for other_has_it_now in [true, false] {
+        let (home, store) = box_home();
+        create(&store, ID).await;
+        create(&store, OTHER).await;
+        let shared = rollout(home.path(), "work", FIRST);
+        fresh(&store, ID, WORK, FIRST).await;
+        fresh(&store, ID, WORK, SECOND).await;
+        fresh(&store, OTHER, WORK, &FIRST.to_ascii_uppercase()).await;
+        if !other_has_it_now {
+            fresh(&store, OTHER, WORK, THIRD).await;
+        }
+        assert!(store.native_id_is_shared(OTHER, AgentKind::Codex, FIRST).await.unwrap());
+        assert!(store.delete(ID).await.unwrap());
+        assert!(shared.exists(), "the other conversation names it");
+        // (Saved as the first one had it: file names keep the maker's own case.)
+        fresh(&store, OTHER, WORK, FIRST).await;
+        assert!(store.delete(OTHER).await.unwrap());
+        assert!(!shared.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_thread_taken_up_again_is_the_current_one_not_an_earlier_one() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    for native in [FIRST, SECOND, FIRST] {
+        fresh(&store, ID, WORK, native).await;
+    }
+    assert_eq!(
+        saved(home.path(), ID)[KEY],
+        json!([{"provider":WORK,"id":SECOND}])
+    );
+    let files = [FIRST, SECOND].map(|native| rollout(home.path(), "work", native));
+    assert!(store.delete(ID).await.unwrap());
+    assert!(files.iter().all(|file| !file.exists()));
+}
+
+#[tokio::test]
+async fn an_earlier_thread_is_looked_for_only_in_the_account_that_held_it() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    let held = rollout(home.path(), "work", FIRST);
+    let same_id_elsewhere = rollout(home.path(), "home", FIRST);
+    fresh(&store, ID, WORK, FIRST).await;
+    fresh(&store, ID, WORK, SECOND).await;
+    fresh(&store, ID, HOME, THIRD).await;
+    assert!(store.delete(ID).await.unwrap());
+    assert!(!held.exists());
+    assert!(same_id_elsewhere.exists());
+
+    // An account that's no longer here says nothing about whose files are left.
+    create(&store, OTHER).await;
+    let removed = rollout(home.path(), "work", FIRST);
+    fresh(&store, OTHER, WORK, FIRST).await;
+    fresh(&store, OTHER, WORK, SECOND).await;
+    accounts(home.path(), &["home"]);
+    assert!(store.delete(OTHER).await.unwrap());
+    assert!(removed.exists());
+    assert!(same_id_elsewhere.exists());
+}
+
+#[tokio::test]
+async fn an_undo_that_drops_the_slot_keeps_its_thread_and_a_rollback_takes_it_up_again() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let folder = home.path().join("agents/sessions").join(ID);
+    let before = saved(home.path(), ID);
+    let header = super::super::read_header(&folder, ID).unwrap().unwrap();
+    let mut agent = before.as_object().unwrap().clone();
+    let cut = super::super::CutRows {
+        removed: vec![json!({"id":"msg_ses_kuvo","type":"user"})],
+        kept_last: None,
+        legacy_provider: None,
+    };
+    super::super::cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+    assert_eq!(agent["threads"], json!({}));
+    assert_eq!(agent[KEY], json!([{"provider":WORK,"id":FIRST}]));
+    fs::write(record(home.path(), ID), serde_json::to_vec(&agent).unwrap()).unwrap();
+
+    // An edit that didn't settle puts the record back as it was.
+    let journal = json!({"directory":"/work","paths":[],"agent":before,"rows":[]});
+    put(&folder.join("edit-resend-v1.json"), journal.to_string());
+    store.recover_edit(ID).await.unwrap();
+    assert_eq!(saved(home.path(), ID), before);
+
+    // The cut stands this time, and a new thread follows it.
+    fs::write(record(home.path(), ID), serde_json::to_vec(&agent).unwrap()).unwrap();
+    fresh(&store, ID, WORK, SECOND).await;
+    let files = [FIRST, SECOND].map(|native| rollout(home.path(), "work", native));
+    assert!(store.delete(ID).await.unwrap());
+    assert!(files.iter().all(|file| !file.exists()));
+}
+
+#[tokio::test]
+async fn a_moved_conversation_leaves_its_earlier_threads_alone() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    let files = [FIRST, SECOND].map(|native| rollout(home.path(), "work", native));
+    fresh(&store, ID, WORK, FIRST).await;
+    fresh(&store, ID, WORK, SECOND).await;
+    assert!(store.retire_moved(ID).await.unwrap());
+    assert!(files.iter().all(|file| file.exists()));
+}
+
+#[tokio::test]
+async fn an_unreadable_list_of_earlier_threads_removes_none_of_them() {
+    let (home, store) = box_home();
+    let files = [FIRST, SECOND].map(|native| rollout(home.path(), "work", native));
+    for (id, native) in [(ID, FIRST), (OTHER, SECOND)] {
+        create(&store, id).await;
+        fresh(&store, id, WORK, native).await;
+    }
+    let mut unreadable = saved(home.path(), OTHER);
+    unreadable[KEY] = json!([{"provider":WORK}]);
+    put(&record(home.path(), OTHER), unreadable.to_string());
+    // It may name any thread here, so nobody's goes while it's there.
+    assert!(store.delete(ID).await.unwrap());
+    assert!(files[0].exists());
+    // Its own conversation still goes, with the thread its slot names.
+    assert!(store.delete(OTHER).await.unwrap());
+    assert!(!files[1].exists());
+    assert!(files[0].exists());
+}
+
+#[tokio::test]
+async fn a_thread_named_under_an_unknown_account_or_agent_stays_and_one_nobody_names_goes() {
+    for provider in ["codex-cli@", "agent-of-a-newer-release"] {
+        for (named, stays) in [(FIRST.to_ascii_uppercase(), true), (THIRD.to_owned(), false)] {
+            let (home, store) = box_home();
+            let file = rollout(home.path(), "work", FIRST);
+            for (id, native) in [(ID, FIRST), (OTHER, SECOND)] {
+                create(&store, id).await;
+                fresh(&store, id, WORK, native).await;
+            }
+            let mut other = saved(home.path(), OTHER);
+            other[KEY] = json!([{"provider":provider,"id":named}]);
+            put(&record(home.path(), OTHER), other.to_string());
+            assert!(store.delete(ID).await.unwrap());
+            assert_eq!(file.exists(), stays, "{provider} names {named}");
+        }
+    }
+}

@@ -41,6 +41,9 @@ struct Inner {
     /// Every conversation in its database as last read (`all`), and the database's files' stamps
     /// then: read again only once they change.
     all: std::sync::Mutex<Option<(Stamps, Arc<Vec<Arc<Map<String, Value>>>>)>>,
+    /// The conversation here that held each of OpenCode's when last seen. Only where to look
+    /// first: its slot is read again before it's believed.
+    holders: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 /// The stamps (which file, its size, when it was written) of the database and its write-ahead log.
@@ -65,6 +68,7 @@ impl OpenCodeHistory {
             store,
             taking: Mutex::new(()),
             all: std::sync::Mutex::default(),
+            holders: std::sync::Mutex::default(),
         }))
     }
 
@@ -86,32 +90,60 @@ impl OpenCodeHistory {
         let Some(native) = kuvo_store::home::read_native_opencode(&self.0.home)? else {
             return Ok((kuvo_store::home::legacy_opencode_database(&self.0.home), None));
         };
-        let database = native.database;
         let mut ids = native.sessions;
-        {
-            for header in self.0.store.listing().await?.iter() {
-                let metadata = header.shared_fields().get("metadata").unwrap_or(&Value::Null);
-                if metadata["kuvoSubagent"] == true
-                    && metadata["kuvoAgent"].as_str().is_some_and(|agent| agent.eq_ignore_ascii_case("opencode"))
-                    && header.parent().is_some()
-                {
-                    ids.insert(header.id().to_owned());
-                }
-                if let Some(state) = self.0.store.saved_state(header.id(), AgentKind::OpenCode.provider()).await? {
-                    if let Some(id) = state.get("opencodeSession").or_else(|| state.get("acpSession")).and_then(Value::as_str) {
-                        ids.insert(id.to_owned());
-                    }
-                }
-            }
-        }
+        let held = self.0.store.opencode_natives().await?;
+        ids.extend(held.keys().cloned());
+        *self.0.holders.lock().expect("OpenCode's holders") = held;
         ids.retain(|id| !native.removed.contains(id));
-        let owned = Some(ids);
-        Ok((database, owned))
+        Ok((native.database, Some(ids)))
+    }
+
+    /// The database `id` may be read from, as `view` decides it: none where it isn't ours. The
+    /// other conversations' slots are read only for one the journal doesn't settle and the
+    /// database has (a sweep asks for every conversation, most of them another agent's).
+    async fn database_of(&self, id: &str) -> io::Result<Option<PathBuf>> {
+        let Some(native) = kuvo_store::home::read_native_opencode(&self.0.home)? else {
+            return Ok(Some(kuvo_store::home::legacy_opencode_database(&self.0.home)));
+        };
+        if let Some(ours) = settled(&native, id) {
+            return Ok(ours.then_some(native.database));
+        }
+        let (database, session) = (native.database.clone(), id.to_owned());
+        // (Only a database that says so: one that can't be read is for the reader to report.)
+        if let Ok(Some(false)) = tokio::task::spawn_blocking(move || has(&database, &session)).await? {
+            return Ok(None);
+        }
+        Ok(self.held(id).await?.then_some(native.database))
+    }
+
+    /// Whether a conversation here holds OpenCode's `id` now.
+    async fn held(&self, id: &str) -> io::Result<bool> {
+        let likely = self.0.holders.lock().expect("OpenCode's holders").get(id).cloned();
+        let holder = self.0.store.opencode_holder(id, likely).await?;
+        let held = holder.is_some();
+        let mut holders = self.0.holders.lock().expect("OpenCode's holders");
+        match holder {
+            Some(holder) => holders.insert(id.to_owned(), holder),
+            None => holders.remove(id),
+        };
+        Ok(held)
     }
 
     /// Native ids verified by the journal and the box's own agent slots.
     pub async fn native_ids(&self) -> io::Result<BTreeSet<String>> {
         Ok(self.view().await?.1.unwrap_or_default())
+    }
+
+    /// Whether `id` is among `native_ids`, without reading every conversation's slot where the
+    /// journal or the one that holds it says.
+    pub async fn owns_native(&self, id: &str) -> io::Result<bool> {
+        let Some(native) = kuvo_store::home::read_native_opencode(&self.0.home)? else {
+            return Ok(false);
+        };
+        match settled(&native, id) {
+            Some(ours) => Ok(ours),
+            None => self.held(id).await,
+        }
     }
 
     /// Every conversation in its database, each as its header (as `listed` gives them), shared:
@@ -203,8 +235,7 @@ impl OpenCodeHistory {
     /// One conversation's header, as [`OpenCodeHistory::listed`] gives it; none where OpenCode has
     /// no such conversation.
     pub async fn header(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
-        let (database, owned) = self.view().await?;
-        if owned.as_ref().is_some_and(|ids| !ids.contains(id)) { return Ok(None); }
+        let Some(database) = self.database_of(id).await? else { return Ok(None); };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let Some(db) = open(&database)? else {
@@ -226,8 +257,7 @@ impl OpenCodeHistory {
     /// database only (nothing taken in, OpenCode never started); none where it has no such
     /// conversation. For a search: its words, before it's ever opened.
     pub async fn transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
-        let (database, owned) = self.view().await?;
-        if owned.as_ref().is_some_and(|ids| !ids.contains(id)) { return Ok(None); }
+        let Some(database) = self.database_of(id).await? else { return Ok(None); };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let Some(db) = open(&database)? else {
@@ -303,8 +333,7 @@ impl OpenCodeHistory {
 
     /// The transcript for retention must be complete, not a best-effort search result.
     pub async fn retention_transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
-        let (database, owned) = self.view().await?;
-        if owned.as_ref().is_some_and(|ids| !ids.contains(id)) { return Ok(None); }
+        let Some(database) = self.database_of(id).await? else { return Ok(None); };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let Some(db) = open_for_retention(&database)? else {
@@ -336,8 +365,7 @@ impl OpenCodeHistory {
         if self.0.store.read(id).await?.is_some() {
             return Ok(true);
         }
-        let (database, owned) = self.view().await?;
-        if owned.as_ref().is_some_and(|ids| !ids.contains(id)) { return Ok(false); }
+        let Some(database) = self.database_of(id).await? else { return Ok(false); };
         let session = id.to_owned();
         let Some(count) = tokio::task::spawn_blocking(move || count(&database, &session)).await??
         else {
@@ -403,6 +431,25 @@ impl OpenCodeHistory {
             .await?;
         Ok(true)
     }
+}
+
+/// Whether the journal alone says `id` is ours: one removed never is, one it lists is. Any other
+/// is only where a conversation here holds it.
+fn settled(native: &kuvo_store::home::NativeOpenCode, id: &str) -> Option<bool> {
+    if native.removed.contains(id) {
+        return Some(false);
+    }
+    native.sessions.contains(id).then_some(true)
+}
+
+/// Whether the database has `id`; none where there's no database of today's to ask.
+fn has(database: &Path, id: &str) -> io::Result<Option<bool>> {
+    let Some(db) = open(database)? else {
+        return Ok(None);
+    };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?1)", [id], |row| row.get(0))
+        .map(Some)
+        .map_err(io::Error::other)
 }
 
 fn unreadable() -> io::Error {

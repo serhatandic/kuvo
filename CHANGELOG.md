@@ -6,6 +6,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts stays up to date while a sign-in is being checked or a usage setting changes.
+- Settings › Keyboard Shortcuts names the arrow keys that move between models and thinking levels.
+- When only some usage limits are current, the card shows how many and how old each earlier reading is.
+
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
 
 - Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
@@ -43,6 +47,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
 - A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
+- Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 
@@ -53,6 +58,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer can’t be shown here, and says which one keeps it. If the integration is signed out while its token is open, it closes.
+- When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - On a usage card, reset times follow the time zone you chose for your computers, and count down while the card is open.

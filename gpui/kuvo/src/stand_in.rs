@@ -4030,7 +4030,7 @@ impl StandIn {
             return answer(200, limits);
         }
         // How a pin that waited went, by its operation.
-        if let Some(operation) = route.strip_prefix("kuvo/data/edits/").filter(|_| method == "GET") {
+        if let Some(operation) = route.strip_prefix("kuvo/data/edits/").filter(|id| method == "GET" && *id != "outbox") {
             return match state.areas.ring_pin_receipts.get(operation) {
                 Some(receipt) => answer(200, json!({ "receipt": receipt, "recovery": {} })),
                 None => answer(404, json!({ "message": "There is no such edit on this computer." })),

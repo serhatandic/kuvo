@@ -1019,3 +1019,168 @@ async fn an_integration_that_keeps_failing_is_asked_less_and_less_often() {
     assert!(started.elapsed() >= again * (1 + 2 + 4 + 8), "told again too soon: {:?}", started.elapsed());
     relay.shutdown().await;
 }
+
+/// Kuvo's own tool server with one tool, `queue_list`, noting each call it runs.
+#[derive(Default)]
+struct Queue {
+    ran: Mutex<Vec<Value>>,
+}
+
+impl NativeTools for Queue {
+    fn request<'a>(
+        &'a self,
+        _: Option<&'a str>,
+        _: bool,
+        message: Value,
+        _: tokio_util::sync::CancellationToken,
+        _: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    ) -> BoxFuture<'a, Value> {
+        let result = match message["method"].as_str() {
+            Some("tools/list") => json!({"tools":[{"name":"queue_list","inputSchema":{"type":"object"}}]}),
+            Some("tools/call") => {
+                self.ran.lock().unwrap().push(message["params"]["name"].clone());
+                json!({"content":[{"type":"text","text":"listed"}]})
+            }
+            _ => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+        };
+        async move { json!({"jsonrpc":"2.0","id":message["id"],"result":result}) }.boxed()
+    }
+}
+
+/// The relay of a box that's starting, and Kuvo's tools in it for one conversation.
+async fn starting_box() -> (ToolRelay, Arc<Queue>, RelayedServer) {
+    let queue = Arc::new(Queue::default());
+    let relay = ToolRelay::with_host(None, program("said", None), Arc::new(Connected::default())).unwrap();
+    relay.set_native(queue.clone());
+    relay.starting();
+    let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let server = RelayedServer {
+        name: "kuvo".into(),
+        url: tools.url,
+        authorization: tools.authorization,
+        timeout: tools.timeout,
+    };
+    (relay, queue, server)
+}
+
+/// `long` goes by at once on the tests' clock, each wait in it ending in its turn. What was asked
+/// just before reaches the relay first; what comes after has the real clock again.
+async fn goes_by(long: Duration) {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::pause();
+    tokio::time::sleep(long).await;
+    tokio::time::resume();
+}
+
+fn names(answer: &Value) -> Vec<&str> {
+    let tools = answer["result"]["tools"].as_array().unwrap_or_else(|| panic!("no list: {answer}"));
+    tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect()
+}
+
+fn list_tools(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/list"})
+}
+
+const OWN: [&str; 3] = ["queue_list", "integration_list", "integration_call"];
+const SLOW_START: Duration = Duration::from_secs(5 * 60);
+
+/// An agent's tool program (`kuvo-box mcp`) on `server`, as the agent speaks to it.
+struct Forwarded {
+    send: tokio::io::DuplexStream,
+    replies: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+}
+
+impl Forwarded {
+    fn start(server: &RelayedServer) -> Self {
+        let (send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        let relay = kuvo_agents::tool_forwarder::Relay {
+            url: server.url.clone(),
+            key: server.authorization.clone(),
+            timeout: server.timeout,
+        };
+        tokio::spawn(kuvo_agents::tool_forwarder::forward(relay, BufReader::new(input), output));
+        Self { send, replies: BufReader::new(replies).lines() }
+    }
+    async fn ask(&mut self, message: Value) {
+        self.send.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+    async fn answer(&mut self) -> Value {
+        let line = tokio::time::timeout(SOON, self.replies.next_line()).await.expect("no answer came").unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+// An agent that connects to the relay itself (Cursor) while a very large home starts: it's connected
+// and given its list once the box is ready. A call isn't kept that long, nor run afterwards.
+#[tokio::test]
+async fn a_box_that_takes_minutes_to_start_still_lists_its_tools_over_http() {
+    let (relay, queue, server) = starting_box().await;
+    let discovering = tokio::spawn({
+        let server = server.clone();
+        async move { tokio::join!(post(&server, initialize(), None), post(&server, list_tools(1), None)) }
+    });
+    let calling = tokio::spawn({
+        let server = server.clone();
+        async move { post(&server, tool_call(2), None).await }
+    });
+    goes_by(SLOW_START).await;
+    assert!(!discovering.is_finished(), "answered before the box had started: {:?}", discovering.await);
+    relay.started();
+    let (connected, listed) = tokio::time::timeout(SOON, discovering).await.unwrap().unwrap();
+    assert_eq!(connected.0, 200, "{connected:?}");
+    assert_eq!(listed.0, 200, "{listed:?}");
+    assert_eq!(names(&listed.2), OWN);
+    assert_eq!(tokio::time::timeout(SOON, calling).await.unwrap().unwrap().0, 503);
+    assert!(queue.ran.lock().unwrap().is_empty(), "a call that was turned away ran");
+    relay.shutdown().await;
+}
+
+// The same through an agent's tool program; what the agent cancelled meanwhile is neither answered
+// nor run, and a call after it runs once.
+#[tokio::test]
+async fn a_box_that_takes_minutes_to_start_still_lists_its_tools_to_the_forwarder() {
+    let (relay, queue, server) = starting_box().await;
+    let mut agent = Forwarded::start(&server);
+    agent.ask(list_tools(1)).await;
+    agent.ask(list_tools(2)).await;
+    agent.ask(tool_call(3)).await;
+    for cancelled in [2, 3] {
+        agent.ask(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":cancelled}})).await;
+    }
+    goes_by(SLOW_START).await;
+    relay.started();
+    let listed = agent.answer().await;
+    assert_eq!(listed["id"], 1, "{listed}");
+    assert_eq!(names(&listed), OWN);
+    agent.ask(tool_call(4)).await;
+    let called = agent.answer().await;
+    assert_eq!(called["id"], 4, "{called}");
+    assert_eq!(said(&called), "listed");
+    assert_eq!(queue.ran.lock().unwrap().len(), 1, "only the call that wasn't cancelled ran, once");
+    relay.shutdown().await;
+}
+
+// A box that never starts, or is gone, ends the wait with a failure, never with an empty list.
+#[tokio::test]
+async fn a_box_that_never_starts_ends_the_wait_for_its_tools_with_a_failure() {
+    let (relay, _, server) = starting_box().await;
+    let mut agent = Forwarded::start(&server);
+    agent.ask(list_tools(1)).await;
+    let listing = tokio::spawn({
+        let server = server.clone();
+        async move { post(&server, list_tools(1), None).await }
+    });
+    // (Longer than the tool program keeps any request.)
+    let given_up = server.timeout + Duration::from_secs(5 * 60);
+    goes_by(given_up).await;
+    assert_eq!(tokio::time::timeout(SOON, listing).await.unwrap().unwrap().0, 503);
+    let unstarted = agent.answer().await;
+    assert_eq!(unstarted["error"]["message"], "Kuvo Code's tools didn't answer.", "{unstarted}");
+    relay.shutdown().await;
+    agent.ask(list_tools(2)).await;
+    goes_by(given_up).await;
+    let gone = agent.answer().await;
+    assert_eq!(gone["id"], 2, "{gone}");
+    assert!(gone["error"].is_object() && gone["result"].is_null(), "{gone}");
+}

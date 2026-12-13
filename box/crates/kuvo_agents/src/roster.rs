@@ -195,11 +195,14 @@ pub trait Agent: Adoption {
         vec![]
     }
 
-    /// Delete a native conversation held in the maker's database through its own API.
+    /// Delete a native conversation held in the maker's database through its own API. One an
+    /// `owner` had before the one it has now goes only where the maker's own record says it was
+    /// made for that conversation.
     fn delete_native_conversation<'a>(
         &'a self,
         _directory: &'a Path,
         _native: &'a str,
+        _owner: Option<&'a str>,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }

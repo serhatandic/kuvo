@@ -553,7 +553,7 @@ test("new sessions: the agent and thinking level kept here, and the mode they st
   assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
 });
 
-test("Advanced: the logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", async t => {
+test("Advanced: recent logs on request, diagnostics to copy, and Reset to Defaults for this computer's own", async t => {
   const { computer } = await bench(t);
   const box = await computer("Advanced");
   const ask = box.connect(await box.start().ready());
@@ -564,11 +564,18 @@ test("Advanced: the logs opened on the computer itself, diagnostics to copy, and
     return page.json;
   };
   const far = await read({});
-  assert.match(row(far, "logs-folder").actions[0].can.why, /itself\.$/);
+  assert.match(row(far, "logs-folder").actions[0].can.why, /desktop app on this computer or a paired computer/);
   assert.equal(row(far, "logs-folder").actions[0].opens, undefined);
   assert.ok(!far.groups.flatMap(g => g.rows).some(r => r.id === "settings-file"), "The engine's file isn't Kuvo's settings file.");
   const near = await read(app);
-  assert.match(row(near, "logs-folder").actions[0].opens, /^file:\/\/.*\/run\/?$/);
+  const logs = row(near, "logs-folder");
+  assert.equal(logs.actions[0].opens, undefined);
+  assert.equal(near.diagnosticLogs, undefined);
+  write(path.join(box.home, "run", "keeper.log"), "Sample log line");
+  const shown = await ask("POST", "kuvo/settings/advanced/logs-folder/show", { was: logs.revision }, app);
+  assert.equal(shown.status, 200, shown.text);
+  assert.match(shown.json.diagnosticLogs, /keeper\.log\nSample log line/);
+  assert.equal((await read(app)).diagnosticLogs, undefined);
   const diagnostics = row(near, "diagnostics").actions[0].copies;
   assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
   assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");

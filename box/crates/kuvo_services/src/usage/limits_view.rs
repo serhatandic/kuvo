@@ -85,6 +85,10 @@ struct Line {
     tone: Tone,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
+    #[serde(rename = "freshUntil", skip_serializing_if = "Option::is_none")]
+    fresh_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age: Option<Word>,
     words: Vec<Word>,
     /// When it resets, written short for a row's last column (`resets_word`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,6 +182,44 @@ struct Resets {
     action: &'static str,
     confirm: Confirm,
 }
+/// The header and row label to show from this instant until the next change.
+/// Send the deadlines together so a sleeping or disconnected client can still
+/// draw the right words without counting limits or deciding how long they last.
+#[derive(Serialize)]
+struct Freshness {
+    at: u64,
+    header: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<&'static str>,
+}
+
+fn freshness(lines: &[Line], total: usize, now: u64) -> Vec<Freshness> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut deadlines = BTreeMap::<u64, usize>::new();
+    for line in lines {
+        *deadlines.entry(line.fresh_until.unwrap_or(now)).or_insert(0) += 1;
+    }
+    // A limit older than its entire window is no longer drawn, but still missing.
+    let mut count = lines.len();
+    if count < total {
+        deadlines.entry(now).or_insert(0);
+    }
+    deadlines.into_iter().map(|(at, lost)| {
+        count -= lost;
+        Freshness {
+            at,
+            header: if count == 0 {
+                "No current readings".into()
+            } else {
+                format!("{count} of {total} limits current")
+            },
+            current: (count > 0).then_some("Current"),
+        }
+    }).collect()
+}
+
 #[derive(Serialize)]
 struct Card {
     title: String,
@@ -193,9 +235,11 @@ struct Card {
     #[serde(rename = "asOf", skip_serializing_if = "Option::is_none")]
     as_of: Option<Vec<Word>>,
     /// When its numbers were read, where they're current: "Updated " and the moment, written as
-    /// how long ago (`ago`). None where `asOf` says it instead, or nothing was read.
+    /// how long ago (`ago`). Only when every limit is current.
     #[serde(skip_serializing_if = "Option::is_none")]
     updated: Option<Vec<Word>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    freshness: Vec<Freshness>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
     #[serde(rename = "inUse", skip_serializing_if = "std::ops::Not::not")]
@@ -727,7 +771,7 @@ fn resets(row: &Value) -> Option<Resets> {
 pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
     use crate::usage::readings::CardPrediction;
     let mut trails = ordered_trails(entry);
-    let has_aged_out = trails.iter().any(|t| t.current.aged_out(now));
+    let total = trails.len();
     trails.retain(|t| !t.current.aged_out(now));
     let newest = trails
         .iter()
@@ -755,12 +799,15 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         for trail in trails {
             let w = &trail.current;
             let title = usage_title(w);
-            let stale = row["usage"]["meters"]
+            let fresh_until = row["usage"]["meters"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .find(|meter| meter["window"] == w.id)
-                .map_or_else(|| !w.fresh(now), |meter| meter["state"] != "fresh");
+                .filter(|meter| meter["state"] == "fresh" && meter["readAt"] == w.read)
+                .and_then(|meter| meter["freshUntil"].as_u64())
+                .filter(|until| *until > now);
+            let stale = fresh_until.is_none();
             if w.expired(now) {
                 lines.push(Line {
                     window: w.id.clone(),
@@ -768,6 +815,8 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                     left: 1.,
                     tone: Tone::Unknown,
                     stale: true,
+                    fresh_until: None,
+                    age: None,
                     words: vec![Word::text(
                         "Started over, not read since",
                         Some(WordTone::Muted),
@@ -885,6 +934,9 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 left,
                 tone,
                 stale,
+                fresh_until,
+                age: (w.read > 0 && w.read <= now)
+                    .then(|| Word::time(" old", w.read, "age", None, false)),
                 words,
                 resets: w.resets_at.map(|at| resets_word(at, now)),
                 lead: None,
@@ -900,7 +952,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         insights.drain(1..insights.partition_point(|i| matches!(i.urgency, Urgency::UsedUp(_))));
     }
     insights.truncate(INSIGHTS_MOST);
-    let all_current = !lines.is_empty() && !has_aged_out && lines.iter().all(|line| !line.stale);
+    let all_current = !lines.is_empty() && lines.len() == total && lines.iter().all(|line| !line.stale);
     let all_stale = !lines.is_empty() && lines.iter().all(|line| line.stale);
     let closest = |include_expired: bool| {
         lines
@@ -935,7 +987,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             false,
         )]
     });
-    let updated = (newest > 0 && as_of.is_none()).then(|| updated_words(newest));
+    let updated = (newest > 0 && all_current).then(|| updated_words(newest));
     let base = base_title(row);
     let (title, name) = if entry.account.account.is_some() {
         let title = row["title"].as_str().map(str::to_owned).unwrap_or_else(|| entry.display_name(now));
@@ -974,7 +1026,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 .map(|s| s.words)
             })
     } else if !lines.is_empty() {
-        shown.is_none().then(|| "Waiting for a current reading.".into())
+        None
     } else if entry.facts.checked.is_none() {
         Some("Fills in once a session runs on this account".into())
     } else {
@@ -999,6 +1051,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         },
         tone,
         left,
+        freshness: freshness(&lines, total, now),
         lines,
         note,
         stale: as_of.is_some(),
@@ -1354,9 +1407,11 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         if !insights.is_empty() {
             item["insights"] = json!(insights);
         }
-        // (Read most lately among them, where every one is current; none where one says `asOf`.)
-        let newest = members.iter().filter_map(|m| m["card"]["updated"][0]["at"].as_u64()).max();
-        if let Some(at) = newest.filter(|_| members.iter().all(|m| tone(m) != Tone::Unknown)) {
+        // A confirmed blocker can give a mixed card a danger tone. Only updated times count.
+        let newest = members.iter().try_fold(0, |latest, m| {
+            m["card"]["updated"][0]["at"].as_u64().map(|at| at.max(latest))
+        });
+        if let Some(at) = newest {
             item["updated"] = json!(updated_words(at));
         }
         if members.iter().any(|m| m["card"]["dot"] == "danger") {

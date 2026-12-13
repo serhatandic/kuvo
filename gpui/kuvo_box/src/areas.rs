@@ -1305,6 +1305,11 @@ pub struct CardLine {
     /// Its reading is old (over 30 minutes, the box's word): drawn muted, never in its tone.
     #[serde(default)]
     pub stale: bool,
+    /// The same deadline as its meter, including windows without a ring.
+    #[serde(default, rename = "freshUntil")]
+    pub fresh_until: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub age: Option<CardWord>,
     /// When it resets, written short for a row's last column; none where the box knows no reset.
     #[serde(default, deserialize_with = "lenient")]
     pub resets: Option<CardWord>,
@@ -1359,6 +1364,14 @@ pub struct CardResets {
     pub confirm: CardConfirm,
 }
 
+/// Words that replace the update time when one or more limits go stale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardFreshness {
+    pub at: f64,
+    pub header: String,
+    pub current: Option<String>,
+}
+
 /// An account's card, as the box words it (PROTOCOL.md, "Cards and the rail").
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1385,6 +1398,8 @@ pub struct Card {
     /// empty where `asOf` says it, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
+    #[serde(default, deserialize_with = "readable")]
+    pub freshness: Vec<CardFreshness>,
     /// All its readings are old (the box's word, with `asOf`): its ring is drawn muted.
     #[serde(default)]
     pub stale: bool,
@@ -1544,9 +1559,11 @@ impl Account {
         ring.current_at(now).map_or_else(|| self.card.as_ref().is_some_and(|card| card.stale), |current| !current)
     }
 
-    /// When the next of its rings stops being current, after `now` (its `freshUntil`).
+    /// When the next of its rings or card lines stops being current.
     pub fn next_old_at(&self, now: f64) -> Option<f64> {
-        self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until).filter(|until| *until > now).min_by(f64::total_cmp)
+        let rings = self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until);
+        let lines = self.card.iter().flat_map(|card| &card.lines).filter_map(|line| line.fresh_until);
+        rings.chain(lines).filter(|until| *until > now).min_by(f64::total_cmp)
     }
 
     /// Signed in on the computer whose box answered (one of its `boxes` is `here`).
