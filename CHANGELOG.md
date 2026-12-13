@@ -23,6 +23,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - When the Vault or a move has to wait for a computer with an older Kuvo Code, Kuvo names it and says it updates by itself, instead of asking you to update it.
 - The bell says when notifications are loading or unavailable before it can confirm there’s nothing to show.
+- Marketplace no longer says there are no ready-made bots while it's still checking, or when the check failed. Its search stays in place, with your words, while bots load.
+
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
@@ -48,6 +50,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
 - A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
 - Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
+
+- A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

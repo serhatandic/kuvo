@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::areas::{Look, lenient};
 use crate::bots::Made;
 use crate::models::Offered;
 use crate::typed::ModelRef;
@@ -63,8 +64,15 @@ impl Market {
         self.list_state.as_deref() == Some("unanswered")
     }
 
+    /// None while the box can't say yet what it lists: it's still loading.
     pub fn area(&self, id: &str) -> Option<&MarketArea> {
         self.areas.iter().find(|area| area.id == id)
+    }
+
+    /// Why the bot catalog couldn't be read, where no bots are known: there may be some, so it
+    /// isn't an empty catalog.
+    pub fn bots_problem(&self) -> Option<&str> {
+        self.area("agents")?.here.as_ref()?.problem.as_deref()
     }
 }
 
@@ -113,7 +121,8 @@ pub struct MarketArea {
     pub filtered_line: Option<String>,
     #[serde(default, rename = "filteredCount")]
     pub filtered_count: Option<usize>,
-    /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places).
+    /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places). Bots: only
+    /// its problem ([`Market::bots_problem`]).
     #[serde(default)]
     pub here: Option<SkillsHere>,
 }
@@ -329,6 +338,9 @@ pub struct MarketItem {
     /// An agent's words under its name (what it needs, its bots added).
     #[serde(default)]
     pub detail: Option<String>,
+    /// An agent's own look, where the catalog gives it one (an older box's list doesn't say).
+    #[serde(default, deserialize_with = "lenient")]
+    pub look: Option<Look>,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -1018,6 +1030,12 @@ impl BoxClient {
         Ok(market)
     }
 
+    /// Has the box check the catalog now. That the check failed is an answer too: the page read
+    /// after it says so.
+    pub fn refresh_marketplace(&self) -> Result<Value> {
+        self.value(&Request::post(format!("{ROOT}/refresh"), json!({})))
+    }
+
     /// Your own integration from one field, a link or a command (`check`: what the box makes of it,
     /// nothing added).
     pub fn add_integration(&self, add: &AddIntegration, check: bool) -> Result<IntegrationAdded> {
@@ -1266,10 +1284,44 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_catalog_that_is_loading_empty_or_unread_is_told_apart() {
+        let read = |areas: Value| serde_json::from_value::<Market>(json!({ "title": "Marketplace", "areas": areas })).unwrap();
+        let bots = |here: Option<Value>| {
+            let mut area = json!({ "id": "agents", "title": "Bots", "count": 0, "empty": "No ready-made bots yet." });
+            if let Some(here) = here { area["here"] = here; }
+            json!([area])
+        };
+        let loading = read(json!([]));
+        assert!(loading.area("agents").is_none() && loading.bots_problem().is_none());
+        let empty = read(bots(None));
+        assert!(empty.area("agents").is_some() && empty.bots_problem().is_none());
+        assert_eq!(read(bots(Some(json!({ "problem": "The catalog download failed." })))).bots_problem(), Some("The catalog download failed."));
+    }
+
+    #[test]
     fn integrations_are_asked_for_by_category_and_added() {
         let query = MarketQuery { category: Some("Code".into()), added: true, ..MarketQuery::default() };
         assert_eq!(query.route(), "kuvo/marketplace?category=Code&added=true");
         let local: MarketItem = serde_json::from_value(json!({ "id": "local:mini:files", "title": "files", "kind": "local", "added": true, "computer": "mini", "computerName": "mini-local" })).unwrap();
         assert!(local.is_local() && local.added && local.computer_name.as_deref() == Some("mini-local"));
+    }
+
+    #[test]
+    fn a_bots_look_is_read_from_its_row_and_its_details_where_the_box_gives_one() {
+        let look = json!({ "color": "mint", "shape": "squircle", "face": "happy" });
+        let read = |given: Option<Value>| {
+            let mut card = json!({ "id": "garden-log", "title": "Garden Log" });
+            if let Some(given) = given {
+                card["look"] = given;
+            }
+            let row: MarketItem = serde_json::from_value(card.clone()).unwrap();
+            let details: AgentDetails = serde_json::from_value(card).unwrap();
+            assert_eq!(row.look, details.item.look);
+            row.look
+        };
+        assert_eq!(read(Some(look)), Some(Look { color: "mint".into(), shape: "squircle".into(), face: "happy".into() }));
+        assert_eq!(read(None), None, "an older box, or a bot without one");
+        assert_eq!(read(Some(Value::Null)), None);
+        assert_eq!(read(Some(json!("striped"))), None, "one this can't read is none, not the bot");
     }
 }

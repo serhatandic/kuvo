@@ -157,6 +157,41 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     mp.stop().await;
 }
 
+/// Two synthetic ready-made bots, kept as the last refresh would have left them: one with a look
+/// of its own, one without.
+#[tokio::test]
+async fn a_ready_made_bots_look_is_in_the_list_and_its_details_only_where_the_catalog_gives_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let read = |file: &str| serde_json::from_slice::<Value>(&fs::read(root.join(file)).unwrap()).unwrap();
+    let mut catalog = read("catalog/index.json");
+    let with_look = read("box/test/fixtures/marketplace/agent.json");
+    let mut without = with_look.clone();
+    without["id"] = json!("trail-log");
+    without["title"] = json!("Trail Log");
+    without.as_object_mut().unwrap().remove("look");
+    catalog["revision"] = json!(catalog["revision"].as_u64().unwrap_or(0) + 1);
+    catalog["agents"] = json!([with_look, without]);
+    let kept = tmp.path().join("box/box/marketplace");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("catalog-v1.json"), catalog.to_string()).unwrap();
+    let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
+
+    let (status, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    assert_eq!(status, 200);
+    let rows = listed["areas"][1]["items"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|row| &row["id"]).collect::<Vec<_>>(), ["garden-log", "trail-log"]);
+    for (row, look) in rows.iter().zip([with_look.get("look"), None]) {
+        let id = row["id"].as_str().unwrap();
+        let (status, details) = dispatch_json(&disp, Method::GET, &format!("kuvo/marketplace/agents/{id}"), None).await;
+        assert_eq!(status, 200);
+        assert_eq!((row.get("look"), details.get("look")), (look, look), "{id}");
+    }
+
+    skills.stop();
+    mp.stop().await;
+}
+
 #[tokio::test]
 async fn help_reports_actual_installed_apps_without_connection_details() {
     use kuvo_agents::tool_relay::NativeTools;
