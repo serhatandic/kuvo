@@ -32,7 +32,9 @@ fn row_words(row: &mut Value) {
             // (Always said, `null` where a turn's end shows nothing: a box before #5615 says no
             // `line` at all.)
             let (line, tone) = match row["outcome"].as_str() {
-                Some("failed") if row["error"]["type"] == "provider.billing" =>
+                Some("failed") if matches!(row["error"]["type"].as_str(),
+                    Some("provider.billing" | "signin" | "removed" | "folder" | "agent" | "provider.auth"))
+                    && row["error"]["message"].as_str().is_some_and(|s| !s.trim().is_empty()) =>
                     (row["error"]["message"].clone(), json!("danger")),
                 Some("failed") => (json!("The turn didn’t finish"), json!("danger")),
                 Some("interrupted") => (json!("Stopped"), json!("quiet")),
@@ -621,6 +623,20 @@ mod tests {
     }
     fn groups(row: &Value) -> Vec<Value> {
         row["metadata"]["kuvo"]["stepGroups"].as_array().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn start_failures_reach_the_turn_end_without_an_assistant_step() {
+        for kind in ["signin", "removed", "folder", "agent", "provider.auth"] {
+            let mut page = json!({"data": [
+                {"type":"user","id":"msg_1"},
+                {"type":"idle","id":"msg_2","outcome":"failed","error":{"type":kind,"message":kind}}
+            ]});
+            super::fill(&mut page);
+            let end = &page["data"][1];
+            assert_eq!(end["tone"], "danger");
+            assert_eq!(end["line"], end["error"]["message"]);
+        }
     }
 
     // A turn's end says itself in the box's words (#5615): a client never words an outcome.

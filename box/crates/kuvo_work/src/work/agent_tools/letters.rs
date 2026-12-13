@@ -526,6 +526,42 @@ impl Work {
         Ok(id)
     }
 
+    /// A message can arrive before the receiving computer checks the account.
+    /// A refusal is saved before the prompt leaves the inbox. Read only the
+    /// immediate end after that exact prompt, never a later turn's failure.
+    pub(in crate::work) async fn report_letter_refusal(&self, session: &Value, event: &Value) {
+        let Some(sender) = event["message"]["metadata"]["kuvo"]["parts"]["mail"]["session"]
+            .as_str().filter(|id| session_id(id)) else { return };
+        let (Some(to), Some(prompt)) = (session["id"].as_str(), event["inboxID"].as_str()) else { return };
+        let Some(engine) = self.list.engine().agent_move() else { return };
+        let Ok(rows) = engine.messages_after(to, prompt, 1).await else { return };
+        let Some(end) = rows.first() else { return };
+        if end["type"] != "idle" || end["outcome"] != "failed"
+            || !matches!(end["error"]["type"].as_str(), Some("signin" | "folder" | "removed"))
+        {
+            return;
+        }
+        let Some(reason) = end["error"]["message"].as_str() else { return };
+        let view = self.peers.view();
+        let peer = match engine.lookup(sender).await {
+            Ok(Some(_)) => view.roster.here,
+            Ok(None) => self.box_of(sender, &view).map(|member| member.key),
+            Err(_) => return,
+        };
+        let Some(peer) = peer else { return };
+        let name = session["title"].as_str().unwrap_or(to);
+        let line = format!("{name} received your message but couldn’t start. {reason}");
+        let mut result = SendResult::failed(name);
+        result.words = line.clone();
+        if let Err(error) = self.leave_letter(json!({
+            "to":sender, "peer":kuvo_wire::keys::encode(&peer), "wait":false,
+            "text":format!("[Session failed] {line} (address {to})"),
+            "note":{"from":"Kuvo","line":line,"words":line,"delivery":"queue","sendResult":result}
+        })) {
+            eprintln!("Could not report the failed start in {to} to {sender}: {error}");
+        }
+    }
+
     /// send_message: a message from `caller` to the agent `args.to` names, wherever it runs. One
     /// cut short (`operation`) goes again under the id it had, so it's never there twice.
     pub(super) async fn send_message_tool(

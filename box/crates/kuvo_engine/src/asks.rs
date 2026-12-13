@@ -724,7 +724,7 @@ async fn found_on(
             let kind = match &ask.card {
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
-                ExternalCard::Browser(_) => ExternalAskKind::Browser,
+                ExternalCard::Browser(_) | ExternalCard::SignIn(_) => ExternalAskKind::Browser,
             };
             found.push(Ask {
                 id: ask.card.id().to_owned(),
@@ -1032,7 +1032,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let offered = choices.iter().any(|choice| {
                     choice["answer"].as_str() == answer && choice["item"].as_str() == item
                 });
+                let private = kind == ExternalAskKind::Browser && found.card["kind"] == "browser";
                 let decision = match (offered, answer) {
+                    _ if private && given["dismiss"] == true => ExternalDecision::Reject,
+                    _ if private && given["answers"].is_object() => ExternalDecision::Once,
                     (true, Some("once")) => ExternalDecision::Once,
                     (true, Some("always")) => ExternalDecision::Always,
                     (true, Some("reject")) => ExternalDecision::Reject,
@@ -1055,6 +1058,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     }
                 };
                 source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item,
+                    sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;
                 let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
                     .and_then(|choice| choice["named"].as_str()).map(str::to_owned);

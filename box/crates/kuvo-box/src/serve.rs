@@ -414,6 +414,7 @@ pub async fn run(
                 handover,
             },
             usage::Turns::start(limits.clone(), accounts.clone()),
+            bot_name.clone(),
         );
         peers
             .follow_notice_asks(

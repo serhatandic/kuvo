@@ -471,6 +471,7 @@ impl SessionRuns {
             location,
             update,
             Arc::new(crate::turn_projection::Unheard),
+            String::new(),
         )
     }
 
@@ -482,6 +483,7 @@ impl SessionRuns {
         location: ConfigLocation,
         update: Update,
         limits: Arc<dyn crate::PlanLimits>,
+        computer: String,
     ) -> Self {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
@@ -570,6 +572,7 @@ impl SessionRuns {
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
         let service = Service {
+            computer,
             limits,
             line_gate: line_gate.clone(),
             idle_close: idle_close(),
@@ -1399,6 +1402,7 @@ impl SessionRuns {
 
 #[derive(Clone)]
 struct Service {
+    computer: String,
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
@@ -2914,15 +2918,15 @@ impl Service {
             ))
         } else if let Some(name) = self.signed_out(&input.model.provider).await {
             // (Each computer signs in on its own: the one it runs on is named.)
-            let computer = std::env::var("KUVO_MACHINE_NAME")
-                .ok()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "this machine".into());
+            let computer = match self.computer.trim() {
+                "" => "this computer",
+                name => name,
+            };
             Some((
                 "signin",
                 ErrorKind::PermissionDenied,
                 format!(
-                    "{name} isn't signed in on {computer}, where this conversation runs: each machine signs in on its own."
+                    "{name} isn’t signed in on {computer}. Sign in there in Accounts or choose another model."
                 ),
             ))
         } else {

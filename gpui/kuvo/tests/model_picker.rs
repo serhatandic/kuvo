@@ -1118,3 +1118,15 @@ fn flow_double_click_keeps_current_thinking(cx: &mut TestAppContext) {
     assert!(!shown(cx, "model-picker"));
     assert!(shown(cx, "model-chip-effort-High"));
 }
+
+#[test]
+fn full_access_has_its_own_icon_beside_fast_and_auto() {
+    use kuvo::model_picker::approval_icon;
+    use kuvo_box::approval::Approval;
+    use kuvo_ui::icon::IconName;
+
+    let full = approval_icon(&Approval::FullAccess);
+    assert_ne!(full, IconName::Bolt);
+    assert_ne!(full, approval_icon(&Approval::Auto));
+    assert_eq!(full, IconName::Key);
+}

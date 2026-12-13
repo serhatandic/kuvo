@@ -58,6 +58,7 @@ struct Script {
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
     resolve: Option<bool>,
+    signed_out: bool,
     fails_to_open: bool,
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
@@ -90,6 +91,7 @@ fn script() -> Shared {
         gate: None,
         opening: None,
         resolve: None,
+        signed_out: false,
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
@@ -138,6 +140,12 @@ impl Agent for StandAgent {
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        if self.0.lock().unwrap().signed_out {
+            return Box::pin(async { Ok(AccountStatus {
+                installed: true, signed_in: false, label: None, identity: None,
+                label_describes_method: false, message: None, ended: false, unchecked: false,
+            }) });
+        }
         Box::pin(async { Err(CheckFailure::TimedOut) })
     }
 
@@ -1318,6 +1326,31 @@ async fn after_an_error_nothing_more_starts_on_its_own() {
 }
 
 // "an agent that couldn't start fails the message, and the next starts it again"
+#[tokio::test]
+async fn a_signed_out_letter_has_its_refusal_when_delivery_is_reported() {
+    let case = Case::new_on(AgentKind::Claude).await;
+    case.with(|script| script.signed_out = true);
+    let id = case.create_on("ses_helper", "claude-code");
+    let mut events = case.runs.events();
+    let mut input = Input::new("msg_letter".into(), "work".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"parts":{"mail":{"session":"ses_sender","name":"sender"},"words":"work"}}}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    answered(async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let InboxEvent::Delivered { .. } = &event {
+                let (_, _, data) = event.engine_words();
+                assert_eq!(data["message"]["metadata"]["kuvo"]["parts"]["mail"]["session"], "ses_sender");
+                let after = data["inboxID"].as_str().unwrap().to_owned();
+                let page = case.store.message_page(&id, Some(after), 1, MessageOrder::OldestFirst).await.unwrap().unwrap();
+                assert_eq!(page.messages[0]["error"]["type"], "signin");
+                break;
+            }
+        }
+    }).await;
+    assert!(case.runs().is_empty());
+}
+
 #[tokio::test]
 async fn an_agent_that_cannot_start_fails_the_message_and_the_next_starts_again() {
     let mut case = Case::new().await;

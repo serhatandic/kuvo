@@ -301,7 +301,7 @@ impl AskCard {
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
-            Ask::Question(q) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
+            Ask::Question(q) if q.questions.iter().all(|asked| asked.masked.is_none()) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
             _ => None,
         }).collect();
         // (Nor against one its box says isn't all there is: what's missing may still wait.)
@@ -393,7 +393,11 @@ impl AskCard {
         self.instead = false;
         self.failed = None;
         let written = self.shown_question().and_then(|asked| self.drafts.get(&asked.key)).map(|draft| draft.written.clone()).unwrap_or_default();
-        self.words.update(cx, |field, cx| field.set_text(written, cx));
+        let masked = self.shown_question().and_then(|asked| asked.masked).unwrap_or(false);
+        self.words.update(cx, |field, cx| {
+            field.set_masked(masked, cx);
+            field.set_text(written, cx);
+        });
     }
 
     /// What's shown moved on (another ask, the next question): the line it had isn't drawn the same,
@@ -540,7 +544,11 @@ impl AskCard {
         }
         let written = self.drafts.get(&asked.key).map(|draft| draft.written.clone()).unwrap_or_default();
         self.question = index;
-        self.words.update(cx, |field, cx| field.set_text(written, cx));
+        let masked = self.shown_question().and_then(|asked| asked.masked).unwrap_or(false);
+        self.words.update(cx, |field, cx| {
+            field.set_masked(masked, cx);
+            field.set_text(written, cx);
+        });
         self.moved_on();
         self.quiet_since = Some(cx.background_executor().now());
         cx.notify();
@@ -611,7 +619,8 @@ impl AskCard {
         }
         let answers: Vec<_> = question.questions.iter().filter_map(|asked| {
             let draft = self.drafts.get(&asked.key).filter(|draft| draft.answered())?;
-            Some((asked.key.clone(), draft.values(), asked.multiple))
+            let values = if asked.masked.is_some() { vec![draft.written.clone()] } else { draft.values() };
+            Some((asked.key.clone(), values, asked.multiple))
         }).collect();
         let answer = if answers.is_empty() { Answer::dismiss() } else { Answer::questions(answers) };
         self.answer(answer, cx);
