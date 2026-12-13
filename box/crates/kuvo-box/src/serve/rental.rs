@@ -222,12 +222,25 @@ pub(super) struct Runtime {
     gate: Gate,
 }
 
+/// How long it stays idle before it drains, as its broker's heartbeat answer says
+/// (`idleSleepSeconds`): a number of seconds (a minute at least), or null for never. An older
+/// broker says nothing, and that's fifteen minutes; so is anything it can't mean.
+fn idle_of(answer: &Value) -> Option<Duration> {
+    const LEAST: Duration = Duration::from_secs(60);
+    match answer.get("idleSleepSeconds") {
+        Some(Value::Null) => None,
+        Some(seconds) => Some(seconds.as_u64().map_or(kuvo_os::rental::IDLE, |seconds| Duration::from_secs(seconds).max(LEAST))),
+        None => Some(kuvo_os::rental::IDLE),
+    }
+}
+
 fn grant(gate: &Gate, answer: &Value, elapsed: Duration) -> bool {
     let lease = answer["paidUntil"].as_u64().zip(answer["serverAt"].as_u64())
         .and_then(|(until, now)| until.checked_sub(now))
         .map(Duration::from_millis).and_then(|remaining| remaining.checked_sub(elapsed));
     if answer["paid"] == true && let Some(lease) = lease && !lease.is_zero()
         && let Some(demand) = answer["demandRevision"].as_u64() {
+        gate.set_idle(idle_of(answer));
         if answer["mayWork"] == true { gate.authorize(lease, demand); }
         else { gate.keep_fenced(lease); }
         true
@@ -270,11 +283,16 @@ pub(super) fn start(
         resident_peers.refresh_after_wake().await;
         if let Some(updates) = &updates { updates.woke().await; }
         // Only a debug process fixture can shorten the clock or supply a non-Linux process
-        // census. Real guests always require their private service cgroup and fifteen minutes.
+        // census. Real guests always require their private service cgroup, and wait the idle
+        // time their broker gives (fifteen minutes where it says none).
         #[cfg(debug_assertions)]
         let fixture_idle = (std::env::var("KUVO_TEST_PATH_ONLY").as_deref() == Ok("1"))
             .then(|| std::env::var("KUVO_TEST_RENTAL_IDLE_MS").ok()?.parse::<u64>().ok())
             .flatten().map(|ms| Duration::from_millis(ms.max(1)));
+        // (Or the idle time its broker gives, with no census: "broker".)
+        #[cfg(debug_assertions)]
+        let fixture_broker = std::env::var("KUVO_TEST_PATH_ONLY").as_deref() == Ok("1")
+            && std::env::var("KUVO_TEST_RENTAL_IDLE_MS").as_deref() == Ok("broker");
         let mut changes = wakes.changes();
         let mut timer = tokio::time::interval(Duration::from_secs(5));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -340,7 +358,7 @@ pub(super) fn start(
             }
             let busy = busy || main && successor;
             #[cfg(debug_assertions)]
-            let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else {
+            let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else if fixture_broker { gate.drain(busy) } else {
                 gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true))
             };
             #[cfg(not(debug_assertions))]
@@ -356,7 +374,7 @@ pub(super) fn start(
             }
             let heartbeat_every = if gate.blocked() == Some(Blocked::Sleeping) { Duration::from_secs(5) } else { Duration::from_secs(60) };
             #[cfg(debug_assertions)]
-            let heartbeat_every = if fixture_idle.is_some() { Duration::from_secs(5) } else { heartbeat_every };
+            let heartbeat_every = if fixture_idle.is_some() || fixture_broker { Duration::from_secs(5) } else { heartbeat_every };
             // (Whether it's main is told as soon as that changes.)
             if !changed && !drained && drained == was_drained && said_main == Some(main) && last.is_some_and(|sent: std::time::Instant| sent.elapsed() < heartbeat_every) { continue; }
             if drained && !was_drained {
@@ -463,5 +481,35 @@ pub(crate) async fn bootstrap(
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paid(more: Value) -> Value {
+        let mut answer = json!({"paid": true, "mayWork": true, "paidUntil": 3_600_000u64, "serverAt": 0, "demandRevision": 1});
+        answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        answer
+    }
+
+    #[test]
+    fn the_idle_time_comes_from_the_heartbeat_answer() {
+        let gate = Gate::new();
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 60})), Duration::ZERO));
+        assert_eq!(gate.idle(), Some(Duration::from_secs(60)));
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": null})), Duration::ZERO));
+        assert_eq!(gate.idle(), None, "null: never drains");
+        assert!(grant(&gate, &paid(json!({})), Duration::ZERO));
+        assert_eq!(gate.idle(), Some(Duration::from_secs(900)), "missing: an older broker's fifteen minutes");
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 5})), Duration::ZERO));
+        assert_eq!(gate.idle(), Some(Duration::from_secs(60)), "a minute at least");
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": "soon"})), Duration::ZERO));
+        assert_eq!(gate.idle(), Some(Duration::from_secs(900)));
+        // An unpaid answer leaves the last idle time as it was.
+        gate.set_idle(None);
+        assert!(!grant(&gate, &json!({"paid": false, "idleSleepSeconds": 60}), Duration::ZERO));
+        assert_eq!(gate.idle(), None);
     }
 }

@@ -505,3 +505,21 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
     assert.ok(Number.isInteger(listed?.number),JSON.stringify(listed));
   } finally { await provider?.stop(); await pair.cleanup(); }
 });
+
+test('a sandbox sleeps after the idle time its broker gives: never while it says null, after a minute when it says 60', {timeout:300000}, async () => {
+  const idle={seconds:null};
+  const broker=await brokerSaying(idle);
+  // (Its debug build waits the broker's idle time without the Linux service's process census.)
+  const pair=await grantedPair('broker-idle',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'});
+  const {machine}=pair;
+  try {
+    // Null: idle for longer than a minute and a heartbeat, it stays up.
+    const quiet=Date.now();
+    while(Date.now()-quiet<75000){clock.at=Date.now();await minuteJob();await new Promise(resolve=>setTimeout(resolve,1000));}
+    assert.equal(machine.state,'ready');
+    // 60: idle for longer than that already, it drains once its next heartbeat says so, and the
+    // broker stops it.
+    idle.seconds=60;
+    await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},'the sandbox slept after a minute idle',60000,1000);
+  } finally { await pair.cleanup(); await broker.close(); }
+});
