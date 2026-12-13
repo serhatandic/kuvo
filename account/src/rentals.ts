@@ -3,7 +3,7 @@ import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "n
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
-import { planEndedMail, rentalExportReminderMail } from "./mail.ts";
+import { mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { ApiError } from "./errors.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
@@ -19,6 +19,11 @@ export const IDLE_SLEEP_SECONDS = 3600;
 /** How long an ended plan's data is kept for export, from the plan's end. */
 export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
 const EXPORT = EXPORT_WINDOW;
+/**
+ * How much longer than the export window a rental is kept while its last heartbeat says it's its
+ * owner's main computer, for main to move to another of their computers; then it's erased anyway.
+ */
+export const MAIN_HOLD = 7 * DAY;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
 const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
@@ -33,6 +38,7 @@ type Row = {
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
   deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
+  is_main: number; erase_held_at: number | null; erase_hold_mailed: number;
 };
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
@@ -173,7 +179,13 @@ export class Rentals {
     if (typeof body.drained !== "boolean" || typeof body.joined !== "boolean") throw new ApiError("invalid_request");
     const at = integer(body.at);
     const demandRevision = integer(body.demandRevision);
-    const payload = JSON.stringify(["rental-heartbeat-v1", id, nonce, at, revision, deadline, body.drained, body.joined, demandRevision]);
+    // Whether it's its owner's main computer: a newer box says so and signs it last; an older one
+    // sends neither, and what was known stays.
+    const isMain = body.isMain;
+    if (isMain !== undefined && typeof isMain !== "boolean") throw new ApiError("invalid_request");
+    const signed: unknown[] = ["rental-heartbeat-v1", id, nonce, at, revision, deadline, body.drained, body.joined, demandRevision];
+    if (isMain !== undefined) signed.push(isMain);
+    const payload = JSON.stringify(signed);
     if (nonce <= row.guest_nonce || !secretsEqual(hmacHex(this.shared(row.guest_key), payload), string(body.proof, 128))) throw new ApiError("signed_out");
     const now = this.deps.clock.now();
     const paid = this.paid(row, now);
@@ -189,8 +201,9 @@ export class Rentals {
     const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
-      phase=CASE WHEN ? THEN 'ready' ELSE phase END`,
-    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined));
+      phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main)`,
+    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined),
+    isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, serverAt: now, idleSleepSeconds,
       demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
@@ -266,14 +279,30 @@ export class Rentals {
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
     if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, phase='sleeping'");
+      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase='sleeping'");
       row = this.row(id);
     }
     if (!paid) {
       // The window begins at expiry, not the last stop. Never resurrect deleted disk under the old key.
       const ended = row.ended_at ?? Math.min(row.billing_end ?? now, row.period_end ?? now, now);
       this.update(id, "ended_at=?", ended);
-      const erase = row.ended_reason === "chargeback" || row.erase_requested === 1 || now >= ended + EXPORT;
+      // At the window's end it's erased, unless its last heartbeat says it's still its owner's main
+      // computer: then it waits, at most MAIN_HOLD more, for main to move. A chargeback or an asked-for
+      // erase never waits.
+      const held = row.ended_reason !== "chargeback" && row.erase_requested === 0 && row.is_main === 1 &&
+        now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
+      const erase = row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
+      if (held) {
+        if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
+        if (row.erase_hold_mailed === 0) {
+          const account = this.deps.db.get<{ email: string }>("SELECT email FROM accounts WHERE id=?", row.account_id);
+          if (account) try {
+            await this.deps.mailer.send(mainComputerHeldMail(account.email, row.plan, ended + EXPORT + MAIN_HOLD));
+            this.update(id, "erase_hold_mailed=1");
+          } catch { console.error("Main computer hold mail could not be sent"); }
+        }
+        row = this.row(id);
+      }
       // Two mails: when it ends, and on its last day.
       const lastDay = EXPORT_DAYS - 1;
       const day = now >= ended + lastDay * DAY ? lastDay : 0;

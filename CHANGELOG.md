@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
 
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.

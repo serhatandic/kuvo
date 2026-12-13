@@ -113,7 +113,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
@@ -462,7 +462,8 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. A granted Pro or Max includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
-  the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted. `{"erase": true}` (also after a
+  the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
+(up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a
   revoke) deletes it at the next minute instead.
 - `GET /v1/admin/grants` lists grants, how much of each is used, and their sandboxes' states.
 
@@ -628,7 +629,12 @@ made (or the hold carried its setup), seals its normal installer code to the cla
 and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
 the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
-secret and carries the guest's next wake deadline and whether it has drained. Its reply says,
+secret and carries the guest's next wake deadline and whether it has drained. A newer box also
+sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's
+array; an older box sends neither, and what was last said stays. While the last heartbeat says
+it's main, the erase at the export window's end waits, at most 7 more days, and the owner is
+mailed once to open Kuvo on their Mac; a heartbeat saying it isn't lets the next minute erase it.
+A chargeback or an asked-for erase (a full refund, a revoke with erase) never waits. Its reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
 drains). A box that doesn't read it keeps its own 15 minutes. The export answer
