@@ -85,7 +85,7 @@ pub struct StandIn {
 struct Inner {
     state: Mutex<State>,
     replies: Replies,
-    /// Whole Settings tabs: on or off, and answers held back (`settings/tabs.rs`).
+    /// Whole Settings tabs: answers held back (`settings/tabs.rs`).
     gate: settings::tabs::Gate,
 }
 
@@ -645,11 +645,6 @@ impl StandIn {
         self.state().settings.usage_groups = groups;
     }
 
-    /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
-    pub fn show_mcp(&self) {
-        self.state().settings.mcp.on = true;
-    }
-
     /// Its Agents section is listed (`kuvo/settings/agents`), as the real box answered it.
     pub fn show_agents(&self) {
         self.state().settings.agent_settings.on = true;
@@ -663,11 +658,6 @@ impl StandIn {
     /// Its Vault's state, to change or read (locked, what its forms sent, what Show read).
     pub fn with_vault<T>(&self, work: impl FnOnce(&mut crate::stand_in::settings::vault::Vault) -> T) -> T {
         work(&mut self.state().settings.vault)
-    }
-
-    /// Its MCP servers' state, to change or read (a sign-in going through, what its forms sent).
-    pub fn with_mcp<T>(&self, work: impl FnOnce(&mut crate::stand_in::settings::Settings) -> T) -> T {
-        work(&mut self.state().settings)
     }
 
     pub fn plan_notices(&self, view: std::result::Result<Value, u16>, pending: bool) {
@@ -905,21 +895,15 @@ impl StandIn {
         self.state().queue.older = true;
     }
 
-    /// Its Work Queue is a box's from before the open counts: none per label nor for the whole
-    /// queue, and no narrowing by status.
-    pub fn queue_before_open_counts(&self) {
-        self.state().queue.before_open_counts = true;
-    }
-
-    /// A beta.57 view with an incomplete summary from an older member.
-    pub fn queue_old_peer_untold(&self, untold: usize) {
-        self.state().queue.old_peer_untold = untold;
+    /// A view from before the separate count of open items without a label.
+    pub fn queue_before_no_label(&self) {
+        self.state().queue.before_no_label = true;
     }
 
     /// Its Work Queue words its lists and keeps the rail's count (#5622): `empty`, what a list
     /// says when it lists nothing; `badge`, the count until the Work Queue's opened.
     pub fn queue_says(&self, empty: &str, badge: usize) {
-        self.state().queue.says = Some((empty.to_owned(), badge));
+        self.state().queue.says = (empty.to_owned(), badge);
     }
 
     /// What it says an item added with nothing said starts as.
@@ -1523,12 +1507,6 @@ impl StandIn {
     /// hetzner).
     pub fn marketplace_many_integrations(&self, many: bool) {
         self.state().marketplace.many_integrations(many);
-    }
-
-    /// The Marketplace as the first box with one Integrations list answers it (#5311): Add Custom
-    /// advertised, a taken name refused before what's typed is said, no filtered line or address.
-    pub fn marketplace_first_integrations(&self) {
-        self.state().marketplace.first_integrations = true;
     }
 
     /// The Marketplace advertises Add Integration in these words: its button, the sheet's title,
@@ -2874,7 +2852,7 @@ impl StandIn {
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
-        "id": "per_redis", "kind": "permission", "session": "ses_limits", "title": "Allow running this command?",
+        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Allow running this command?",
         "message": null, "command": "npm install ioredis@5 --save", "files": [], "resources": ["npm install ioredis@5 --save"],
         "choices": [
             { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
@@ -2889,7 +2867,7 @@ pub fn redis_permission() -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },
@@ -2915,7 +2893,7 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     let mut card = json!({
-        "id": "q_openai", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
     if !has_key {
@@ -2951,7 +2929,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     }
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     json!({
-        "id": "q_run", "kind": "vault", "session": "ses_limits", "need": "use", "title": title,
+        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "title": title,
         "message": "To seed the staging search index before the load test.", "site": null, "note": null,
         "command": command, "choices": choices
     })
@@ -3198,10 +3176,16 @@ impl State {
                 groups.push(json!({"directory": directory, "title": if kind == "chat" { "Chats" } else { projects.get(directory).and_then(|p| p["name"].as_str()).unwrap_or(directory) }, "kind": kind, "sessions": [id]}));
             }
         }
-        let sessions = serde_json::from_value(json!(self.sessions)).unwrap_or_default();
+        let mut listed_sessions = self.sessions.clone();
+        for facts in listed_sessions.values_mut() {
+            if facts.get("atWork").is_none() {
+                facts["atWork"] = json!(facts["running"] == true);
+            }
+        }
+        let sessions = serde_json::from_value(json!(&listed_sessions)).unwrap_or_default();
         let listed_projects = serde_json::from_value(json!(projects)).unwrap_or_default();
         let order: Vec<String> = kuvo_box::sessions::sidebar(&sessions, &listed_projects).projects.into_iter().map(|group| group.directory).collect();
-        let mut listed_sessions = self.sessions.clone();
+
         for (id, unread) in &self.stale_unread {
             if let Some(facts) = listed_sessions.get_mut(id) {
                 facts["unread"] = unread.clone();
@@ -3372,13 +3356,32 @@ impl State {
         page
     }
 
+    fn ask_list(&self, session: &str) -> Value {
+        let mut asks = self.asks.get(session).cloned().unwrap_or_default();
+        let count = asks.len();
+        for (index, ask) in asks.iter_mut().enumerate() {
+            if count > 1 && ask.get("of").is_none() {
+                ask["of"] = json!(format!("{} of {count}", index + 1));
+            }
+            if let Some(questions) = ask.get_mut("questions").and_then(Value::as_array_mut).filter(|all| all.len() > 1) {
+                let total = questions.len();
+                for (ix, question) in questions.iter_mut().enumerate() {
+                    if question.get("of").is_none() {
+                        question["of"] = json!(format!("Question {} of {total}", ix + 1));
+                    }
+                }
+            }
+        }
+        json!({ "asks": asks })
+    }
+
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
             Followed::Outputs => self.outputs_of(session, false, None),
             Followed::OutputPictures => self.outputs_of(session, true, None),
-            Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
+            Followed::Asks => self.ask_list(session),
             Followed::Queue => self.queue_said(session),
         }
         .to_string()
@@ -4111,9 +4114,6 @@ impl StandIn {
             let name = state.name();
             let now = if method == "GET" { made } else { now_ms() };
             let state = &mut *state;
-            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-            // (One Integrations list, as a box with the feature answers; an older box's otherwise.)
-            state.marketplace.integrations = !state.older && !state.lacks.iter().any(|lacks| lacks == kuvo_box::marketplace::INTEGRATIONS);
             let route = &route.split('/').map(percent_decode).collect::<Vec<_>>().join("/");
             if let Some((status, kind, bytes)) = state.marketplace.answer(method, route, &asked, &body, &name, &mut state.bots, now) {
                 if method == "POST" && route.ends_with("/add") && status == 201 {
@@ -5083,7 +5083,7 @@ impl StandIn {
                 state.told(&session, Followed::Queue);
                 answer(200, json!({ "paused": false, "held": [], "removed": { "id": item, "text": words, "words": words, "draft": removed.get("draft").cloned().unwrap_or(words), "files": files, "attached": files, "delivery": removed["delivery"] } }))
             }
-            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
+            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, state.ask_list(session)),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
             ("POST", ["kuvo", "vault", "asks", ask]) => {
                 let body = request.body.as_ref().unwrap();

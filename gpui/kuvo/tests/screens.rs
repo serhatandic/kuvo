@@ -570,7 +570,8 @@ fn a_model_that_changed_elsewhere_is_read_again(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").is_empty());
-    assert_eq!(typed(&composer, cx).1.as_deref(), Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."))));
 }
 
 #[gpui::test]
@@ -749,7 +750,8 @@ fn a_key_meant_for_an_ask_answered_elsewhere_doesnt_answer_the_one_that_takes_it
 
     // The first is answered on the phone: the second takes its place, and a Return meant for the
     // first, pressed as it does, answers nothing.
-    let asks: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": [second] })).unwrap();
+    stand_in.set_asks("ses_limits", vec![second]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
     view.update(cx, |view, cx| view.take_asks(asks, cx));
     assert!(!card.read_with(cx, |card, cx| card.takes_keys(cx)));
     cx.simulate_keystrokes("enter");
@@ -1298,6 +1300,7 @@ fn a_vault_this_app_cant_answer_says_where_to_and_leaves_the_composer(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut vault = kuvo::stand_in::vault_ask();
     vault["choices"] = json!([]);
+    vault["keys"] = json!({});
     vault["note"] = json!("Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.");
     stand_in.set_asks("ses_limits", vec![vault]);
     let (workspace, cx) = open(cx, stand_in.clone());
@@ -2506,20 +2509,16 @@ fn pictures_shown_after_a_command_open_in_the_viewer(cx: &mut TestAppContext) {
 
 /// A subagent's line under its conversation spins only while its box says it's at work (#5606):
 /// one only holding a command it left running is `running` and not at work, so it neither spins
-/// nor is listed under its conversation unless that's open (where it shows still). A box from
-/// before `atWork` is drawn as it was, by `running`.
+/// nor is listed under its conversation unless that's open (where it shows still).
 #[gpui::test]
 fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_facts("ses_signup", |facts| facts["subagents"] = json!(["ses_sub"]));
-    let at_work = |at_work: Option<bool>| move |facts: &mut serde_json::Value| {
+    let at_work = |at_work: bool| move |facts: &mut serde_json::Value| {
         facts["running"] = json!(true);
-        match at_work {
-            Some(at_work) => facts["atWork"] = json!(at_work),
-            None => { facts.as_object_mut().unwrap().remove("atWork"); }
-        }
+        facts["atWork"] = json!(at_work);
     };
-    stand_in.set_facts("ses_sub", at_work(Some(true)));
+    stand_in.set_facts("ses_sub", at_work(true));
     let (workspace, cx) = open(cx, stand_in.clone());
     let again = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
         workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
@@ -2528,7 +2527,7 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     assert!(bounds(cx, "spin-subagent-ses_sub").is_some(), "at work: it spins under its conversation");
 
     // Only holding a command it left running: not at work, so not listed.
-    stand_in.set_facts("ses_sub", at_work(Some(false)));
+    stand_in.set_facts("ses_sub", at_work(false));
     again(&workspace, cx);
     assert!(bounds(cx, "session-subagent-ses_sub").is_none(), "not at work: not listed under a closed conversation");
     // Its conversation open: listed with the others, and still.
@@ -2536,11 +2535,6 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(bounds(cx, "session-subagent-ses_sub").is_some());
     assert!(bounds(cx, "spin-subagent-ses_sub").is_none(), "it doesn't spin for a command it only left running");
-
-    // A box from before `atWork`: as it was drawn, by `running`.
-    stand_in.set_facts("ses_sub", at_work(None));
-    again(&workspace, cx);
-    assert!(bounds(cx, "spin-subagent-ses_sub").is_some());
 }
 
 #[gpui::test]

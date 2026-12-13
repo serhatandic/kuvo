@@ -1314,16 +1314,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
-    // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
-    // each stands, Add Server's form as it's typed, a sign-in the box leads, and what's wrong said.
-    Screen { slug: "market-servers", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
-    Screen { slug: "market-servers-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
-    // Opened in a small window, then the window made large: the sheet still dims all of it, its
-    // form in the middle (#5312).
-    Screen { slug: "market-servers-add-grown", width: 900., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
-    Screen { slug: "market-servers-add-error", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add_error) },
-    Screen { slug: "market-servers-signing-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_signing_in) },
-    Screen { slug: "market-servers-sign-in-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
@@ -1397,7 +1387,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-kinds", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
     Screen { slug: "settings-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_list) },
@@ -1518,7 +1507,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-custom", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1545,7 +1533,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5375: a command whose suggested name is taken on this computer: where it runs, and why not, quietly.
     Screen { slug: "market-add-taken", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-older-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-usage", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-many", width: 1140., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-one", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
@@ -3196,37 +3183,6 @@ fn row_storage_breakdown(w: &mut Workspace, window: &mut Window, cx: &mut Contex
 fn row_storage_measuring(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_git(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "git", window, cx); }
 fn row_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "archived", window, cx); }
-/// Open an Add form entirely from the section's declared rows.
-fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, section, window, cx);
-    let Some(page) = w.client().settings_page(section).ok() else { return };
-    let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.add.as_ref().is_some_and(|add| add.form.is_some())).cloned() else { return };
-    let add = row.add.clone().expect("Add");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: add.form.expect("form").into() }, cx));
-}
-/// Marketplace › Apps › Your Servers: the window's computer's own servers.
-fn market_servers(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SettingsView> {
-    w.marketplace().update(cx, |view, cx| view.show_servers(cx));
-    w.show_area(Area::Marketplace, window, cx);
-    w.marketplace().read(cx).servers().cloned().expect("Your Servers")
-}
-fn mcp_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { market_servers(w, window, cx); }
-/// Add Server's form, typed into as someone would: the box's words under each field.
-fn mcp_form(w: &mut Workspace, name: &str, command: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = market_servers(w, window, cx);
-    let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("servers").cloned()) else { return };
-    let Some(add) = row.add.clone() else { return };
-    let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: form.into() }, cx));
-    if let Some(sheet) = view.read(cx).form().cloned() {
-        sheet.update(cx, |sheet, cx| {
-            sheet.set_text("name", name, cx);
-            sheet.set_text("command", command, cx);
-        });
-    }
-}
-fn mcp_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { mcp_form(w, "my files", "npx -y @modelcontextprotocol/server-filesystem ~/Projects", window, cx); }
-fn mcp_add_error(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { mcp_form(w, "files", "serve-files --root ~/Projects", window, cx); }
 fn agents_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "agents", window, cx); }
 /// An agent's form, opened from its row (`row`, `action`), with `name` typed into New Agent's.
 fn agents_form(w: &mut Workspace, row: &str, action: &str, name: Option<&str>, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3500,12 +3456,6 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
         }
         _ => false,
     }
-}
-/// A server's sign-in the box leads, under way.
-fn mcp_signing_in(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = market_servers(w, window, cx);
-    let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("server-linear").cloned()) else { return };
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Do { at: kuvo::settings::At::of("mcp", &row), action: "sign-in".into(), confirm: None, asked: false }, cx));
 }
 fn row_storage_confirm(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "storage", window, cx);
@@ -5866,10 +5816,6 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
-                // (Your Servers and Add Custom are an older box's: one without one Integrations list.)
-                if screen.slug.starts_with("market-servers") || screen.slug == "market-custom" || screen.slug == "market-older-apps" {
-                    stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
-                }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
                 }
@@ -5934,12 +5880,6 @@ fn main() -> anyhow::Result<()> {
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),
                 ]),
                 _ => {}
-            }
-            if screen.slug.starts_with("market-servers") {
-                stand_in.show_mcp();
-            }
-            if screen.slug == "market-servers-sign-in-failed" {
-                stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
             }
             if matches!(screen.slug, "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker") {
                 stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
@@ -6310,11 +6250,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") {
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
-                // MCP servers, agents and the vault.
+                // agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
                     stand_in.add_settings_section(section, page);
                 }
-                stand_in.show_mcp();
                 stand_in.show_agents();
                 stand_in.show_vault();
             }
@@ -7262,7 +7201,7 @@ fn main() -> anyhow::Result<()> {
                 shell.pty_exit("pty_1", 0);
                 cx.run_until_parked();
             }
-            if screen.slug == "market-custom" || screen.slug == "market-new-skill" {
+            if screen.slug == "market-new-skill" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).marketplace().clone().update(cx, |view, cx| view.open_sample_form(screen.slug, window, cx));
@@ -7698,15 +7637,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<ShotHoverPoint>(); });
             }
-            if screen.slug == "market-servers-add-grown" {
-                // (Drawn small first, as it opened.)
-                cx.capture_screenshot(any)?;
-                cx.update_window(any, |_, window, cx| {
-                    window.resize(size(px(1440.), px(960.)));
-                    window.bounds_changed(cx);
-                })?;
-                cx.run_until_parked();
-            }
             if screen.slug == "remove-project-elsewhere-waiting" {
                 // (Asked last and drawn before devbox's words come: they'd fill it in.)
                 cx.update_window(any, |root, window, cx| {
@@ -7879,8 +7809,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    // The queue seen, so its icon shows only what these shots mark.
-                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
                     // (The Bots list read once, so the rail knows what's new there.)
                     workspace.show_area(Area::Bots, window, cx);
                     workspace.show_area(open, window, cx);

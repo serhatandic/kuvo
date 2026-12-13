@@ -1135,7 +1135,7 @@ impl Render for SettingsView {
             .relative()
             .size_full()
             // (A section drawn alone sits on the page of the area it's in.)
-            .bg(if self.only.is_some() { c.surface } else { c.sidebar })
+            .bg(c.sidebar)
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)))
             .children(confirm)
             .children(sign_in)

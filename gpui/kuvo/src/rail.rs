@@ -171,7 +171,7 @@ fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> O
             waiting.sessions > 0,
             workspace.listing().has_unread_sessions(),
         ),
-        Area::Queue => (workspace.queue_badge(cx) > 0, false),
+        Area::Queue => (workspace.queue_badge() > 0, false),
         _ => (false, false),
     };
     if needs_you {

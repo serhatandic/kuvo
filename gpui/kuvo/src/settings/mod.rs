@@ -64,7 +64,6 @@ pub(crate) fn not_confirmed() -> kuvo_box::Error {
 use sign_in::SignIn;
 
 /// The widest a page's cards grow.
-/// The width of a page's column (Marketplace's Your Servers heads its own with it).
 pub(crate) const PAGE_WIDTH: f32 = 720.;
 
 
@@ -313,9 +312,6 @@ pub struct SettingsView {
     /// Where its sidebar's sections are scrolled: kept while it's hidden.
     sections_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
-    /// The one section drawn, where this view draws a section of the window's computer alone,
-    /// elsewhere in the app (its servers, in Marketplace): no sidebar, no head, no tabs.
-    only: Option<String>,
 }
 
 /// A computer's settings as they were left, by its key (`""`: the window's own).
@@ -542,7 +538,6 @@ impl SettingsView {
             editors_asked: false,
             _editors: None,
             sections_scroll: gpui::ScrollHandle::new(),
-            only: None,
             // (Your settings changed, here or by a key: their pages show it.)
             _subscriptions: vec![subscription, cx.observe_global::<crate::yours::Store>(|this: &mut SettingsView, cx| this.rebuild(cx))],
         };
@@ -561,17 +556,6 @@ impl SettingsView {
         view.rebuild(cx);
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
-        view
-    }
-
-    /// One section of the window's computer drawn alone (`id`, as its box names it), elsewhere in
-    /// the app: read and followed as Settings reads it, its rows, forms and flows as they are there.
-    pub fn one_section(client: BoxClient, live: bool, id: &str, cx: &mut Context<Self>) -> SettingsView {
-        let mut view = SettingsView::new(client, live, cx);
-        view.side = Side::Computer;
-        view.section = id.to_owned();
-        view.only = Some(id.to_owned());
-        view.rebuild(cx);
         view
     }
 
@@ -1020,10 +1004,6 @@ impl SettingsView {
             sections: Vec::new(),
         };
         let sections = self.listed().unwrap_or_default();
-        if let Some(only) = self.only.as_ref().filter(|_| side == Side::Computer) {
-            let section = Entry { id: only.clone(), title: String::new(), icon: IconName::Sliders, group: String::new(), words: String::new(), drawn: Drawn::Described, sections: Vec::new() };
-            return vec![Entry { drawn: Drawn::Tab, sections: vec![section.clone()], ..section }];
-        }
         if side == Side::Yours {
             return rows::YOURS
                 .iter()
@@ -1276,10 +1256,10 @@ impl SettingsView {
         let mut items = Vec::new();
         let open = self.section().to_owned();
         let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open);
-        let searching = self.is_searching() && self.only.is_none();
+        let searching = self.is_searching();
         let line = self.fresh.line().filter(|_| self.elsewhere()).cloned();
         let unreached = line.clone().filter(crate::stale::Line::unreached);
-        let head = (self.side == Side::Computer && self.shows_page() && self.only.is_none() && !searching).then(|| Head {
+        let head = (self.side == Side::Computer && self.shows_page() && !searching).then(|| Head {
             name: name.clone(),
             kind: self.computer_kind().to_owned(),
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
@@ -1568,7 +1548,7 @@ impl SettingsView {
 
     /// Another computer's settings are shown (the window's own box always answers this app).
     fn elsewhere(&self) -> bool {
-        self.side == Side::Computer && self.computer.is_some() && self.only.is_none()
+        self.side == Side::Computer && self.computer.is_some()
     }
 
     /// The computer shown is away or being reached: what was read from it before is still shown.
@@ -1590,11 +1570,7 @@ impl SettingsView {
 
     /// The open tab has something read to show.
     fn open_has_data(&self) -> bool {
-        if self.reads_whole_tabs() {
-            return self.tabs_read.contains(&self.section);
-        }
-        let Some(entry) = self.entries(Side::Computer).into_iter().find(|entry| entry.id == self.section) else { return false };
-        entry.sections.iter().any(|section| section.drawn == Drawn::Described && matches!(self.pages.get(&section.id), Some(Reading::Ready(_))))
+        self.tabs_read.contains(&self.section)
     }
 
     /// What a read of the computer shown came to: an answer makes what's shown new and the line
@@ -1919,8 +1895,6 @@ impl SettingsView {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
         if self.reads_whole_tabs() {
-            // (The Vault's tab: where Kuvo 0.7's passwords stand is read with it, as with its
-            // section alone.)
             if layout::tab_of("vault", None).id == open {
                 self.read_old_sign_ins(cx);
             }
@@ -1988,7 +1962,7 @@ impl SettingsView {
 
     /// The page open is a computer's tab, answered whole by its box.
     fn reads_whole_tabs(&self) -> bool {
-        self.side == Side::Computer && self.only.is_none()
+        self.side == Side::Computer
     }
 
     /// A change to `section` is drawn once its whole tab is read again.

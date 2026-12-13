@@ -153,7 +153,7 @@ impl Market {
     }
 
     pub(super) fn fleet_on(&self) -> bool {
-        self.fleet.is_some() && self.integrations
+        self.fleet.is_some()
     }
 
     /// Whether it advertises keeping each computer's sign-in.
