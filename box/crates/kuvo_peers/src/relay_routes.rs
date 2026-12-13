@@ -159,9 +159,7 @@ impl Routes {
                 }
             }
             session::Event::Message(id, message) => {
-                if let Some(dispatcher) = dispatcher {
-                    self.message(id, message, relay, dispatcher);
-                }
+                self.message(id, message, relay, dispatcher);
             }
             _ => {}
         }
@@ -176,7 +174,7 @@ impl Routes {
         id: Id,
         message: Message,
         relay: &relay::Sender,
-        dispatcher: &Dispatcher,
+        dispatcher: Option<&Dispatcher>,
     ) {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
@@ -193,6 +191,30 @@ impl Routes {
             }
             return;
         }
+        // The relay can already answer pings while the resident is registering its
+        // routes. Dropping a request then leaves the client waiting on a healthy link
+        // forever. Refuse it once, on its head, just as when the session is full.
+        if matches!(head.request, Input::Req { .. }) {
+            if session.requests.contains_key(&head.id) {
+                return;
+            }
+            let refusal = if dispatcher.is_none() {
+                Some("Kuvo Code is still starting. Try again in a moment.")
+            } else if session.requests.len() >= MAX_REQUESTS {
+                Some(TOO_MANY)
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                let busy = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, reason).reply();
+                let relay = relay.clone();
+                spawn(&mut self.jobs, session.cancel.child_token(), async move {
+                    answer(id, head.id, busy, &relay).await;
+                });
+                return;
+            }
+        }
+        let Some(dispatcher) = dispatcher else { return };
         let request = match head.request {
             Input::Req {
                 method,
@@ -200,19 +222,6 @@ impl Routes {
                 headers,
                 end,
             } => {
-                if session.requests.contains_key(&head.id) {
-                    return;
-                }
-                if session.requests.len() >= MAX_REQUESTS {
-                    // (Answered, so what waits on it isn't left waiting; gone with its session.)
-                    let busy = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY).reply();
-                    let relay = relay.clone();
-                    let request_id = head.id;
-                    spawn(&mut self.jobs, session.cancel.child_token(), async move {
-                        answer(id, request_id, busy, &relay).await;
-                    });
-                    return;
-                }
                 let Ok(method) = Method::from_bytes(method.as_bytes()) else {
                     return;
                 };

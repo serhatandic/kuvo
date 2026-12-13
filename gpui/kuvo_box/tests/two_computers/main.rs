@@ -1305,14 +1305,16 @@ fn box_settled(home: &std::path::Path, limit: Duration) {
     }
 }
 
-/// B's conversation made 50,000 outputs. The app on A lists every one of them, a page at a time,
+/// B's conversation made more outputs than fit in a whole copy. The app on A lists every one of them, a page at a time,
 /// each page asked of B as it's shown (filtered and ordered there), never a copy of them all (too
 /// large for any mail, so A showed none of them); and B stays quiet meanwhile. A search reaches
 /// both computers, and names B when it's away (#5206).
 #[test]
-fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
+fn bs_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
     use std::collections::HashSet;
-    const MADE: usize = 50_000;
+    // Still larger than the 6 MB multipart mail limit, with a partial last page.
+    // Each page counts the whole selection, so doubling this quadruples the work.
+    const MADE: usize = 25_001;
     let two = TwoComputers::start();
     let session = "ses_manyOutputsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
@@ -1327,9 +1329,24 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
 
     let app = two.app();
     let from_b = |row: &kuvo_box::artifacts::Artifact| row.computer.as_ref().is_some_and(|computer| computer.id == two.b.key);
-    let first = until("A to list B's outputs", Duration::from_secs(120), || {
-        app.session_outputs(session, None).ok().filter(|page| page.artifacts.iter().any(from_b))
-    });
+    // An unanswered computer has no rows or cursor. Wait for its answer to this
+    // same page before treating a missing cursor as the end of the conversation.
+    let read_page = |before: Option<&str>| {
+        use kuvo_box::artifacts::OutputsState;
+        until("B to answer the outputs page", Duration::from_secs(120), || {
+            let page = match app.session_outputs(session, before) {
+                Ok(page) => page,
+                Err(_) if before.is_none() => return None, // A is restarting too.
+                Err(error) => panic!("the next page of B's outputs: {error:?}"),
+            };
+            let b = page.computers.iter().find(|computer| computer.id == two.b.key)?;
+            if b.state == OutputsState::Away { return None; }
+            assert_eq!(b.state, OutputsState::There, "{b:?}");
+            assert_eq!(page.total, Some(MADE), "{:?}", page.computers);
+            Some(page)
+        })
+    };
+    let first = read_page(None);
     assert_eq!(first.artifacts.len(), 200, "a page");
 
     // Every one, a page at a time, newest first.
@@ -1343,8 +1360,8 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
             assert!(seen.insert(row.path.clone()), "{} twice", row.path);
         }
         let Some(next) = page.next.clone() else { break };
-        page = app.session_outputs(session, Some(&next)).expect("the next page, asked of B");
         two.went_on("a page of B's outputs");
+        page = read_page(Some(&next));
     }
     eprintln!("{} outputs paged in {:?}", seen.len(), started.elapsed());
     assert_eq!(seen.len(), MADE, "every output of B's conversation, listed on A");
@@ -1798,7 +1815,6 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     let cache = two.b.home.join("box/marketplace");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("catalog-v1.json"), catalog.to_string()).unwrap();
-    two.start_box("B");
 
     let local = two.app();
     let market = local.marketplace(&Default::default()).unwrap();
@@ -1807,12 +1823,23 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     assert!(bots.items.is_empty() && local.bot_templates().unwrap().templates.is_empty());
     assert_eq!(bots.empty, "No ready-made bots yet.");
 
+    // Ask as soon as B restarts. Its relay can be connected before its routes are ready.
     let remote = two.b_from_a();
-    let market = until("B’s catalog after restart", Duration::from_secs(30), || remote.marketplace(&Default::default()).ok());
+    two.start_box("B");
+    let market = until("B’s catalog after restart", Duration::from_secs(30), || {
+        match remote.marketplace(&Default::default()) {
+            Ok(market) if market.area("agents").is_none() && market.read_again_in.is_some() => None,
+            Ok(market) => Some(market),
+            Err(kuvo_box::Error::Unreachable(_)) => None,
+            Err(kuvo_box::Error::Refused(reply)) if reply.status == 503 => None,
+            Err(error) => panic!("B's catalog: {error:?}"),
+        }
+    });
     let items = &market.area("agents").unwrap().items;
     let offered = remote.bot_templates().unwrap();
     assert_eq!((items.len(), offered.templates.len()), (1, 1));
     let template = &offered.templates[0];
+    assert_eq!(template.id, fixture["id"]);
     assert_eq!(template.id, items[0].id);
     assert_eq!(template.name, items[0].title);
     assert_eq!(template.job, items[0].summary);
