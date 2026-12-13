@@ -1,5 +1,5 @@
 //! A conversation's pasted pictures through the outputs routes, while they wait to be recorded.
-//! Each test holds the store's writes, so nothing can be recorded until it lets them go.
+//! Hold writes or block a destination on disk to exercise interruptions deterministically.
 use std::collections::BTreeSet;
 
 use http::{HeaderMap, Method, StatusCode};
@@ -14,7 +14,9 @@ const ROUTE: &str = "kuvo/setup/outputs?session=ses_pasted";
 
 async fn open(home: &Path) -> (ArtifactStore, Dispatcher) {
     let disk: DiskProbe = Arc::new(|| DiskSpace { free: 1 << 40, total: 1 << 40 });
-    let store = ArtifactStore::open(home.join("artifacts"), StoreOptions { disk: Some(disk), ..Default::default() }).unwrap();
+    // Keep interrupted writes and their retries in the same monthly journal.
+    let clock: Clock = Arc::new(|| Timestamp::from_second(1_780_000_000).unwrap());
+    let store = ArtifactStore::open(home.join("artifacts"), StoreOptions { disk: Some(disk), clock: Some(clock), ..Default::default() }).unwrap();
     store.tidied().await;
     let mut routes = Registry::new();
     crate::artifacts::register(&mut routes, ArtifactHandle::Ready(store.clone()), None);
@@ -170,4 +172,112 @@ async fn pictures_waiting_when_kuvo_stops_are_listed_and_recorded_after_it_start
     store.pictures_recorded().await;
     assert_eq!(store.at(&pasted[0]).unwrap(), recorded);
     assert!(pasted.iter().all(|path| store.at(path).is_some_and(|picture| picture.versions.len() == 1)));
+}
+
+#[tokio::test]
+async fn search_recovers_an_interrupted_picture_before_its_conversation_reopens() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (store, routes) = open(home).await;
+    let path = paste(home, 1);
+    let writes = store.write_lock.clone().lock_owned().await;
+    outputs(&routes, 1).await;
+    tokio::join!(store.stop_recording_pictures(), async { drop(writes) });
+    drop((store, routes));
+
+    let (store, routes) = open(home).await;
+    let (status, body) = ask(&routes, Method::GET, "kuvo/setup/outputs?q=picture.png", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ids(page["artifacts"].as_array().unwrap()), [ArtifactStore::id_of(&path)]);
+    store.pictures_recorded().await;
+    assert_eq!(store.at(&path).unwrap().versions.len(), 1);
+}
+
+#[tokio::test]
+async fn pinning_a_waiting_picture_reports_a_failed_copy_and_can_be_retried() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (store, routes) = open(home).await;
+    let path = paste(home, 1);
+    let id = ArtifactStore::id_of(&path);
+    let pin = format!("kuvo/artifacts/{id}/pin");
+    let writes = store.write_lock.clone().lock_owned().await;
+    outputs(&routes, 1).await;
+    // Block creation of the copy's directory, leaving the journal writable.
+    let blocked = home.join("artifacts/copies").join(&hex::encode(Sha256::digest(b"picture 1"))[..2]);
+    fs::write(&blocked, b"blocked").unwrap();
+    let ((status, _), ()) = tokio::join!(
+        ask(&routes, Method::POST, &pin, Some(json!({ "pinned": true }))),
+        async { drop(writes) },
+    );
+    store.pictures_recorded().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(store.get(&id).unwrap().pinned.is_none());
+    fs::remove_file(blocked).unwrap();
+    assert_eq!(ask(&routes, Method::POST, &pin, Some(json!({ "pinned": true }))).await.0, StatusCode::OK);
+    fs::remove_file(path).unwrap();
+    drop((store, routes));
+    let (store, routes) = open(home).await;
+    assert_eq!(store.get(&id).unwrap().versions.len(), 1);
+    assert_eq!(bytes_of(&routes, &id).await, (StatusCode::OK, b"picture 1".to_vec()));
+}
+
+#[tokio::test]
+async fn a_failed_picture_append_is_retried_after_reopening_a_torn_journal() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (store, routes) = open(home).await;
+    let first = paste(home, 1);
+    outputs(&routes, 1).await;
+    store.pictures_recorded().await;
+    let log = home.join("artifacts/log");
+    let file = fs::read_dir(&log).unwrap().next().unwrap().unwrap().path();
+    let prior = fs::read(&file).unwrap();
+    // Make the journal unwritable, even when tests run as root.
+    fs::rename(&log, home.join("saved")).unwrap();
+    fs::write(&log, b"blocked").unwrap();
+    let second = paste(home, 2);
+    let before = outputs(&routes, 2).await;
+    store.pictures_recorded().await;
+    assert!(store.at(&second).is_none());
+    assert_eq!(bytes_of(&routes, &ArtifactStore::id_of(&second)).await, (StatusCode::OK, b"picture 2".to_vec()));
+    drop((store, routes));
+
+    fs::remove_file(&log).unwrap();
+    fs::rename(home.join("saved"), &log).unwrap();
+    // A crash can leave an incomplete last line after the last durable record.
+    fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"{\"a\":").unwrap();
+    let (store, routes) = open(home).await;
+    assert_eq!(ids(&outputs(&routes, 2).await), ids(&before));
+    store.pictures_recorded().await;
+    assert!(fs::read(file).unwrap().starts_with(&prior));
+    assert_eq!(journal_lines(home), 2);
+    drop((store, routes));
+    let (store, _) = open(home).await;
+    for path in [first, second] { assert_eq!(store.at(&path).unwrap().versions.len(), 1); }
+}
+
+#[tokio::test]
+async fn moving_the_picture_while_recording_leaves_one_readable_output_at_its_destination() {
+    let home = tempfile::tempdir().unwrap();
+    let (from, to) = (home.path().join("from"), home.path().join("to"));
+    let (source, here) = open(&from).await;
+    let (destination, there) = open(&to).await;
+    let path = paste(&from, 1);
+    let writes = source.write_lock.clone().lock_owned().await;
+    outputs(&here, 1).await;
+
+    let target = to.join("attachments/ses_pasted/move-mov_1/picture.png");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::rename(&path, &target).unwrap();
+    drop(writes);
+    source.pictures_recorded().await;
+    assert!(source.at(&path).is_none());
+    assert!(outputs(&here, 0).await.is_empty());
+    let id = ArtifactStore::id_of(&target.to_string_lossy());
+    assert_eq!(ids(&outputs(&there, 1).await), [id.clone()]);
+    destination.pictures_recorded().await;
+    assert_eq!(destination.get(&id).unwrap().versions.len(), 1);
+    assert_eq!(bytes_of(&there, &id).await, (StatusCode::OK, b"picture 1".to_vec()));
 }

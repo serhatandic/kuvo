@@ -115,9 +115,28 @@ impl ArtifactStore {
     /// Those not recorded yet are listed from now on (`ordered_outputs`), and recorded after
     /// this returns: each is written through to disk, which takes seconds for hundreds.
     pub async fn find_output_pictures(&self, sessions: Option<&[String]>) -> io::Result<()> {
-        let Some(sessions) = sessions else { return Ok(()) };
-        let (root, sessions, store) = (self.attachment_root(), sessions.to_vec(), self.clone());
+        if let Some(sessions) = sessions {
+            return self.scan_pictures(Some(sessions.to_vec())).await;
+        }
+        // A search can be the first read after a restart. Recover from the originals once,
+        // without walking every conversation again for each search or page.
+        self.deferred.searched_pictures.get_or_try_init(|| self.scan_pictures(None)).await.map(|_| ())
+    }
+
+    async fn scan_pictures(&self, sessions: Option<Vec<String>>) -> io::Result<()> {
+        let (root, store) = (self.attachment_root(), self.clone());
         let waiting = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+            let sessions = match sessions {
+                Some(sessions) => sessions,
+                None => {
+                    let Some(entries) = if_there(fs::read_dir(&root))? else { return Ok(false) };
+                    let mut sessions = Vec::new();
+                    for entry in entries {
+                        if let Ok(name) = entry?.file_name().into_string() { sessions.push(name); }
+                    }
+                    sessions
+                }
+            };
             let found = pictures_in(&root, &sessions)?;
             if found.is_empty() { return Ok(false); }
             let mut inner = store.inner().map_err(io::Error::other)?.lock().unwrap();

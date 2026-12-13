@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Outputs search finds pasted pictures after an interrupted import. If Kuvo can’t save a picture when you pin it, you can retry.
+
 - Outputs opens faster in conversations with hundreds of pasted pictures. Kuvo lists the pictures while it adds them to the Library.
 
 - When OpenCode resumes work after a background command finishes, the conversation shows what it does and any permission requests.

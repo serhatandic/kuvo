@@ -142,6 +142,8 @@ struct Deferred {
     opening: Mutex<()>,
     changes: broadcast::Sender<Artifact>,
     tidying: Arc<tokio::sync::watch::Sender<bool>>,
+    /// The first setup-wide search after opening recovers interrupted picture imports.
+    searched_pictures: tokio::sync::OnceCell<()>,
     /// Whether the one task that records waiting pictures runs.
     recording: Arc<tokio::sync::watch::Sender<bool>>,
 }
@@ -183,6 +185,7 @@ impl ArtifactStore {
             deferred: Arc::new(Deferred {
                 root, options, sessions, inner: OnceLock::new(), opening: Mutex::new(()), changes,
                 tidying: Arc::new(tokio::sync::watch::Sender::new(false)),
+                searched_pictures: tokio::sync::OnceCell::new(),
                 recording: Arc::new(tokio::sync::watch::Sender::new(false)),
             }),
             policy,
@@ -865,25 +868,26 @@ impl StoreInner {
     fn pin_now(&mut self, id: &str, pinned: Option<(PinBy, Option<String>)>) -> Option<Artifact> {
         let mut artifact = self.artifacts.get(id)?;
         artifact.pinned = pinned.as_ref().map(|(by, note)| Pinned { by: *by, at: stamp(self.now()), note: note.clone() });
-        self.write_entry(&artifact, None).ok()?;
-        if pinned.is_some()
-            && let Some(latest) = artifact.versions.last()
-            && !latest.kept
-            && (latest.reason == Some(NoCopy::Git)
-                || latest.reason.is_none() && latest.via.iter().any(|via| via == "attachment"))
-            && let Some(expected_hash) = latest.hash.clone()
-            && let ReadOutcome::File(read) = self.read_file(Path::new(&artifact.path), None)
-            && let Some(bytes) = read.bytes
-            && read.hash == expected_hash
-            && self.keep_copy(&read.hash, &bytes).is_ok()
-        {
-            if let Some(latest_mut) = artifact.versions.last_mut() {
-                latest_mut.kept = true;
-                latest_mut.reason = None;
-                let snap = latest_mut.clone();
-                self.write_entry(&artifact, Some(&snap)).ok()?;
+        // A retained picture can expire between listing and pinning. Save its bytes first,
+        // then commit the pin and the kept version together in one journal entry.
+        let mut copied = None;
+        if pinned.is_some() && let Some(latest) = artifact.versions.last_mut() && !latest.kept {
+            let attachment = latest.reason.is_none() && latest.via.iter().any(|via| via == "attachment");
+            if attachment || latest.reason == Some(NoCopy::Git) {
+                if let ReadOutcome::File(read) = self.read_file(Path::new(&artifact.header.path), None)
+                    && let Some(bytes) = read.bytes
+                    && latest.hash.as_ref() == Some(&read.hash)
+                    && self.keep_copy(&read.hash, &bytes).is_ok()
+                {
+                    latest.kept = true;
+                    latest.reason = None;
+                    copied = Some(latest.clone());
+                } else if attachment {
+                    return None;
+                }
             }
         }
+        self.write_entry(&artifact, copied.as_ref()).ok()?;
         Some(self.told(artifact))
     }
 
