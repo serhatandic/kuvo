@@ -3942,13 +3942,25 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   // A malformed non-null meter is a failed snapshot, not evidence the
   // account no longer has a weekly allowance.
   write(path.join(other,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:70,resets_at:reset},seven_day:{utilization:'malformed',resets_at:reset}}}));
-  const malformed=byProvider(await ask())['claude-code@a1'];
+  const firstFailure=await ask();
+  const malformed=byProvider(firstFailure)['claude-code@a1'];
   assert.equal(malformed.problem?.kind,'failed');
   assert.deepEqual(malformed.windows,accounts['claude-code@a1'].windows);
+  // One failed refresh leaves the last successful reading current, with its original deadline.
+  const stillCurrent=firstFailure.rows.find(r=>r.provider==='claude-code@a1');
+  assert.equal(stillCurrent.rings.short.state,'fresh');
+  assert.ok(workBefore.card.lines.every(line=>line.freshUntil>line.age.at));
+  assert.deepEqual(unsaid(stillCurrent.card.lines),unsaid(workBefore.card.lines));
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);
-  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(unsaid(workAfter.card.lines.map(({stale,...line})=>line)),unsaid(workBefore.card.lines));assert.ok(workAfter.card.lines.every(line=>line.stale===true));assert.equal(workAfter.rings.short.state,'stale');
+  // After two failed reads the card keeps the numbers but no longer promises freshness.
+  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');
+  assert.equal(workAfter.rings.short.used,.71);
+  assert.equal(workAfter.rings.short.state,'stale');
+  assert.equal(workAfter.rings.short.freshUntil,undefined);
+  const staleLines=workBefore.card.lines.map(({freshUntil,...line})=>({...line,stale:true}));
+  assert.deepEqual(unsaid(workAfter.card.lines),unsaid(staleLines));
   const readTimes=r=>r.usage.meters.map(m=>m.readAt);
   assert.deepEqual(readTimes(workAfter),readTimes(workBefore));
   assert.equal(workAfter.usage.meters.find(m=>m.title==='Extra Usage').freshForMs,0);
