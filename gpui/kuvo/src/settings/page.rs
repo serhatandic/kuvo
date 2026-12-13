@@ -570,41 +570,48 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
-                if at.row == "new-model" && let Some(chip) = self.session_chip(cx) {
-                    return chip;
-                }
+                let fallback = at.row == "new-model";
                 let this = cx.entity().downgrade();
-                crate::model_picker::setting_button(
-                    key,
-                    shown,
-                    move |window, cx| {
-                        let catalog = super::form::choice_catalog(&choices, &chosen);
-                        let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
-                        let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
-                        cx.new(|cx| {
-                            crate::model_picker::ModelPicker::new(
-                                std::sync::Arc::new(catalog),
-                                None,
-                                current,
-                                None,
-                                std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
-                                    let pick = choices.iter().find(|choice| match (&choice.model, &picked) {
-                                        (Some(model), Some(picked)) => model.provider_id == picked.provider_id && model.id == picked.id,
-                                        (None, None) => true,
-                                        _ => false,
-                                    });
-                                    if let Some(pick) = pick.filter(|pick| pick.id != chosen) {
-                                        let value = serde_json::json!(pick.id);
-                                        this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
+                let open = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                    let catalog = super::form::choice_catalog(&choices, &chosen);
+                    let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
+                    let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
+                    let session = fallback.then(|| this.upgrade()).flatten();
+                    cx.new(|cx| {
+                        let picker = crate::model_picker::ModelPicker::new(
+                            std::sync::Arc::new(catalog),
+                            None,
+                            current,
+                            None,
+                            std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
+                                let pick = choices.iter().find(|choice| match (&choice.model, &picked) {
+                                    (Some(model), Some(picked)) => model.provider_id == picked.provider_id && model.id == picked.id,
+                                    (None, None) => true,
+                                    _ => false,
+                                });
+                                if let Some(pick) = pick.filter(|pick| fallback || pick.id != chosen) {
+                                    if fallback {
+                                        this.update(cx, |this, cx| this.pick_default("new-model", &pick.id, cx)).ok();
+                                        return;
                                     }
-                                }),
-                                window,
-                                cx,
-                            )
-                        })
-                    },
-                    cx,
-                )
+                                    let value = serde_json::json!(pick.id);
+                                    this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
+                                }
+                            }),
+                            window,
+                            cx,
+                        );
+                        match session {
+                            Some(view) => super::defaults::with_thinking(picker, view, cx),
+                            None => picker,
+                        }
+                    })
+                };
+                if fallback && let Some(words) = self.session_chip() {
+                    crate::model_picker::session_button(words, open, cx)
+                } else {
+                    crate::model_picker::setting_button(key, shown, open, cx)
+                }
             }
             // (More than fit beside the row's words go on under each other, from its end.)
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
