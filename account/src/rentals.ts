@@ -59,6 +59,28 @@ function publicKey(value: unknown): string {
   return key;
 }
 
+/**
+ * `Kuvo-Main-Computer: <setupId> <computerKey>`, on any account call from the owner's own
+ * computers (they hold the account's sign-in; a rented one never does): the computer holding that
+ * setup's main now. A rental of that setup and account whose plan has ended (in its export window
+ * or held past it) and that isn't that computer is no longer main: stopped, it can't take main
+ * back, so its erase isn't held, or a hold already started ends at the next minute. It never
+ * touches a live rental, even asleep (only its own signed heartbeat says whether it's main, and a
+ * resubscribe makes it live again), nor another setup's. A malformed value is ignored.
+ */
+export function mainComputerSeen(deps: Deps, accountId: string, header: string | null): void {
+  const parts = header?.split(" ");
+  if (!parts || parts.length !== 2) return;
+  const [setupId, computerKey] = parts as [string, string];
+  if (!setupId || setupId.length > 128 || !/^[A-Za-z0-9_-]{43}$/.test(computerKey)) return;
+  deps.db.run(
+    `UPDATE rentals SET is_main = 0
+     WHERE is_main = 1 AND deleted_at IS NULL AND setup_id = ?2 AND (guest_key IS NULL OR guest_key <> ?3)
+       AND sandbox_id IN (SELECT id FROM sandboxes s WHERE s.account_id = ?1 AND (s.state = 'ended' OR rentals.ended_at IS NOT NULL))`,
+    accountId, setupId, computerKey,
+  );
+}
+
 export class Rentals {
   private readonly privateKey;
   readonly brokerKey: string;
