@@ -42,6 +42,9 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   assert.deepEqual(fs.readFileSync(path.join(carried, windows ? "kuvo-box.exe" : "kuvo-install-bin")), boxPack("0.8.1").files[`bin/kuvo-box${exe}`]);
   // Its time comes (the same release, signed for now, reaches no keeper: the clock is moved on).
   await pc.powerGoes();
+  if (process.platform === "darwin") {
+    assert.throws(() => process.kill(box.pid, 0), { code: "ESRCH" }, "power loss must stop the resident before restart");
+  }
   const clocked = { ...pc.env };
   pc.env.KUVO_TEST_KEEPER_CLOCK = "1";
   write(path.join(pc.run, "test-keeper-clock.json"), String(3_700_000));
@@ -429,6 +432,7 @@ for (const step of ["before it stays", "after it stays", "before going back", "b
     if (between) write(path.join(pc.app.folder, "current"), "v_0.8.0\n");
     pc.start();
     const again = await pc.on("0.8.1");
+    assert.notEqual(again.generation, box.generation, "a new resident should finish the update");
     await pc.becomes(stays ? "0.8.1" : "0.8.0");
     await settled(pc, "it's finished");
     await until(() => pc.app.versions().length === 1, () => pc.app.versions().join(" "));
