@@ -98,9 +98,17 @@ async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needs
     fs.rmSync(mine.app, { recursive: true, force: true });
     execFileSync("/usr/bin/ditto", [from, mine.app]);
   };
-  mine.at = () => /<key>CFBundleShortVersionString<\/key><string>([^<]+)</.exec(fs.readFileSync(path.join(mine.app, "Contents/Info.plist"), "utf8"))?.[1];
-  mine.read = name => fs.existsSync(path.join(appFolder, name)) ? fs.readFileSync(path.join(appFolder, name), "utf8").trim() : undefined;
-  mine.kept = () => fs.existsSync(path.join(appFolder, "versions")) ? fs.readdirSync(path.join(appFolder, "versions")).sort() : [];
+  const optionalRead = read => {
+    try {
+      return read();
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    }
+  };
+  mine.at = () => optionalRead(() => /<key>CFBundleShortVersionString<\/key><string>([^<]+)</.exec(fs.readFileSync(path.join(mine.app, "Contents/Info.plist"), "utf8"))?.[1]);
+  mine.read = name => optionalRead(() => fs.readFileSync(path.join(appFolder, name), "utf8").trim());
+  mine.kept = () => optionalRead(() => fs.readdirSync(path.join(appFolder, "versions")).sort()) ?? [];
   /** The app opened by macOS, as a person opens it; it's open once it says so. */
   mine.open = async (at = mine.app, { says = true } = {}) => {
     const before = mine.read("open");
@@ -131,7 +139,7 @@ async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needs
   mine.ready = version => until(() => mine.kept().includes(`v_${version}`) && mine.read("current") === `v_${version}`, () => `${version} should be ready and chosen\n${mine.log()}`, 90000);
   mine.settled = why => until(() => !mine.read("previous") && !readJSON(path.join(appFolder, "update.json")).trial, () => `${why}\n${mine.log()}`, 60000);
   const log = pc.log;
-  mine.log = () => [log(), `app at ${fs.existsSync(mine.app) ? mine.at() : "gone"}; kept ${mine.kept().join(" ")}`, ...["current", "previous", "placed", "where", "open", "openings", "updater.json", "update.json", "sparkle"].map(name => `${name}: ${mine.read(name)}`), fs.existsSync(path.join(made, "admin.log")) ? fs.readFileSync(path.join(made, "admin.log"), "utf8") : ""].join("\n");
+  mine.log = () => [log(), `app at ${mine.at() ?? "gone"}; kept ${mine.kept().join(" ")}`, ...["current", "previous", "placed", "where", "open", "openings", "updater.json", "update.json", "sparkle"].map(name => `${name}: ${mine.read(name)}`), optionalRead(() => fs.readFileSync(path.join(made, "admin.log"), "utf8")) ?? ""].join("\n");
   cleanUp = async () => {
     // (What macOS opened of the test's app, by the processes it said it is; nothing else.)
     for (const note of [mine.read("openings") ?? "", mine.read("restarting") ?? ""].join("\n").split("\n")) {
