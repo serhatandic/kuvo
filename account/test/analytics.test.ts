@@ -224,7 +224,7 @@ test("shortens client addresses for country lookup and never forwards or logs fu
     const failed = await send([event("box_started")], "93.184.216.99", forgedHeaders);
     assert.equal(failed.status, 503);
     const allLogs = logs.join("\n");
-    for (const full of ["93.184.216.34", "93.184.216.99", "2001:db8:85a3:1234", "1.2.3.4", "192.168.1.42", "100.100.100.100"]) {
+    for (const full of ["93.184.216.34", "93.184.216.99", "2001:db8:85a3:1234", "cb00:712a", "1.2.3.4", "192.168.1.42", "100.100.100.100"]) {
       assert.ok(!allLogs.includes(full), `leaked ${full} in logs: ${allLogs}`);
     }
   } finally {

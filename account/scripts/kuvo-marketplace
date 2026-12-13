@@ -9,9 +9,7 @@
 #   kuvo-marketplace status                what is published now and before, and what the address answers
 #   kuvo-marketplace unpublish             stop serving (the address answers 404); the current one becomes the one before
 #
-# The check: valid JSON, at most 5 MB, an object with "format" (a whole number >= 1) and "apps", "agents",
-# "skills" (lists; empty is allowed), each entry an object with a non-empty string "id", unique per list.
-# Other top-level keys (such as a date) are allowed.
+# Check the download envelope against the box's limits. The box tests validate the entry contents.
 
 set -eu
 MARKETPLACE_DIR=${MARKETPLACE_DIR:-/root/projects/edge-proxy/nginx/marketplace}   # mounted read-only in the edge as /opt/edge/nginx/marketplace
@@ -21,31 +19,36 @@ MARKETPLACE_URL=${MARKETPLACE_URL:-https://api.kuvo.run/v1/marketplace}
 
 check() {
   python3 -I - "$1" <<'PY'
-import json, sys, os
+import json, os, re, sys
 path = sys.argv[1]
 size = os.path.getsize(path)
-if size > 5 * 1024 * 1024: sys.exit(f"too big: {size} bytes (max 5 MB)")
+if size > 2 * 1024 * 1024: sys.exit(f"too big: {size} bytes (max 2 MiB)")
 try:
     with open(path, "rb") as f: data = json.loads(f.read().decode("utf-8"))
 except Exception as e:
     sys.exit(f"not valid JSON: {e}")
 if not isinstance(data, dict): sys.exit("the top level must be an object")
 fmt = data.get("format")
-if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 1: sys.exit('"format" must be a whole number >= 1')
+if type(fmt) is not int or fmt != 1: sys.exit('"format" must be 1')
+revision = data.get("revision")
+if type(revision) is not int or not 0 < revision < 2**64:
+    sys.exit('"revision" must be a positive 64-bit unsigned integer')
 counts = []
 for key in ("apps", "agents", "skills"):
     items = data.get(key)
     if not isinstance(items, list): sys.exit(f'"{key}" must be a list')
+    if len(items) > 100: sys.exit(f'"{key}" has more than 100 items')
     seen = set()
     for i, item in enumerate(items):
         if not isinstance(item, dict): sys.exit(f'{key}[{i}] must be an object')
         ident = item.get("id")
-        if not isinstance(ident, str) or not ident.strip(): sys.exit(f'{key}[{i}] has no "id"')
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", ident) or (key == "apps" and len(ident) > 52):
+            sys.exit(f'{key}[{i}] has an invalid "id"')
         if ident in seen: sys.exit(f'{key}: "{ident}" appears twice')
         seen.add(ident)
     counts.append(f"{key} {len(items)}")
-extra = sorted(set(data) - {"format", "apps", "agents", "skills"})
-print(f"ok: format {fmt}, " + ", ".join(counts) + (f"; other keys: {', '.join(extra)}" if extra else "") + f"; {size} bytes")
+if not any(data[k] for k in ("apps", "agents", "skills")): sys.exit("the catalog has no items")
+print(f"ok: format {fmt}, " + ", ".join(counts) + f", revision {revision}, {size} bytes")
 PY
 }
 
@@ -60,7 +63,9 @@ describe() {
 lock() { exec 9>"$MARKETPLACE_DIR/.lock"; flock -n 9 || { echo "another publish is running" >&2; exit 1; }; }
 
 cmd=${1:-status}
-mkdir -p "$MARKETPLACE_DIR"; chmod 755 "$MARKETPLACE_DIR"
+if [ "$cmd" != check ]; then
+  mkdir -p "$MARKETPLACE_DIR"; chmod 755 "$MARKETPLACE_DIR"
+fi
 case "$cmd" in
   publish)
     [ $# -eq 2 ] || { echo "usage: kuvo-marketplace publish <file.json>" >&2; exit 2; }

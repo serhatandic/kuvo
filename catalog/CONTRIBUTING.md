@@ -22,12 +22,16 @@ and customer data out of issues and catalog files.
 ```sh
 bun catalog/build.ts
 bun catalog/build.ts --check
+account/scripts/kuvo-marketplace check catalog/index.json
+scripts/cargo-box.sh test -p kuvo_services --test marketplace_skills_integrations bundled_catalog_png
 ```
 
-Both commands read the manifests and assets and check folder IDs. `--check`
+Both Bun commands read the manifests and assets and check folder IDs. `--check`
 compares the expected bytes with `catalog/index.json` without writing it.
-It does not validate every field or dependency. Review the diff and commit
-the source changes, `catalog/build.ts` and `catalog/index.json` together.
+The publish command checks download limits and IDs. The Rust test runs the bundled
+snapshot through the Marketplace routes and checks which items are offered.
+Review the diff and commit the source changes, `catalog/build.ts` and
+`catalog/index.json` together.
 
 ## Publish separately
 

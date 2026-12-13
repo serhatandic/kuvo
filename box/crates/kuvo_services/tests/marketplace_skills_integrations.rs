@@ -96,6 +96,14 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
 
+    // Downloads can skip unfamiliar entries. Nothing we ship should be skipped,
+    // including Slack, which is decoded but hidden until its broker is available.
+    let snapshot = mp.service.catalog.catalog();
+    assert_eq!(snapshot.apps.len(), 11);
+    assert!(snapshot.apps.iter().any(|a| a.id == "slack" && a.auth == "broker"));
+    assert!(snapshot.agents.is_empty());
+    assert_eq!(snapshot.skills.len(), 9);
+
     let (st, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     assert_eq!(st, 200);
     let areas = listed["areas"].as_array().unwrap();
