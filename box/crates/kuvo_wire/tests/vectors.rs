@@ -312,6 +312,28 @@ fn signed_documents_verify_or_fail_as_the_shared_cases_require() {
 }
 
 #[test]
+fn a_peers_document_signed_with_ed25519_dalek_2_still_verifies() {
+    use kuvo_wire::documents::{Envelope, Kind, sign, verify};
+
+    let old = Envelope {
+        d: concat!(
+            "eyJ2IjoxLCJraW5kIjoicGVlcnMiLCJvcmlnaW4iOiI3VWtveGlqUndzYnE2UU00a0ZtVllTbFpK",
+            "enBjWV9rMk5zRkdGS3lITjlFIiwibiI6NDIsImJvZHkiOnt9fQ",
+        )
+        .into(),
+        s: "3tf1uPrgv91hy3eCp1DfPsoeq38XJbyHCryOqF5Jsrnc2UtE7pCrCd0NJOOXv5pLjN-QLbuwXkGxbGZzuBZgCQ"
+            .into(),
+    };
+    let document = verify(old.clone()).unwrap();
+    assert_eq!(document.kind, Kind::Peers);
+    assert_eq!(document.n, 42);
+    assert_eq!(
+        sign(&[3; 32], Kind::Peers, 42, Default::default()).unwrap(),
+        old
+    );
+}
+
+#[test]
 fn generated_signatures_and_canonical_digests_match_typescript_bytes() {
     use kuvo_wire::{documents, json};
     let all = vectors("wire.json");

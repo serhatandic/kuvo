@@ -3,7 +3,7 @@
 Kuvo is PolyForm Noncommercial. Every crate we add ourselves has a permissive licence, checked
 before adding: MIT, Apache-2.0, or one like them (BSD-3-Clause, ISC, CDLA-Permissive-2.0; the
 user's word, 2026-11-15). Never a copyleft one. Those that aren't MIT or Apache-2.0 are the
-link's: `x25519-dalek` (with `curve25519-dalek`) is BSD-3-Clause, `ring` is Apache-2.0 AND ISC,
+link's: `x25519-dalek`, `ed25519-dalek` and `curve25519-dalek` are BSD-3-Clause, `ring` is Apache-2.0 AND ISC,
 `rustls-webpki` is ISC, and `webpki-roots` is CDLA-Permissive-2.0 (a list of certificate
 authorities, as data). Their notices ship as the others do: each has its licence in `Licenses/`
 and its entry in the repo's `THIRD_PARTY_LICENSES.txt` (`scripts/third-party-licenses.sh`). Nothing from Zed's GPL-3.0 crates is used or copied: only `gpui` and
@@ -189,7 +189,7 @@ platform crates, to be checked when the client is built there).
 | ctor | 1.0.13 | Apache-2.0 OR MIT |
 | ctr | 0.9.2 | MIT OR Apache-2.0 |
 | cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib |
-| curve25519-dalek | 4.1.3 | BSD-3-Clause |
+| curve25519-dalek | 5.1.0 | BSD-3-Clause |
 | data-encoding | 2.11.1 | MIT |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |
 | derive_more | 2.1.1 | MIT |
@@ -202,6 +202,8 @@ platform crates, to be checked when the client is built there).
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
+| ed25519 | 3.0.0 | Apache-2.0 OR MIT |
+| ed25519-dalek | 3.0.0 | BSD-3-Clause |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | embed-resource | 3.0.12 | MIT |
 | enumn | 0.1.14 | MIT OR Apache-2.0 |
@@ -444,9 +446,11 @@ platform crates, to be checked when the client is built there).
 | sha1 | 0.11.0 | MIT OR Apache-2.0 |
 | sha1_smol | 1.0.1 | BSD-3-Clause |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
+| sha2 | 0.11.1 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook | 0.4.6 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
+| signature | 3.0.0 | Apache-2.0 OR MIT |
 | simd-adler32 | 0.3.10 | MIT |
 | simd_helpers | 0.1.0 | MIT |
 | simplecss | 0.2.2 | Apache-2.0 OR MIT |
@@ -542,7 +546,7 @@ platform crates, to be checked when the client is built there).
 | winnow | 0.7.15 | MIT |
 | winnow | 1.0.5 | MIT |
 | writeable | 0.6.4 | Unicode-3.0 |
-| x25519-dalek | 2.0.1 | BSD-3-Clause |
+| x25519-dalek | 3.0.0 | BSD-3-Clause |
 | xmlwriter | 0.1.0 | MIT |
 | y4m | 0.8.0 | MIT |
 | yoke | 0.8.4 | Unicode-3.0 |
