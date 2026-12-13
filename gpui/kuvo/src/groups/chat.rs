@@ -216,10 +216,10 @@ impl GroupChatView {
         for member in group.members.iter().filter(|member| !member.session.is_empty()) {
             // A bot on another computer: asked through this one's box, and answered on its own
             // computer, reached by its key (one that's away says so when an answer can't go).
-            // COMPAT: a box before it named the key names only the computer.
-            let owner = member.key.as_deref().or(member.computer.as_deref());
+            let owner = member.key.as_deref();
             let answers = match owner {
                 Some(key) => self.client.peer_for_owner(key, member.computer.as_deref().unwrap_or(key)),
+                None if member.computer.is_some() => continue, // Waiting for the bot list to name the key.
                 None => self.client.clone(),
             };
             let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), owner, cx).beside(format!("group-ask-{}", member.id)));

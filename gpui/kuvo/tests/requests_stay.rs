@@ -42,9 +42,9 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 /// limit's notice from two hours ago.
 fn night_notices() -> Vec<Value> {
     vec![
-        json!({ "id": "ntc_night", "at": NOW - 3.0 * HOUR, "computer": { "id": "here", "name": "This Mac" },
-                "notice": { "title": "Scout needs the staging Redis password", "body": "To run the load test against staging.", "category": "question",
-                            "data": { "session": "ses_scout", "request": "q_night" } } }),
+        json!({ "id": "ntc_night", "at": NOW - 3.0 * HOUR, "computer": { "id": "key_devbox", "name": "Devbox" },
+                "notice": { "title": "Mira needs the staging Redis password", "body": "To run the load test against staging.", "category": "question",
+                            "data": { "session": "ses_mira", "request": "q_redis", "group": "grp_launch", "open": "group:grp_launch" } } }),
         json!({ "id": "ntc_limit", "at": NOW - 2.0 * HOUR, "computer": { "id": "here", "name": "This Mac" },
                 "notice": { "title": "Claude is at 90% of its weekly limit", "body": "It resets Monday.", "category": "usage", "data": {} } }),
     ]
@@ -53,7 +53,7 @@ fn night_notices() -> Vec<Value> {
 /// The same as the bell's own rows, worded by the box.
 fn night_rows() -> Vec<Value> {
     vec![
-        json!({ "id": "ntc_night", "at": NOW - 3.0 * HOUR, "computer": "key_devbox", "open": "group:grp_launch", "title": "Scout needs the staging Redis password", "detail": "To run the load test against staging.",
+        json!({ "id": "ntc_night", "at": NOW - 3.0 * HOUR, "computer": "key_devbox", "open": "group:grp_launch", "title": "Mira needs the staging Redis password", "detail": "To run the load test against staging.",
                 "atWords": "3h ago", "seen": false, "action": { "id": "open", "title": "Open" } }),
         json!({ "id": "ntc_limit", "at": NOW - 2.0 * HOUR, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "It resets Monday.",
                 "atWords": "2h ago", "seen": false, "action": { "id": "open", "title": "Open" } }),
@@ -61,7 +61,11 @@ fn night_rows() -> Vec<Value> {
 }
 
 fn frame(stand_in: &StandIn) -> SetupTold {
-    serde_json::from_value(stand_in.bell_frame()).unwrap()
+    let mut frame = stand_in.bell_frame();
+    frame["origins"].as_array_mut().unwrap().push(json!({
+        "computer": { "id": "key_devbox", "name": "Devbox" }, "telling": true, "away": false
+    }));
+    serde_json::from_value(frame).unwrap()
 }
 
 /// The window over the stand-in box, in front, with its bell's notifier.
@@ -78,7 +82,7 @@ fn home_over<'a>(cx: &'a mut TestAppContext, stand_in: StandIn) -> (Entity<Notif
     let home = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
-    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.simulate_resize(size(px(1280.), px(1400.)));
     home.update_in(cx, |home, _, cx| {
         home.set_now(NOW, cx);
         home.read_at_once(cx);
@@ -97,6 +101,7 @@ fn listed(notifier: &Entity<Notifier>, cx: &mut VisualTestContext) -> Vec<String
 #[gpui::test]
 fn a_request_from_the_night_stays_in_the_bell_through_seen_a_click_and_clear_all(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    launch_crew_still_asking(&stand_in);
     stand_in.tell_notices(night_notices());
     stand_in.list_bell(night_rows());
     let (notifier, cx) = home_over(cx, stand_in.clone());
@@ -120,6 +125,7 @@ fn a_request_from_the_night_stays_in_the_bell_through_seen_a_click_and_clear_all
     click(cx, "notice-open-ntc_night");
     told(&notifier, cx);
     assert_eq!(listed(&notifier, cx), ["ntc_night", "ntc_limit"]);
+    assert!(shown(cx, "group-ask-bot_mira-ask-card"));
     // Clear All: the limit's notice goes; the request stays.
     if !shown(cx, "notifications-card") {
         click(cx, "notifications");
@@ -146,7 +152,7 @@ fn a_request_still_listed_hours_later_is_never_news_again(cx: &mut TestAppContex
     let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
     let stand_in = StandIn::at(Replies::Never, NOW);
     let keeper = BoxClient::new(stand_in.clone());
-    let at = |minutes: f64, id: &str| json!({ "id": id, "at": NOW - 3.0 * HOUR + minutes * MINUTE, "computer": { "id": "here", "name": "This Mac" },
+    let at = |minutes: f64, id: &str| json!({ "id": id, "at": NOW - 3.0 * HOUR + minutes * MINUTE, "computer": { "id": "key_devbox", "name": "Devbox" },
         "notice": { "title": "Fixer", "body": "Done: the tests pass.", "category": "failed", "data": { "session": "ses_1" } } });
     let mut notices = vec![at(-1.0, "ntc_before")];
     let told = |notices: &[Value], cx: &mut TestAppContext| {
@@ -234,6 +240,27 @@ fn two_bots_cards_stay_after_their_turns_and_each_is_answered_on_its_own_compute
     assert!(devbox.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
 }
 
+/// Older group lists give only the computer name. The bot list still names its key.
+#[gpui::test]
+fn a_group_member_with_only_a_computer_name_is_answered_there(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = launch_crew_still_asking(&stand_in);
+    let client = BoxClient::new(stand_in.clone());
+    let mut groups = client.groups().unwrap();
+    let bots = client.bots_said().unwrap();
+    for member in groups.iter_mut().flat_map(|group| &mut group.members) {
+        member.key = None;
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    chat(&workspace, cx, "grp_launch");
+    let view = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).groups().unwrap().clone());
+    view.update(cx, |view, cx| view.set_listed(groups, bots.bots, &bots.elsewhere, cx));
+    cx.run_until_parked();
+    click(cx, "group-ask-bot_mira-ask-choice-once-itm_redis");
+    assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
+}
+
 /// In a chat the keyboard is the message box's: a card beside it shows no numbers, and a digit
 /// typed goes into the message. Clicked, the card has the keyboard: its numbers show, and answer.
 #[gpui::test]
@@ -255,6 +282,7 @@ fn a_cards_numbers_show_and_answer_only_once_its_clicked(cx: &mut TestAppContext
     cx.simulate_click(gpui::point(card.right() - px(40.), card.top() + px(4.)), Modifiers::default());
     cx.run_until_parked();
     assert!(shown(cx, "group-ask-bot_release-ask-choice-once-key"), "its numbers once it has the keyboard");
+    assert!(!shown(cx, "group-ask-bot_mira-ask-choice-once-itm_redis-key"));
     cx.executor().advance_clock(kuvo::ask_card::QUIET);
     cx.simulate_keystrokes("1");
     cx.run_until_parked();

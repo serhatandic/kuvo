@@ -158,7 +158,16 @@ impl GroupsView {
     }
 
     /// The chats and bots as the box lists them now.
-    pub fn set_listed(&mut self, groups: Vec<Group>, bots: Vec<Bot>, cx: &mut Context<Self>) {
+    pub fn set_listed(&mut self, mut groups: Vec<Group>, bots: Vec<Bot>, elsewhere: &[kuvo_box::bots::Elsewhere], cx: &mut Context<Self>) {
+        // Older group lists give only the computer name. Use the same bot's
+        // key from the bot list so both the subscription and answer reach it.
+        for member in groups.iter_mut().flat_map(|group| &mut group.members) {
+            if member.key.is_none() && let Some(name) = &member.computer {
+                member.key = elsewhere.iter()
+                    .find(|bot| bot.id == member.id && bot.computer == *name && !bot.unlisted && !bot.computer_key.is_empty())
+                    .map(|bot| bot.computer_key.clone());
+            }
+        }
         // A chat no longer listed (deleted elsewhere, moved away) is let go: it's followed no more.
         let gone: Vec<String> = self.chats.keys().filter(|id| !groups.iter().any(|group| &group.id == *id)).cloned().collect();
         for id in gone {

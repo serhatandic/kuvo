@@ -286,7 +286,7 @@ impl AskCard {
 
     /// Whether its number keys answer now, so its numbers show: always where it takes the message
     /// box's place; beside one, only while the card has the keyboard.
-    fn numbered_keys(&self, window: &Window, cx: &App) -> bool {
+    fn numbered_keys(&self, window: &Window) -> bool {
         self.beside.is_none() || self.focus.is_focused(window)
     }
 
@@ -978,7 +978,7 @@ impl Render for AskCard {
         if std::mem::take(&mut self.refocus) && self.words.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        self.numbers = self.numbered_keys(window, cx);
+        self.numbers = self.numbered_keys(window);
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let parts: Vec<AnyElement> = match self.shown().cloned() {
