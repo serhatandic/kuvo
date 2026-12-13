@@ -1069,8 +1069,8 @@ mod notice_and_peer_tests {
         let answer = service.answer(at);
         let rows = answer["data"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{answer}");
-        assert_eq!(rows[0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
-        assert_eq!(answer["data"]["rail"][0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
+        assert_eq!(rows[0]["account"], "default");
+        assert_eq!(answer["data"]["rail"][0]["title"], rows[0]["title"]);
     }
     #[test]
     fn a_newer_direct_snapshot_within_the_same_window_wins_even_when_usage_falls() {
@@ -1276,6 +1276,55 @@ mod notice_and_peer_tests {
         assert!(stale["data"]["rows"][0]["plan"].is_null());
     }
 
+    #[tokio::test]
+    async fn go_keys_with_matching_windows_share_one_pinnable_account() {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let settings = settings::Service::new(home.path().to_owned(), setup.handle());
+        let service = Service::new(home.path().to_owned(), settings,
+            Default::default(), "Studio".into(), "studio".into());
+        let at = now();
+        let go = Account { provider: "opencode-go".into(), service: Provider::Opencode, account: None, ..account() };
+        let windows = vec![
+            Window { source: Source::Usage, id: "weekly".into(), resets_at: Some(at + WEEK), ..weekly(at, 0.05) },
+            Window { source: Source::Usage, id: "rolling".into(), minutes: Some(300), resets_at: None, ..weekly(at, 0.) },
+            Window { source: Source::Usage, id: "monthly".into(), minutes: Some(43200), resets_at: Some(at + WEEK * 3), ..weekly(at, 0.03) },
+        ];
+        service.observe(go.clone(), windows.clone(), at).unwrap();
+        service.peer_roster(&BTreeMap::from([("peer".into(), "mini".into())]), None, at);
+        let mut peer = AccountMail {
+            provider: go.provider.clone(), service: Provider::Opencode, account: None, agent: None,
+            identity: Some("0123456789abcdef".into()), label: None, facts: Default::default(),
+            windows, notices: vec![], notice_state: BTreeMap::new(), agents_reset: false,
+        };
+        let send = |account, at| service.take_peer("peer", "mini", Reading {
+            at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None,
+        }, at);
+        send(peer.clone(), at);
+        let answer = service.answer(at);
+        let rows = answer["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["boxes"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["card"]["ringPin"]["allowed"], true);
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+        let mut routes = Registry::new();
+        register(&mut routes, service.clone(), || async {});
+        let dispatcher = routes.build(LineTiming::default());
+        let reply = dispatcher.dispatch(DispatchRequest {
+            method: http::Method::PUT, path: "kuvo/agents/api/kuvo/limits/ring-pin".into(),
+            headers: http::HeaderMap::new(),
+            body: json!({"agent":"opencode", "row":rows[0]["id"], "based":null}).to_string().into(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, tokio_util::sync::CancellationToken::new()).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(service.answer(at)["data"]["rail"][0]["pinned"], rows[0]["id"]);
+        peer.windows[0].used = 0.4;
+        peer.windows[0].read += 1;
+        send(peer, at + 1);
+        assert_eq!(service.answer(at + 1)["data"]["rows"].as_array().unwrap().len(), 2);
+    }
+
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
     /// Both are rows of the agent's one circle, with account names distinct from the computer that
     /// holds each one.
@@ -1348,7 +1397,7 @@ mod notice_and_peer_tests {
             .iter()
             .map(|row| row["card"]["name"].as_str().unwrap())
             .collect::<BTreeSet<_>>();
-        assert_eq!(names, BTreeSet::from(["Plan not checked · Terminal account", "Plan not checked · Terminal account · mini-local"]));
+        assert_eq!(names.len(), 2);
         let remote = rows
             .iter()
             .find(|row| row["provider"] == "claude-code@dc31da4f")

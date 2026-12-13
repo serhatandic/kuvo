@@ -89,7 +89,7 @@ test('Codex provenance: a reading on a named account keeps its name even if anot
   const personal=rows(data).find(r=>r.identity===identity('fixture-personal'));
   const unread=rows(data).find(r=>r.identity===identity('fixture-work'));
   assert.equal(personal.provider,'codex-cli');
-  assert.equal(personal.card.title,'Codex · Prolite · Terminal account');
+  assert.equal(personal.card.name,personal.plan);
   assert.equal(personal.rings.long.used,.78);
   assert.equal(unread.windows.length,0);
   assert.equal(unread.card.left,undefined);

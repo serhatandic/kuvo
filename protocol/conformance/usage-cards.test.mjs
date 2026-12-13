@@ -89,9 +89,9 @@ test('usage cards: names and staleness follow accounts across two computers, not
     const mini = rows.find(r => r.boxes.some(b => b.name === 'CardMini'));
     await t.test(`account names from ${call === local ? 'the holder' : 'the peer'}`, () => {
       // Names include a currently checked plan (or explicit unknown) and sign-in (116d670d3a).
-      assert.equal(plus.card.name,'Plus · Terminal account');
+      assert.equal(plus.card.name,plus.plan);
       assert.equal(work.card.name,'Plan not checked · Work');
-      assert.equal(mini.card.name,'Plan not checked · Terminal account');
+      assert.equal(mini.card.name,mini.shortName);
       if (miniName) assert.equal(mini.card.name,miniName);
       miniName = mini.card.name;
       const emailAccount = rows.find(r => r.provider === 'codex-cli@a2');

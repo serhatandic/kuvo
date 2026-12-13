@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
+
 - Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
 
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
