@@ -199,3 +199,31 @@ test("a held delete survives an unreadable bot on the other computer", { timeout
   await until(async () => !(await listed(ask)).held.length, "Delete did not finish", 90000);
   assert.equal(fs.existsSync(folder), false);
 });
+
+test("a bot with a held delete does not run overdue work on reconnect", { timeout: 150000 }, async t => {
+  const { studio, ask } = await heldPair(t);
+  const id = "bot_far1";
+  const folder = path.join(studio.home, "bots", id);
+  const scheduled = path.join("wakes", "1700000000-Wake1");
+  const watch = path.join("watches", "Watch1");
+  write(path.join(folder, scheduled), "Due");
+  write(path.join(folder, watch, "every"), "5m");
+  write(path.join(folder, watch, "check"), "echo 1");
+  write(path.join(folder, watch, "note"), "Notify");
+  const deleting = await ask("DELETE", "kuvo/bots/" + id);
+  assert.equal(deleting.status, 202);
+  assert.equal(deleting.json.held.bot, id);
+
+  const owner = studio.start();
+  await owner.ready();
+  await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 90000);
+  const trash = path.join(studio.home, "trash");
+  const moved = fs.readdirSync(trash).map(name => path.join(trash, name, id)).find(file => fs.existsSync(file));
+  assert.equal(readJSON(path.join(moved, "bot.json")).id, id);
+  const receipt = path.join(moved, ".occurrences", "Wake1");
+  assert.deepEqual({
+    deliveredTo: fs.existsSync(receipt) ? readJSON(receipt).delivery_session : null,
+    wakePending: fs.existsSync(path.join(moved, scheduled)),
+    watchRan: fs.existsSync(path.join(moved, watch, "last")),
+  }, { deliveredTo: null, wakePending: true, watchRan: false });
+});
