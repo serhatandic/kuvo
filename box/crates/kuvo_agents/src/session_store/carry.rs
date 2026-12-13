@@ -728,6 +728,8 @@ fn read(
         let parent = header.parent().map(str::to_owned);
         let mut agent = read_agent(&folder)?;
         let threads = slots(&folder, &header, &mut agent)?.clone();
+        // (Those its agents had before stay on this computer, and so does their record.)
+        agent.shift_remove(super::native_earlier::KEY);
         let fields = header.into_fields();
         let metadata = fields.get("metadata").cloned();
         let archived = fields
@@ -1251,7 +1253,7 @@ fn place_now(
         }
         place_header(&mut header, directory, chat);
         let mut agent = read_agent(&source)?;
-        for key in ["snapshots", "revertNow", "revertAt", "revertFiles"] {
+        for key in ["snapshots", "revertNow", "revertAt", "revertFiles", super::native_earlier::KEY] {
             agent.remove(key);
         }
         let threads = agent
@@ -1655,7 +1657,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            files::write_new(&source.folder(id).unwrap().join("agent.json"), &serde_json::to_vec(&json!({"threads":{"codex-cli":{"state":{"codexThread":"old"},"seen":"msg_old"}},"inboxHeld":["msg_next"],"inboxInTurn":true})).unwrap()).unwrap();
+            files::write_new(&source.folder(id).unwrap().join("agent.json"), &serde_json::to_vec(&json!({"threads":{"codex-cli":{"state":{"codexThread":"old"},"seen":"msg_old"}},"earlierThreads":[{"provider":"codex-cli","id":"older"}],"inboxHeld":["msg_next"],"inboxInTurn":true})).unwrap()).unwrap();
         }
         let stage = temp.path().join("stage");
         files::private_folder(&stage).unwrap();
@@ -1671,6 +1673,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(counted.digest, packed.digest);
+        // The threads its agents had before stay on the computer that has them.
+        let packed_agent = stage.join("sessions/ses_root/agent.json");
+        let mut sent: Value = serde_json::from_slice(&fs::read(&packed_agent).unwrap()).unwrap();
+        assert!(sent.get("earlierThreads").is_none());
+        assert!(read_agent(&source.folder(&ids[0]).unwrap()).unwrap().contains_key("earlierThreads"));
+        // (Nor are they taken from a computer that sends them.)
+        sent["earlierThreads"] = json!([{"provider":"codex-cli","id":"older"}]);
+        fs::write(&packed_agent, sent.to_string()).unwrap();
         files::write_new(
             &stage.join("carry.json"),
             &serde_json::to_vec(&packed).unwrap(),
@@ -1703,6 +1713,7 @@ mod tests {
         );
         let agent = read_agent(&target.folder(&ids[0]).unwrap()).unwrap();
         assert_eq!(agent["threads"]["codex-cli"]["state"], json!({}));
+        assert!(!agent.contains_key("earlierThreads"));
         assert_eq!(agent["inboxHeld"], json!(["msg_next"]));
         assert_eq!(agent["inboxInTurn"], true);
         let path = target.folder(&ids[0]).unwrap().join("messages.json");

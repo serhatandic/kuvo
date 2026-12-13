@@ -137,7 +137,8 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
     if let Some(native) = &mut native {
         if path.starts_with("api/session") || path == "api/event" {
             if let Some(source) = engine.agent_source() {
-                match source.native_opencode_ids().await {
+                let owned = native_owned(&*source, &request, native).await;
+                match owned {
                     Ok(ids) => native.sessions.extend(ids),
                     Err(_) => return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode ownership could not be read.").reply(),
                 }
@@ -323,6 +324,43 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
     reply
 }
 
+/// What the request needs to know of the conversations we own beyond the journal's: every one for
+/// a list or the events, else only those it names (reading every conversation's slot for each
+/// request took seconds on a computer with thousands).
+async fn native_owned(
+    source: &dyn crate::agent_sessions::AgentSessionSource,
+    request: &DispatchRequest,
+    native: &kuvo_store::home::NativeOpenCode,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    let Some(named) = native_named(request) else {
+        return source.native_opencode_ids().await;
+    };
+    let mut owned = std::collections::BTreeSet::new();
+    for id in named {
+        if !native.sessions.contains(&id) && !native.removed.contains(&id) && source.owns_native_opencode(&id).await? {
+            owned.insert(id);
+        }
+    }
+    Ok(owned)
+}
+
+/// The conversations `native_route_allowed` asks about for this request; none where what it
+/// answers is filtered by every one of ours.
+fn native_named(request: &DispatchRequest) -> Option<std::collections::BTreeSet<String>> {
+    let path = request.path.split('?').next().unwrap_or_default();
+    if matches!(path, "api/session/active" | "api/event") || (path == "api/session" && request.method != Method::POST) {
+        return None;
+    }
+    let parent = matches!(request.method, Method::POST | Method::PATCH)
+        .then(|| serde_json::from_slice::<Value>(&request.body).ok()?["parentID"].as_str().map(str::to_owned))
+        .flatten();
+    let session = path.starts_with("api/session/")
+        .then(|| path.trim_start_matches("api/session/").split('/').next()).flatten().map(str::to_owned);
+    Some(session.into_iter().chain(parent)
+        .filter_map(|id| percent_encoding::percent_decode_str(&id).decode_utf8().ok().map(|id| id.into_owned()))
+        .collect())
+}
+
 /// Keep the released raw routes working for their own sessions, never as a
 /// general-purpose proxy into the terminal's conversation database.
 fn native_route_allowed(request: &DispatchRequest, ids: &std::collections::BTreeSet<String>) -> bool {
@@ -393,3 +431,7 @@ async fn down(engine: &Engine) -> Refusal {
         "OpenCode is starting. Try again in a moment.",
     )
 }
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;
