@@ -3,8 +3,6 @@
 
 export type PlanId = "starter" | "pro" | "max";
 export type Billing = "monthly" | "yearly";
-/** The machine size each plan runs on at boat. */
-export type BoatSize = "small" | "default" | "large";
 
 /** The machine a plan gets: what Plans shows and what every provider must give at least. */
 export interface PlanSpec {
@@ -23,7 +21,6 @@ export interface Plan {
   units: number;
   /** Prices in US cents, before tax. */
   cents: Record<Billing, number>;
-  boatSize: BoatSize;
   spec: PlanSpec;
   /** Comes with one work licence for its owner. */
   includesLicence: boolean;
@@ -41,21 +38,21 @@ export interface Plan {
 
 export const PLANS: Record<PlanId, Plan> = {
   starter: {
-    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", spec: { vcpu: 2, memoryGb: 4, diskGb: 51 }, includesLicence: false, launchPrice: true,
+    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 51 }, includesLicence: false, launchPrice: true,
     pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
     points: ["Works while your laptop sleeps", "Joins your Computers list"],
     note: "Personal projects only",
     recommended: false,
   },
   pro: {
-    id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, boatSize: "default", spec: { vcpu: 4, memoryGb: 8, diskGb: 51 }, includesLicence: true, launchPrice: true,
+    id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 51 }, includesLicence: true, launchPrice: true,
     pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
     points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
     note: null,
     recommended: true,
   },
   max: {
-    id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, boatSize: "large", spec: { vcpu: 8, memoryGb: 16, diskGb: 111 }, includesLicence: true, launchPrice: true,
+    id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 111 }, includesLicence: true, launchPrice: true,
     pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
     points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
     note: null,

@@ -60,8 +60,9 @@ changes; never silently replace it with a blank machine under the old identity.
 
 **Cost and failures.** One in-flight start per rental; coalesce wakes, reserve capacity
 for paid users and retry at boat's retry time with bounded backoff and jitter.
-`BoatWatch` monitors wallet, refused creates, start windows and spend; pause new sales
-early. If boat is down or full, queue work and show retry status. If renewal fails or
+boat's alarms (wallet, refused creates, start windows and spend) pause new rentals at
+boat early; with another provider set up (`account/src/providers.ts`), new rentals go
+there, and sales pause only when every provider is paused. If boat is down or full, queue work and show retry status. If renewal fails or
 the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
 turns without silently replaying. Keep the machine for a 3-day export window from
 expiry regardless of last stop date (renew/export only, no normal wakes; emails days

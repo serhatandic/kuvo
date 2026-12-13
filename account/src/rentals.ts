@@ -1,32 +1,27 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
-import { BoatClient, BoatError } from "./boat.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { ApiError } from "./errors.ts";
-import { EXPORT_DAYS, PLANS, type PlanId, type BoatSize } from "./plans.ts";
+import { EXPORT_DAYS, type PlanId } from "./plans.ts";
+import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
-const RUNNING = new Set(["ready", "idle", "running"]);
-const STOPPED = new Set(["archived", "stopped"]);
 const CLAIM_LIFE = 30 * MINUTE;
 const LEASE = 2 * HOUR;
-const REFRESH = 7 * DAY;
 /** How long an ended plan's data is kept for export, from the plan's end. */
 export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
 const EXPORT = EXPORT_WINDOW;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
-/** boat's answers to a create that mean it made nothing (not a timeout, a conflict or a rate limit). */
-const REFUSED_CREATE = new Set([400, 401, 402, 403, 404, 422]);
 const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
 const X25519_PRIVATE = Buffer.from("302e020100300506032b656e04220420", "hex");
 const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
-  id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
+  provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
   billing_end: number | null; period_end: number | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
@@ -58,17 +53,23 @@ export class Rentals {
   readonly brokerKey: string;
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly deps: Deps;
-  private readonly boat: BoatClient;
-  constructor(deps: Deps, boat: BoatClient) {
-    this.deps = deps; this.boat = boat;
+  private readonly providers: ProviderRegistry;
+  constructor(deps: Deps) {
+    this.deps = deps; this.providers = deps.providers;
     this.privateKey = createPrivateKey({ key: Buffer.concat([X25519_PRIVATE,
-      Buffer.from(hmacHex(deps.config.boat!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
+      Buffer.from(hmacHex(deps.config.rentals!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
     this.brokerKey = createPublicKey(this.privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
   }
-  /** A machine boat no longer has reads as `cancelled`. */
-  private async machine(id: string): Promise<{ state: string }> {
-    try { return await this.boat.get(id); }
-    catch (error) { if (error instanceof BoatError && error.status === 404) return { state: "cancelled" }; throw error; }
+  /** The provider the rental's machine is at. One no longer set up stops its rentals' lifecycle, never moves them. */
+  private provider(row: Row): SandboxProvider {
+    const provider = this.providers.get(row.provider);
+    if (!provider) throw new Error(`provider ${row.provider} isn't set up`);
+    return provider;
+  }
+  /** How long a stopped disk may sit before it must be started to be kept; Infinity: forever. */
+  private refreshAfter(provider: SandboxProvider): number {
+    const days = provider.capabilities.stoppedRefreshDays;
+    return days === null || !provider.wake ? Infinity : days * DAY;
   }
   private row(id: string): Row {
     const row = this.deps.db.get<Row>(`${SELECT} WHERE s.id=?`, id);
@@ -92,11 +93,12 @@ export class Rentals {
   private claim(row: Row): string {
     // Each create attempt has its own claim and idempotency key, even within the same moment.
     const attempt = row.create_body ? (JSON.parse(row.create_body) as { attempt?: string }).attempt : undefined;
-    return hmacHex(this.deps.config.boat!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
+    return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private syncRows() {
-    this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id) SELECT s.id,h.rental_setup
-      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL`);
+    // A sale whose hold named no provider (taken while rentals were off) goes to the first one.
+    this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider) SELECT s.id,h.rental_setup,COALESCE(h.provider,?)
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL`, this.providers.all()[0]!.id);
   }
   view(who: Signedin, id: string) {
     this.syncRows();
@@ -192,8 +194,10 @@ export class Rentals {
       this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
     if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
-    if (!STOPPED.has((await this.boat.get(row.machine_id)).state)) throw new ApiError("rental_not_stopped");
-    const manifest = await this.boat.exportManifest(row.machine_id);
+    const provider = this.provider(row);
+    if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
+    if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
+    const manifest = await provider.exportManifest(row.machine_id);
     if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
     return manifest;
   }
@@ -204,7 +208,7 @@ export class Rentals {
   }
   wakeFromRelay(authorization: string | null, body: Body) {
     const key = authorization?.match(/^Bearer (\S+)$/)?.[1];
-    if (!key || !secretsEqual(key, this.deps.config.boat!.relayWakeSecret)) throw new ApiError("signed_out");
+    if (!key || !secretsEqual(key, this.deps.config.rentals!.relayWakeSecret)) throw new ApiError("signed_out");
     const setup = string(body.setupId, 128);
     const computer = publicKey(body.computerKey);
     const row = this.deps.db.get<Row>(`${SELECT} WHERE r.setup_id=? AND r.guest_key=? AND r.joined_at IS NOT NULL`, setup, computer);
@@ -239,10 +243,10 @@ export class Rentals {
     const existing = this.inFlight.get(id);
     if (existing) return existing;
     const job = this.step(id).catch(error => {
-      const retry = error instanceof BoatError ? error.retrySeconds : 30;
+      const retry = error instanceof ProviderError ? error.retrySeconds : 30;
       this.update(id, "retry_at=?", this.deps.clock.now() + Math.min(600, Math.max(5, retry)) * 1000);
       // Never log provider response bodies, which may contain credentials or bootstrap material.
-      console.error(`Rental ${id} lifecycle reconciliation failed (${error instanceof BoatError ? error.status : "transport or state"})`);
+      console.error(`Rental ${id} lifecycle reconciliation failed (${error instanceof ProviderError ? error.code : "transport or state"})`);
     }).finally(() => this.inFlight.delete(id));
     this.inFlight.set(id, job);
     return job;
@@ -252,6 +256,9 @@ export class Rentals {
     const now = this.deps.clock.now();
     const paid = this.paid(row, now);
     if (row.deleted_at !== null || (row.retry_at > now && paid)) return;
+    const provider = this.provider(row);
+    const can = provider.capabilities;
+    const refresh = this.refreshAfter(provider);
     if (paid && row.ended_at !== null) {
       this.update(id, "ended_at=NULL, reminder_day=-1, phase='sleeping'");
       row = this.row(id);
@@ -275,7 +282,7 @@ export class Rentals {
       }
       // A create request can have committed remotely even if its response was lost.
       if (!row.machine_id && row.create_body) {
-        const machine = await this.boat.find(id);
+        const machine = await provider.findByRental(id);
         if (machine) this.update(id, "machine_id=?", machine.id);
         row = this.row(id);
         if (!machine && row.create_started && now < (row.claim_until ?? 0) + GIVE_UP) {
@@ -290,23 +297,24 @@ export class Rentals {
         row = this.row(id);
         if (this.paid(row)) return;
         this.update(id, "erase_requested=1");
-        if (row.machine_id) await this.boat.delete(row.machine_id);
+        const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
+        if (row.machine_id) await provider.release(row.machine_id, reason);
         this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
       } else if (row.machine_id) {
-        const info = await this.machine(row.machine_id);
-        if (info.state === "cancelled") {
-          // boat deleted it already: nothing is left to keep or export.
+        const info = await provider.inspect(row.machine_id);
+        if (info.state === "gone") {
+          // The provider deleted it already: nothing is left to keep or export.
           this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
           return;
         }
-        if (RUNNING.has(info.state)) {
-          await this.boat.stop(row.machine_id);
+        if (info.state === "running" && can.sleep) {
+          await provider.sleep!(row.machine_id);
           this.update(id, "stopped_at=NULL, refreshed=0");
-        } else if (STOPPED.has(info.state)) {
+        } else if (info.state === "stopped") {
           if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
           // Refresh stopped disk mid-export window too, so a full window is actually retained.
-          else if (now - row.stopped_at >= REFRESH) {
-            await this.boat.resume(row.machine_id, PLANS[row.plan].boatSize, 60);
+          else if (now - row.stopped_at >= refresh) {
+            await provider.wake!(row.machine_id, row.plan, 60);
             this.update(id, "stopped_at=NULL, refreshed=1");
           }
         }
@@ -318,13 +326,14 @@ export class Rentals {
       if (!row.setup_id) return;
       if (!row.create_body) {
         const until = now + CLAIM_LIFE;
-        const createBody = JSON.stringify({ size: PLANS[row.plan].boatSize, ttl: this.ttl(row), attempt: randomBytes(8).toString("hex") });
+        const createBody = JSON.stringify({ plan: row.plan, ttl: this.ttl(row), attempt: randomBytes(8).toString("hex") });
         const hash = sha256Hex(this.claim({ ...row, claim_until: until, create_body: createBody }));
         this.update(id, "claim_until=?, create_body=?, claim_hash=?", until, createBody, hash);
         row = this.row(id);
       }
-      const body = JSON.parse(row.create_body!) as { size: BoatSize; ttl: number; attempt?: string };
-      let machine = await this.boat.find(id);
+      // Bodies written before providers named a machine size instead of the plan: those use the rental's plan.
+      const body = JSON.parse(row.create_body!) as { plan?: PlanId; ttl: number; attempt?: string };
+      let machine = await provider.findByRental(id);
       row = this.row(id);
       if (!machine) {
         if (!this.paid(row)) return;
@@ -338,25 +347,26 @@ export class Rentals {
         this.update(id, "create_started=1");
         try {
           // One idempotency key per claim: a retry of this create is the same create, and a fresh
-          // claim's create is a new one (boat keeps keys a day and refuses a changed body under one).
-          machine = await this.boat.create(id, body.size, body.ttl, this.claim(row), this.deps.config.boat!.brokerUrl.toString(), `${id}.${body.attempt ?? row.claim_until}`);
+          // claim's create is a new one (a provider may refuse a changed body under one key).
+          machine = await provider.provision({ rentalId: id, plan: body.plan ?? row.plan, ttlSeconds: body.ttl, claim: this.claim(row),
+            brokerUrl: this.deps.config.rentals!.brokerUrl.toString(), idempotencyKey: `${id}.${body.attempt ?? row.claim_until}` });
         } catch (error) {
-          // boat refused it outright (a bad template, no funds): nothing was made, so
+          // The provider refused it outright (a bad template, no funds): nothing was made, so
           // the next try makes a new body with the settings as they are then.
-          if (error instanceof BoatError && REFUSED_CREATE.has(error.status)) this.update(id, FRESH_CREATE);
+          if (error instanceof ProviderError && error.createUncommitted) this.update(id, FRESH_CREATE);
           throw error;
         }
       }
       this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
       return;
     }
-    const info = await this.machine(row.machine_id);
+    const info = await provider.inspect(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
-    if (info.state === "error" || info.state === "cancelled") {
+    if (info.state === "error" || info.state === "gone") {
       if (row.joined_at === null) {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim.
-        if (info.state === "error") await this.boat.delete(row.machine_id!);
+        if (info.state === "error") await provider.release(row.machine_id!, "failed_init");
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
         console.error(`Rental ${id}: its machine is ${info.state} before joining; making it again`);
       } else {
@@ -372,27 +382,27 @@ export class Rentals {
       this.update(id, "demand=1, demand_revision=demand_revision+CASE WHEN demand=0 THEN 1 ELSE 0 END, ready_to_stop=0, refreshed=0, deadline_wake_revision=?", row.deadline_revision);
       row = this.row(id);
     }
-    if (STOPPED.has(info.state)) {
+    if (info.state === "stopped") {
       if (row.stopped_at === null) {
         this.update(id, "stopped_at=?, refreshed=0", now);
         row = this.row(id);
       }
       if (row.demand || deadlineDue) {
         this.update(id, "phase='resuming', ready_to_stop=0, heart_at=NULL, refreshed=0");
-        await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, this.ttl(row));
+        await provider.wake!(row.machine_id!, row.plan, this.ttl(row));
         this.update(id, "stopped_at=NULL,retry_at=0");
-        if (RUNNING.has((await this.boat.get(row.machine_id!)).state)) this.update(id,"phase='starting'");
-      } else if (now - row.stopped_at! >= REFRESH) {
+        if ((await provider.inspect(row.machine_id!)).state === "running") this.update(id,"phase='starting'");
+      } else if (now - row.stopped_at! >= refresh) {
         this.update(id, "phase='sleeping'");
-        await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, Math.min(60, this.ttl(row)));
+        await provider.wake!(row.machine_id!, row.plan, Math.min(60, this.ttl(row)));
         this.update(id, "refreshed=CASE WHEN demand_revision=? AND demand=0 THEN 1 ELSE 0 END, stopped_at=NULL, ready_to_stop=0, heart_at=NULL", row.demand_revision);
       } else this.update(id, "phase='sleeping'");
-    } else if (RUNNING.has(info.state)) {
-      // A stop acceptance is not proof that its snapshot has finished. Wait for archived
+    } else if (info.state === "running") {
+      // A stop acceptance is not proof that its snapshot has finished. Wait for it to read stopped
       // before authorizing a wake, even when demand arrived during the stop.
       if (row.phase === "stopping") {
         if (row.retry_at > 0 && row.retry_at <= now) {
-          await this.boat.stop(row.machine_id!);
+          await provider.sleep!(row.machine_id!);
           this.update(id,"retry_at=0,ready_to_stop=0,stopped_at=NULL,refreshed=0");
         }
         return;
@@ -401,13 +411,14 @@ export class Rentals {
         this.update(id,"phase='starting',stopped_at=NULL,refreshed=0");
         row=this.row(id);
       }
-      if ((!row.demand && !deadlineDue && row.refreshed) ||
-          (!row.demand && !deadlineDue && row.ready_to_stop && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE)) {
+      // A provider without sleep keeps its machine running for the whole plan.
+      if (can.sleep && ((!row.demand && !deadlineDue && row.refreshed) ||
+          (!row.demand && !deadlineDue && row.ready_to_stop && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE))) {
         this.update(id, "phase='stopping'");
-        await this.boat.stop(row.machine_id!);
+        await provider.sleep!(row.machine_id!);
         this.update(id, "ready_to_stop=0, stopped_at=NULL, refreshed=0,retry_at=0");
-      } else if (row.heart_at !== null && now - row.heart_at <= 2 * MINUTE) {
-        await this.boat.lease(row.machine_id!, this.ttl(row));
+      } else if (can.leaseTtl && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE) {
+        await provider.renewLease!(row.machine_id!, this.ttl(row));
       }
     }
   }

@@ -18,7 +18,13 @@ VPS beside the relay. It does:
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
-Rentals stay off until every `BOAT_*` setting is valid and `BOAT_LIVE=1`; sales stay paused
+Where rented computers come from is a seam (`src/providers.ts`): each provider is one file (boat's
+is `src/boat.ts`) and one line in `src/adapters.ts`; rentals and billing see only its normalized
+states, errors and capabilities (can it sleep, does it have a lease, must a stopped disk be
+refreshed, can it change size, can it export). Every hold names the provider its rental will be
+made at: the first one, in that list's order, that isn't paused.
+
+Rentals stay off until the broker's settings and every `BOAT_*` setting are valid and `BOAT_LIVE=1`; sales stay paused
 until the acceptance below passes. The owner can test with an admin grant meanwhile.
 
 ## Run it locally
@@ -51,8 +57,8 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 ## Settings
 
 From the environment (`.env`; see `.env.example`). A missing or weak value stops the service at
-start, with every problem listed. The `BOAT_*` settings are the exception: a missing or invalid
-one only turns rentals off, with one `Rentals are off: …` line in the log ([below](#rented-computers-on-boatdev)).
+start, with every problem listed. The rental settings (`RENTAL_*`, `BOAT_*`) are the exception: a missing or invalid
+one only turns rentals (or that provider) off, with one line in the log ([below](#rented-computers-on-boatdev)).
 
 | Name | What |
 |---|---|
@@ -109,12 +115,13 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
 | `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
-| `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
+| `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
+| `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
 | `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–10, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
 | `GET /admin/grants` | admin | Every grant, how much of it is used and its sandboxes |
 | `POST /admin/grants/:id/revoke` | admin | Ends the grant and its sandboxes like an ended plan: the export window, then deletion |
-| `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `BOAT_BROKER_URL` | Its one-time claim, then its signed heartbeat |
+| `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `RENTAL_BROKER_URL` | Its one-time claim, then its signed heartbeat |
 
 `GET /health` answers `ok` for the container's health check.
 
@@ -156,8 +163,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   3 accounts checking out from one IP in a day flag that IP and those accounts for a day (their
   holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
-  overview). 3 disputes in 24 hours pause all new sales; so do the admin's switch and (slice 4)
-  boat's alarms. Only the admin ends a pause.
+  overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
+  provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
+  pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
+  every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  Only the admin ends a pause.
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
@@ -415,18 +425,19 @@ Worth knowing about boat:
 
 ### Settings
 
-None is required for the rest of the service. Rentals turn on only when all of these are valid;
-any of them set but not all valid leaves rentals off with one `Rentals are off: …` line.
+None is required for the rest of the service. Rentals turn on only when the broker's three
+settings and at least one provider's are valid; any set but not all valid leaves rentals off with
+one `Rentals are off: …` line (or, with another provider still on, `Some rental providers are off: …`).
 
 | Name | What |
 |---|---|
+| `RENTAL_BROKER_URL` | `https://sandbox-broker.kuvo.run`: the only name of this service a rental reaches, whatever its provider (claim and heartbeat; `nginx/kuvo-sandbox-broker.conf`). `BOAT_BROKER_URL`, its older name, is still read when this isn't set |
+| `RENTAL_BROKER_SECRET` | 32+ random characters (`openssl rand -base64 48`), stable: it keys every rental's claim and broker key. Older name `BOAT_BROKER_SECRET` |
+| `RENTAL_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too. Older name `BOAT_RELAY_WAKE_SECRET` |
 | `BOAT_LIVE` | `1` to use a real boat (`BOAT_API_BASE` not on loopback). A loopback stand-in runs without it |
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
 | `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete` and `snapshot.read`: no `exec`, `file.*`, `ssh`, `agent.prompt`, `network.write` or account scopes. Rotate it through this file |
 | `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`) |
-| `BOAT_BROKER_URL` | `https://sandbox-broker.kuvo.run`: the only name of this service a rental reaches (claim and heartbeat; `nginx/kuvo-sandbox-broker.conf`) |
-| `BOAT_BROKER_SECRET` | 32+ random characters (`openssl rand -base64 48`), stable: it keys every rental's claim and broker key |
-| `BOAT_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too |
 | `BOAT_INBOUND` | Optional. `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`). Unset: no network field, boat's default (open outbound). Set it only if `GET /limits?include=features` shows our plan has host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
 
@@ -497,7 +508,7 @@ service.
 - The relay wakes a sleeping rental when it holds a message for it, over the internal Docker
   network `kuvo-custody` (both VPS compose overrides attach it): relay `.env`
   `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
-  `CUSTODY_WAKE_SECRET` = this service's `BOAT_RELAY_WAKE_SECRET`. The service refuses that route
+  `CUSTODY_WAKE_SECRET` = this service's `RENTAL_RELAY_WAKE_SECRET`. The service refuses that route
   when the request carries a proxy's headers, whatever its key.
 
 ### Isolation
@@ -561,8 +572,9 @@ unless it says root):
    `sandbox-broker.kuvo.run` (its HTTP block serves the ACME challenge); `nginx -t`; reload.
 4. `docker network create --internal kuvo-custody` if it isn't there.
 5. Make two secrets (`openssl rand -base64 48`). In `account/.env`: every `BOAT_*` above with
-   `BOAT_LIVE=1`, `BOAT_API_BASE=https://boat.dev/api/v1`, `BOAT_BROKER_URL=https://sandbox-broker.kuvo.run`,
-   the first secret as `BOAT_BROKER_SECRET`, the second as `BOAT_RELAY_WAKE_SECRET`. In
+   `BOAT_LIVE=1`, `BOAT_API_BASE=https://boat.dev/api/v1`, `RENTAL_BROKER_URL=https://sandbox-broker.kuvo.run`,
+   the first secret as `RENTAL_BROKER_SECRET`, the second as `RENTAL_RELAY_WAKE_SECRET` (a `.env` that
+   still has the `BOAT_BROKER_*` names keeps working). In
    `relay/.env`: `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
    the second secret as `CUSTODY_WAKE_SECRET`.
 6. Recreate both containers. The account log says `rentals on (boat)` and no `Rentals are off` line.

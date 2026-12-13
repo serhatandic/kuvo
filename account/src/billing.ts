@@ -342,9 +342,9 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
           break;
         }
         case "plan_ended":
-          // With a lifecycle broker, its expiry clock owns the rental's export notices (including
-          // a missed Creem event). The licence and the non-rental development service are unchanged.
-          if (!deps.config.boat || effect.plan === null) await deps.mailer.send(planEndedMail(accountRow(deps, effect.accountId).email, effect.plan));
+          // With rentals on, the rental's expiry clock owns its export notices (including a missed
+          // Creem event). The licence and the service without rentals are unchanged.
+          if (!deps.providers.enabled() || effect.plan === null) await deps.mailer.send(planEndedMail(accountRow(deps, effect.accountId).email, effect.plan));
           break;
         case "dispute":
           // Stop the billing too: a blocked account isn't charged again.
@@ -546,7 +546,8 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     pending_billing: Billing | null;
     over_capacity: number;
   }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1", row.id);
-  const rental = deps.config.boat && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
+  const rentals = deps.providers.enabled();
+  const rental = rentals && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
     "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
   // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
   const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
@@ -563,9 +564,9 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
           id: sandbox.id,
           plan: sandbox.plan,
           billing: sandbox.billing,
-          state: deps.config.boat ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
+          state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
             row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
-          ...(deps.config.boat ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
+          ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
           pendingPlan: sandbox.pending_plan,
           pendingBilling: sandbox.pending_billing,
           overCapacity: sandbox.over_capacity === 1,
@@ -619,7 +620,12 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
   const targetId = productId(deps.config, target);
   if (targetId === row.product_id) throw new ApiError("same_plan");
 
-  const sandbox = deps.db.get<{ plan: PlanId; billing: Billing }>("SELECT plan, billing FROM sandboxes WHERE subscription_id = ?1", id);
+  const sandbox = deps.db.get<{ plan: PlanId; billing: Billing; provider: string | null }>(
+    `SELECT s.plan, s.billing, COALESCE(r.provider, h.provider) AS provider FROM sandboxes s
+     JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id WHERE s.subscription_id = ?1`, id);
+  // A machine whose provider can't change its size keeps its plan; the billing period can still change.
+  if (target.kind === "sandbox" && sandbox && target.plan !== sandbox.plan && sandbox.provider !== null &&
+      deps.providers.get(sandbox.provider)?.capabilities.resize === false) throw new ApiError("plan_change_unsupported");
   const upgrade = target.kind === "sandbox" && sandbox !== undefined && target.billing === sandbox.billing && PLANS[target.plan].units > PLANS[sandbox.plan].units;
   await readBack(deps, id, () => callCreem(async () => {
     if (upgrade && sandbox) {

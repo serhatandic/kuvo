@@ -1,13 +1,14 @@
 // Capacity and holds. Used units = live sandboxes + open holds; a hold is taken only if it fits
-// under the capacity while sales aren't paused, decided in one SQL statement so buyers at the same
-// moment can't both take the last units.
+// under the capacity while sales aren't paused and some provider can take it, decided in one SQL
+// statement so buyers at the same moment can't both take the last units. The hold names that
+// provider, and its rental is made there.
 
 import { HOUR, iso } from "./clock.ts";
 import { productFor } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode } from "./errors.ts";
-import { listPauses, type PauseView } from "./pauses.ts";
+import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
@@ -33,7 +34,10 @@ export interface SalesState {
   liveUnits: number;
   heldUnits: number;
   freeUnits: number;
+  /** A sales pause is open: nothing is sold, the licence included. */
   paused: boolean;
+  /** Rentals are on but every provider is paused: no sandbox can be sold. */
+  providersPaused: boolean;
 }
 
 export function salesState(deps: Deps): SalesState {
@@ -48,11 +52,12 @@ export function salesState(deps: Deps): SalesState {
     heldUnits: row.held,
     freeUnits: Math.max(0, row.capacity - row.live - row.held),
     paused: row.paused === 1,
+    providersPaused: deps.providers.enabled() && PLAN_IDS.every((id) => deps.providers.place(deps.db, id) === null),
   };
 }
 
 export function planFits(state: SalesState, plan: PlanId): boolean {
-  return !state.paused && PLANS[plan].units <= state.freeUnits;
+  return !state.paused && !state.providersPaused && PLANS[plan].units <= state.freeUnits;
 }
 
 export async function setCapacity(deps: Deps, units: number): Promise<void> {
@@ -78,13 +83,15 @@ const BUYER_REFUSAL = `
 /**
  * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
  * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash, ?6 the admin's grant it uses (or
- * NULL): a grant skips only the pause. The insert and the explanation both run exactly this.
+ * NULL): a grant skips only the pauses. ?12 is 0 when no provider can take it. The insert and the
+ * explanation both run exactly this.
  */
 const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
       ${BUYER_REFUSAL}
       WHEN ?6 IS NULL AND ${PAUSED} THEN 'sales_paused'
+      WHEN ?12 = 0 THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'
       WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') >= ${HOLD_RULES.sandboxesPerAccount}
@@ -98,24 +105,22 @@ const HOLD_VERDICT = `
 export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null, grantId: string | null = null): HoldView {
   const { units } = PLANS[plan];
   const now = deps.clock.now();
-  const verdictParams = [now, who.accountId, units, now - HOUR, ipHash, grantId] as const;
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
-  // sees the state the refusal saw.
+  // sees the state the refusal saw (the provider's pauses included).
   return deps.db.transaction(() => {
+    // Where its rental will be made: undefined while rentals are off, null when no provider can.
+    const provider = deps.providers.place(deps.db, plan, grantId !== null);
+    const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
+      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null] as const;
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id)
-       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider)
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
-      ...verdictParams,
-      randomId("hld"),
-      plan,
-      billing,
-      now + HOLD_RULES.lifetimeMs,
-      rentalSetup,
+      ...params,
     );
     if (hold) return { id: hold.id, plan, billing, units, expiresAt: iso(hold.expires_at) };
-    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdictParams);
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...params.slice(0, 12));
     if (!why?.refusal) throw new Error("a hold was refused without a reason");
     throw new ApiError(parseErrorCode(why.refusal));
   });
@@ -248,9 +253,10 @@ export interface Availability {
  */
 export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set()): Availability {
   const state = salesState(deps);
-  const fits = (id: PlanId) => planFits(state, id) || (granted.has(id) && PLANS[id].units <= state.freeUnits);
+  const fits = (id: PlanId) => planFits(state, id) ||
+    (granted.has(id) && PLANS[id].units <= state.freeUnits && deps.providers.place(deps.db, id, true) !== null);
   return {
-    sales: state.paused && !PLAN_IDS.some((id) => granted.has(id) && fits(id)) ? "paused" : "open",
+    sales: (state.paused || state.providersPaused) && !PLAN_IDS.some((id) => granted.has(id) && fits(id)) ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
       const plan = PLANS[id];
       return {
@@ -288,6 +294,8 @@ export interface Overview extends SalesState {
   /** What launch-list joins said after joining: their systems, and how many want sandboxes too. */
   waitlistAnswers: AnswerCounts;
   pauses: PauseView[];
+  /** Each provider's own pauses: new rentals skip a paused provider. */
+  providerPauses: ProviderPauseView[];
   flags: FlagView[];
   alerts: AlertView[];
 }
@@ -325,6 +333,7 @@ export function overview(deps: Deps): Overview {
     releaseLists: releaseListCounts(deps),
     waitlistAnswers: answerCounts(deps),
     pauses: listPauses(deps),
+    providerPauses: listProviderPauses(deps),
     flags: listFlags(deps),
     alerts: activeAlerts(deps),
   };

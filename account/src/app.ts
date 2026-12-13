@@ -13,13 +13,12 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
-import { BoatClient } from "./boat.ts";
 import { Rentals } from "./rentals.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { checkBoatAlarms, endPause, openPause } from "./pauses.ts";
+import { checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
 import {
@@ -174,14 +173,14 @@ function safeDecode(part: string): string | null {
 export interface Service {
   /** Answers one request; `clientIp` is null when the address it should come from is missing. */
   handle(request: Request, clientIp: string | null): Promise<Response>;
-  /** The minute job: holds that ran out, subscriptions to read back, boat's alarms, old rows. */
+  /** The minute job: holds that ran out, subscriptions to read back, providers' alarms, old rows. */
   everyMinute(): Promise<void>;
   pendingRentalWakes(): Promise<void>;
 }
 
 export function createService(deps: Deps): Service {
   const routes: Route[] = [];
-  const rentals = deps.boat instanceof BoatClient ? new Rentals(deps, deps.boat) : null;
+  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
@@ -377,11 +376,11 @@ export function createService(deps: Deps): Service {
     return json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202);
   });
   route("POST", "/v1/rentals/:id/wake", async c => json(await requireRentals().wake(c.signedIn(), c.param("id")), 202));
-  // A rented computer's own two routes: exactly these paths, and with a real boat only on the
+  // A rented computer's own two routes: exactly these paths, and with a real provider only on the
   // broker's host (the account API's name never answers them).
   const guestRoute = (c: Ctx) => {
     const host = c.header("host")?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
-    if (!BROKER_ROUTE.test(c.url.pathname) || (deps.config.boat?.live && host !== deps.config.boat.brokerUrl.hostname)) throw new ApiError("not_found");
+    if (!BROKER_ROUTE.test(c.url.pathname) || (deps.config.rentals?.hostOnly && host !== deps.config.rentals.brokerUrl.hostname)) throw new ApiError("not_found");
   };
   route("POST", "/v1/rentals/:id/claim", async c => { guestRoute(c); return json(requireRentals().register(c.param("id"), await c.body())); });
   route("POST", "/v1/rentals/:id/heartbeat", async c => { guestRoute(c); return json(requireRentals().heartbeat(c.param("id"), await c.body())); });
@@ -398,6 +397,14 @@ export function createService(deps: Deps): Service {
 
   admin("POST", "/pauses", async (c) => {
     openPause(deps, "admin", text((await c.body()).reason, 500));
+    return json(overview(deps), 201);
+  });
+
+  // Pauses one provider: new rentals go to another, or wait if none is left.
+  admin("POST", "/providers/:id/pauses", async (c) => {
+    const reason = text((await c.body()).reason, 500);
+    if (!deps.providers.get(c.param("id"))) throw new ApiError("not_found");
+    openProviderPause(deps, c.param("id"), "admin", reason);
     return json(overview(deps), 201);
   });
 
@@ -464,7 +471,7 @@ export function createService(deps: Deps): Service {
   }
 
   // The broker's host, as nginx passes it on (Host: sandbox-broker.kuvo.run).
-  const brokerHost = deps.config.boat?.brokerUrl.hostname.toLowerCase() ?? null;
+  const brokerHost = deps.config.rentals?.brokerUrl.hostname.toLowerCase() ?? null;
 
   return {
     async handle(request, clientIp) {
@@ -501,7 +508,7 @@ export function createService(deps: Deps): Service {
       renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
-      await checkBoatAlarms(deps);
+      await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);
       pruneSignIn(deps);

@@ -23,6 +23,7 @@ const STATUS = {
   pause_ended: 409,
   flag_ended: 409,
   sales_paused: 409,
+  plan_change_unsupported: 409,
   sold_out: 409,
   hold_open: 409,
   too_many_holds: 429,

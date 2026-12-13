@@ -62,11 +62,11 @@ it("the broker host answers a rental's claim and heartbeat and nothing else", as
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim`, { claim, computerKey: key() })).status, 200);
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);
   // With a real boat, the account API's name doesn't answer them at all.
-  deps().config.boat!.live = true;
+  deps().config.rentals!.hostOnly = true;
   try {
     assert.equal((await call("POST", `/v1/rentals/${sandboxId}/heartbeat`, { body: { nonce: 1 } })).status, 404);
     assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);
-  } finally { deps().config.boat!.live = false; }
+  } finally { deps().config.rentals!.hostOnly = false; }
   // Not with a trailing slash, on any name.
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat/`, { nonce: 1 })).status, 404);
   assert.equal((await call("POST", `/v1/rentals/${sandboxId}/claim/`, { body: { claim, computerKey: key() } })).status, 404);
@@ -110,8 +110,7 @@ it("a create asks boat for inbound only from boat when BOAT_INBOUND says so, wit
   await fake.start();
   try {
     fake.expectNetwork = { mode: "open", inbound: "boat-only" };
-    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: true,
-      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), exportHosts: [] });
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: true, exportHosts: [] });
     await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
     assert.deepEqual(fake.calls.at(-1)!.body.network, { mode: "open", inbound: "boat-only" });
   } finally { await fake.stop(); }

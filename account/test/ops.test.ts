@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createService } from "../src/app.ts";
-import { noBoatWatch } from "../src/boat.ts";
+import { ProviderRegistry } from "../src/providers.ts";
 import { parseConfig } from "../src/config.ts";
 import { CreemClient } from "../src/creem.ts";
 import { Hasher } from "../src/crypto.ts";
@@ -32,7 +32,7 @@ function restoredDeps(): Omit<Deps, "db"> {
     mailer: mail,
     config,
     hasher: new Hasher(config.signinSecret),
-    boat: noBoatWatch,
+    providers: new ProviderRegistry([]),
     creem: new CreemClient("http://127.0.0.1:9", config.creem.apiKey),
     humanCheck: noHumanCheck,
   };
@@ -214,6 +214,61 @@ describe("migrations", () => {
         assert.throws(() => db.run("INSERT INTO grants (id, email, plan, count, created_at) VALUES ('grt_11', 'a@example.com', 'max', 11, 6)"));
         // The references still hold: a hold can't name a grant that isn't there.
         assert.throws(() => db.run("INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, grant_id) VALUES ('hld_2', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'grt_none')"));
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("rentals made before providers keep every column, name boat, and boat's alarms become its own pauses", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = join(scratch, "account.sqlite");
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = ON");
+      const before = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).sort().slice(0, 10);
+      for (const file of before) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      old.exec(`PRAGMA user_version = 10;
+        INSERT INTO accounts (id, email, created_at) VALUES ('acc_1', 'owner@example.com', 1);
+        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, state) VALUES
+          ('hld_1', 'acc_1', 'pro', 'monthly', 2, 3, 4, 'sold'), ('hld_2', 'acc_1', 'max', 'yearly', 4, 3, 4, 'sold');
+        INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at) VALUES
+          ('sbx_1', 'acc_1', 'hld_1', 'pro', 'monthly', 2, 'live', 0, 5), ('sbx_2', 'acc_1', 'hld_2', 'max', 'yearly', 4, 'ended', 0, 5);
+        INSERT INTO rentals (sandbox_id, machine_id, create_body, create_started, claim_hash, claim_until, guest_key, guest_nonce,
+          joined_at, setup_id, phase, stopped_at, demand, demand_revision, heart_at, deadline, deadline_revision, refreshed,
+          retry_at, ended_at, reminder_day, erase_requested, deleted_at, deadline_wake_revision) VALUES
+          ('sbx_1', 'bx_live', '{"size":"default","ttl":7200,"attempt":"a1"}', 1, 'h', 9, 'key1', 41, 6, 'set_1', 'ready', NULL, 1, 3, 7, 8, 2, 0, 0, NULL, -1, 0, NULL, 2),
+          ('sbx_2', 'bx_gone', NULL, 1, NULL, NULL, 'key2', 5, 6, 'set_1', 'deleted', 6, 0, 0, NULL, NULL, 0, 0, 0, 6, 2, 1, 7, -1);
+        INSERT INTO pauses (id, kind, reason, started_at, ended_at) VALUES
+          ('pau_admin', 'admin', 'by hand', 1, NULL), ('pau_bal', 'boat_balance', 'low', 2, NULL),
+          ('pau_ref', 'boat_refused', 'no', 3, 4), ('pau_st', 'boat_starts', 'near', 5, NULL);`);
+      const rentalsBefore = old.prepare("SELECT * FROM rentals ORDER BY sandbox_id").all();
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
+        assert.deepEqual(after.map(({ provider, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
+        assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
+        assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
+        assert.deepEqual(db.all("SELECT id, provider, kind, reason, started_at, ended_at FROM provider_pauses ORDER BY id").map((r) => ({ ...(r as object) })), [
+          { id: "pau_bal", provider: "boat", kind: "balance", reason: "low", started_at: 2, ended_at: null },
+          { id: "pau_ref", provider: "boat", kind: "refused", reason: "no", started_at: 3, ended_at: 4 },
+          { id: "pau_st", provider: "boat", kind: "rate_limit", reason: "near", started_at: 5, ended_at: null },
+        ]);
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+        // One live rental per machine within a provider; a deleted rental's machine id may come back.
+        db.run("INSERT INTO accounts (id, email, created_at) VALUES ('acc_2', 'two@example.com', 1)");
+        db.run("INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, state, provider) VALUES ('hld_3', 'acc_2', 'pro', 'monthly', 2, 3, 4, 'sold', 'other')");
+        db.run("INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at) VALUES ('sbx_3', 'acc_2', 'hld_3', 'pro', 'monthly', 2, 'live', 0, 5)");
+        assert.throws(() => db.run("INSERT INTO rentals (sandbox_id, provider, machine_id) VALUES ('sbx_3', 'boat', 'bx_live')"), /UNIQUE/);
+        db.run("INSERT INTO rentals (sandbox_id, provider, machine_id) VALUES ('sbx_3', 'other', 'bx_live')");
+        db.run("UPDATE rentals SET provider = 'boat', machine_id = 'bx_gone' WHERE sandbox_id = 'sbx_3'");
+        assert.throws(() => db.run("INSERT INTO provider_pauses (id, provider, kind, reason, started_at) VALUES ('pau_x', 'boat', 'balance', 'again', 9)"), /UNIQUE/, "one open alarm of a kind per provider");
       } finally {
         db.close();
       }

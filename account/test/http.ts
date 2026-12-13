@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { createService, type Service } from "../src/app.ts";
-import { BoatClient, noBoatWatch } from "../src/boat.ts";
 import type { Clock } from "../src/clock.ts";
 import { parseConfig, type Config, type Env } from "../src/config.ts";
 import { CreemClient } from "../src/creem.ts";
@@ -22,6 +21,7 @@ import { createHttpServer } from "../src/http.ts";
 import type { HumanCheck } from "../src/human-check.ts";
 import type { Mail, Mailer } from "../src/mail.ts";
 import { PRODUCTS, productKey } from "../src/plans.ts";
+import { buildProviders, type SandboxProvider } from "../src/providers.ts";
 import { FakeBoat } from "./fake-boat.ts";
 import { FakeCreem } from "./fake-creem.ts";
 
@@ -113,8 +113,11 @@ function current(): Running {
   return running;
 }
 
-/** Starts a fresh service before each test in the file (with `env` overrides) and stops it after. */
-export function useService(env: Env = {}, withBoat = false, trustProxy = true): void {
+/**
+ * Starts a fresh service before each test in the file (with `env` overrides) and stops it after.
+ * `extraProviders` makes stand-in providers for each test, tried after the configured ones.
+ */
+export function useService(env: Env = {}, withBoat = false, trustProxy = true, extraProviders: () => SandboxProvider[] = () => []): void {
   beforeEach(async () => {
     clock.at = START;
     mail.sent = [];
@@ -135,7 +138,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true): 
       mailer: mail,
       config,
       hasher: new Hasher(config.signinSecret),
-      boat: config.boat ? new BoatClient(config.boat) : noBoatWatch,
+      providers: buildProviders(config.rentals, { db }, extraProviders()),
       creem: new CreemClient(creem.base, creem.apiKey),
       humanCheck,
     };
