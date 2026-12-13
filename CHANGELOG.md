@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots and agents can now page through all their sessions on other computers, including those older than the latest 40.
 - Choosing Always now covers matching tool requests that arrive while you answer.
 
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.

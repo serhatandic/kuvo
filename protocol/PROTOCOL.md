@@ -505,6 +505,11 @@ sent to the box that lists `to`.
   records, never from the agent's words. Each call id runs once, and the answer comes back as a
   letter. An allow goes no further than both computers' rules would go without asking, and never
   for a session in Ask First.
+- **A page of sessions.** `list_sessions` with `page` (and `all` or `search`) answers
+  `{rows, paged: {laid, count, older}}`: only the rows on that page of the lead's whole list,
+  laid out on from `after` (`{pages, filled}`, what the computers before it took), with `laid` for
+  the next one to go on from. Without `page`, or from an earlier release (no `paged`), `rows` are
+  the latest 40 at most.
 - **Starts** (`work.elsewhere.start`) are taken only while that computer allows work from your
   other computers, capped by the lead's approval. A repeat gets the same answer, and a start cut
   short finishes from where it was. Nothing is queued for a box that isn't answering: with no answer

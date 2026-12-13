@@ -28,14 +28,16 @@ test("remote work waits with no calls or remote leads", { timeout: 30000 }, asyn
 });
 
 // Studio (the lead's computer, KUVO_LEAD_BIN) and Lab (the box under test) joined through the
-// relay; `seed` gives each its agent conversations and Lab's files before Lab starts.
-async function joined(t, seed) {
+// relay; `seed` gives each its agent conversations and Lab's files before Lab starts, and `own`
+// Studio's own before it does.
+async function joined(t, seed, own = () => {}) {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio", lead);
   const lab = await computer("Lab");
   fs.mkdirSync(path.join(studio.home, "..", "work"), { recursive: true });
   fs.mkdirSync(path.join(lab.home, "..", "app"), { recursive: true });
   studio.agents.seed("ses_lead", { title: "Lead", directory: path.join(studio.home, "..", "work") });
+  own({ studio });
   const main = studio.connect(await studio.start().ready());
   const setup = await main("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
@@ -99,7 +101,7 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   });
   let last;
   const listed = await until(async () => {
-    last = await tool("list_sessions");
+    last = await tool("list_sessions", { all: true });
     return /On Lab/.test(last.text) && last;
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   assert.equal(listed.isError, false, listed.text);
@@ -163,6 +165,59 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const notMine = await tool("answer_ask", { session: "ses_mine", ask: mine.id, decision: "allow", reason: "Fine." });
   assert.equal(notMine.isError, true);
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
+});
+
+test("a lead on another computer pages through every session of its own here, and finds an old one", { timeout: 180000, skip }, async t => {
+  const kuvo = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };
+  const now = Date.now(), day = 86_400_000, long = "on the billing export and its receipts ".repeat(6);
+  // (A word of their own in each title: a search looks in their folders too.)
+  // `count` sessions, the latest made first, all but the first last active days ago.
+  const seeded = (computer, name, folder, count) => {
+    for (let n = 1; n <= count; n++) {
+      computer.agents.seed(`ses_${name}${n}`, { title: `${name}harvester${n}${n % 10 ? "" : ` ${long}`}`, directory: path.join(computer.home, "..", folder),
+        created: now - 30 * day - n * 60_000, updated: n === 1 ? now : now - 5 * day, metadata: { kuvo } });
+    }
+  };
+  const { tool } = await joined(t, ({ lab, studioKey }) => {
+    seeded(lab, "lab", "app", 130);
+    lab.agents.seed("ses_mine", { title: "labharvester of the user's own", directory: path.join(lab.home, "..", "app") });
+    write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: now } }));
+  }, ({ studio }) => seeded(studio, "studio", "work", 30));
+  const addresses = text => [...text.matchAll(/^- .*? \(address (ses_\w+)\)/gm)].map(match => match[1]);
+  // (Past the 40 latest Lab tells unasked: it's looked for there.)
+  let last;
+  await until(async () => {
+    last = await tool("list_sessions", { search: "LABharvester129" });
+    return addresses(last.text).join() === "ses_lab129";
+  }, () => `The old session on Lab was never found: ${JSON.stringify(last)}`, 60000, 500);
+
+  const walked = async args => {
+    const pages = [];
+    for (let page = 1; page <= 20; page++) {
+      const answer = await tool("list_sessions", { ...args, page });
+      assert.equal(answer.isError, false, answer.text);
+      assert.ok(answer.text.length < 7000, `page ${page} is ${answer.text.length} characters`);
+      pages.push(addresses(answer.text));
+      if (!answer.text.includes(`page: ${page + 1} gives the next.`)) {
+        assert.match(answer.text, new RegExp(`That's the last page, ${page} of ${page}\\.`));
+        return pages;
+      }
+    }
+    assert.fail("the pages never ended");
+  };
+  const numbered = (name, count) => Array.from({ length: count }, (_, n) => `ses_${name}${n + 1}`);
+  const pages = await walked({ all: true });
+  assert.deepEqual(pages.flat(), [...numbered("studio", 30), ...numbered("lab", 130)], "each of the lead's once, in order");
+  assert.deepEqual(await walked({ all: true }), pages, "the same pages again");
+  assert.deepEqual((await walked({ search: "labharvester" })).flat(), numbered("lab", 130), "a search's pages too");
+  const past = await tool("list_sessions", { all: true, page: pages.length + 1 });
+  assert.equal(past.isError, true);
+  assert.match(past.text, new RegExp(`it has ${pages.length} pages\\.`));
+
+  // By default only what matters now, with how many more there are on both.
+  const short = await tool("list_sessions");
+  assert.deepEqual(addresses(short.text), ["ses_studio1", "ses_lab1"]);
+  assert.match(short.text, /158 older sessions are not listed/);
 });
 
 test("a lead on another computer starts a session here as if it lived here, then lists, reads and stops it", { timeout: 120000, skip }, async t => {
@@ -242,7 +297,7 @@ test("a stop given while the computer its session is on is away is kept, done on
   // Once the lead's computer knows the session is on Lab.
   let last;
   await until(async () => {
-    last = await tool("list_sessions");
+    last = await tool("list_sessions", { all: true });
     return /On Lab/.test(last.text);
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   await begin(lab, labCall, "ses_build", "Build now", ["hang"]);
