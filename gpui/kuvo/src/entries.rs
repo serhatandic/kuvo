@@ -2952,6 +2952,47 @@ mod tests {
     }
 
     #[test]
+    fn tool_lookup_shows_the_query_once_and_opens_only_to_the_boxs_details() {
+        for (name, input) in [
+            ("kuvo_find_tools", json!({"query":"labels"})),
+            ("mcp__kuvo__call_tool", json!({"name":"find_tools","arguments":{"query":"labels"}})),
+        ] {
+            let mut state = json!({"status":"running","input":input,"toolLookup":{}});
+            let title = "Looked up Kuvo's tools · labels";
+            let doing = "Looking up Kuvo's tools · labels";
+            for busy in [true, false] {
+                if !busy {
+                    state["status"] = json!("completed");
+                    state["content"] = json!([{"type":"text","text":r#"[{"name":"queue_labels"}]"#}]);
+                }
+                let (icon, label, target) = call_label(name, Some(title), Some(doing), &state, busy);
+                assert_eq!(icon, IconName::Search);
+                assert_eq!(label.as_ref(), if busy { doing } else { title });
+                assert_eq!(target, None);
+                assert_eq!(details(name, &state), None);
+            }
+            let query = "a".repeat(41);
+            let short = format!("Looked up Kuvo's tools · {}…", "a".repeat(39));
+            state["toolLookup"] = json!({"query":query});
+            let (icon, label, target) = call_label(name, Some(&short), None, &state, false);
+            assert_eq!((icon, label.as_ref(), target), (IconName::Search, short.as_str(), None));
+            assert_eq!(details(name, &state), Some(Details::Note { primary: query, secondary: None }));
+            let miss = "None of Kuvo's tools matches \"xyz\". They are: queue_labels.";
+            state["toolLookup"] = json!({"answer":miss});
+            assert_eq!(details(name, &state), Some(Details::Note { primary: miss.into(), secondary: None }));
+        }
+    }
+
+    #[test]
+    fn tool_lookup_keeps_the_query_beside_an_older_title() {
+        let state = json!({"status":"completed","input":{"query":"labels"}});
+        let (icon, label, target) = call_label("kuvo_find_tools", Some("Looked up Kuvo's tools"), None, &state, false);
+        assert_eq!(icon, IconName::Search);
+        assert_eq!(label.as_ref(), "Looked up Kuvo's tools");
+        assert_eq!(target.as_deref(), Some("· labels"));
+    }
+
+    #[test]
     fn a_tool_that_isnt_the_engines_own_shows_its_boxs_title_and_never_its_id() {
         let state = json!({ "status": "running", "input": { "session": "ses_1" } });
         let (_, label, target) = call_label("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, true);
