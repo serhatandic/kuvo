@@ -62,7 +62,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 zeroize = { version = "1", features = ["serde"] }
-zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 xz2 = { version = "0.1", features = ["static"] }
 
 ssh-key = { version = "0.6.7", features = ["ed25519", "p256", "p384", "p521"] }
