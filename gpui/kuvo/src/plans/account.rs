@@ -90,6 +90,7 @@ impl AccountView {
             self.account.clone(),
             title,
             "We’ll email you a code. When you enter it, we’ll sign you in or create an account if you’re new.",
+            None,
             cx,
             |this, _, cx| {
                 this.sign_in = None;

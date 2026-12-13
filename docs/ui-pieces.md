@@ -54,6 +54,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `StatusDot`, `status_dot`: a state that's still going (running, needs you, idle).
 - `StatusMark`: how one thing ended, a check or a cross on a tint (a bot brought in, a failed one).
 - `check_mark`: a checklist item, to do or done.
+- `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
 - `spinner`, `turning`: work under way.
 - `Meter`: how full something is, as a bar (or steps).
 - `ring`: a share as a ring.

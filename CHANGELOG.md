@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
 - Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.
+- Adding a computer offers two ways: connect one of yours, or get one from Kuvo. A cloud button in the rail shows the plans, and once you rent a computer it lists the ones you rent. The offer at the sidebar’s foot can be closed for good, and checkout shows what you’re buying.
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
 - Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
 

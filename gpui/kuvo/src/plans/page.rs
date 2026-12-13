@@ -11,8 +11,9 @@ use gpui::{
 use kuvo_box::accounts::said;
 use kuvo_box::plans::{Billing, Checkout, CheckoutState};
 use kuvo_ui::{
-    ActiveTheme, IconName, StyledType, TypeSize,
+    ActiveTheme, IconName, IconSize, StyledType, TypeSize,
     button::Button,
+    small::spinner,
     theme::space,
 };
 
@@ -212,10 +213,11 @@ impl PlansView {
         let description = match after {
             After::Waitlist(_) if !self.on_sale(cx) => "Your email, to tell you when it’s on sale.",
             After::Waitlist(_) => "Your email, to tell you when it’s back.",
-            After::Buy => "Your email, for your receipts and to sign in on your other computers. Kuvo stays free for personal use.",
+            After::Buy => "We’ll email you a code. No password, and the same code makes your account if you’re new.",
         };
+        let order = matches!(after, After::Buy).then(|| self.order(cx)).flatten();
         self.pointed = None;
-        self.step = Step::SignIn(Sheet::open(self.account.clone(), "Sign in to continue", description, cx, move |this, outcome, cx| {
+        self.step = Step::SignIn(Sheet::open(self.account.clone(), "Sign in to continue", description, order, cx, move |this, outcome, cx| {
             this.step = Step::Choosing;
             if matches!(outcome, Outcome::Verified) {
                 match &after {
@@ -226,6 +228,26 @@ impl PlansView {
             cx.notify();
         }));
         cx.notify();
+    }
+
+    /// What's being bought, as both of paying's dialogs say it: the plan or the licence picked,
+    /// its price for the billing picked, and what comes with it.
+    fn order(&self, cx: &App) -> Option<super::checkout::Order> {
+        let account = self.account.read(cx);
+        let Reading::Ready(availability) = &account.availability else { return None };
+        match self.choice.as_ref()? {
+            Choice::Plan(id) => {
+                let plan = availability.plan(id)?;
+                let size = super::size(plan.cpus, plan.memory_gb, plan.disk_gb);
+                let licence = plan.includes_licence.then_some("work licence included".to_owned());
+                let line = [size, licence].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                Some(super::checkout::Order { what: plan.price.name.clone().into(), price: account.plan_price(id, self.billing)?.into(), line: (!line.is_empty()).then(|| line.into()) })
+            }
+            Choice::Licence => {
+                let name = if availability.licence.name.is_empty() { "Work licence".to_owned() } else { availability.licence.name.clone() };
+                Some(super::checkout::Order { what: name.into(), price: format!("{} {}", money(availability.licence.cents(self.billing), &availability.licence.currency), per(self.billing)).into(), line: None })
+            }
+        }
     }
 
     fn checkout(&mut self, cx: &mut Context<Self>) {
@@ -357,45 +379,35 @@ impl PlansView {
         let frame = |id: &'static str, _cx: &App| kuvo_ui::Modal::new(id).occlude().w(px(420.));
         let title = |words: &str| div().text_ui(TypeSize::Body).medium().text_color(c.text).child(words.to_owned());
         let words = |words: String| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
-        let what = self.choice.as_ref().map(|choice| match choice {
-            Choice::Plan(id) => {
-                let account = self.account.read(cx);
-                format!("the {} sandbox, {}", account.plan_name(id), account.plan_price(id, self.billing).unwrap_or_default())
-            }
-            Choice::Licence => match &self.account.read(cx).availability {
-                Reading::Ready(availability) => format!("the work licence, {} {}", money(availability.licence.cents(self.billing), &availability.licence.currency), per(self.billing)),
-                _ => "the work licence".to_owned(),
-            },
-        });
         let card = match &self.step {
             Step::Choosing => return None,
             Step::SignIn(sheet) => return Some(sheet.view.clone().into_any_element()),
             Step::Opening => frame("plans-paying", cx).child(title("Opening checkout…")).child(words("It opens in your browser.".into())),
             Step::Paying { checkout, state, problem } => {
                 let url = checkout.url.clone();
+                let pending = *state == CheckoutState::Pending;
                 let (head, line, again) = match state {
-                    CheckoutState::Pending => ("Finish paying in your browser", format!("Checkout for {}, is open there. This window moves on once you’ve paid.", what.unwrap_or_default()), "Open Again"),
+                    CheckoutState::Pending => ("Finish paying in your browser", "Checkout is open in your browser, and nothing is charged until you pay there. This moves on by itself once you have.".to_owned(), "Open Checkout Again"),
                     CheckoutState::Declined => ("Your card was declined", "Nothing was charged. You can try again with another card.".to_owned(), "Try Again"),
                     CheckoutState::Cancelled => ("Checkout was cancelled", "Nothing was charged.".to_owned(), "Start Again"),
                     CheckoutState::Expired => ("Checkout timed out", "Nothing was charged. Start again when you’re ready.".to_owned(), "Start Again"),
                     CheckoutState::Paid => return None,
                 };
-                let pending = *state == CheckoutState::Pending;
-                frame("plans-paying", cx)
-                    .child(div().debug_selector(move || format!("plans-paying-{head}")).child(title(head)))
-                    .child(words(line))
+                let order = self.order(cx).map(|order| super::checkout::order(&order, cx));
+                let again = Button::new("plans-paying-again", again).on_click(cx.listener(move |this, _, _, cx| {
+                    if pending { this.open(&url, cx) } else { this.checkout(cx) }
+                }));
+                let again = if pending { again.outlined().away() } else { again.primary() };
+                let modal = kuvo_ui::Modal::new("plans-paying").occlude().width(kuvo_ui::ModalWidth::Medium);
+                let modal = if pending { modal.head(spinner("plans-paying-spinner", IconSize::Medium, c.accent_text)) } else { modal };
+                modal
+                    .title(head)
+                    .title_selector(format!("plans-paying-{head}"))
+                    .description(line)
+                    .children(order)
                     .children(problem.clone().map(|problem| kuvo_ui::Notice::said("plans-paying-problem", kuvo_ui::Tone::Error, problem)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().flex_1())
-                            .child(div().debug_selector(|| "plans-paying-cancel".into()).child(Button::new("plans-paying-cancel", if pending { "Cancel" } else { "Close" }).ghost().on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
-                            .child(div().debug_selector(|| "plans-paying-again".into()).child(Button::new("plans-paying-again", again).on_click(cx.listener(move |this, _, _, cx| {
-                                if pending { this.open(&url, cx) } else { this.checkout(cx) }
-                            })))),
-                    )
+                    .button(div().debug_selector(|| "plans-paying-cancel".into()).child(Button::new("plans-paying-cancel", if pending { "Cancel" } else { "Close" }).ghost().on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
+                    .button(div().debug_selector(|| "plans-paying-again".into()).child(again))
             }
         };
         Some(crate::overlay::sheet(

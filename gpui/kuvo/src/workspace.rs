@@ -434,6 +434,8 @@ pub struct Workspace {
     /// The release Help was read again for, once all your computers were on it.
     help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
+    /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
+    pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
     whats_new_focus: FocusHandle,
     focus_whats_new: bool,
@@ -767,6 +769,7 @@ impl Workspace {
             help_asking: false,
             help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
+            kuvo_card: Default::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),
             focus_whats_new: false,
@@ -4581,6 +4584,11 @@ impl Workspace {
     }
 
     /// The setup's account, as the box holds it.
+    /// Your computers, as the box last listed them.
+    pub(crate) fn computers_read(&self) -> &Reading<Vec<Computer>> {
+        &self.computers
+    }
+
     pub fn account(&self) -> &Entity<crate::plans::Account> {
         &self.account
     }
@@ -5698,15 +5706,26 @@ impl Render for Workspace {
             };
             view.update(cx, |view, cx| view.set_sidebar_mode(mode, cx));
         }
-        // The quiet sandbox offer at the sidebar's foot, while nothing's rented (#5112): not in
-        // Computers or Settings, which list your sandboxes and plans already.
-        let any_sandbox = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.sandbox.is_some()));
-        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
-            let workspace = cx.entity().downgrade();
-            crate::plans::card::card(self.account.read(cx), move |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
-            }, cx)
-        });
+        // The offer of a computer from Kuvo at the sidebar's foot, while nothing's rented and until
+        // it's closed: not in Settings, which lists your computers and plans already.
+        let closed = crate::yours::now(cx).offer_closed;
+        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
+            .then(|| self.account.read(cx).from_price())
+            .flatten()
+            .map(|from| {
+                let (plans, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::plans::promo::foot_card(
+                    &from,
+                    move |_, window, cx| {
+                        plans.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+                    },
+                    move |_, _, cx| {
+                        crate::yours::change(crate::yours::Change::OfferClosed, cx);
+                        close.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                    cx,
+                )
+            });
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),

@@ -1,11 +1,12 @@
 //! Renting sandboxes and the work licence (#5112): what the setup's account holds, as the box says it
 //! (`kuvo/account/*`, docs/architecture/account-plans.md), read once for the window and drawn in
-//! three places: Computers › Plans (`page`), Settings › Account (`account`) and the quiet offer at the
-//! sidebar's foot (`card`). Sign-in, checkout and changes are all the box's: this draws and asks.
+//! three places: Plans (`page`), Settings › Account (`account`), and the offers at the sidebar's foot
+//! and in the rail (`promo`). Sign-in, checkout and changes are all the box's: this draws and asks.
 
 pub mod account;
-pub mod card;
+pub mod checkout;
 pub mod page;
+pub mod promo;
 mod sign_in;
 
 use gpui::{Context, Task};

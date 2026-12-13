@@ -80,10 +80,10 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     stand_in.cloud(Cloud::signed_out());
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "plans-card");
+    click(cx, "promo-card-plans");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert!(shown(cx, "plans-page") && shown(cx, "plans-pick-starter") && shown(cx, "plans-pick-licence"));
-    assert!(!shown(cx, "plans-card"), "the offer isn't said twice beside Plans");
+    assert!(!shown(cx, "promo-card"), "the offer isn't said twice beside Plans");
     // The box's recommended plan picked from the start, and the bar with it.
     assert!(shown(cx, "plans-pick-pro-picked") && shown(cx, "plans-continue"));
     click(cx, "plans-pick-starter");
@@ -92,6 +92,7 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert!(shown(cx, "plans-pick-pro-picked"));
     click(cx, "plans-continue");
     assert_eq!(sheet(&page, cx), Some("sign-in"));
+    assert!(shown(cx, "checkout-order"), "what's being bought is said while signing in");
     cx.simulate_input("sam@example.com");
     click(cx, "plans-sign-in-go");
     assert_eq!(stand_in.cloud_now().unwrap().sent, vec!["sam@example.com".to_owned()]);
@@ -105,7 +106,7 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["pro".to_owned()]);
     assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
     assert_eq!(sheet(&page, cx), Some("paying"));
-    assert!(shown(cx, "plans-paying-Finish paying in your browser"));
+    assert!(shown(cx, "plans-paying-Finish paying in your browser") && shown(cx, "checkout-order") && shown(cx, "plans-paying-spinner"));
     // Paid, as the box says: back among your computers.
     stand_in.checkout_becomes("paid");
     page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
@@ -194,7 +195,7 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
     click(cx, "rail-bots");
-    assert!(!shown(cx, "plans-card"), "no offer once a sandbox is rented");
+    assert!(!shown(cx, "promo-card"), "no offer once a sandbox is rented");
     to_settings(cx);
     assert!(shown(cx, "settings-computer-key_sb_ci-runner") && shown(cx, "settings-computer-sandbox:sb_scratch"));
     // One getting ready says so on its row, a spinner beside it; one that's ready says nothing.
@@ -335,7 +336,7 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     let (workspace, page, cx) = open(cx, stand_in.clone());
     // (Nothing to rent: the sidebar doesn't offer it.)
     click(cx, "rail-bots");
-    assert!(!shown(cx, "plans-card"));
+    assert!(!shown(cx, "promo-card"));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-not-on-sale"));
@@ -638,18 +639,84 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
 }
 
-/// Adding a computer, the offer of a sandbox says what one does: it rests when idle and wakes by
-/// itself when there's work. It never says a sandbox never sleeps (#5647).
+/// Add a Computer, where the box rents computers, first offers the two ways side by side: your
+/// own computer brings its form, a computer from Kuvo opens Plans. A computer still joining shows
+/// over both. Where the box doesn't rent them, the form is the page.
 #[gpui::test]
-fn the_sandbox_offer_says_it_wakes_for_work_not_that_it_never_sleeps(cx: &mut TestAppContext) {
+fn adding_a_computer_offers_your_own_or_one_from_kuvo_first(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
-    let (_workspace, page, cx) = open(cx, stand_in);
+    let (workspace, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-add-machine");
-    assert!(shown(cx, "sandbox-offer"));
-    let words = page.read_with(cx, |page, _| page.said("sandbox-offer")).map(|(words, _)| words);
-    assert_eq!(words.as_deref(), Some("Or rent a sandbox: a Linux computer Kuvo runs for you. It rests when idle and wakes by itself when there’s work."));
+    assert!(shown(cx, "add-own") && shown(cx, "add-kuvo") && !shown(cx, "add-form"));
+    click(cx, "add-kuvo-go");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "add-own-go"));
+    click(cx, "add-own-go");
+    assert!(shown(cx, "add-form") && !shown(cx, "add-own") && !shown(cx, "add-kuvo"));
+    // Opened again, the two ways come first again.
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "add-own") && !shown(cx, "add-form"));
+}
+
+/// The card at the sidebar's foot offers computers from Kuvo while sales are open and nothing's
+/// rented; × puts it away for good, on every page.
+#[gpui::test]
+fn the_offer_at_the_sidebars_foot_is_closed_for_good(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, _page, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    assert!(shown(cx, "promo-card"));
+    click(cx, "promo-card-close");
+    assert!(!shown(cx, "promo-card"));
+    assert!(cx.update(|_, cx| kuvo::yours::now(cx).offer_closed), "kept in your settings");
+    click(cx, "rail-queue");
+    assert!(!shown(cx, "promo-card"));
+}
+
+/// The rail's cloud, between Help and Settings, offers Plans while nothing's rented (pressed, it
+/// opens them), and stays once something is: its card then lists yours, each opening its page,
+/// with Add Another. While sales are paused and nothing's rented, it isn't there.
+#[gpui::test]
+fn the_rails_cloud_offers_plans_then_lists_your_computers_from_kuvo(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    assert!(shown(cx, "rail-kuvo-computers") && !shown(cx, "rail-kuvo-computers-card"));
+    click(cx, "rail-kuvo-computers");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+}
+
+#[gpui::test]
+fn the_rails_cloud_stays_once_something_is_rented_and_lists_it(cx: &mut TestAppContext) {
+    let rented = StandIn::at(Replies::Never, NOW);
+    rented.cloud(Cloud::signed_in(three(), Licence::Included));
+    let (workspace, page, cx) = open(cx, rented);
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    click(cx, "rail-kuvo-computers");
+    assert!(shown(cx, "rail-kuvo-computers-card"), "its card");
+    assert!(shown(cx, "rail-kuvo-rented-key_sb_ci-runner"), "the rented one");
+    assert!(shown(cx, "rail-kuvo-computers-add"), "Add Another");
+    click(cx, "rail-kuvo-rented-key_sb_ci-runner");
+    assert!(!shown(cx, "rail-kuvo-computers-card"));
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
+}
+
+#[gpui::test]
+fn the_rails_cloud_isnt_there_while_nothing_can_be_rented(cx: &mut TestAppContext) {
+    let paused = StandIn::at(Replies::Never, NOW);
+    let mut cloud = Cloud::signed_out();
+    cloud.paused = true;
+    paused.cloud(cloud);
+    let (_workspace, _page, cx) = open(cx, paused);
+    assert!(!shown(cx, "rail-kuvo-computers"));
 }
 
 #[gpui::test]

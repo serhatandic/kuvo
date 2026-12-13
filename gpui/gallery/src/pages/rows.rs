@@ -2,7 +2,7 @@ use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window,
 use kuvo_ui::{
     ActiveTheme, Button, Card, Divider, ListHeader, Notice, Tone, ButtonSize, IconName, StyledType, TypeSize,
     row::{ListRow, NavRow, RowState, SectionHeader},
-    small::{Avatar, Chip, ChipTone, count_badge, spinner, status_dot},
+    small::{Avatar, Chip, ChipTone, count_badge, point, spinner, status_dot},
     theme::{radius, space},
     IconSize,
 };
@@ -193,7 +193,7 @@ fn cards(cx: &App) -> impl IntoElement {
                             .band("Launch price", Some("Recommended".into()))
                             .child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$49"))
                             .child(words("Band: what holds for this card alone, solid when featured."))
-                            .child(words("One more part.")),
+                            .child(div().flex().flex_col().gap(space::S2).child(point("Points an offer makes", true, cx)).child(point("A check before each", true, cx))),
                     ),
                 ),
         );
