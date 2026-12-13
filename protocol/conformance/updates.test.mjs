@@ -462,9 +462,14 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   const native = fs.readFileSync(releaseProgram(binary));
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
+  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
   const writeTree = (folder, version, program = native) => {
-    const files = { "bin/kuvo-box": program,
-      "bin/bot-words.json": fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)), "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+    // Beta.64 requires the templates array even for a bot made without a template.
+    // Only its starting installation needs it. Sign the new release with its own words.
+    const botWords = predecessor && version === current
+      ? Buffer.from(JSON.stringify({ templates: [], ...JSON.parse(words) })) : words;
+    const files = { "bin/kuvo-box": program, "bin/bot-words.json": botWords,
+      "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
     if (version === next && changedPlugin) files["config/opencode/plugins/rehearsal.js"] = Buffer.from("// updated compatibility plugin\n");
     if (version === next && process.env.KUVO_CONFORMANCE_KEEPER_BIN)
       files["bin/kuvo-keeper"] = fs.readFileSync(process.env.KUVO_CONFORMANCE_KEEPER_BIN);
