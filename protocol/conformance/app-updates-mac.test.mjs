@@ -358,7 +358,7 @@ const adminSkip = skip || (APPLICATIONS && !REAL_ADMIN) && "an Applications fold
 // The simulated password prompt outlasts the six-second opening deadline. To
 // outlast the restart helper's six-minute deadline too, run with KUVO_TEST_MAC_LONG_PROMPT=1.
 const passwordDelay = !REAL_ADMIN && process.env.KUVO_TEST_MAC_LONG_PROMPT === "1" ? 365 : 9;
-test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: 300000 + passwordDelay * 1000 }, async t => {
+test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: REAL_ADMIN ? 900000 : 300000 + passwordDelay * 1000 }, async t => {
   const pc = await macComputer(t, { admin: true, passwordDelay });
   const old = await pc.open();
   if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o555);
@@ -380,7 +380,7 @@ test("where only an administrator may change the Mac's app, Restart asks for one
     await until(() => fs.existsSync(path.join(pc.made, "admin.log")) || pc.read("current") === "v_0.8.0", "the administrator should finish", 30000 + passwordDelay * 1000);
     assert.equal(pc.read("current"), "v_0.8.1", "waiting for permission isn't a failed opening");
   }
-  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open once an administrator let it\n${pc.log()}`, 90000);
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open once an administrator let it\n${pc.log()}`, REAL_ADMIN ? 600000 : 90000);
   await pc.settled("0.8.1 should stay");
   assert.equal(pc.at(), "0.8.1");
   assert.equal((await pc.app_(box)).installed, pc.at());
@@ -393,7 +393,7 @@ test("where only an administrator may change the Mac's app, Restart asks for one
   fs.chmodSync(pc.applications, 0o755);
 });
 
-test("where only an administrator may change the Mac's app, a version that doesn't open is put back as well", { skip: adminSkip, timeout: 300000 }, async t => {
+test("where only an administrator may change the Mac's app, a version that doesn't open is put back as well", { skip: adminSkip, timeout: REAL_ADMIN ? 900000 : 300000 }, async t => {
   const pc = await macComputer(t, { admin: true });
   const old = await pc.open();
   if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o555);
@@ -402,7 +402,7 @@ test("where only an administrator may change the Mac's app, a version that doesn
   await pc.on("0.8.1");
   await pc.ready("0.8.1");
   pc.ask(old, "restart");
-  await until(() => pc.read("current") === "v_0.8.0" && pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 150000);
+  await until(() => pc.read("current") === "v_0.8.0" && pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, REAL_ADMIN ? 600000 : 150000);
   await until(() => !fs.existsSync(path.join(pc.applications, ".kuvo-update")), () => `what the administrator kept should go\n${pc.log()}`, 30000);
   const box = await pc.on("0.8.1");
   await until(async () => (await pc.app_(box))?.back?.version === "0.8.1", "the app should report going back", 30000);
