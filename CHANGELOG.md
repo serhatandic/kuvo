@@ -66,6 +66,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- The Work Queue's Owner filter lists you, your bots and coding agents once each, not every session. Choosing a bot also finds the items its sessions worked on.
 - On a usage card, reset times follow the time zone you chose for your computers, and count down while the card is open.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
@@ -131,6 +132,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - In a short window or at a large text size, the usage card for an agent with several plans stays inside the window: the list and details scroll while the title and buttons stay in view.
+- In a short window or at a large text size, the usage card for an agent with several plans stays inside the window: its list of plans scrolls in the room there is, and the details under it stay in sight.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
 - Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.

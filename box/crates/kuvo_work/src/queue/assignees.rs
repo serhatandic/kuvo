@@ -85,6 +85,11 @@ impl Assignees {
             .map(|bot| bot.session.as_str())
     }
 
+    /// Each bot here: its id, its name and its conversation.
+    pub fn bots(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.bots.iter().map(|bot| (bot.info.id.as_str(), bot.info.name.as_str(), bot.session.as_str()))
+    }
+
     pub fn rows(&self) -> Vec<Value> {
         self.bots
             .iter()

@@ -392,6 +392,32 @@ mod tests {
         .unwrap()
     }
 
+    /// A computer that updates tells its rows' coding agents as any changed row: they're kept, and
+    /// read again after a restart, beside the rows that name none.
+    #[test]
+    fn a_rows_coding_agent_comes_with_a_change_and_is_kept() {
+        let scratch = tempfile::tempdir().unwrap();
+        let key = [1; 32];
+        let (mut parts, mut copies, mut journals) = (BTreeMap::new(), BTreeMap::new(), Journals::default());
+        let before = inventory();
+        let mut full = serde_json::to_value(&before).unwrap();
+        assert!(full["sessions"][7].get("agent").is_none());
+        full["at"] = json!(10);
+        take_copy(scratch.path(), key, LIST_FILE, Some(full), 10, &mut parts, &mut copies).unwrap();
+        let mut after = before.clone();
+        Arc::make_mut(&mut after.sessions[7]).agent = Some("claude-code".into());
+        let delta = serde_json::to_value(Delta::between(&before, &after, 10, 11)).unwrap();
+        assert_eq!(delta["sessions"].as_array().unwrap().len(), 1);
+        let taken = take(scratch.path(), key, delta, 11, &mut parts, &mut copies, &mut journals).unwrap();
+        assert_eq!(taken, Some(11));
+        assert_eq!(copies[&key].value, after);
+        let kept = kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
+        let mut restarted = BTreeMap::from([(key, Arc::new(kept))]);
+        Journals::default().replay(scratch.path(), &mut restarted);
+        assert_eq!(restarted[&key].value.sessions[7].agent.as_deref(), Some("claude-code"));
+        assert_eq!(restarted[&key].value.sessions[8].agent, None);
+    }
+
     #[test]
     fn three_computers_take_a_changed_row_and_a_missed_change_resyncs() {
         let scratch = tempfile::tempdir().unwrap();

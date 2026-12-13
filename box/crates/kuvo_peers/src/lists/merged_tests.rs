@@ -29,6 +29,7 @@ fn there(id: &str, title: &str, more: Value) -> Arc<Session> {
         facts: serde_json::from_value(facts("chat", title, more)).unwrap(),
         actions: vec![SessionAction::Open, SessionAction::Manage],
         has_run: None,
+        agent: None,
     })
 }
 

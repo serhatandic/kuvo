@@ -48,6 +48,12 @@ pub const FEATURE: &str = "line.setup-lists";
 pub const BOT_FEATURE: &str = "bots.peer-activity";
 pub const QUEUE_FEATURE: &str = "work-queue.elsewhere";
 
+/// The coding agent a conversation runs on, by its model's provider (`claude-code@work` is
+/// `claude-code`), as its id.
+pub fn coding_agent(provider: &str) -> Option<&'static str> {
+    kuvo_agents::accounts::Provider::of_model(provider).map(|provider| provider.kind.provider())
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,
@@ -55,6 +61,10 @@ pub struct Session {
     pub actions: Vec<SessionAction>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "hasRun")]
     pub has_run: Option<bool>,
+    /// The coding agent it runs on, by id (`coding_agent`): never its account or model. None where
+    /// its computer doesn't know, or runs a Kuvo that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -469,6 +479,7 @@ impl Local {
                 facts: row.facts.clone(),
                 actions,
                 has_run: row.has_run.then_some(true),
+                agent: row.work_provider.as_deref().and_then(coding_agent).map(str::to_owned),
             })
         };
         let told = |id: &String, row: &std::sync::Arc<LocalSession>| {
@@ -1624,6 +1635,49 @@ mod tests {
         assert!(!row(serde_json::json!({ "turn": false })).turn_runs());
         assert!(row(serde_json::json!({ "turn": true })).turn_runs());
         assert!(row(serde_json::json!({})).turn_runs());
+    }
+
+    /// Your other computers hear which coding agent each conversation runs on, at work or not,
+    /// and nothing of its account or model.
+    #[test]
+    fn a_row_told_names_its_coding_agent_and_never_its_account() {
+        use super::{Local, LocalList, Session};
+        use serde_json::json;
+        let told = |more: serde_json::Value| {
+            let mut list = LocalList { epoch: "fixture".into(), seq: 1, ..LocalList::default() };
+            list.sessions.insert("ses_one".into(), std::sync::Arc::new(row(more)));
+            let lists = Local { list: Some(list), ..Local::default() }.publication().unwrap();
+            serde_json::to_value(&lists.sessions[0]).unwrap()
+        };
+        let idle = json!({ "kind": "project", "directory": "/work", "created": 1, "updated": 2, "running": false });
+        for (provider, agent) in [
+            ("claude-code", "claude-code"),
+            ("claude-code@work", "claude-code"),
+            ("codex-cli@second", "codex-cli"),
+            ("opencode-go", "opencode-agent"),
+        ] {
+            let working = told(json!({ "workProvider": provider, "turn": true }));
+            let idle = told(json!({ "workProvider": provider, "turn": false, "facts": idle }));
+            for row in [working, idle] {
+                assert_eq!(row["agent"], agent);
+                let mut fields: Vec<_> = row.as_object().unwrap().keys().map(String::as_str).collect();
+                fields.sort_unstable();
+                assert_eq!(fields, ["actions", "agent", "facts", "id"]);
+                let text = row.to_string();
+                assert!(!text.contains('@') && !text.contains("opencode-go"), "{text}");
+            }
+        }
+        // Its mark alone (an API's and its coding agent's are the same) or a title says nothing.
+        for unknown in [
+            json!({}),
+            json!({ "workProvider": "auto" }),
+            json!({ "provider": "claude", "facts": { "kind": "chat", "directory": "/work", "created": 1, "updated": 2, "title": "Claude Code" } }),
+        ] {
+            let row = told(unknown);
+            assert!(row.get("agent").is_none(), "{row}");
+            // As a computer on an earlier Kuvo tells it.
+            assert_eq!(serde_json::from_value::<Session>(row).unwrap().agent, None);
+        }
     }
 
     /// What this computer tells your others of its lists, made from what it told before, is what
