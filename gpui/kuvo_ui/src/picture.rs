@@ -12,22 +12,23 @@
 //! full (cached views too), and each picture it draws is marked. The frame after it gives back
 //! what wasn't marked. So nothing still on screen is freed, however a view caches its drawing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Asset, Global, Image, ImageCacheError, ImageSource, ImgResourceLoader, IntoElement, RenderImage, Resource,
+    AnyElement, App, Asset, EntityId, Global, Image, ImageCacheError, ImageSource, ImgResourceLoader, IntoElement, RenderImage, Resource,
     Styled as _, StyledImage as _, Window, div, img,
 };
 
 use crate::ActiveTheme as _;
 
-/// How many bytes of decoded pictures are kept off screen at most: about 20 pictures of a
-/// conversation (each made at most 1120 px on its longest side) or two whole screenshots. Each
-/// has its copy on the GPU as well. What's on screen is never given back, so a window full of
-/// pictures may hold more while it shows them.
-pub const BUDGET: usize = 96 << 20;
+/// Room for eight 1120 × 700 conversation pictures, each with another copy on the GPU.
+/// What's on screen is never given back, so a window full of pictures may hold more.
+pub const BUDGET: usize = 24 << 20;
+
+/// Tiny tiles and failed loads also need a limit.
+const MAX_ENTRIES: usize = 512;
 
 /// Where a picture's bytes come from.
 #[derive(Clone)]
@@ -76,32 +77,18 @@ impl PictureSource {
         }
     }
 
-    fn load(&self, window: &mut Window, cx: &mut App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    fn decode(&self, cx: &mut App) -> gpui::Task<Loaded> {
         match self {
-            Self::Bytes(image) => window.use_asset::<Decode>(image, cx),
-            Self::File(resource) => window.use_asset::<ImgResourceLoader>(resource, cx),
+            Self::Bytes(image) => {
+                let renderer = cx.svg_renderer();
+                let image = image.clone();
+                cx.background_executor().spawn(async move { image.to_image_data(renderer).map_err(Into::into) })
+            }
+            Self::File(resource) => {
+                let load = ImgResourceLoader::load(resource.clone(), cx);
+                cx.background_executor().spawn(load)
+            }
         }
-    }
-
-    fn forget(&self, cx: &mut App) {
-        match self {
-            Self::Bytes(image) => cx.remove_asset::<Decode>(image),
-            Self::File(resource) => cx.remove_asset::<ImgResourceLoader>(resource),
-        }
-    }
-}
-
-/// Decodes a picture's bytes off the UI thread, as GPUI's `img` does, but in a cache entry this
-/// module can give back.
-enum Decode {}
-
-impl Asset for Decode {
-    type Source = Arc<Image>;
-    type Output = Result<Arc<RenderImage>, ImageCacheError>;
-
-    fn load(source: Self::Source, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let renderer = cx.svg_renderer();
-        async move { source.to_image_data(renderer).map_err(|error| ImageCacheError::Other(Arc::new(error))) }
     }
 }
 
@@ -110,11 +97,7 @@ impl Asset for Decode {
 pub fn picture(source: impl Into<PictureSource>, cx: &App) -> gpui::Img {
     let source = source.into();
     let fill = cx.theme().colors.sunken;
-    let drawn = move |window: &mut Window, cx: &mut App| {
-        let loaded = source.load(window, cx);
-        used(&source, loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()), window, cx);
-        loaded
-    };
+    let drawn = move |window: &mut Window, cx: &mut App| draw(&source, window, cx);
     img(ImageSource::Custom(Arc::new(drawn))).with_loading(move || decoding_in(fill))
 }
 
@@ -127,10 +110,16 @@ fn decoding_in(fill: gpui::Hsla) -> AnyElement {
     div().size_full().bg(fill).into_any_element()
 }
 
-/// One picture's place in the cache.
+type Loaded = Result<Arc<RenderImage>, ImageCacheError>;
+
+enum State {
+    Loading(HashSet<EntityId>),
+    Ready(Loaded),
+}
+
+/// One picture's place in the cache. Keep only the result, not the original file as well.
 struct Entry {
-    source: PictureSource,
-    decoded: Option<Arc<RenderImage>>,
+    state: State,
     bytes: usize,
     /// When it was last drawn (a count of draws), for giving back the least recent first.
     last: u64,
@@ -170,7 +159,7 @@ impl Pictures {
 
     /// How many pictures are decoded now.
     pub fn decoded(cx: &App) -> usize {
-        cx.try_global::<Self>().map_or(0, |pictures| pictures.entries.values().filter(|entry| entry.decoded.is_some()).count())
+        cx.try_global::<Self>().map_or(0, |pictures| pictures.entries.values().filter(|entry| matches!(entry.state, State::Ready(Ok(_)))).count())
     }
 
     /// Sets the budget (a test's, smaller than a real one).
@@ -181,13 +170,13 @@ impl Pictures {
     /// The entries to give back now: not drawn in the last marking, the least recently drawn
     /// first, until what's held is three quarters of the budget (so it isn't over again at once).
     fn victims(&self) -> Vec<Key> {
-        let mut unseen: Vec<(&Key, &Entry)> = self.entries.iter().filter(|(_, entry)| entry.marked < self.marking).collect();
+        let mut unseen: Vec<(&Key, &Entry)> = self.entries.iter().filter(|(_, entry)| entry.marked < self.marking && matches!(entry.state, State::Ready(_))).collect();
         unseen.sort_by_key(|(_, entry)| entry.last);
-        let target = self.budget / 4 * 3;
+        let target = if self.held > self.budget { self.budget / 4 * 3 } else { self.budget };
         let mut held = self.held;
         let mut victims = Vec::new();
         for (key, entry) in unseen {
-            if held <= target {
+            if held <= target && self.entries.len() - victims.len() <= MAX_ENTRIES {
                 break;
             }
             held -= entry.bytes;
@@ -201,22 +190,55 @@ fn size_of(image: &RenderImage) -> usize {
     (0..image.frame_count()).filter_map(|frame| image.as_bytes(frame)).map(<[u8]>::len).sum()
 }
 
-/// Notes a picture drawn, and starts giving back once over the budget.
-fn used(source: &PictureSource, decoded: Option<&Arc<RenderImage>>, window: &mut Window, cx: &mut App) {
+/// Own the load here. A row can scroll away before the decode finishes, in which case
+/// a result left in GPUI's asset cache would never be drawn again to count its bytes.
+fn draw(source: &PictureSource, window: &mut Window, cx: &mut App) -> Option<Loaded> {
+    let key = source.key();
     let pictures = cx.default_global::<Pictures>();
     pictures.draws += 1;
-    let (draws, marking) = (pictures.draws, pictures.marking);
-    let entry = pictures.entries.entry(source.key()).or_insert_with(|| Entry { source: source.clone(), decoded: None, bytes: 0, last: 0, marked: 0 });
-    entry.last = draws;
-    entry.marked = marking;
-    if entry.decoded.is_none()
-        && let Some(decoded) = decoded
-    {
-        entry.bytes = size_of(decoded);
-        entry.decoded = Some(decoded.clone());
-        pictures.held += entry.bytes;
+    let (last, marked) = (pictures.draws, pictures.marking);
+    if let Some(entry) = pictures.entries.get_mut(&key) {
+        entry.last = last;
+        entry.marked = marked;
+        match &mut entry.state {
+            State::Loading(views) => {
+                views.insert(window.current_view());
+                return None;
+            }
+            State::Ready(result) => {
+                let result = result.clone();
+                trim(window, cx);
+                return Some(result);
+            }
+        }
     }
-    if pictures.held > pictures.budget && !pictures.sweeping {
+
+    let state = State::Loading(HashSet::from([window.current_view()]));
+    pictures.entries.insert(key, Entry { state, bytes: 0, last, marked });
+    let task = source.decode(cx);
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let pictures = cx.global_mut::<Pictures>();
+            // Only completed entries are eligible for eviction.
+            let entry = pictures.entries.get_mut(&key).expect("pending picture");
+            entry.bytes = result.as_ref().map_or(0, |image| size_of(image));
+            pictures.held += entry.bytes;
+            if let State::Loading(views) = std::mem::replace(&mut entry.state, State::Ready(result)) {
+                for view in views {
+                    cx.notify(view);
+                }
+            }
+            let _ = handle.update(cx, |_, window, cx| trim(window, cx));
+        });
+    }).detach();
+    None
+}
+
+fn trim(window: &mut Window, cx: &mut App) {
+    let pictures = cx.global_mut::<Pictures>();
+    if !pictures.sweeping && (pictures.held > pictures.budget || pictures.entries.len() > MAX_ENTRIES) {
         pictures.sweeping = true;
         // The next frame redraws every window, marking each picture it draws; the one after
         // gives back the rest.
@@ -238,8 +260,7 @@ fn sweep(window: &mut Window, cx: &mut App) {
         pictures.held -= entry.bytes;
     }
     for entry in gone {
-        entry.source.forget(cx);
-        if let Some(decoded) = entry.decoded {
+        if let State::Ready(Ok(decoded)) = entry.state {
             cx.drop_image(decoded, Some(window));
         }
     }
