@@ -259,6 +259,13 @@ impl Inbox {
         self.kind.as_deref() != Some("compaction")
     }
 
+    // As on the agent's line, an explicit Send Now or an already staged
+    // handoff has left the gathering window, even if it still has a deadline.
+    fn is_routine(&self) -> bool {
+        !self.send_now && !self.preparing && !self.unconfirmed
+            && self.metadata().and_then(|m| m.pointer("/kuvo/routineAt")).is_some_and(Value::is_u64)
+    }
+
     pub(crate) fn routine_deferred(&self) -> bool {
         self.metadata().and_then(|m| m.pointer("/kuvo/routineDeferred")) == Some(&Value::Bool(true))
     }
@@ -868,6 +875,14 @@ impl Queue {
             }
         }
         value
+    }
+
+    // While the agent gathers news, it mustn't block a later queued message
+    // or a failure. Keep the person's order within each group.
+    fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
+        self.order(inbox).into_iter().min_by_key(|id| {
+            inbox.iter().any(|item| item.id == *id && item.is_routine())
+        })
     }
 
     fn order<'a>(&'a self, inbox: &'a [Inbox]) -> Vec<&'a str> {
@@ -1548,8 +1563,9 @@ pub(crate) async fn advance(
     if item.unconfirmed && how != Advance::RetryNow {
         return Ok(false);
     }
-    let now = matches!(how, Advance::Now | Advance::RetryNow) || !running;
-    // (With nothing running, what's steered starts now.)
+    // Releasing routine news lets the agent's timer or next prompt take it.
+    // Only an explicit Send Now may override its deadline or deferral.
+    let now = matches!(how, Advance::Now | Advance::RetryNow) || (!running && !item.is_routine());
     match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -1618,7 +1634,7 @@ async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result
         .map_err(queue_failed)?
     {
         let inbox = inbox(engine, target, session).await.map_err(queue_failed)?;
-        if let Some(id) = saved.order(&inbox).first() {
+        if let Some(id) = saved.next(&inbox) {
             advance(engine, target, session, id, Advance::AfterTurn).await?;
         }
     }
@@ -3296,8 +3312,7 @@ async fn drain(
     if limit::hold_at_cap(engine, target, session).await? {
         return Ok(true);
     }
-    let order = queue.order(entries);
-    let Some(id) = order.first() else {
+    let Some(id) = queue.next(entries) else {
         return Ok(true);
     };
     advance(engine, target, session, id, Advance::AfterTurn)

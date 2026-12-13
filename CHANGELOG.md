@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away.
+
 - When an agent can’t use your plan, you can sign in again or switch accounts or agents from the conversation. Accounts shows which plan is inactive.
 
 - A restored skill stays in place even if an earlier Marketplace check finishes late.

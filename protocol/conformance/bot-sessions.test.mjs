@@ -26,7 +26,7 @@ const ended = (task, call) => ({ type: "system", subtype: "task_notification", t
  * A bot on Claude Code's stand-in, made before a describe's cases (its box started with `env`
  * besides), and what they ask of it.
  */
-function botHarness(env = {}) {
+function botHarness(env = {}, routineVerdict) {
   let claude, bot, listener;
   const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
   /** One of the agents' tools, called from the conversation `session` (the bot's by default). */
@@ -67,7 +67,7 @@ function botHarness(env = {}) {
     `The box never answered ${id}.`, 20000);
 
   before(async () => {
-    claude = await scriptedClaude({ env });
+    claude = await scriptedClaude({ env, routineVerdict });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
     // (A session's own wake-ups, as an install keeps the command its tools run.)
     write(path.join(claude.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
@@ -75,7 +75,10 @@ function botHarness(env = {}) {
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
       "Claude Code's model was never offered.", 45000, 250);
-    const made = await ask("POST", "kuvo/bots", { name: "Foreman", model: { providerID: provider, id: "opus" }, request: "bot-sessions-request" });
+    const made = await ask("POST", "kuvo/bots", {
+      name: "Foreman", model: { providerID: provider, id: "opus" }, request: "bot-sessions-request",
+      ...(routineVerdict && { job: "Monitor builds", startJob: true }),
+    });
     assert.equal(made.status, 201, made.text);
     bot = made.json.bot;
     await claude.idles(bot.session, 1, "The bot never greeted you.");
@@ -1236,4 +1239,120 @@ test("a late answer step recovers its exact identity without guessing the title"
   assert.equal(projected.status,200,projected.text);
   const step=await until(async()=>(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).find(step=>step.name==="kuvo_answer_ask"&&step.state.status==="completed"),"The late tool step did not appear.");
   assert.deepEqual(step.answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
+});
+
+// Run past the resident's automatic queue releases. The durable line supplies the
+// receipt IDs even when two finished sessions were folded into a single report.
+function idleLead(verdict, window = 45000) {
+  const h = botHarness({ KUVO_TEST_ROUTINE_GATHER_MS: String(window) }, verdict);
+  let folder;
+  before(() => {
+    folder = fs.readdirSync(path.join(h.claude.home, "bots")).map(name => path.join(h.claude.home, "bots", name))
+      .find(dir => fs.existsSync(path.join(dir, "session")) && fs.readFileSync(path.join(dir, "session"), "utf8").trim() === h.bot.session);
+    assert.ok(folder);
+  });
+  const now = () => Math.floor(Date.now() / 1000);
+  h.schedule = (seconds = 0) => {
+    const wake = (now() + seconds) + (seconds ? "-Later1" : "-Sched1");
+    write(path.join(folder, "wakes", wake), wake);
+    return wake;
+  };
+  h.watch = (id, check) => {
+    // The prior check saw a change. This round confirms it.
+    const fields = { every: "5m", check, note: id, last: "2/before", seen: now() - 125, next: now() - 1 };
+    for (const [key, value] of Object.entries(fields)) write(path.join(folder, "watches", id, key), String(value));
+  };
+  h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
+  h.waiting = (ready, turns = 1) => until(async () => {
+    const line = h.pending();
+    assert.equal((await h.claude.rows(h.bot.session)).filter(row => row.type === "user").length, turns, "Premature turn");
+    assert.ok(line.every(item => !item.sendNow), "Automatic queue release forced Send Now");
+    return ready(line) && line;
+  }, () => JSON.stringify(h.pending()), 35000, 150);
+  h.turns = async count => (await h.claude.idles(h.bot.session, count)).filter(row => row.type === "user");
+  return h;
+}
+
+describe("idle lead gathering across a restart", () => {
+  const h = idleLead("WAKE");
+  test("three watches, two session reports and a schedule survive a crash in one turn", { timeout: 120000 }, async () => {
+    const workers = [];
+    for (const task of ["Build", "Check"]) workers.push(await h.start(task, [say(task), result(["$UUID"])]));
+    for (const n of [1, 2, 3]) h.watch("Watch" + n, "echo " + n);
+    h.schedule();
+    const line = await h.waiting(items => {
+      const sessions = items.flatMap(i => i.metadata.kuvo.note?.sessions ?? []);
+      return sessions.length === workers.length && workers.every(id => sessions.includes(id))
+        && items.filter(i => i.metadata.kuvo.wake).length === 4;
+    });
+    const ids = line.map(i => i.id).sort();
+    await h.claude.crash();
+    h.listener = await h.claude.start();
+    await until(async () => (await h.claude.rows(h.bot.session)).filter(row => row.type === "idle").length >= 2,
+      "The gathered turn never finished", 65000, 250);
+    await h.claude.stop();
+    h.listener = await h.claude.start();
+    await h.claude.prompt(h.bot.session, "Continue", { id: "msg_continueLead" });
+    const turns = await h.turns(3);
+    assert.equal(turns.length, 3);
+    assert.equal(turns[2].id, "msg_continueLead");
+    const batch = turns[1];
+    assert.ok(batch.time.created >= Math.min(...line.map(i => i.metadata.kuvo.routineAt)));
+    assert.equal(batch.metadata.kuvo.routineApproved, true);
+    assert.deepEqual([batch.id, ...batch.metadata.kuvo.routineAliases].sort(), ids);
+    for (const id of workers) assert.equal(batch.text.split(id).length, 2);
+    assert.deepEqual(h.pending(), []);
+  });
+});
+
+describe("idle lead priorities", () => {
+  const h = idleLead("WAKE");
+  test("a queued user message, failure, question, Wake Up Now and Send Now bypass gathering", async () => {
+    h.schedule();
+    const [wake] = await h.waiting(line => line.length === 1);
+    const session = h.bot.session;
+    await h.claude.prompt(session, "Continue", { id: "msg_userLead", delivery: "queue" });
+    assert.equal((await h.turns(2))[1].id, "msg_userLead");
+    const failed = await h.start("Fail", [say("Starting"), result(["$UUID"], "error_during_execution", { errors: ["failed"] })]);
+    assert.deepEqual((await h.turns(3))[2].metadata.kuvo.note?.sessions, [failed]);
+    const questions = [{ question: "Which one?", header: "Pick", options: [{ label: "A" }, { label: "B" }] }];
+    const asking = await h.start("Ask", [canUse("pick", "AskUserQuestion", { questions }, "toolu_pick"), { reply: "pick" }, result(["$UUID"])]);
+    assert.deepEqual((await h.turns(4))[3].metadata.kuvo.note?.sessions, [asking]);
+    const now = await h.ask("POST", `kuvo/wakes/${session}/now`, { wake: h.schedule(3600) });
+    assert.equal(now.status, 200, now.text);
+    const manual = (await h.turns(5))[4];
+    assert.ok(manual.metadata.kuvo.wake);
+    assert.notEqual(manual.id, wake.id);
+    assert.deepEqual(h.pending().map(i => i.id), [wake.id]);
+    const sent = await h.ask("POST", `kuvo/sessions/${session}/queue/${wake.id}/now`);
+    assert.equal(sent.status, 200, sent.text);
+    assert.equal((await h.turns(6))[5].id, wake.id);
+    assert.ok(Date.now() < wake.metadata.kuvo.routineAt);
+  });
+});
+
+describe("idle lead self-edits", () => {
+  const h = idleLead("DEFER", 15000);
+  test("a known watch result and news deferred by the small pass ride the next prompt", async () => {
+    const file = path.join(h.claude.home, "result.txt"), check = `cat '${file}'`;
+    write(file, "edited\n");
+    h.claude.script("Edit", [
+      ...streams("$UUID", [{ type: "tool_use", id: "write", name: "Write", input: { file_path: file, content: "edited\n" } }]),
+      toolResult("write", "written"),
+      ...streams("$UUID", [{ type: "tool_use", id: "check", name: "Bash", input: { command: check } }]),
+      toolResult("check", "edited", { structured: { stdout: "edited", stderr: "", interrupted: false } }),
+      say("Done"), result(["$UUID"]),
+    ]);
+    await h.claude.prompt(h.bot.session, "Edit");
+    await h.turns(2);
+    h.watch("Self01", check);
+    h.schedule();
+    await h.waiting(line => line.length === 2 && line.filter(i => i.metadata.kuvo.routineDeferred).length === 1, 2);
+    const deferred = await h.waiting(line => line.length === 2 && line.every(i => i.metadata.kuvo.routineDeferred), 2);
+    await h.claude.prompt(h.bot.session, "Continue", { id: "msg_afterEdit" });
+    const turns = await h.turns(3);
+    assert.equal(turns.length, 3);
+    assert.equal(turns[2].id, "msg_afterEdit");
+    assert.deepEqual(turns[2].metadata.kuvo.routineAliases.sort(), deferred.map(i => i.id).sort());
+  });
 });
