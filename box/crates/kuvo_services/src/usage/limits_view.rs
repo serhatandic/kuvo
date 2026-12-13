@@ -1315,7 +1315,7 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         let members = candidates.iter().copied()
             .filter(|row| railed(row) || pinned(row, pins)).collect::<Vec<_>>();
         // One account has its own ring; from two they share one, with every account a row.
-        if members.len() < GROUP_FROM {
+        if candidates.len() < GROUP_FROM {
             let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":pin_options});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
@@ -1326,7 +1326,8 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         if !placed.insert(key) {
             continue;
         }
-        let mut strip = members.clone();
+        // Unread choices belong in the list, but do not affect the automatic ring or its badge.
+        let mut strip = candidates.clone();
         strip.sort_by(
             |a, b| match (a["card"]["left"].as_f64(), b["card"]["left"].as_f64()) {
                 (Some(a_left), Some(b_left)) => {
@@ -1345,8 +1346,9 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
                 in_use = Some(member);
             }
         }
-        let selected = in_use.unwrap_or(strip[0]);
-        let ring = pin.unwrap_or_else(|| rail_ring(&automatic, strip[0]));
+        let fallback = strip.iter().copied().find(|m| railed(m) || pinned(m, pins)).unwrap_or(row);
+        let selected = in_use.unwrap_or(fallback);
+        let ring = pin.unwrap_or_else(|| rail_ring(&automatic, fallback));
         let fine = members
             .iter()
             .filter(|m| tone(m) == Tone::Calm && m["card"].get("dot").is_none())
@@ -1378,10 +1380,12 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
             "pinOptions":pin_options,
             "selected":selected["id"],
             "title":base_title(row),
-            "count":members.len(),
-            "summary":format!("{fine} of {} fine",members.len()),
             "strip":marks,
         });
+        if members.len() >= GROUP_FROM {
+            item["count"] = json!(members.len());
+            item["summary"] = json!(format!("{fine} of {} fine", members.len()));
+        }
         // What needs you across them, each named by its account: at most two, the most pressing
         // first.
         let mut insights = strip

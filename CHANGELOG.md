@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A used-up plan has a red ring. A missing or old reading stays grey.
+- You can pin a plan before its first reading. The card explains a delay or refusal and pauses other pins while a change waits for the main computer.
+
 - Accounts stays up to date while a sign-in is being checked or a usage setting changes.
 - Settings › Keyboard Shortcuts names the arrow keys that move between models and thinking levels.
 - When only some usage limits are current, the card shows how many and how old each earlier reading is.

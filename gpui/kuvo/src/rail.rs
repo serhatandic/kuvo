@@ -269,15 +269,10 @@ pub struct Rings {
     tallest: Rc<Cell<Pixels>>,
     /// Which saved pins the last reading saw (`ringPinsVersion`), sent with a pin as `based`.
     ring_pins_version: Option<String>,
-    /// A pin under way: the ring (its rail key) and the row asked for (none: the box chooses);
-    /// it stays until a reading shows it, or the wait for the main computer runs out.
-    pinning: Option<(String, Option<String>)>,
     pin_task: Option<Task<()>>,
-    /// The last pin asked for, followed until it's known how it went: past the wait above, and
+    /// The last pin asked for, followed until it's known how it went: past the first 30 seconds, and
     /// with its card closed.
     pin_wait: Option<PinAsked>,
-    /// The box's words for a pin it didn't take, at the card's head until the card closes.
-    pin_said: Option<String>,
     /// A plan's line drawn as if the pointer were on it (shots).
     pointed: Option<String>,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
@@ -333,7 +328,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, waiting_for_row: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { client, live, accounts: None, waiting_for_row: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -502,14 +497,7 @@ impl Rings {
                 self.ring_pins_version = snapshot.ring_pins_version;
                 self.words_change_at = snapshot.words_change_at;
                 self.agents = None;
-                // (A pin that's in the reading is done.)
                 let rail = self.rail.as_deref().unwrap_or_default();
-                if self.pinning.as_ref().is_some_and(|(key, row)| rail.iter().any(|item| item.key == *key && item.pinned == *row)) {
-                    self.pinning = None;
-                    if let Some(asked) = self.pin_wait.as_mut() {
-                        asked.turning = None;
-                    }
-                }
                 if let Some(asked) = self.pin_wait.as_mut() {
                     asked.limits_read(rail);
                 }
@@ -530,7 +518,7 @@ impl Rings {
         cx.notify();
     }
 
-    /// How the last pin asked for stands, as far as it's known; none before the first. Not drawn yet.
+    /// How the last pin asked for stands, as far as it's known; none before the first.
     pub fn pin_stands(&self) -> Option<&PinStands> {
         self.pin_wait.as_ref().map(|asked| &asked.stands)
     }
@@ -555,9 +543,10 @@ impl Rings {
                     (operation, read)
                 })
                 .await;
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 if let Some(asked) = this.pin_wait.as_mut() {
                     asked.receipt_read(&operation, read);
+                    cx.notify();
                 }
             })
             .ok();
@@ -569,11 +558,9 @@ impl Rings {
     /// turns until a reading has it; changed since it was read, it's read again; refused, its head
     /// says why. What's selected in the card stays as it was.
     pub fn pin(&mut self, agent: String, key: String, row: Option<String>, cx: &mut Context<Self>) {
-        if self.pin_task.is_some() {
+        if self.pin_task.is_some() || self.pin_stands() == Some(&PinStands::Waiting) {
             return;
         }
-        self.pinning = Some((key.clone(), row.clone()));
-        self.pin_said = None;
         // (An older pin's wait and its receipt go with it: neither may speak for this one.)
         self.pin_wait = Some(PinAsked::new(key, row.clone()));
         let based = self.ring_pins_version.clone();
@@ -586,31 +573,34 @@ impl Rings {
             match done {
                 Ok(RingPinOutcome::Saved(snapshot)) => {
                     this.take(Ok(*snapshot), cx);
-                    this.pinning = None;
                 }
                 Ok(RingPinOutcome::Pending { .. }) => {
                     let turning = cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(PIN_WAIT).await;
-                        this.update(cx, |this, cx| {
-                            this.pinning = None;
-                            this.read_again(cx);
-                        })
-                        .ok();
+                        loop {
+                            cx.background_executor().timer(PIN_WAIT).await;
+                            if !this.update(cx, |this, cx| {
+                                let Some(asked) = this.pin_wait.as_mut() else { return false };
+                                if asked.stands != PinStands::Waiting {
+                                    return false;
+                                }
+                                let first = !asked.delayed;
+                                asked.delayed = true;
+                                if first || this.card.is_some() {
+                                    this.read_again(cx);
+                                    cx.notify();
+                                }
+                                true
+                            }).unwrap_or(false) {
+                                break;
+                            }
+                        }
                     });
                     if let Some(asked) = this.pin_wait.as_mut() {
                         asked.turning = Some(turning);
                     }
                     this.read_again(cx);
                 }
-                Ok(RingPinOutcome::Changed(_)) => {
-                    this.pinning = None;
-                    this.read_again(cx);
-                }
-                Err(error) => {
-                    this.pinning = None;
-                    this.pin_said = Some(error.refusal().map(|refusal| refusal.message.clone()).unwrap_or_else(|| error.to_string()));
-                    this.read_again(cx);
-                }
+                Ok(RingPinOutcome::Changed(_)) | Err(_) => this.read_again(cx),
             }
             cx.notify();
         };
@@ -890,7 +880,9 @@ impl Rings {
         self.selected = None;
         self.reveal = true;
         self.tallest.set(px(0.));
-        self.pin_said = None;
+        if matches!(self.pin_stands(), Some(PinStands::Refused(_))) {
+            self.pin_wait = None;
+        }
     }
 
     /// A notification may arrive before the first reading, or ahead of a
@@ -994,7 +986,7 @@ impl Render for Rings {
         }
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), most: kuvo_ui::anchor::most_height(window), pinning: self.pinning.clone(), pin_said: self.pin_said.clone(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
+        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), most: kuvo_ui::anchor::most_height(window), pinning: self.pin_wait.as_ref().and_then(PinAsked::pending), pin_wait: self.pin_wait.as_ref(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -1174,9 +1166,10 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
     let drawn_arcs = if meter.is_some() { 1 } else { rings.len() };
     let arcs_drawn: Vec<AnyElement> = if let Some(meter) = meter {
         let left = meter.left_at(now);
-        let (color, how) = match (left, tone_color(meter.tone, cx)) {
-            (Some(_), Some(color)) => (color, "level"),
-            _ => (c.text_muted, "muted"),
+        let (color, how, track) = match (left, tone_color(meter.tone, cx)) {
+            (Some(_), _) if meter.tone == CardTone::Danger => (c.danger, "used-up", c.danger.opacity(0.48)),
+            (Some(_), Some(color)) => (color, "level", c.border),
+            _ => (c.text_muted, "muted", c.border),
         };
         let selector = format!("ring-{}-arc-0", account_key(account));
         let drawn = format!("ring-{}-arc-0-{how}", account_key(account));
@@ -1187,7 +1180,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 .top_0()
                 .left_0()
                 .size(RING)
-                .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, left.unwrap_or(0.), color, c.border)))
+                .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, left.unwrap_or(0.), color, track)))
                 .into_any_element(),
         ]
     } else if rings.is_empty() {
@@ -1317,7 +1310,8 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         .left_0()
         .size_full(),
     );
-    let key = account_key(account);
+    // Pinning a different plan keeps the same popover and its opening animation.
+    let key = shown.item.as_ref().map(|item| item.key.clone()).unwrap_or_else(|| account_key(account));
     let content = div()
         .id(SharedString::from(format!("ring-card-{key}")))
         .debug_selector(|| "ring-card".into())
@@ -1408,7 +1402,7 @@ struct Shown {
 
 /// What a card's drawing depends on besides the box's words: the plan picked in it, the confirm
 /// open, a reset under way, and what the box said of one that wasn't used.
-struct CardState {
+struct CardState<'a> {
     /// The plan picked (see [`Rings`]'s); none: the one the ring shows.
     selected: Option<String>,
     /// The plans' list's scroll, and whether to bring the selected one into view (just opened).
@@ -1420,7 +1414,7 @@ struct CardState {
     most: Pixels,
     /// A pin under way, and what the box said of one it didn't take (see [`Rings`]'s).
     pinning: Option<(String, Option<String>)>,
-    pin_said: Option<String>,
+    pin_wait: Option<&'a PinAsked>,
     /// A plan's line drawn as if the pointer were on it (shots).
     pointed: Option<String>,
     confirming: Option<String>,
@@ -1654,7 +1648,7 @@ fn ledger_row() -> gpui::Div {
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
 /// the box says it ("Updated 3m ago" or "1 of 4 limits current"), and its ↻, which reads
 /// them again (turning while it does).
-fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<String>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
+fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
         Some(mark) => mark.in_tile(px(14.)).into_any_element(),
@@ -1684,7 +1678,12 @@ fn ledger_head(service: &str, title: String, old: Option<String>, updated: Optio
         .child(mark)
         .child(div().debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text).child(title))
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
-        .children(said.clone().map(|said| div().debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.danger).child(said)))
+        .children(said.clone().map(|(words, tip, refused)| {
+            div().id("pin-notice").debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption)
+                .text_color(if refused { c.danger } else { c.text_muted })
+                .child(div().debug_selector(move || format!("pin-notice-{words}")).child(words))
+                .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
+        }))
         .children(updated.filter(|_| said.is_none()).map(|updated| {
             // (Named for tests with its words too: "ring-card-updated-Updated 2m ago".)
             let selector = format!("ring-card-updated-{updated}");
@@ -1894,6 +1893,7 @@ fn pin_of(item: &RailItem, account: &Account, card: &Card, state: &CardState) ->
     let pending = state.pinning.as_ref().is_some_and(|(key, target)| *key == item.key && (target.as_deref() == Some(row.as_str()) || (target.is_none() && pinned)));
     let tip = offer.map(|offer| [offer.status.clone(), offer.label.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).unwrap_or_default();
     let pointed = state.pointed.as_deref() == Some(row.as_str());
+    let allowed = allowed && (pending || state.pinning.is_none());
     Pin { agent: account.agent.clone().unwrap_or_else(|| account.service.clone()), key: item.key.clone(), row, allowed, pinned, pending, tip, pointed }
 }
 
@@ -2078,7 +2078,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .min_h_0()
         .flex()
         .flex_col()
-        .child(ledger_head(&service, item.title.clone(), None, updated, state.pin_said.clone(), state.refreshing, cx))
+        .child(ledger_head(&service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         // (Past six, or past the window's room, the list scrolls: its height is the same whichever
         // is selected, as all the rest's is.)
         .child(

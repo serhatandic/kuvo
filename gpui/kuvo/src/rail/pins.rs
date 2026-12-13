@@ -26,7 +26,9 @@ pub(super) struct PinAsked {
     /// What its receipt is under, where it waits and the box named it.
     operation: Option<String>,
     pub(super) stands: PinStands,
-    /// How long its pin turns.
+    status: Option<u16>,
+    pub(super) delayed: bool,
+    /// Checks again after 30 seconds.
     pub(super) turning: Option<Task<()>>,
     /// Its receipt being read.
     pub(super) reading: Option<Task<()>>,
@@ -34,12 +36,17 @@ pub(super) struct PinAsked {
 
 impl PinAsked {
     pub(super) fn new(key: String, row: Option<String>) -> PinAsked {
-        PinAsked { key, row, operation: None, stands: PinStands::Asking, turning: None, reading: None }
+        PinAsked { key, row, operation: None, stands: PinStands::Asking, status: None, delayed: false, turning: None, reading: None }
     }
 
     /// The box answered, or never did. Only the box saying no is a refusal: where no answer came, or
     /// it failed on the way (5xx), it may have saved the pin first.
     pub(super) fn answered(&mut self, done: &kuvo_box::Result<RingPinOutcome>) {
+        self.status = match done {
+            Ok(RingPinOutcome::Changed(_)) => Some(409),
+            Err(error) => error.status(),
+            _ => None,
+        };
         self.stands = match done {
             Ok(RingPinOutcome::Saved(_)) => PinStands::Accepted,
             Ok(RingPinOutcome::Pending { operation }) => {
@@ -52,6 +59,30 @@ impl PinAsked {
                 None => PinStands::Unknown,
             },
         };
+    }
+
+    pub(super) fn pending(&self) -> Option<(String, Option<String>)> {
+        matches!(self.stands, PinStands::Asking | PinStands::Waiting).then(|| (self.key.clone(), self.row.clone()))
+    }
+
+    pub(super) fn notice(&self, key: &str) -> Option<(&'static str, String, bool)> {
+        if self.key != key {
+            return None;
+        }
+        let (words, tip, refused) = match &self.stands {
+            PinStands::Waiting if self.delayed => ("Waiting for main computer", "Your change is saved here and is waiting for the main computer.".into(), false),
+            PinStands::Unknown => ("Couldn't confirm the change", "The change may have been saved. Refresh to check.".into(), false),
+            PinStands::Refused(why) => {
+                let words = match self.status {
+                    Some(409) => "Changed elsewhere. Try again.",
+                    Some(404) => "Account no longer available",
+                    _ => "Change not saved",
+                };
+                (words, why.clone().unwrap_or_else(|| "The main computer did not accept this change.".into()), true)
+            }
+            _ => return None,
+        };
+        Some((words, tip, refused))
     }
 
     /// The operation to read the receipt of, while it waits under one.
@@ -68,6 +99,10 @@ impl PinAsked {
         self.stands = match read {
             Ok(RingPinReceipt::Pending) | Err(_) => return,
             Ok(RingPinReceipt::Accepted) => PinStands::Accepted,
+            Ok(RingPinReceipt::Changed(why)) => {
+                self.status = Some(409);
+                PinStands::Refused(why)
+            }
             Ok(RingPinReceipt::Refused(why)) => PinStands::Refused(why),
             Ok(RingPinReceipt::Unknown) => PinStands::Unknown,
         };

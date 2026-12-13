@@ -1137,6 +1137,7 @@ pub enum RingPinReceipt {
     Pending,
     /// The main computer took it.
     Accepted,
+    Changed(Option<String>),
     /// The main computer didn't take it, and why, where it said.
     Refused(Option<String>),
     /// It can't be known: the box has no such receipt, or one this app doesn't know.
@@ -1846,7 +1847,8 @@ impl BoxClient {
         Ok(match receipt.status.as_str() {
             "pending" => RingPinReceipt::Pending,
             "committed" => RingPinReceipt::Accepted,
-            "refresh" | "interrupted" | "capacity" | "deleted" => RingPinReceipt::Refused(receipt.message),
+            "refresh" => RingPinReceipt::Changed(receipt.message),
+            "interrupted" | "capacity" | "deleted" => RingPinReceipt::Refused(receipt.message),
             _ => RingPinReceipt::Unknown,
         })
     }
@@ -2169,7 +2171,7 @@ mod ring_pin_tests {
         };
         assert_eq!(receipt(200, said("pending", Some("Saved here."))).unwrap(), RingPinReceipt::Pending);
         assert_eq!(receipt(200, said("committed", None)).unwrap(), RingPinReceipt::Accepted);
-        assert_eq!(receipt(200, said("refresh", None)).unwrap(), RingPinReceipt::Refused(None));
+        assert_eq!(receipt(200, said("refresh", None)).unwrap(), RingPinReceipt::Changed(None));
         assert_eq!(receipt(200, said("interrupted", Some("Try again."))).unwrap(), RingPinReceipt::Refused(Some("Try again.".into())));
         assert_eq!(receipt(200, said("capacity", Some("Too many."))).unwrap(), RingPinReceipt::Refused(Some("Too many.".into())));
         assert_eq!(receipt(200, said("a newer word", None)).unwrap(), RingPinReceipt::Unknown);

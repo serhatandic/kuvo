@@ -1406,7 +1406,22 @@ fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room(
         available["card"]["ringPin"] = pin_control(&available, Some(&pins));
         let mut unknown = unknown;
         unknown["card"]["ringPin"] = pin_control(&unknown, Some(&pins));
+        let choices = super::rail(&[available.clone(), unknown.clone()], &Default::default());
+        assert_eq!(choices[0]["rows"], json!(["mini-local", "Serhat"]));
+        assert_eq!(choices[0]["ring"], "mini-local");
+        if !super::railed(&unknown) {
+            assert!(choices[0].get("count").is_none());
+            assert_eq!(choices[0]["meter"], super::rail_meter(&available));
+            let second = max_account("office", 0., 0.5, reset, NOW);
+            let mut ended = unknown.clone();
+            ended["ended"] = json!(true);
+            ended["id"] = json!("ended");
+            let several = super::rail(&[available.clone(), second, unknown.clone(), ended], &Default::default());
+            assert_eq!(several[0]["count"], 2);
+            assert_eq!(several[0]["strip"].as_array().unwrap().len(), 3);
+        }
         let items = super::rail(&[available, unknown], &pins);
+        assert_eq!(items[0]["rows"], choices[0]["rows"]);
         assert_eq!(items[0]["pinned"], "Serhat");
         assert_eq!(items[0]["ring"], "Serhat");
         assert_eq!(items[0]["pinOptions"], json!(["mini-local", "Serhat"]));
