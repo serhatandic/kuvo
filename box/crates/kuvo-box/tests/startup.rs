@@ -478,3 +478,88 @@ fn a_future_item_is_not_mistaken_for_an_empty_queue() {
     assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 409);
     assert_eq!(fs::read(home.join(relative)).unwrap(), original);
 }
+
+/// Someone reuses an inherited file in a stopped conversation, then edits the
+/// source branch back past the message that first showed it.
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn a_file_queued_during_startup_survives_an_edit_of_the_source_branch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let chat = home.join("chats/chat_1");
+    fs::create_dir_all(&chat).unwrap();
+    put(&home, "folder-version.json", json!({"version":23}));
+    let pipe = home.join("run/sweep.pipe");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let file = home.join("attachments/ses_parent/copy/notes.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"kept").unwrap();
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    for (id, metadata) in [
+        ("ses_source", json!({"kuvo":{"branchedFrom":"ses_parent"}})),
+        ("ses_target", json!({})),
+    ] {
+        put(
+            &home,
+            &format!("agents/sessions/{id}/session.json"),
+            json!({
+                "id":id,"projectID":"fixture","agent":"build","location":{"directory":chat},
+                "model":{"providerID":"opencode","id":"fixture"},"time":{"created":1,"updated":1},
+                "metadata":metadata
+            }),
+        );
+    }
+    let store = kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions"));
+    let rows = vec![
+        json!({"id":"msg_first","type":"user","text":"Earlier","time":{"created":1}}),
+        json!({"id":"msg_file","type":"user","text":"Read","metadata":{"kuvo":{"parts":{"words":"Read","paths":[file]}}},"time":{"created":2}}),
+        json!({"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":3}}),
+    ];
+    assert!(store.write_messages("ses_source", rows).await.unwrap());
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let sweep = hold_reader(pipe);
+    let post = |path, body: Value| {
+        let (status, data) = request(&record, "POST", path, &body.to_string());
+        assert_eq!(status, 200, "{data}");
+        data
+    };
+    post("kuvo/sessions/ses_target/stop", json!({}));
+    let uri = format!("file://{}", file.display());
+    let queued = post(
+        "kuvo/sessions/ses_target/send",
+        json!({
+            "id":"msg_waiting","words":"Read this","delivery":"queue",
+            "files":[{"name":"notes.txt","uri":uri}]
+        }),
+    );
+    assert_eq!(queued["waits"], true);
+    let edit = post(
+        "kuvo/agents/api/session/ses_source/edit-resend",
+        json!({"messageID":"msg_first","id":"msg_replace","text":"Replacement"}),
+    );
+    assert_eq!(edit["data"]["id"], "msg_replace");
+    assert!(file.is_file());
+    drop(sweep);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let (status, queue) = answer(&record, "kuvo/sessions/ses_target/queue");
+    assert_eq!(status, 200);
+    assert_eq!(queue["waiting"][0]["id"], "msg_waiting");
+    let prompt: Value =
+        serde_json::from_slice(&fs::read(home.join("run/waiting/msg_waiting.json")).unwrap())
+            .unwrap();
+    assert_eq!(prompt["files"][0]["uri"], uri);
+    assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
+}
