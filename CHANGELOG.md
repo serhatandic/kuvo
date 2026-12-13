@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts stays up to date while a sign-in is being checked or a usage setting changes.
+- Settings › Keyboard Shortcuts names the arrow keys that move between models and thinking levels.
 - When only some usage limits are current, the card shows how many and how old each earlier reading is.
 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
@@ -19,6 +21,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card, which shows how much is used and where it pauses, and says when a stricter cap applies. Waiting messages say whose cap paused them, and Send Now still sends one past it.
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
+- When the Vault or a move has to wait for a computer with an older Kuvo Code, Kuvo names it and says it updates by itself, instead of asking you to update it.
+- The bell says when notifications are loading or unavailable before it can confirm there’s nothing to show.
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
@@ -42,6 +46,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Work automatically moved to In progress returns to its previous status when the last session working on it stops, keeping its progress note and any status the agent explicitly chose.
 - Kuvo no longer replaces or removes a skill folder of your own in Antigravity because it has the same files as one an earlier release listed. Skills copied in by earlier releases stay until you remove them.
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
+- A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
 - Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
@@ -52,9 +57,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
+- In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer can’t be shown here, and says which one keeps it. If the integration is signed out while its token is open, it closes.
 - When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
+- On a usage card, reset times follow the time zone you chose for your computers, and count down while the card is open.
 - On an open Work Queue item, how long ago each comment and change was stays right while you read.
 - A Work Queue title or description you’re writing stays in its field when it can’t be saved, so you can save it again.
 - Deleting a skill from all your computers no longer takes a different skill of the same name that one of them keeps as its own.

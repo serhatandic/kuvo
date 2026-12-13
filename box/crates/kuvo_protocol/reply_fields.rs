@@ -3,7 +3,8 @@
 //! current Rust setup/list/activity projections do not normally emit them.
 //! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), an
 //! ask's `of` and `keys` (#5617), and the first run's `welcome` and `kuvo/info`'s `thisComputer`
-//! (#5629) are what a client draws instead of deciding it. A conversation's refusals may say it's
+//! (#5629) are what a client draws instead of deciding it, as are the lists' `displayTitle`,
+//! `displayName`, `chats` and `pinned`. A conversation's refusals may say it's
 //! `held` while its owner changes (#5232).
 
 use super::{Answers, Child, Compound, Shape, shape};
@@ -58,6 +59,10 @@ pub(super) fn add(
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+
+/// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
+/// how many it has, when its newest changed, and what "Show more" adds.
+const CUT_LIST: &str = r#"{"object":{"shown":{"list":"string"},"total":"number","updated?":"number","more?":{"object":{"cursor":"string","count":"number"}}}}"#;
 
 /// The first run's coding agents (#5629): one row each, ready first, with the folds' words and
 /// the card's title, line and way on.
@@ -178,10 +183,21 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
                 // At work by the box's one rule (#5606, #5751), said on every row.
                 add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
+                // The words to show for each row, beside the title and name someone gave it.
+                add(answer, &["projects", "*"], "displayName", r#""string""#)?;
+                add(answer, &["sessions", "*"], "displayTitle", r#""string""#)?;
+                // Chats and Pinned in the order they show, cut as a project's list is.
+                add(answer, &[], "chats", CUT_LIST)?;
+                add(answer, &[], "pinned", CUT_LIST)?;
+            }
+            "GET kuvo/projects" | "GET kuvo/projects/events" => {
+                add(answer, &["projects", "*"], "displayName", r#""string""#)?;
             }
             "GET kuvo/setup/sessions/events" => {
                 add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
+                add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
+                add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
             }
             "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {

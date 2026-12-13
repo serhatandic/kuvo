@@ -99,6 +99,8 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "edit_sent::SendEdit" => ("Writing a message", "Send the edited message"),
         "model_picker::Next" => ("Model picker", "Next model"),
         "model_picker::Previous" => ("Model picker", "Previous model"),
+        "model_picker::ToReasoning" => ("Model picker", "Go to thinking levels"),
+        "model_picker::ToModels" => ("Model picker", "Go to models"),
         "model_picker::Pick" => ("Model picker", "Pick the highlighted model"),
         "model_picker::Close" => ("Model picker", "Close model picker"),
         "model_picker::NextRail" => ("Model picker", "Next model group"),

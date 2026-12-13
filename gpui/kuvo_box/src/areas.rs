@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 
+use crate::bot_words;
 use crate::client::BoxClient;
 use crate::error::{Error, Result};
 use crate::paths::segment;
@@ -226,6 +227,48 @@ pub enum BotState {
     Asleep,
 }
 
+impl BotState {
+    /// The box's word for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BotState::Idle => "idle",
+            BotState::Working => "working",
+            BotState::Thinking => "thinking",
+            BotState::NeedsYou => "needsYou",
+            BotState::Blocked => "blocked",
+            BotState::Done => "done",
+            BotState::Asleep => "asleep",
+        }
+    }
+}
+
+impl BotNow {
+    /// As a row is worded from it.
+    pub fn doing(&self) -> bot_words::Doing<'_> {
+        bot_words::Doing {
+            state: self.state.name(),
+            working: self.working as u64,
+            asking: self.asking as u64,
+            waking: self.waking,
+            blocked_by: self.blocked_by.as_deref(),
+            finished: self.finished,
+        }
+    }
+}
+
+impl Bot {
+    /// The facts its row is worded from.
+    pub fn row(&self) -> bot_words::Row<'_> {
+        bot_words::Row {
+            doing: Some(self.now.doing()),
+            paused: self.paused,
+            unfinished: self.unfinished,
+            wake: self.wakes_short.as_deref().zip(self.wakes_words.as_deref()),
+            there: None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for BotState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         Ok(match Option::<String>::deserialize(deserializer)?.as_deref() {
@@ -272,6 +315,16 @@ pub struct Bot {
     /// What it's doing now.
     #[serde(default)]
     pub now: BotNow,
+    /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
+    /// box from before it worded them.
+    #[serde(default, deserialize_with = "lenient")]
+    pub line: Option<bot_words::Line>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub mark: Option<bot_words::Mark>,
+    /// Its model and effort in its box's words ("Opus 5.5 · High"). None: not known there yet, or
+    /// a box from before it worded them.
+    #[serde(default, rename = "modelWords")]
+    pub model_words: Option<String>,
     /// All of its job (`job` is its line).
     #[serde(default, rename = "jobDetails")]
     pub job_details: String,
@@ -1134,6 +1187,10 @@ pub struct UsageSnapshot {
     /// none from a box before pins.
     #[serde(default)]
     pub ring_pins_version: Option<String>,
+    /// When the first of the cards' words changes by the clock alone (`wordsChangeAt`): read again
+    /// then. None from a box before it, or where none do.
+    #[serde(default)]
+    pub words_change_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1197,8 +1254,11 @@ pub struct Account {
     pub card: Option<Card>,
 }
 
-/// A piece of a card's line, as the box words it: its text, then the moment `at` written in this
-/// computer's time (`as`: `time`, `date`, or `in`: how long from now), in its tone.
+/// A piece of a card's line, as the box words it, in its tone: whole (`words`) until they change
+/// (`words_change_at`, ms since 1970).
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+/// One sends its text alone, then the moment `at` to write in this computer's time (`as`: `time`,
+/// `date`, or `in`: how long from now).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CardWord {
     #[serde(default)]
@@ -1207,6 +1267,10 @@ pub struct CardWord {
     pub at: Option<f64>,
     #[serde(default, rename = "as")]
     pub written_as: Option<String>,
+    #[serde(default)]
+    pub words: Option<String>,
+    #[serde(default, rename = "wordsChangeAt")]
+    pub words_change_at: Option<f64>,
     #[serde(default)]
     pub tone: Option<String>,
     #[serde(default)]
@@ -1903,6 +1967,17 @@ mod tests {
         assert!(meter.old_at(Duration::from_millis(500)));
         let older: Account = serde_json::from_value(serde_json::json!({ "service": "claude" })).unwrap();
         assert!(older.usage.is_none());
+    }
+
+    /// A piece's finished words come with when they change; an older box's piece has neither.
+    #[test]
+    fn a_cards_words_come_whole_with_their_next_change() {
+        let snapshot: UsageSnapshot = serde_json::from_str(r#"{"rows":[],"wordsChangeAt":60}"#).unwrap();
+        assert_eq!(snapshot.words_change_at, Some(60.));
+        let card: Card = serde_json::from_str(r#"{"lines":[{"window":"a","resets":{"text":"","at":90,"as":"in","words":"2h 10m","wordsChangeAt":60}},{"window":"b","resets":{"text":"","at":90,"as":"in"}}]}"#).unwrap();
+        let said = |ix: usize| card.lines[ix].resets.clone().map(|word| (word.words, word.words_change_at, word.at)).unwrap();
+        assert_eq!(said(0), (Some("2h 10m".to_owned()), Some(60.), Some(90.)));
+        assert_eq!(said(1), (None, None, Some(90.)));
     }
 
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.

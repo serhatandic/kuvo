@@ -44,6 +44,9 @@ struct Kept {
     /// read target or wait on you.
     unread: BTreeSet<String>,
     asked: BTreeSet<String>,
+    /// Those Chats lists, and those Pinned lists.
+    chats: BTreeSet<String>,
+    pinned: BTreeSet<String>,
     from: MadeFrom,
 }
 
@@ -196,6 +199,8 @@ impl MergedList {
             pending: line.pending.clone(),
             pull_reasons: line.pull_reasons.clone(),
             unread_sessions: line.unread_sessions.clone(),
+            chats: line.chats.clone(),
+            pinned: line.pinned.clone(),
         })
     }
 
@@ -213,7 +218,8 @@ impl Kept {
             made.line.sessions.iter().filter(|(_, facts)| keep(facts)).map(|(id, _)| id.clone()).collect()
         };
         let (unread, asked) = (rows(|facts| facts.unread.is_some()), rows(|facts| facts.asked.is_some()));
-        Self { made, unread, asked, from }
+        let (chats, pinned) = (rows(in_chats), rows(in_pinned));
+        Self { made, unread, asked, chats, pinned, from }
     }
 
     /// The list after a change of this computer's rows alone, applied to it row by row; none
@@ -235,14 +241,19 @@ impl Kept {
         let mut left = Vec::new();
         let mut archived_touched = false;
         for (id, row) in changed {
-            let mut facts = row.facts.clone();
+            let mut facts = named_session(row.facts.clone());
             facts.computer = Some(self.from.local.clone());
             let was = line.sessions.get(id);
             archived_touched |= facts.archived == Some(true) || was.is_some_and(|was| was.archived == Some(true));
             if was == Some(&facts) {
                 continue;
             }
-            for (set, on) in [(&mut self.unread, facts.unread.is_some()), (&mut self.asked, facts.asked.is_some())] {
+            for (set, on) in [
+                (&mut self.unread, facts.unread.is_some()),
+                (&mut self.asked, facts.asked.is_some()),
+                (&mut self.chats, in_chats(&facts)),
+                (&mut self.pinned, in_pinned(&facts)),
+            ] {
                 if on { set.insert(id.clone()) } else { set.remove(id) };
             }
             line.sessions.insert(id.clone(), facts.clone());
@@ -253,6 +264,8 @@ impl Kept {
                 archived_touched |= was.archived == Some(true);
                 self.unread.remove(id);
                 self.asked.remove(id);
+                self.chats.remove(id);
+                self.pinned.remove(id);
                 left.push(id.clone());
             }
         }
@@ -265,7 +278,7 @@ impl Kept {
             .map(|(id, facts)| {
                 let mut facts = facts.clone();
                 facts.computer = Some(local.clone());
-                (id.clone(), facts)
+                (id.clone(), named_project(id, facts))
             })
             .collect();
         let project_order = ordered_projects(&projects);
@@ -312,6 +325,10 @@ impl Kept {
             |id| line.sessions.get(id).map(unread_row),
             |id| line.sessions.get(id).is_some_and(|facts| facts.on.is_some() || !excluded.contains(id)),
         );
+        let cut = |ids: &BTreeSet<String>| {
+            cut_list(ids.iter().filter_map(|id| line.sessions.get_key_value(id)), FIRST_SHOWN)
+        };
+        let (chats, pinned) = (cut(&self.chats), cut(&self.pinned));
         let mut pull_reasons = BTreeMap::new();
         if let Some(reason) = &list.pull_reason {
             pull_reasons.insert(local.id.clone(), reason.clone());
@@ -321,6 +338,8 @@ impl Kept {
             unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
                 session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
             }).collect()),
+            chats: Some(chats),
+            pinned: Some(pinned),
             at: format!("{}.{}", list.epoch, list.seq),
             full: Some(true),
             gone: None,
@@ -337,6 +356,8 @@ impl Kept {
         let same = sessions.is_empty()
             && left.is_empty()
             && whole.unread_sessions == line.unread_sessions
+            && whole.chats == line.chats
+            && whole.pinned == line.pinned
             && whole.at == line.at
             && whole.projects == line.projects
             && whole.project_order == line.project_order

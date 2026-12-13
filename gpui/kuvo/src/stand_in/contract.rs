@@ -51,6 +51,11 @@ pub(super) fn stream(request: &Request, stream: Stream, strict: bool) -> Stream 
     Stream { status, content_type, reader, closer }
 }
 
+/// Checks one line of a followed route that's handed on without being followed.
+pub(super) fn line(path: &str, line: &serde_json::Value, strict: bool) {
+    check(&Request::get(path), 200, Some("application/json"), line.to_string().as_bytes(), strict);
+}
+
 fn check(request: &Request, status: u16, content_type: Option<&str>, body: &[u8], strict: bool) {
     if let Some(said) = answered_wrong(request, status, content_type, body) {
         drift(&named(request), said, strict);

@@ -571,6 +571,7 @@ fn engine_subscription_ended(
 type Tell = dyn Fn(Fact, kuvo_setup::usage_notices::Delivery) -> bool + Send + Sync;
 #[derive(Clone)]
 pub struct Service {
+    home: PathBuf,
     file: PathBuf,
     state: Arc<Mutex<Saved>>,
     cache_error: Option<Arc<str>>,
@@ -672,6 +673,7 @@ impl Service {
         })
         .unwrap_or_default();
         Self {
+            home,
             file,
             state: Arc::new(Mutex::new(saved)),
             cache_error,

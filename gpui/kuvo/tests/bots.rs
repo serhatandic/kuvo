@@ -1580,6 +1580,48 @@ fn status_marks_sit_in_trailing_column_without_covering_bot_faces(cx: &mut TestA
     );
 }
 
+/// What each bot's row says, here and on your other computers, is its box's words; one from before
+/// it worded them reads the same (COMPAT(2027-03-11)).
+#[gpui::test]
+fn a_bots_row_says_what_its_box_says_and_reads_the_same_from_an_older_one(cx: &mut TestAppContext) {
+    for older in [false, true] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        if older {
+            stand_in.bots_unworded();
+        }
+        let listed = said(&stand_in);
+        assert_eq!(listed["bots"][0]["line"]["words"].is_string(), !older, "{listed}");
+        assert_eq!(listed["elsewhere"][0]["mark"]["words"].is_string(), !older, "{listed}");
+        let (_, cx) = open(cx, stand_in);
+        click(cx, "rail-bots");
+        for line in [
+            "bot_mira-1 at work, 1 waiting on you", "bot_inbox-Waiting on you", "bot_docs-Last active 3h ago",
+            // With nothing to say of it: its job.
+            "bot_release-Ships a beta every Friday",
+            "bot_scout-Waiting for studio-mini", "bot_wren-Last active 40m ago · lab",
+        ] {
+            assert!(shown(cx, &format!("bot-line-{line}")), "{line} (older: {older})");
+        }
+        for mark in ["needs-you", "unread", "offline"] {
+            assert!(shown(cx, &format!("bot-avatar-{mark}")), "{mark} (older: {older})");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_bots_model_is_in_its_boxs_words_until_another_is_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_model_words("bot_mira", "Opus, as its box says it");
+    let (workspace, cx) = open(cx, stand_in);
+    bot(&workspace, cx, "bot_mira");
+    assert!(shown(cx, "bot-model-value-Opus, as its box says it"));
+    click(cx, "bot-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    click(cx, "model-effort-default");
+    assert!(!shown(cx, "bot-model-value-Opus, as its box says it"), "the old model's words go with it");
+}
+
 #[gpui::test]
 fn wake_chip_drops_cached_activity_on_disconnect_until_a_fresh_bot_snapshot(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

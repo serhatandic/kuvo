@@ -134,7 +134,7 @@ test("a side chat whose agent isn't on the other computer stops the move before 
   const { a, b, onA, lab, logs } = await pair(t, { sideModel: { provider: codex, id: "gpt-test" } });
   const { receipt } = await move(onA, main, lab, logs);
   assert.equal(receipt.state, "failed", JSON.stringify(receipt));
-  assert.equal(receipt.message, "Its side chat “What does 23505 mean?” talks with Codex, which isn’t installed on Lab. Install it in Settings › Accounts there, then move “Signup errors”.");
+  assert.equal(receipt.message, "Its side chat “What does 23505 mean?” talks with Codex, which isn’t installed on Lab. Install it in Computers › Lab › Accounts, then move “Signup errors”.");
   for (const id of [main, ...sides]) {
     assert.ok(kept(a.home, id), `${id} stayed on Studio`);
     assert.ok(!kept(b.home, id), `${id} was half moved to Lab`);

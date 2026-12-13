@@ -1031,6 +1031,39 @@ fn each_window_says_when_it_resets_short_for_a_rows_last_column() {
 }
 
 #[test]
+fn every_drawn_moment_is_said_whole_and_says_when_it_reads_otherwise() {
+    // NOW is Tuesday, 12:00 UTC.
+    let hour = 60 * MINUTE;
+    let mut drawn = json!([
+        {"words":[
+            {"text":"15% left"},
+            {"text":"back at ","at":NOW+3*hour,"as":"time","tone":"danger"},
+            {"text":"~","at":NOW+4*DAY,"as":"time"}
+        ]},
+        {"resets":{"words":[{"text":"next expires ","at":NOW+12*DAY,"as":"date"}]}},
+        {"updated":[{"text":"Updated ","at":NOW-3*MINUTE,"as":"ago"}]},
+        {"resets":{"text":"","at":NOW+2*hour+10*MINUTE+30_000,"as":"in"}},
+        {"words":[{"text":"soon ","at":NOW+hour,"as":"a later kind"}]}
+    ]);
+    let before = drawn.clone();
+    let first = word(&mut drawn, NOW, &jiff::tz::TimeZone::UTC);
+    assert_eq!(first, Some((NOW + 30_001) as i64), "the first of them all");
+    let said = |piece: &Value| (piece["words"].as_str().map(str::to_owned), piece["wordsChangeAt"].as_u64());
+    let is = |words: &str, at: u64| (Some(words.to_owned()), Some(at));
+    assert_eq!(said(&drawn[0]["words"][0]), (None, None), "no moment in it, nothing to add");
+    assert_eq!(said(&drawn[0]["words"][1]), is("back at 15:00", NOW + 12 * hour));
+    assert_eq!(said(&drawn[0]["words"][2]), is("~Sat 12:00", NOW + 3 * DAY + 12 * hour));
+    assert_eq!(said(&drawn[1]["resets"]["words"][0]).0.as_deref(), Some("next expires Nov 29"));
+    assert_eq!(said(&drawn[2]["updated"][0]), is("Updated 3m ago", NOW + MINUTE));
+    assert_eq!(said(&drawn[3]["resets"]), is("2h 10m", NOW + 30_001));
+    assert_eq!(drawn[4], before[4], "a kind this box doesn't know is left as it is");
+    // An older client reads the same pieces as before.
+    let piece = &drawn[0]["words"][1];
+    assert_eq!((&piece["text"], &piece["at"], &piece["as"]), (&json!("back at "), &json!(NOW + 3 * hour), &json!("time")));
+    assert_eq!(word(&mut json!({"words":[{"text":"Used up"}]}), NOW, &jiff::tz::TimeZone::UTC), None);
+}
+
+#[test]
 fn a_rows_tooltip_names_its_computers_and_window_and_a_signed_out_account_offers_sign_in() {
     let m = member(
         "Studio",

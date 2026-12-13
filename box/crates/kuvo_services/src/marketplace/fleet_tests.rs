@@ -1272,6 +1272,9 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     network.legacy_lab.store(true, Ordering::SeqCst);
     let (_, fleet) = ask(&a, http::Method::GET, "example/connections", None).await;
     assert_eq!(fleet["computers"][2]["state"], "unavailable");
+    let (status, older) = ask(&a, http::Method::POST, "example/sign-out", Some(json!({"computer":"Lab"}))).await;
+    assert_eq!(status, 501, "{older}");
+    assert_eq!(older["message"], "Lab needs a newer Kuvo Code to sign in or out of integrations from here. It updates by itself: try again once it has.");
     network.legacy_lab.store(false, Ordering::SeqCst);
 
     // Deliver the latest setup snapshot directly, as if the computer had missed

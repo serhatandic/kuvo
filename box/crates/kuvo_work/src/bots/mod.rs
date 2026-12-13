@@ -10,6 +10,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+mod model_names;
 mod primary;
 pub(crate) use primary::is_primary;
 pub mod move_port;
@@ -79,6 +80,7 @@ struct Inner {
     told: Mutex<Told>,
     changes: watch::Sender<u64>,
     held: held::State,
+    model_names: model_names::State,
     group_cleanup: std::sync::OnceLock<GroupCleanup>,
     /// This computer's vault: an imported bot's keys tick off as they're added.
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
@@ -142,6 +144,7 @@ impl Bots {
                 told: Mutex::new(Told::default()),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
+                model_names: model_names::State::default(),
                 group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),

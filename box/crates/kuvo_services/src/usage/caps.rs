@@ -164,8 +164,13 @@ pub fn rows(
                     if account { "None" } else { "Off" }.to_owned(),
                 ),
             };
-            let mut row = json!({"id":format!("{prefix}{field}"),"window":field,"title":title,"short":short,"kind":"text","unit":unit(),
+            let mut row = json!({"id":format!("{prefix}{field}"),"title":title,"kind":"text","unit":unit(),
                 "value":value,"placeholder":placeholder,"can":can,"based":based});
+            // Only conversation meters take these fields. Settings rows use the title and id.
+            if follows.is_some() {
+                row["window"] = json!(field);
+                row["short"] = json!(short);
+            }
             if prefix == "cap-default-" {
                 row["line"] = json!("New turns wait once this much of the plan is used.");
             }

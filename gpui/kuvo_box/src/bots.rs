@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::areas::{Bot, DeleteLine, Look, readable};
+use crate::bot_words;
 use crate::client::{BoxClient, decode};
 use crate::error::{Error, Refusal, Result};
 use crate::transport::Request;
@@ -133,6 +134,12 @@ pub struct Elsewhere {
     pub updating: bool,
     #[serde(default)]
     pub now: Option<crate::areas::BotNow>,
+    /// What its row says, where it lives with it, and the mark beside its name, in the box's
+    /// words. None: no mark, or a box from before it worded them.
+    #[serde(default, deserialize_with = "lenient")]
+    pub line: Option<bot_words::Line>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub mark: Option<bot_words::Mark>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -145,6 +152,19 @@ pub struct Elsewhere {
     /// Its making never finished there: there only to be deleted.
     #[serde(default)]
     pub unfinished: bool,
+}
+
+impl Elsewhere {
+    /// The facts its row is worded from.
+    pub fn row(&self) -> bot_words::Row<'_> {
+        bot_words::Row {
+            doing: self.now.as_ref().map(crate::areas::BotNow::doing),
+            paused: self.paused,
+            unfinished: self.unfinished,
+            wake: self.wakes_short.as_deref().zip(self.wakes_words.as_deref()),
+            there: Some(bot_words::There { computer: &self.computer, away: self.away, waiting: self.waiting, refused: self.refused }),
+        }
+    }
 }
 
 /// What `kuvo/bots` says: the bots that live on the box, those that live on your other computers,

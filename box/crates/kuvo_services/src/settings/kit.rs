@@ -215,10 +215,27 @@ pub fn row(mut row: Value) -> Value {
             }
             if let Some(time) = window["resets"].as_f64().and_then(|at| kuvo_protocol::display_words::countdown(at, kuvo_store::now_ms() as f64)) {
                 window["resetWords"] = json!(format!("Resets in {}", time.short));
+                if let Some(at) = time.changes_at {
+                    window["wordsChangeAt"] = json!(at);
+                }
             }
         }
     }
     row
+}
+
+/// How long until the first of a page's (or a tab's) words changes by the clock alone: a window's
+/// time until it starts over (`wordsChangeAt`), at least a second. None where nothing on it does.
+pub(super) fn words_change_in(drawn: &Value, now: i64) -> Option<std::time::Duration> {
+    fn first(drawn: &Value) -> Option<i64> {
+        let within = |key: &str| drawn[key].as_array().into_iter().flatten().filter_map(first).min();
+        ["sections", "groups", "rows", "items", "windows"]
+            .into_iter()
+            .filter_map(within)
+            .chain(drawn["wordsChangeAt"].as_i64())
+            .min()
+    }
+    first(drawn).map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1_000) as u64))
 }
 
 /// The whole-tab protocol carries the exact revision to send with each action.
@@ -383,5 +400,39 @@ impl Rule {
             Kind::Other => (false, "Send true or false."),
         };
         if fits { Ok(()) } else { Err(words) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_meters_window_says_when_its_reset_words_next_change() {
+        let before = kuvo_store::now_ms();
+        let resets = before + 150 * 60_000 + 30_000;
+        let described = row(json!({"id":"reads","title":"This month","kind":"meter","windows":[
+            {"title":"Requests","used":0.42,"resets":resets},
+            {"title":"Started over","used":0.1,"resets":before - 60_000},
+            {"title":"Unsaid","used":0.1}
+        ]}));
+        let window = &described["windows"][0];
+        assert_eq!(window["resetWords"], "Resets in 2h 30m");
+        assert_eq!(window["resets"], resets, "the time itself stays, for older clients");
+        // The half minute over goes first, then it's "2h 29m".
+        assert_eq!(window["wordsChangeAt"], resets - 150 * 60_000 + 1);
+        for still in [1, 2] {
+            assert!(described["windows"][still].get("wordsChangeAt").is_none(), "nothing left to change");
+        }
+
+        // A followed page, or a whole tab of them, is read again then.
+        let page = json!({"groups":[{"rows":[{"items":[described.clone()]},{"title":"Other"}]}]});
+        let due = std::time::Duration::from_millis(30_001);
+        assert_eq!(words_change_in(&page, before), Some(due));
+        assert_eq!(words_change_in(&json!({"sections":[page]}), before), Some(due));
+        assert_eq!(words_change_in(&json!({"groups":[{"rows":[{"title":"Other"}]}]}), before), None);
+        // One just passed is read again in a moment, never at once over and over.
+        let passed = words_change_in(&json!({"wordsChangeAt":before - 1}), before);
+        assert_eq!(passed, Some(std::time::Duration::from_secs(1)));
     }
 }

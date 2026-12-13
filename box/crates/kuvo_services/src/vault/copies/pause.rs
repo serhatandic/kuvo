@@ -87,19 +87,7 @@ pub(in crate::vault) struct PendingPause {
 impl Fleet {
     fn capable_pause(&self, setup: &VaultSetup) -> Result<()> {
         self.capable_setup(setup)?;
-        let view = self.peers.view();
-        if view
-            .roster
-            .members
-            .iter()
-            .any(|peer| view.lacks(&peer.key, PAUSE_FEATURE))
-        {
-            return Err(Error::refused(
-                409,
-                "Update the other computers before changing the setup-wide pause.",
-            ));
-        }
-        Ok(())
+        self.all_have(&[PAUSE_FEATURE])
     }
 
     pub async fn pause(

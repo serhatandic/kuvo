@@ -4,11 +4,26 @@
 
 use std::io::{BufRead, Read};
 
+use kuvo_protocol::bot_words;
 use kuvo_protocol::display_words::{Direction, TimestampUnit, at_work, size_fields, subagents_row, time_fields};
 use serde_json::{Value, json};
 
 use Direction::{Future, Past};
 use TimestampUnit::{Milliseconds as Ms, Seconds};
+
+/// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
+/// Takes off a bot list what a box from before it worded its rows leaves out.
+pub(super) fn unword_bots(route: &str, value: &mut Value) {
+    if matches!(route, "kuvo/bots" | "kuvo/bots/events") {
+        for list in ["bots", "elsewhere"] {
+            each(value, list, |bot| {
+                for field in ["line", "mark", "modelWords"] {
+                    bot.as_object_mut().map(|bot| bot.remove(field));
+                }
+            });
+        }
+    }
+}
 
 /// Words `value`, an answer to `route` (or a line of following it), as its box words it.
 pub(super) fn word(route: &str, value: &mut Value, now: f64) {
@@ -28,11 +43,13 @@ pub(super) fn word(route: &str, value: &mut Value, now: f64) {
             each(value, "bots", |bot| {
                 time_fields(bot, "wakes", Seconds, now, Future);
                 wake_chip(bot);
+                bot_words::word(bot, false, now);
             });
             each(value, "elsewhere", |bot| {
                 time_fields(bot, "wakes", Seconds, now, Future);
                 wake_chip(bot);
                 time_fields(bot, "lastSeen", Ms, now, Past);
+                bot_words::word(bot, true, now);
             });
         }
         ["kuvo", "groups"] => each(value, "groups", |group| {

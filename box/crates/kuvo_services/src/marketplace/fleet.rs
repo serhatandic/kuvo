@@ -154,7 +154,7 @@ impl MarketplaceService {
         if !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
             return no(
                 501,
-                "Update this computer before signing in across computers.",
+                &format!("{} needs a newer Kuvo Code to sign in or out of integrations from here. It updates by itself: try again once it has.", c.name),
             );
         }
         body["revision"] = json!(if action.starts_with("remote-") { connection_revision(app) } else { duplicates::app_revision(app) });

@@ -205,7 +205,7 @@ impl Vault {
             } else if here.is_some() && row["integrationComputer"].as_str() == here {
                 field["shows"] = json!({ "route": format!("kuvo/vault/items/v_{app:0<10}/values"), "field": "token", "reason": format!("show the token for {title}") });
             } else {
-                field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+                field["line"] = json!(format!("Kept on {computer}, so it can’t be shown here."));
             }
             row["actions"] = json!([{ "id": "show", "title": "Show…", "form": { "title": title, "line": format!("Kept on {computer}"), "submit": "Done", "fields": [field] } }]);
         });

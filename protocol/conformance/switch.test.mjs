@@ -45,7 +45,8 @@ async function seen(listener) {
     items,
     bots: (await get("kuvo/bots")).bots.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
     groups: (await get("kuvo/groups")).groups?.map(({ id, name }) => ({ id, name })) ?? [],
-    projects: (await get("kuvo/projects")).projects,
+    // (The beta doesn't say what to call one.)
+    projects: (await get("kuvo/projects")).projects.map(({ displayName: _, ...kept }) => kept),
     personalities: (await get("kuvo/personalities")).personalities,
     setup: { setup: setup.setup, computers: setup.computers.map(({ name, role }) => [name, role]) },
     vault: (await get("kuvo/vault")).items?.map(({ id, name }) => ({ id, name })) ?? [],
