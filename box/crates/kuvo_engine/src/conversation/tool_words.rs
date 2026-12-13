@@ -120,11 +120,12 @@ impl ToolWords {
                         let key = crate::active_tool::answer_key(&state["input"], &printed(state));
                         kept.get("lateAnswers")?.get(&key).cloned()
                     });
-                let words = servers.words(
-                    name,
-                    &state["input"],
-                    &state["metadata"],
-                );
+                let lookup = lookup_input(name, &state["input"]);
+                let words = match lookup {
+                    Some(input) => Some(own_words(kuvo_store::own_tools::FIND, input)),
+                    None => servers.words(name, &state["input"], &state["metadata"]),
+                };
+                let details = lookup.map(|input| lookup_details(input, state));
                 let wake_at = self.wake_at(name, state);
                 let (cancel_summary, queue_number) = tool_reply_fields(name, state);
                 let is_send = send_step(step);
@@ -143,6 +144,11 @@ impl ToolWords {
                 let failure = if is_send { None } else {
                     self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()))
                 };
+                if let Some(details) = details
+                    && let Some(state) = step["state"].as_object_mut()
+                {
+                    state.insert("toolLookup".into(), details);
+                }
                 if let Some((said, doing)) = words {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
@@ -446,6 +452,39 @@ fn tool_reply_fields(name: &str, state: &Value) -> (Option<String>, Option<u64>)
     }
 }
 
+/// Describe the request even when call_tool refused it. This is deliberately separate
+/// from own_tools::called, which only unwraps tools the wrapper can actually run.
+fn lookup_input<'a>(name: &str, input: &'a Value) -> Option<&'a Value> {
+    use kuvo_store::own_tools::{CALL, FIND, bare};
+    let name = name.strip_prefix("functions.").unwrap_or(name);
+    if name == FIND || own(name, FIND) {
+        return Some(input);
+    }
+    if (name == CALL || own(name, CALL)) && bare(input["name"].as_str()?.trim()) == FIND {
+        return Some(&input["arguments"]);
+    }
+    None
+}
+
+/// Only a cut query and a readable answer belong under a lookup. Matching definitions
+/// are JSON followed by instructions to the agent. Failures have their own error line.
+fn lookup_details(input: &Value, state: &Value) -> Value {
+    let mut details = serde_json::json!({});
+    if let Some(query) = input["query"].as_str()
+        && target_line(query).is_some_and(|line| line.encode_utf16().count() > TARGET_LIMIT)
+    {
+        details["query"] = Value::String(query.trim().to_owned());
+    }
+    if state["status"] == "completed" {
+        let text = printed(state);
+        let answer = text.trim();
+        if !answer.is_empty() && !answer.starts_with(['[', '{']) {
+            details["answer"] = Value::String(answer.to_owned());
+        }
+    }
+    details
+}
+
 fn printed(state: &Value) -> String {
     state["content"]
         .as_array()
@@ -586,19 +625,23 @@ fn own_words(name: &str, input: &Value) -> Words {
     (plain.clone().into(), plain.into())
 }
 
-fn target_name(value: &str) -> Option<String> {
+const TARGET_LIMIT: usize = 40;
+
+fn target_line(value: &str) -> Option<String> {
     let value = value.strip_prefix('&').unwrap_or(value);
     let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let address = line.strip_prefix("ses_").is_some_and(|suffix| {
         (1..=60).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
     });
-    if line.is_empty() || address {
-        return None;
-    }
-    if line.encode_utf16().count() <= 40 {
+    (!line.is_empty() && !address).then_some(line)
+}
+
+fn target_name(value: &str) -> Option<String> {
+    let line = target_line(value)?;
+    if line.encode_utf16().count() <= TARGET_LIMIT {
         return Some(line);
     }
-    let mut remaining = 39usize;
+    let mut remaining = TARGET_LIMIT - 1;
     let end = line
         .char_indices()
         .find_map(|(index, ch)| {
@@ -933,6 +976,63 @@ mod send_result_tests {
         assert!(content[3].get("wakeAt").is_none(), "none for one that failed");
         assert!(content[4].get("wakeAt").is_none(), "only this box's own tool");
     }
+
+    #[tokio::test]
+    async fn tool_lookup_keeps_the_whole_query_only_when_the_title_cut_it() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        for (query, shown) in [
+            ("a".repeat(40), "a".repeat(40)),
+            ("b".repeat(41), format!("{}…", "b".repeat(39))),
+            ("c".repeat(90), format!("{}…", "c".repeat(39))),
+            ("d".repeat(91), format!("{}…", "d".repeat(39))),
+            ("🔎".repeat(21), format!("{}…", "🔎".repeat(19))),
+        ] {
+            let step = |name: &str, input: serde_json::Value| json!({
+                "type":"tool","id":name,"name":name,
+                "state":{"status":"completed","input":input,
+                    "content":[{"type":"text","text":r#"[{"name":"queue_labels"}]"#}]}
+            });
+            let rows = engine.shown_rows("ses_lookup", vec![json!({
+                "type":"assistant","id":"msg_lookup","content":[
+                    step("kuvo_find_tools", json!({"query":query})),
+                    step("mcp__kuvo__call_tool", json!({"name":"find_tools","arguments":{"query":query}})),
+                ]
+            })]).await;
+            for part in rows[0]["content"].as_array().unwrap() {
+                assert_eq!(part["title"], format!("Looked up Kuvo's tools · {shown}"));
+                assert_eq!(part["doing"], format!("Looking up Kuvo's tools · {shown}"));
+                let detail = if query == shown { json!({}) } else { json!({"query":query}) };
+                assert_eq!(part["state"]["toolLookup"], detail);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_lookup_keeps_readable_answers_and_wrapped_refusals() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let miss = "None of Kuvo's tools matches \"xyz\". They are: queue_labels.";
+        let list = "queue_labels: Lists labels.";
+        let refusal = "Kuvo has no tool named find_tools for this conversation. find_tools lists them.";
+        let rows = engine.shown_rows("ses_lookup", vec![json!({
+            "type":"assistant","id":"msg_lookup","content":[
+                {"type":"tool","id":"a","name":"mcp__kuvo__find_tools","state":{"status":"completed","input":{"query":"xyz"},"content":[{"type":"text","text":miss}]}},
+                {"type":"tool","id":"b","name":"kuvo_find_tools","state":{"status":"completed","input":{},"content":[{"type":"text","text":list}]}},
+                {"type":"tool","id":"c","name":"kuvo_call_tool","state":{"status":"error","input":{"name":"find_tools","arguments":{"query":"labels"}},"error":refusal}},
+                {"type":"tool","id":"d","name":"other_call_tool","state":{"status":"completed","input":{"name":"find_tools"}}}
+            ]
+        })]).await;
+        let content = &rows[0]["content"];
+        assert_eq!(content[2]["title"], "Looked up Kuvo's tools · labels");
+        assert_eq!(content[2]["failure"]["line"], "Looked up Kuvo's tools · labels · failed");
+        assert_eq!(content[2]["failure"]["error"], refusal);
+        assert_eq!(content[2]["state"]["toolLookup"], json!({}));
+        assert_eq!(content[0]["state"]["toolLookup"], json!({"answer":miss}));
+        assert_eq!(content[1]["state"]["toolLookup"], json!({"answer":list}));
+        assert!(content[3]["state"].get("toolLookup").is_none());
+    }
+
     #[tokio::test]
     async fn completed_queue_add_and_cancel_wake_up_steps_tell_their_result() {
         let home = tempfile::tempdir().unwrap();

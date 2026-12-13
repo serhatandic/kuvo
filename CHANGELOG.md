@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
 - The model picker labels Claude’s fallback models and shows the account’s own list as soon as it arrives, even on another computer.
 - Kuvo uses less memory when you scroll through pictures or switch conversations while pictures are loading.
 

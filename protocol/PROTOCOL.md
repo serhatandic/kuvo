@@ -747,6 +747,10 @@ either from the step's text; from older boxes they show no answer and no time.
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
+Kuvo tool lookups carry `state.toolLookup` on the conversation page, including requests
+through `call_tool`. Show `doing` or `title` alone. The optional `query` gives the full text
+when shortened, and `answer` gives a readable reply such as a list or a miss. An empty object
+adds no details. Failures still carry their usual explanation.
 A failed step of one of Kuvo's integration tools carries `integration`, the integration's id. It
 doesn't say why the call failed: whether a sign-in is missing is the row of the conversation's
 computer in `GET kuvo/marketplace/apps/:id?computer=` (`signIns`), never the step's error text.

@@ -193,7 +193,26 @@ pub fn present(
         return None;
     }
     let input = state.get("input").unwrap_or(&Value::Null);
+    if state["toolLookup"].is_object()
+        && let Some(label) = (if busy { doing.or(title) } else { title })
+    {
+        return Some(Presentation {
+            icon: IconName::Search,
+            label: label.to_owned().into(),
+            target: None,
+            target_mono: false,
+        });
+    }
     match kuvo_tool_name(name) {
+        // COMPAT(2027-03-11): Older titles may leave the query for the row to show.
+        "find_tools" => {
+            let mut row = present_unknown(name, title, doing, input, busy);
+            row.icon = IconName::Search;
+            if row.label.contains(" · ") {
+                row.target = None;
+            }
+            Some(row)
+        }
         "send_message" => Some(present_send_message(told, input, busy)),
         "queue_update" => Some(present_queue_update(input, busy)),
         "queue_add" => Some(present_queue_add(told, input, busy)),
@@ -232,6 +251,14 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
         return None;
     }
     let input = state.get("input").unwrap_or(&Value::Null);
+    if let Some(lookup) = state["toolLookup"].as_object() {
+        let query = lookup.get("query").and_then(Value::as_str);
+        let answer = lookup.get("answer").and_then(Value::as_str);
+        return Some(Note {
+            primary: query.or(answer)?.to_owned(),
+            secondary: query.and(answer).map(str::to_owned),
+        });
+    }
     match kuvo_tool_name(name) {
         "send_message" => note_from_fields(input, &["text", "message", "body", "content"]),
         "queue_update" => note_from_fields(input, &["note", "progress_note", "progressNote", "body", "comment", "description"]),
