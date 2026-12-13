@@ -1,5 +1,8 @@
 //! Live questions and permissions from a conversation and its local descendants.
 
+mod elicitation;
+use elicitation::Elicitation;
+
 use kuvo_os::timer_fires::{self, Timer};
 use std::{borrow::Cow, io, time::Duration};
 
@@ -98,6 +101,7 @@ struct Question {
 enum Answer {
     Permission,
     Questions(Vec<Field>, Vec<Question>),
+    Elicitation(Elicitation),
     Dismiss,
     External(ExternalAskKind),
 }
@@ -247,6 +251,8 @@ impl Form {
                 json!({"kind":"question","title":title,"questions":questions}),
                 Answer::Questions(self.fields, questions),
             )
+        } else if let Some((card, request)) = Elicitation::card(&self, title) {
+            (card, Answer::Elicitation(request))
         } else {
             (
                 json!({"kind":"other","title":title,"message":self.describe(),"dismiss":true}),
@@ -299,6 +305,14 @@ impl Ask {
                     Some(decision),
                 ));
             }
+            Answer::Elicitation(request) => match (given["answer"].as_str(), given["dismiss"] == true) {
+                (Some("accept"), false) => request.accept(given)?,
+                (Some("decline"), false) => return Ok((Method::DELETE, form, None)),
+                (Some("cancel"), _) | (None, true) => {
+                    return Ok((Method::DELETE, format!("{form}?message=cancel"), None));
+                }
+                _ => return Err(invalid("Accept, decline or cancel this request.")),
+            },
             _ if given["dismiss"] == true => return Ok((Method::DELETE, form, None)),
             Answer::Questions(fields, questions) => {
                 question_answer(fields, questions, &given["answers"])?
@@ -1099,7 +1113,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             })?;
             // (What was chosen, never what was typed: a question's answer stays in its conversation.)
             let answered = match (&found.answer, given["answer"].as_str()) {
-                (Answer::Questions(..), _) => crate::group_turn::Answered::Answered,
+                (Answer::Questions(..), _) | (Answer::Elicitation(_), Some("accept")) => crate::group_turn::Answered::Answered,
                 (Answer::Permission, Some("once")) => crate::group_turn::Answered::Allowed { always: false },
                 (Answer::Permission, Some("always")) => crate::group_turn::Answered::Allowed { always: true },
                 (Answer::Permission, Some("instead")) => crate::group_turn::Answered::Instead,
@@ -1337,6 +1351,73 @@ mod tests {
         change(Lookup::Gone);
         assert_eq!(next(&mut stream).await, json!({"asks":[]}));
         assert_eq!(reply().await.status, StatusCode::NOT_FOUND);
+    }
+
+    fn integration(schema: Value) -> super::Ask {
+        serde_json::from_value::<super::Form>(json!({
+            "id":"form1","title":"Tickets asks",
+            "metadata":{"kind":"mcp-elicitation","server":"Tickets","message":"Which ticket?",
+                "mode":"form","requestedSchema":schema}
+        })).unwrap().card("ses_1")
+    }
+
+    #[test]
+    fn elicitation_validates_the_live_schema_before_forwarding() {
+        let ask = integration(json!({"type":"object","required":["number","urgent"],"properties":{
+            "number":{"type":"integer","minimum":1},
+            "urgent":{"type":"boolean","default":false},
+            "team":{"type":"string","oneOf":[{"const":"eng","title":"Engineering"}]},
+            "note":{"type":"string","minLength":2,"maxLength":4,"format":"password"},
+            "hours":{"type":"number","maximum":5}
+        }}));
+        let typed: super::read::Status200 = serde_json::from_value(json!({"asks":[ask.card]})).unwrap();
+        let card = &serde_json::to_value(typed).unwrap()["asks"][0];
+        assert_eq!(card["kind"], "elicitation");
+        assert_eq!(card["fields"][1]["default"], false);
+        assert_eq!(card["fields"][2]["options"][0]["label"], "Engineering");
+        assert_eq!(card["fields"][3]["format"], "password");
+        for bad in [
+            json!({}), json!({"number":1}), json!({"number":"1","urgent":true}),
+            json!({"number":1.5,"urgent":false}), json!({"number":0,"urgent":false}),
+            json!({"number":2,"urgent":"false"}), json!({"number":2,"urgent":true,"team":"ops"}),
+            json!({"number":2,"urgent":false,"note":"x"}), json!({"number":2,"urgent":false,"hours":6}),
+            json!({"number":2,"urgent":false,"extra":true}),
+        ] {
+            assert!(ask.response(&json!({"answer":"accept","answers":bad})).is_err());
+        }
+        let values = json!({"number":2,"urgent":false,"team":"eng","note":"éé","hours":1.5});
+        let (_, path, body) = ask.response(&json!({"answer":"accept","answers":values})).ok().expect("valid form");
+        assert_eq!(path, "api/session/ses_1/form/form1/reply");
+        assert_eq!(body, Some(json!({"answer":values})));
+    }
+
+    #[test]
+    fn elicitation_leaves_unsupported_forms_dismissible() {
+        for field in [json!({"type":"array"}), json!({"type":"string","when":[]}),
+            json!({"type":"boolean","default":"true"}), json!({"type":"string","enum":[]})] {
+            let ask = integration(json!({"type":"object","properties":{"name":field}}));
+            assert_eq!(ask.card["kind"], "other");
+            assert!(ask.response(&json!({"answer":"accept","answers":{}})).is_err());
+            assert!(ask.response(&json!({"dismiss":true})).is_ok());
+        }
+        assert_eq!(integration(json!({"type":"object","properties":{}})).card["kind"], "elicitation");
+    }
+
+    #[test]
+    fn elicitation_offers_only_safe_sign_in_links_and_never_sends_fields_with_them() {
+        let link = |url: &str| serde_json::from_value::<super::Form>(json!({
+            "id":"signin", "metadata":{"kind":"mcp-elicitation","server":"Tickets",
+                "mode":"url","url":url,"message":"Sign in"}
+        })).unwrap().card("ses_1");
+        for url in ["javascript:void(0)", "file:///page", "https://tickets.example@other.example/"] {
+            let ask = link(url);
+            assert_eq!(ask.card["kind"], "other");
+            assert!(ask.card.get("url").is_none());
+        }
+        let ask = link("https://tickets.example/sign-in");
+        assert_eq!(ask.card["mode"], "url");
+        assert!(ask.response(&json!({"answer":"accept","answers":{"key":"value"}})).is_err());
+        assert!(ask.response(&json!({"answer":"accept"})).is_ok());
     }
 
     fn choices(answers: &[&str]) -> Value {

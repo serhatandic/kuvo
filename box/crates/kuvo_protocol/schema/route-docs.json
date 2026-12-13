@@ -1469,7 +1469,7 @@
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",
-      "description": "Answer one ask (a choice, words, or dismiss), sent live to where the session runs."
+      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key."
     },
     "GET kuvo/sessions/:id/mentions": {
       "area": "sessions",

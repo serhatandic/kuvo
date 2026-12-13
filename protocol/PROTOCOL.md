@@ -677,6 +677,16 @@ saved item id, changed stamp and revision with `answer:"allowKey"` and the ticke
 425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
 the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
 
+An integration's `kind: "elicitation"` carries its `server` and `message`. For `mode: "form"`,
+show `fields` by `key`, using each title, description, required flag and optional default. Mask
+only `format: "password"`. Send `{answer:"accept", answers:{…}}` with JSON strings, numbers,
+integers, booleans and enum option values (not labels). Include every required key even when
+its value is false. Omit unused optional keys. The owner checks types, choices, lengths and
+bounds against the pending request. A 400 leaves it open. Never log values or keep drafts.
+For `mode: "url"`, show the HTTPS destination and open it only on request. Send
+`{answer:"accept"}` without fields when opened. Either mode takes `{answer:"decline"}` or
+`{answer:"cancel"}` (also `{dismiss:true}`). Unsupported forms stay `other`, dismissal only.
+
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,

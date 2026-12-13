@@ -307,6 +307,18 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     let Some(Shape::Compound(Compound::OneOf(kinds))) = at(answer, &["asks", "*"]) else {
         return Err("The exported asks shape has changed".into());
     };
+    kinds.to_mut().push(serde_json::from_str(r#"{"object":{
+        "id":"string","session":"string","kind":{"literal":"elicitation"},
+        "title":"string","server":"string","message":"string","dismiss":"bool",
+        "mode":{"oneOf":[{"literal":"form"},{"literal":"url"}]},"url?":"string",
+        "fields?":{"list":{"object":{
+            "key":"string","required":"bool","title?":"string","description?":"string",
+            "type":{"oneOf":[{"literal":"string"},{"literal":"integer"},{"literal":"number"},{"literal":"boolean"},{"literal":"enum"}]},
+            "format?":"string","default?":{"oneOf":["string","number","bool"]},
+            "minLength?":"number","maxLength?":"number","minimum?":"number","maximum?":"number",
+            "options?":{"list":{"object":{"value":"string","label":"string","description?":"string"}}}
+        }}}
+    }}"#)?);
     for kind in kinds.to_mut() {
         let (Child::Owned(card) | Child::Named { shape: card, .. }) = kind else { continue };
         let named = serde_json::to_value(&**card)?;

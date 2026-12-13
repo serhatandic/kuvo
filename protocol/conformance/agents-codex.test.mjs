@@ -1967,6 +1967,57 @@ describe("Codex in the session's modes, and MCP asks", () => {
     await box.codex.idles(id);
   });
 
+  test("session asks send typed MCP form answers only after validation", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+      itemId: "ticket", serverName: "tickets", message: "Which ticket?", mode: "form",
+      requestedSchema: { type: "object", required: ["number"], properties: {
+        number: { type: "integer", title: "Ticket number", description: "From the issue list", minimum: 1 },
+        urgent: { type: "boolean", title: "Urgent", default: false },
+        team: { type: "string", enum: ["eng", "ops"], enumNames: ["Engineering", "Operations"], default: "ops" },
+        note: { type: "string" },
+      } },
+    }] }]);
+    const listener = box.codex.listener;
+    const card = await until(async () => (await sessionAsks(listener, id))[0], "No ticket form.");
+    assertMatch(card, { kind: "elicitation", mode: "form", server: "tickets", message: "Which ticket?" });
+    assertMatch(card.fields[0], { key: "number", type: "integer", title: "Ticket number", description: "From the issue list", required: true });
+    assertMatch(card.fields[1], { key: "urgent", type: "boolean", default: false, required: false });
+    assertMatch(card.fields[2], { key: "team", type: "enum", default: "ops" });
+    assertMatch(card.fields[2].options[0], { value: "eng", label: "Engineering" });
+    const invalid = await request(listener, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(card.id)}`,
+      { answer: "accept", answers: { number: "private-entry" } }, headers);
+    assert.equal(invalid.status, 400);
+    assert.ok(!invalid.text.includes("private-entry"));
+    assert.equal((await sessionAsks(listener, id))[0].id, card.id);
+    const answers = { number: 42, urgent: false, team: "eng", note: "Check the logs" };
+    await answerSessionAsk(listener, id, card.id, { answer: "accept", answers });
+    assert.deepEqual((await box.codex.answeredFor("ticket")).result, { action: "accept", content: answers });
+    await box.codex.idles(id);
+    assert.ok(!box.codex.log().includes("private-entry"));
+    assert.ok(!box.codex.log().includes(answers.note));
+  });
+
+  test("session asks return MCP sign-in decisions and keep unsupported forms dismissible", { timeout: 60000 }, async () => {
+    const url = "https://tickets.example/sign-in";
+    for (const action of ["accept", "decline", "cancel", "close", "dismiss"]) {
+      const itemId = `sign-${action}`;
+      const params = action === "dismiss"
+        ? { mode: "form", requestedSchema: { type: "object", properties: { nested: { type: "object" } } } }
+        : action === "close" ? { mode: "form", requestedSchema: { type: "object", properties: {} } }
+        : { mode: "url", url, elicitationId: itemId };
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "Sign in to Tickets", ...params,
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], "No sign-in request.");
+      if (action === "dismiss") assertMatch(card, { kind: "other", dismiss: true });
+      else if (action === "close") assertMatch(card, { kind: "elicitation", mode: "form", fields: [] });
+      else assertMatch(card, { kind: "elicitation", mode: "url", url, message: "Sign in to Tickets" });
+      await answerSessionAsk(box.codex.listener, id, card.id, ["dismiss", "close"].includes(action) ? { dismiss: true } : { answer: action });
+      assert.deepEqual((await box.codex.answeredFor(itemId)).result, { action: action === "dismiss" ? "decline" : action === "close" ? "cancel" : action });
+      await box.codex.idles(id);
+    }
+  });
+
   test("what an MCP server asks is its form, and the answers go back typed as it asked", { timeout: 60000 }, async () => {
     const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", { itemId: "fm1", serverName: "tickets", message: "Which ticket?", mode: "form",
       requestedSchema: { type: "object", required: ["number"], properties: { number: { type: "integer", title: "Number" }, urgent: { type: "boolean", title: "Urgent" } } } }] }]);
