@@ -885,7 +885,7 @@ test("a cold browser view opens Chrome and restores the page after the resident 
     view.send({id:10,method:"Kuvo.go",params:{targetId:target,input:url+"/cookie"}});
     assert.ok((await view.until(m=>m.id===10)).result);
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url===url+"/cookie"&&!p.loading));
-    view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:url}});
+    view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:new URL(url).host}});
     assert.ok((await view.until(m=>m.id===1)).result);
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     assert.ok(cookies.at(-1)?.includes("fixture_login=synthetic"));
@@ -2813,6 +2813,9 @@ for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new
     assert.deepEqual(orders,[method]);
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
+    // Fail before restarting if Chrome would request the order again.
+    const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
+    assert.equal(saved.some(page => new URL(page.url ?? page).pathname === "/order"), false);
     tabs = await watchTabs(record);
     await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
     await tabs.close();

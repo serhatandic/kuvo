@@ -104,14 +104,15 @@ impl Living {
         if !input.contains(' ')
             && (input.contains('.') || input.starts_with("localhost") || input.contains(':'))
         {
-            return Some(format!(
-                "{}://{input}",
-                if input.starts_with("localhost") || input.starts_with("127.") {
-                    "http"
-                } else {
-                    "https"
-                }
-            ));
+            let scheme = if input.starts_with("localhost") || input.starts_with("127.") {
+                "http"
+            } else {
+                "https"
+            };
+            // Match the address Chrome commits, including a bare host's trailing slash.
+            return Url::parse(&format!("{scheme}://{input}"))
+                .ok()
+                .map(|url| url.to_string());
         }
         let settings: Value = kuvo_store::files::text_of(&self.home.join("browser/settings.json"))
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -213,9 +214,11 @@ impl Living {
         let target = self
             .destination(input)
             .ok_or_else(|| bad(format!("Not an address or search: {input}")))?;
-        if let Some(allowed) = self.tabs.lock().await.submitted.get_mut(&p.target) {
-            *allowed = Some(target.clone());
-        }
+        self.navigate(p, &target).await
+    }
+
+    pub(super) async fn navigate(&self, p: &Page, target: &str) -> io::Result<Value> {
+        self.tabs.lock().await.restore_urls.insert(p.target.clone(), target.to_owned());
         self.pipe
             .call("Page.navigate", json!({"url":target}), Some(&p.session))
             .await

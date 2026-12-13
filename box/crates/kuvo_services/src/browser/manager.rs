@@ -84,8 +84,9 @@ struct Tabs {
     targets: Vec<Target>,
     closing: HashSet<String>,
     pinned: HashSet<String>,
-    // After a form, save no page until an explicit address has committed.
-    submitted: HashMap<String, Option<String>>,
+    // Chrome can create a form result without an opener or a form event.
+    // Only an address we opened or a link we saw followed can be restored.
+    restore_urls: HashMap<String, String>,
     ready: bool,
     active: Option<String>,
     attached: HashMap<String, String>,
@@ -132,7 +133,7 @@ impl Tabs {
             .map(|at| self.targets.remove(at));
         self.attached.remove(id);
         self.pinned.remove(id);
-        self.submitted.remove(id);
+        self.restore_urls.remove(id);
         self.claims.remove(id);
         self.borrowed.retain(|_, page| page != id);
         let panel = self.panel_tabs.remove(id).map(|tab| {
@@ -733,17 +734,6 @@ impl Living {
         json!({"active":state.active,"pages":pages})
     }
     async fn publish(&self) {
-        {
-            let mut tabs = self.tabs.lock().await;
-            let Tabs { submitted, targets, .. } = &mut *tabs;
-            submitted.retain(|id, allowed| {
-                !allowed.as_ref().is_some_and(|url| {
-                    targets
-                        .iter()
-                        .any(|target| target.target_id == *id && target.url == *url)
-                })
-            });
-        }
         let mut last = self.last_pages.lock().await;
         let pages = self.page_facts().await;
         if last.as_ref() != Some(&pages) {
@@ -774,7 +764,7 @@ impl Living {
             let mut tabs = self.tabs.lock().await;
             let current = &history["entries"][index as usize];
             if current["transitionType"] == "form_submit" {
-                tabs.submitted.insert(p.target.clone(), None);
+                tabs.restore_urls.remove(&p.target);
             }
             // A page can leave again in its load handler. Keep the title
             // Chrome reported at commit for that visit, even after a redirect.
@@ -1017,13 +1007,20 @@ impl Living {
             }
             "Page.frameRequestedNavigation" => {
                 if let Some(id) = &target
-                    && matches!(
-                        event.params["reason"].as_str(),
-                        Some("formSubmissionGet" | "formSubmissionPost")
-                    )
+                    && event.params["disposition"].as_str().is_none_or(|d| d == "currentTab")
                 {
-                    self.tabs.lock().await.submitted.insert(id.clone(), None);
-                    self.save_pages().await;
+                    match event.params["reason"].as_str() {
+                        Some("formSubmissionGet" | "formSubmissionPost") => {
+                            self.tabs.lock().await.restore_urls.remove(id);
+                            self.save_pages().await;
+                        }
+                        Some("anchorClick") if event.params["frameId"].as_str() == Some(id.as_str()) => {
+                            if let Some(url) = event.params["url"].as_str() {
+                                self.tabs.lock().await.restore_urls.insert(id.clone(), url.into());
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(target) = target
                     && let Some(url) = event.params["url"].as_str()
@@ -1456,10 +1453,7 @@ impl Living {
                     );
                 }
                 if url != "about:blank" {
-                    let _ = self
-                        .pipe
-                        .call("Page.navigate", json!({"url":url}), Some(&page.session))
-                        .await;
+                    let _ = self.navigate(&page, url).await;
                 }
             }
         }

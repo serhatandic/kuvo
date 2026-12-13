@@ -93,7 +93,7 @@ impl Tabs {
             .filter_map(|target| {
                 let id = &target.target_id;
                 let panel = self.panel_tabs.get(id);
-                let address = (!self.submitted.contains_key(id)
+                let address = (self.restore_urls.get(id) == Some(&target.url)
                     && ["http:", "https:", "file:"]
                         .iter()
                         .any(|prefix| target.url.starts_with(prefix)))
