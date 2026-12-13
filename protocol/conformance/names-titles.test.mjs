@@ -41,8 +41,15 @@ test("work names native accounts by plan and sign-in and retains an unknown prov
     ses_groknamed: "grok", ses_named0: "copilot", ses_named1: undefined, ses_named2: undefined,
   });
   const accounts = Object.fromEntries(answer.json.sessions.map(row => [row.session, row.account]));
+  const catalog = await request(listener, "GET", "kuvo/agents/api/integration", undefined, app);
+  assert.equal(catalog.status, 200, catalog.text);
+  const grok = catalog.json.data.find(row => row.id === "grok-cli").metadata;
+  assert.equal(grok.accountID, "default");
+  assert.ok(grok.plan == null);
+  assert.ok(grok.accountShortName?.trim());
+  assert.equal(grok.accountName, `Grok · ${grok.accountShortName}`);
   assert.deepEqual(accounts, {
-    ses_groknamed: { name:"Grok", title:"Grok · Plan not checked · Terminal account" },
+    ses_groknamed: { name: "Grok", title: grok.accountName, shortName: grok.accountShortName },
     ses_named0: { name: "GitHub Copilot", title: "Copilot" },
     ses_named1: { name: "Constructor Account", title: "Constructor Account" },
     ses_named2: { name: "New Provider", title: "New Provider · Work", label: "Work" },
