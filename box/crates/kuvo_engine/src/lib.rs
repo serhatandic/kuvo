@@ -119,7 +119,7 @@ pub use session_list::{
     SessionCatalog, rows::Rows,
 };
 pub use session_move::{
-    AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
+    AgentMove, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,

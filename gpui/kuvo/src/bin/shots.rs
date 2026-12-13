@@ -1127,6 +1127,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
+    Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
+    Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
+    Screen { slug: "c4-plans", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
+    Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "c3-rail-rented", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
     Screen { slug: "computer-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-recover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
@@ -1745,7 +1751,7 @@ fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 }
 /// Computers, build-server's page.
 fn site_computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build_server", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build_server", window, cx);
 }
 
 /// An area's row, picked: what its page shows.
@@ -2494,23 +2500,23 @@ fn queue_item_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 
 fn computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_devbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
 }
 
 fn computers_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_area(Area::Computers, window, cx);
+    workspace.show_in_computers("this", window, cx);
 }
 fn computer_this(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "this", window, cx);
+    pick(workspace, Area::Settings, "this", window, cx);
 }
 fn computer_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_studio", window, cx);
+    pick(workspace, Area::Settings, "computer:key_studio", window, cx);
 }
 fn computer_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_old", window, cx);
+    pick(workspace, Area::Settings, "computer:key_old", window, cx);
 }
 fn computer_shared(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build", window, cx);
 }
 /// The setup's account read again, as the window does once it's connected.
 fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -2557,7 +2563,7 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
 /// #5065: the rented sandbox's page.
 fn r5065_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_Sandbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_Sandbox", window, cx);
 }
 /// #5065: a conversation on the rented sandbox, opened while it's on standby: its last copy at
 /// once, and its box's words for waking it.
@@ -2607,7 +2613,7 @@ fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut 
 /// A rented sandbox's page, its Details open.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_ci-runner", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_ci-runner", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.open_details(cx));
     }
@@ -2676,13 +2682,34 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     account_read(workspace, cx);
     workspace.show_area(Area::Bots, window, cx);
 }
+/// Add a Computer where the box rents them: the two ways, a computer joining over both.
+/// Yearly, three Pro counted.
+fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| {
+            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
+            plans.set_count("pro", 3, cx);
+        });
+    }
+}
+fn c3_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "add", window, cx);
+}
+/// The rail's cloud with its card open: the offer, or yours once rented.
+fn c3_rail(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_area(Area::Sessions, window, cx);
+    workspace.open_kuvo_card(cx);
+}
 /// Add a Machine, its field waiting.
 fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "add", window, cx);
+    pick(workspace, Area::Settings, "add", window, cx);
 }
 /// Computers' page, as the window shows it.
 fn computers_page(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::computers::ComputersView>> {
-    workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())
+    workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())
 }
 fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
@@ -2703,7 +2730,7 @@ fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     }
 }
 fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_more_2", window, cx);
+    pick(workspace, Area::Settings, "computer:key_more_2", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
@@ -2790,7 +2817,7 @@ fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 fn computer_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computer_away(workspace, window, cx);
-    workspace.rail_pressed(Area::Computers, window, cx);
+    workspace.rail_pressed(Area::Settings, window, cx);
 }
 
 fn usage(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4830,6 +4857,12 @@ fn stage_reply_items(stand_in: &StandIn) {
     let first = "I checked #954 first: it's under way, and #820 is done, so the list is clear.";
     let mention = |needle: &str, number: u64| { let start = first.find(needle).unwrap(); json!({ "start": start, "end": start + needle.len(), "number": number }) };
     stand_in.work_queue_mention_fixture(first, json!([mention("#954", 954), mention("#820", 820)]));
+    let next = "Moved it to In progress. Next I'll take the composer changes.\n\n- Ready to try on a narrow screen: #237, #238, #239, #240, #241 and #242.";
+    let mentions: Vec<_> = (237..=242).zip(next.match_indices('#')).map(|(number, (start, _))| {
+        stand_in.work_item_fixture(&format!("wqi_{number}"), json!({ "owner": "ses_dark", "status": "in-review" }), None);
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(next, json!(mentions));
     stand_in.add_message("ses_dark", json!({
         "type": "user", "id": "msg_ri_u1", "time": { "created": NOW - 120_000.0 },
         "text": "Where are we on the polish items? Mark the slash commands one as in progress."
@@ -4840,7 +4873,7 @@ fn stage_reply_items(stand_in: &StandIn) {
         "content": [
             { "type": "text", "text": first },
             { "type": "tool", "id": "call_ri_q", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#954", "status": "in-progress" } } },
-            { "type": "text", "text": "Moved it to In progress. Next I'll take the composer changes." }
+            { "type": "text", "text": next }
         ]
     }));
     stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_ri_end", "time": { "created": NOW - 60_000.0 }, "outcome": "succeeded" }));
@@ -6230,6 +6263,7 @@ fn main() -> anyhow::Result<()> {
                 "computer-add-progress" => stand_in.adding_at("mac-mini", "copying"),
                 "computer-add-failed" => stand_in.adding_at("nowhere.example", "asking"),
                 "computer-add-done" => stand_in.adding_at("mac-mini", "done"),
+                "c3-add" => stand_in.adding_at("hetzner-box", "copying"),
                 "computer-add-cannot" => stand_in.cannot_add("Add and remove computers from Studio."),
                 _ => {}
             }
@@ -6237,7 +6271,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.more_computers(40);
             }
             // #5368 and #5112: the setup's account, its sandboxes, and its one update.
-            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
+            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") || screen.slug.starts_with("c4-") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
                     Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
@@ -6245,7 +6279,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
@@ -8145,7 +8179,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     home.read_at_once(cx);
                     if let Some(pairing) = pairing.clone() {
                         home.workspace().clone().update(cx, |workspace, cx| {
-                            workspace.show_area(Area::Computers, window, cx);
+                            workspace.show_in_computers("this", window, cx);
                             let mut switching = workspace.switching().cloned().expect("stand-in computers were read");
                             switching.pairing = pairing;
                             workspace.set_switching(Some(switching), cx);
@@ -8214,7 +8248,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
-                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(Area::Computers, window, cx)),
+                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx)),
                         "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_more_0", None, window, cx)),
                         "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
                         _ => {}

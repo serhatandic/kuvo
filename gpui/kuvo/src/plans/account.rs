@@ -10,7 +10,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use super::{Account, Held, long_day, per, sign_in::Sheet};
+use super::{Account, Held, long_day, sign_in::Sheet};
 
 pub enum AccountEvent {
     /// Computers › Plans.
@@ -90,6 +90,7 @@ impl AccountView {
             self.account.clone(),
             title,
             "We’ll email you a code. When you enter it, we’ll sign you in or create an account if you’re new.",
+            None,
             cx,
             |this, _, cx| {
                 this.sign_in = None;
@@ -214,9 +215,7 @@ impl AccountView {
                 let subscription = id.as_deref().and_then(|id| account.subscription(id)).cloned();
                 let mut parts = Vec::new();
                 if let Some(subscription) = &subscription {
-                    if let crate::areas::Reading::Ready(availability) = &account.availability {
-                        parts.push(format!("{} {}", super::money(availability.licence.cents(subscription.billing), &availability.licence.currency), per(subscription.billing)));
-                    }
+                    parts.extend(account.licence_price(subscription.billing));
                     parts.extend(subscription.period_end.as_deref().and_then(long_day).map(|day| format!("renews {day}")));
                 }
                 parts.push("covers you on all your computers".into());

@@ -6,6 +6,7 @@ use std::{fs, io, path::Path, time::Duration};
 use kuvo_store::{files, home::Home};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::{
     fleet::{self, Candidate, Fetcher},
@@ -44,6 +45,8 @@ const FEED: &str = "keeper-feed.json";
 const FEED_FAILURE: &str = "keeper-feed-failure.json";
 const UNREACHABLE_MS: i64 = 10 * 60_000;
 const CHECK_NOW: &str = "keeper-check-now";
+const PEER_CHECK: &str = "keeper-check-peer";
+const PEER_INTERVAL: Duration = Duration::from_secs(60);
 /// The updater that last read and verified the feed by itself.
 const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
@@ -145,6 +148,27 @@ fn read_feed(home: &Home, keys: &[String]) -> Option<Candidate> {
 
 pub fn request_check(home: &Home) -> io::Result<()> {
     files::write_secret(&home.run().join(CHECK_NOW), b"")
+}
+
+/// One empty marker for all peers. Older keepers ignore it. A hint supplies
+/// nothing to the release verifier and never asks the app to retry.
+pub fn nudge(home: &Home) -> io::Result<()> {
+    let path = home.run().join(PEER_CHECK);
+    if !path.try_exists()? {
+        files::write_atomic_unflushed(&path, b"")?;
+    }
+    Ok(())
+}
+
+/// A regular check also covers pending hints. Consume the marker before the
+/// request so hints arriving during it can prompt a check in the next minute.
+fn take_peer_check(path: &Path, now: Instant, after: &mut Instant, regular: bool) -> bool {
+    if (!regular && now < *after) || !path.exists() {
+        return false;
+    }
+    *after = now + PEER_INTERVAL;
+    let _ = fs::remove_file(path);
+    true
 }
 
 pub fn progress(home: &Home) -> Option<String> {
@@ -1006,9 +1030,11 @@ impl Updater {
 
     async fn feed_loop(&self) {
         let home = &self.home;
+        let peer_check = home.run().join(PEER_CHECK);
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         files.set_files(vec![
             home.run().join(CHECK_NOW),
+            peer_check.clone(),
             home.run().join("off"),
             home.run().join("paused"),
             home.run().join("stopped"),
@@ -1018,6 +1044,7 @@ impl Updater {
             home.root().join("backup/restoring"),
         ]);
         let mut next = tokio::time::Instant::now();
+        let mut peer_after = next;
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 31;
         let mut backoff = CHECK;
         let mut last_channel = channel(home, &self.keys).map(|channel| channel.url);
@@ -1032,9 +1059,11 @@ impl Updater {
                 backoff = CHECK;
             }
             let manual = home.run().join(CHECK_NOW).exists();
-            if (manual || tokio::time::Instant::now() >= next)
-                && !home.root().join("backup/restoring").exists()
-            {
+            let now = Instant::now();
+            let regular = manual || now >= next;
+            let restoring = home.root().join("backup/restoring").exists();
+            let nudged = !restoring && take_peer_check(&peer_check, now, &mut peer_after, regular);
+            if !restoring && (regular || nudged) {
                 if fleet::stopped(home) {
                     if let Err(error) = update_status::note_last(
                         home,
@@ -1052,7 +1081,10 @@ impl Updater {
                         Ok(()) => backoff = CHECK,
                         Err(error) => {
                             eprintln!("Checking Kuvo's release: {error}");
-                            backoff = (backoff * 2).min(Duration::from_secs(30 * 60));
+                            // An extra check must never push the regular check back.
+                            if regular {
+                                backoff = (backoff * 2).min(Duration::from_secs(30 * 60));
+                            }
                             let at = kuvo_store::now_ms();
                             let round = at.to_string();
                             let _ = update_status::note_check(
@@ -1072,13 +1104,20 @@ impl Updater {
                     }
                     let _ = files::remove_file_synced(&home.run().join(CHECKING));
                 }
-                next = tokio::time::Instant::now() + backoff + Duration::from_secs(jitter);
-            } else if tokio::time::Instant::now() >= next {
+                if regular {
+                    next = tokio::time::Instant::now() + backoff + Duration::from_secs(jitter);
+                }
+            } else if now >= next {
                 next = tokio::time::Instant::now() + CHECK;
             }
+            let wake = if now < peer_after && peer_check.exists() {
+                next.min(peer_after)
+            } else {
+                next
+            };
             tokio::select! {
                 _ = files.changed() => {},
-                _ = tokio::time::sleep_until(next) => {},
+                _ = tokio::time::sleep_until(wake) => {},
             }
         }
     }
@@ -1157,6 +1196,28 @@ impl Updater {
 #[cfg(test)]
 mod tests {
     use super::{RELEASES, public_feed};
+
+    #[test]
+    fn a_flood_leaves_one_check_pending_until_the_next_minute() {
+        use super::{Duration, Home, Instant, PEER_CHECK, nudge, take_peer_check};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        let marker = home.run().join(PEER_CHECK);
+        let start = Instant::now();
+        let mut after = start;
+        let mut checks = Vec::new();
+        for second in 0..120 {
+            nudge(&home).unwrap();
+            let now = start + Duration::from_secs(second);
+            if take_peer_check(&marker, now, &mut after, false) {
+                checks.push(second);
+            }
+        }
+        assert_eq!(checks, [0, 60]);
+        let next = start + Duration::from_secs(120);
+        assert!(take_peer_check(&marker, next, &mut after, false));
+        assert!(!marker.exists());
+    }
 
     #[test]
     fn a_beta_reads_the_beta_tag_and_a_release_reads_the_latest() {

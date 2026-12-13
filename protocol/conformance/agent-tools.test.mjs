@@ -196,7 +196,7 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
   const cancels = () => lab.agents.sent("session/cancel").length;
   const busy = await send("ses_busy", "Check this now.");
   assert.equal(busy.status, 200, busy.text);
-  assert.equal(busy.json.delivery, "steered", busy.text);
+  assert.equal(busy.json.delivery, "queued", busy.text);
   // ACP has no mid-turn steering receipt. Send Now selects the next input but
   // must not interrupt Grok's current prompt.
   assert.equal(heard("Check this now.").length, 0);

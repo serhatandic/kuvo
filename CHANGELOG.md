@@ -7,12 +7,22 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
+- Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
+- If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
+- When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
+- When one computer prepares an update, your other computers check for it right away.
+- A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
+- Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.
+- Adding a computer offers two ways: connect one of yours, or get one from Kuvo. A cloud button in the rail shows the plans, and once you rent a computer it lists the ones you rent. The offer at the sidebar’s foot can be closed for good, and checkout shows what you’re buying.
+- Plans shows each size with its specs, its own count and its own button, so you can get up to ten at once. Changing a sandbox's plan uses the same cards, and Resubscribe brings back the same computer with its data; a plan that ended over a failed payment offers Update Payment instead.
+- An ended plan's export line turns red only on its last day.
+- A rented computer kept past its export window because it's still your main computer says so, and to open Kuvo on your Mac, instead of a day already gone.
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
 - Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
 

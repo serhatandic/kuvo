@@ -95,6 +95,10 @@ pub struct Cloud {
     pub checkout: &'static str,
     /// The checkouts asked for, by plan (or `licence`), and those let go.
     pub holds: Vec<String>,
+    /// How many each checkout asked for (one where it said none).
+    pub counts: Vec<u64>,
+    /// The ended sandboxes checkouts were for, to bring back (`resubscribe`).
+    pub resubscribed: Vec<String>,
     pub released: Vec<String>,
     /// The subscriptions cancelled, changed (to which plan), and the waitlists joined.
     pub cancelled: Vec<String>,
@@ -120,6 +124,38 @@ fn words(plan: &str) -> (&'static str, &'static [&'static str]) {
         "pro" => ("A faster sandbox and the work licence, for commercial work and parallel agents.", &["Everything in Starter", "Twice the CPUs and memory", "Work licence included"]),
         _ => ("A heavy sandbox for big repos, long builds and full bot teams.", &["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"]),
     }
+}
+
+/// What the box says into the plans for Plans to draw (`rental_shown::say_plans` there), as it
+/// says them for these prices: dollars, ten months' price for a year.
+fn say_plans(availability: &mut Value, rented: u64) {
+    let money = |cents: u64| {
+        let digits = (cents / 100).to_string();
+        let whole: String = digits.chars().enumerate().flat_map(|(at, digit)| (at > 0 && (digits.len() - at) % 3 == 0).then_some(',').into_iter().chain([digit])).collect();
+        if cents % 100 == 0 { format!("${whole}") } else { format!("${whole}.{:02}", cents % 100) }
+    };
+    for plan in availability["plans"].as_array_mut().into_iter().flatten() {
+        let name = plan["name"].as_str().unwrap_or_default().to_owned();
+        let billed = |cents: u64, per: &str, short: &str, word: &str, under: String| json!({
+            "price": money(cents), "per": per, "under": under,
+            "buy": (1..=10u64).map(|n| if n == 1 { format!("Get {name}") } else { format!("Get {n} {name} · {}{short}", money(cents * n)) }).collect::<Vec<_>>(),
+            "totals": (1..=10u64).map(|n| format!("{} {word}", money(cents * n))).collect::<Vec<_>>(),
+        });
+        let (monthly, yearly) = (plan["monthlyCents"].as_u64().unwrap_or_default(), plan["yearlyCents"].as_u64().unwrap_or_default());
+        let (cpus, memory, disk) = (plan["cpus"].as_u64().unwrap_or_default(), plan["memoryGb"].as_u64().unwrap_or_default(), plan["diskGb"].as_u64().unwrap_or_default());
+        plan["shown"] = json!({
+            "monthly": billed(monthly, "/ month", "/mo", "a month", "Billed monthly, cancel anytime".into()),
+            "yearly": billed(yearly, "/ year", "/yr", "a year", format!("{} a month, billed yearly", money(yearly / 12))),
+            "specs": [{ "label": "CPUs", "value": cpus.to_string() }, { "label": "Memory", "value": format!("{memory} GB") }, { "label": "Disk", "value": format!("{disk} GB") }],
+            "size": format!("{cpus} CPUs · {memory} GB memory · {disk} GB disk"),
+        });
+    }
+    let licence = &availability["licence"];
+    availability["licenceShown"] = json!({ "name": licence["name"], "monthly": format!("{} a month", money(licence["monthlyCents"].as_u64().unwrap_or_default())), "yearly": format!("{} a year", money(licence["yearlyCents"].as_u64().unwrap_or_default())),
+        "monthlyShort": format!("{}/mo", money(licence["monthlyCents"].as_u64().unwrap_or_default())), "yearlyShort": format!("{}/yr", money(licence["yearlyCents"].as_u64().unwrap_or_default())) });
+    availability["from"] = json!("$19 a month");
+    availability["saving"] = json!("2 months free");
+    availability["room"] = json!(5u64.saturating_sub(rented).min(10));
 }
 
 impl Cloud {
@@ -151,9 +187,14 @@ impl Cloud {
         if !self.no_words {
             licence["available"] = json!(!self.paused);
         }
-        json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
+        let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
             "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
-            "licence": licence })
+            "licence": licence });
+        if !self.no_words {
+            let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };
+            say_plans(&mut availability, rented);
+        }
+        availability
     }
 
     fn subscriptions(&self) -> Vec<Value> {
@@ -183,12 +224,60 @@ impl Cloud {
                 rental["subscriptionId"] = json!(format!("sub_{}", sandbox.name));
                 rental["renews"] = json!(sandbox.renews);
                 rental["status"] = json!("active");
+                self.say_rental(sandbox, &mut rental);
                 if let (Some(rental), Some(said)) = (rental.as_object_mut(), sandbox.said.as_object()) {
                     rental.extend(said.clone());
                 }
                 (sandbox.key.clone(), rental)
             })
             .collect()
+    }
+
+    /// What the box says of a rented computer's plan for its page (`rental_shown::say_plan`
+    /// there): its price and renewal, what needs doing, cancelling it, its size. Not for an ended
+    /// or granted plan, which say their own.
+    fn say_rental(&self, sandbox: &Sandbox, rental: &mut Value) {
+        let (cpus, memory, disk) = size(sandbox.plan);
+        rental["size"] = json!(format!("{cpus} CPUs · {memory} GB memory · {disk} GB disk"));
+        if sandbox.state == "ended" || sandbox.said.get("banner").is_some() || sandbox.said.get("grant").is_some() {
+            return;
+        }
+        let availability = self.availability();
+        let offer = |plan: &str| availability["plans"].as_array().and_then(|plans| plans.iter().find(|offer| offer["id"] == plan)).cloned().unwrap_or_default();
+        let name = |plan: &str| offer(plan)["name"].as_str().map(str::to_owned).unwrap_or_else(|| plan.to_owned());
+        let plan = offer(sandbox.plan);
+        let price = plan["shown"][sandbox.billing]["totals"][0].as_str().map(str::to_owned);
+        let title = price.map_or_else(|| name(sandbox.plan), |price| format!("{} · {price}", name(sandbox.plan)));
+        let mut words = Vec::new();
+        if sandbox.pending.0.is_some() || sandbox.pending.1.is_some() {
+            let to = name(sandbox.pending.0.unwrap_or(sandbox.plan));
+            words.push(match sandbox.pending.1 {
+                Some(billing) => format!("Changes to {to}, billed {billing}, at renewal"),
+                None => format!("Changes to {to} at renewal"),
+            });
+        }
+        let renews = crate::plans::long_day(sandbox.renews);
+        words.extend(renews.as_ref().map(|day| format!("Renews {day}")));
+        if plan["includesLicence"] == true {
+            words.push("includes your work licence".into());
+        }
+        let words = words.join(" · ");
+        let mut chars = words.chars();
+        let words: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+        rental["planLine"] = json!({ "title": title, "words": words });
+        let billing = |title: &str, words: &str| json!({ "title": title, "words": words, "billingLabel": "Open Billing" });
+        match sandbox.state {
+            "renewal_failed" => rental["notice"] = billing("Its renewal didn’t go through", "Update your payment method before it’s paused."),
+            "paused" => rental["notice"] = billing("It’s paused", "Its renewal wasn’t paid. Pay it to start it again."),
+            "failed" => rental["notice"] = json!({ "title": "It couldn’t be made", "words": "" }),
+            _ => {}
+        }
+        let computer = sandbox.row.get("name").and_then(Value::as_str).unwrap_or(&sandbox.name).to_owned();
+        let (message, line) = match &renews {
+            Some(day) => (format!("It keeps working until {day}, then it and everything on it are deleted."), format!("It keeps working until {day}, then it’s deleted.")),
+            None => ("It keeps working until the end of what you paid for, then it and everything on it are deleted.".to_owned(), "It keeps working until the end of what you paid for, then it’s deleted.".to_owned()),
+        };
+        rental["cancel"] = json!({ "label": "Cancel Sandbox", "title": format!("Cancel {computer}?"), "message": message, "heading": "Cancel this sandbox", "line": line });
     }
 
     /// Its answer to `method route`, if it's one of the account's routes; `true`: your computers
@@ -239,6 +328,8 @@ impl Cloud {
             ("POST", "holds") => {
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
                 self.holds.push(plan.clone());
+                self.counts.push(body["count"].as_u64().unwrap_or(1));
+                self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
                 ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) })), false)
             }
             ("POST", "licence/checkout") => {

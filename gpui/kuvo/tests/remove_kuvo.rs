@@ -36,8 +36,8 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entit
         workspace.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-computers");
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
+    click(cx, "rail-settings");
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
     (workspace, page, cx)
 }
 
@@ -79,7 +79,7 @@ fn ready(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<boo
 fn neither_choice_is_picked_until_one_is_and_keep_data_goes_to_that_computer(cx: &mut TestAppContext) {
     let (stand_in, devbox) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
-    click(cx, "computers-row-key_devbox");
+    click(cx, "settings-computer-key_devbox");
     click(cx, "action-remove-button");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-keep") && shown(cx, "remove-kuvo-all"));
@@ -104,7 +104,7 @@ fn neither_choice_is_picked_until_one_is_and_keep_data_goes_to_that_computer(cx:
 fn all_data_with_uncommitted_work_waits_for_its_box_ticked(cx: &mut TestAppContext) {
     let (stand_in, devbox) = removing(true);
     let (_, page, cx) = open(cx, stand_in);
-    click(cx, "computers-row-key_devbox");
+    click(cx, "settings-computer-key_devbox");
     click(cx, "action-remove-button");
     assert!(shown(cx, "remove-kuvo-uncommitted"), "the uncommitted work is listed before any choice");
     assert!(shown(cx, "remove-kuvo-copy-0") && shown(cx, "remove-kuvo-copy-1"), "another computer's paths are copied, not opened");
@@ -125,7 +125,7 @@ fn all_data_with_uncommitted_work_waits_for_its_box_ticked(cx: &mut TestAppConte
 fn the_main_computer_says_its_role_moves_first(cx: &mut TestAppContext) {
     let (stand_in, _) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
-    click(cx, "computers-row-this");
+    click(cx, "settings-computer-here");
     click(cx, "action-remove-button");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-main"));
@@ -167,7 +167,7 @@ fn the_advanced_tab_opens_the_same_sheet(cx: &mut TestAppContext) {
         .expect("Settings");
     settings.update(cx, |view, cx| view.act(kuvo::settings::Act::RemoveKuvo, cx));
     cx.run_until_parked();
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-main"), "this Mac's own sheet");
 }
@@ -195,7 +195,7 @@ fn a_rented_sandbox_is_cancelled_never_removed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // (The page of the computer the tab is for: here the stand-in's own, which has no plan of
     // the account's to cancel, so its page alone.)
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), kuvo::computers::Shown::This);
     assert_eq!(page.read_with(cx, |page, _| page.confirm_words()), None);
 

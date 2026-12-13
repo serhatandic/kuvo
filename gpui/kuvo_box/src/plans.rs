@@ -90,6 +90,98 @@ pub struct PlanOffer {
     /// The plan Plans raises as the one to pick.
     #[serde(default)]
     pub recommended: bool,
+    /// How Plans says it, as the box words it (none from a box before counts).
+    #[serde(default)]
+    pub shown: Option<PlanShown>,
+}
+
+/// A plan as Plans says it, worded by the box.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanShown {
+    pub monthly: Billed,
+    pub yearly: Billed,
+    /// Its specs as rows, only those the service gives.
+    #[serde(default)]
+    pub specs: Vec<Spec>,
+    /// Its size in one line ("4 CPUs · 8 GB memory · 80 GB disk").
+    #[serde(default)]
+    pub size: Option<String>,
+}
+
+impl PlanShown {
+    pub fn billed(&self, billing: Billing) -> &Billed {
+        match billing {
+            Billing::Monthly => &self.monthly,
+            Billing::Yearly => &self.yearly,
+        }
+    }
+}
+
+/// A plan's price for one billing, as the box words it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Billed {
+    /// "$49".
+    pub price: String,
+    /// "/ month".
+    pub per: String,
+    /// The line under it ("Billed monthly, cancel anytime").
+    pub under: String,
+    /// Its buy button's label for one, two… of it.
+    #[serde(default)]
+    pub buy: Vec<String>,
+    /// What one, two… of it cost ("$98 a month").
+    #[serde(default)]
+    pub totals: Vec<String>,
+}
+
+impl Billed {
+    /// Its buy button's label for `count` of it.
+    pub fn buy(&self, count: u32) -> Option<&str> {
+        self.buy.get((count as usize).checked_sub(1)?).map(String::as_str)
+    }
+
+    /// What `count` of it cost.
+    pub fn total(&self, count: u32) -> Option<&str> {
+        self.totals.get((count as usize).checked_sub(1)?).map(String::as_str)
+    }
+}
+
+/// One spec of a plan: what it is, how much.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Spec {
+    pub label: String,
+    pub value: String,
+}
+
+/// The work licence as Plans says it, worded by the box.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenceShown {
+    pub name: String,
+    /// "$9 a month".
+    pub monthly: String,
+    pub yearly: String,
+    /// "$9/mo".
+    pub monthly_short: String,
+    pub yearly_short: String,
+}
+
+impl LicenceShown {
+    pub fn price(&self, billing: Billing) -> &str {
+        match billing {
+            Billing::Monthly => &self.monthly,
+            Billing::Yearly => &self.yearly,
+        }
+    }
+
+    pub fn short(&self, billing: Billing) -> &str {
+        match billing {
+            Billing::Monthly => &self.monthly_short,
+            Billing::Yearly => &self.yearly_short,
+        }
+    }
 }
 
 /// The work licence on its own: its price, and whether it can be picked now.
@@ -123,6 +215,19 @@ pub struct Availability {
     pub licence: LicenceOffer,
     #[serde(default)]
     pub sandbox_limit: Option<u32>,
+    /// The licence as Plans says it (none from a box before counts).
+    #[serde(default)]
+    pub licence_shown: Option<LicenceShown>,
+    /// The lowest price on sale ("$19 a month").
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The year's saving ("2 months free").
+    #[serde(default)]
+    pub saving: Option<String>,
+    /// How many more sandboxes the account can rent now, as the box counts them (none while it
+    /// doesn't know what the account has).
+    #[serde(default)]
+    pub room: Option<u32>,
 }
 
 impl Availability {
@@ -260,6 +365,41 @@ pub struct Rental {
     pub export: Option<Export>,
     #[serde(default)]
     pub grant: Option<Grant>,
+    /// Its plan as its page says it (price, renewal), what needs doing about it, cancelling it and
+    /// its size, as its box words them.
+    #[serde(default)]
+    pub plan_line: Option<Grant>,
+    #[serde(default)]
+    pub notice: Option<RentalNotice>,
+    #[serde(default)]
+    pub cancel: Option<RentalCancel>,
+    #[serde(default)]
+    pub size: Option<String>,
+}
+
+/// What needs doing about a rented computer: its title and words, and the label of the billing
+/// action that does it, where one does.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RentalNotice {
+    pub title: String,
+    #[serde(default)]
+    pub words: String,
+    #[serde(default)]
+    pub billing_label: Option<String>,
+}
+
+/// Cancelling a rented computer: its row's heading and line, its button's label, and the question
+/// that confirms it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RentalCancel {
+    pub label: String,
+    pub title: String,
+    pub message: String,
+    #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
+    pub line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -298,6 +438,9 @@ pub struct Banner {
     pub export_note: Option<String>,
     #[serde(default)]
     pub resubscribe_label: Option<String>,
+    /// Update Payment where its subscription is unpaid or paused: paying it brings it back.
+    #[serde(default)]
+    pub billing_label: Option<String>,
     /// Said under its computer's name on its page, in red: only its last days.
     #[serde(default)]
     pub heading: Option<String>,
@@ -366,11 +509,23 @@ pub struct Subscription {
     pub billing: Billing,
     #[serde(default)]
     pub period_end: Option<String>,
+    /// Its first sandbox (a service before several per checkout: its only one).
     #[serde(default)]
     pub sandbox: Option<Rental>,
+    /// Every sandbox it bills: one checkout can buy several (none from a service before that).
+    #[serde(default)]
+    pub sandboxes: Vec<Rental>,
     /// An admin's grant: managed outside billing, nothing to renew, change or cancel.
     #[serde(default)]
     pub granted: bool,
+}
+
+impl Subscription {
+    /// Every sandbox it bills, as the service lists them (else its one).
+    pub fn rentals(&self) -> impl Iterator<Item = &Rental> {
+        let listed = !self.sandboxes.is_empty();
+        self.sandboxes.iter().chain(self.sandbox.iter().filter(move |_| !listed))
+    }
 }
 
 /// Whether the work licence is held (`GET kuvo/account/licence`): bought on its own
@@ -448,15 +603,24 @@ impl BoxClient {
         self.nothing(&Request::delete(format!("kuvo/account/sessions/{id}")))
     }
 
-    /// Holds a sandbox of `plan` and opens its checkout.
-    pub fn hold(&self, plan: &str, billing: Billing) -> Result<Checkout> {
+    /// Holds `count` sandboxes of `plan` and opens their one checkout, or brings the ended sandbox
+    /// `resubscribe` back. One is sent as no count, so a box from before counts still takes it.
+    pub fn hold(&self, plan: &str, billing: Billing, count: u32, resubscribe: Option<&str>) -> Result<Checkout> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Answer {
             id: String,
             checkout_url: String,
         }
-        let answer: Answer = self.value(&Request::post("kuvo/account/holds", json!({ "plan": plan, "billing": billing.id() })))?;
+        let mut body = json!({ "plan": plan, "billing": billing.id() });
+        if count > 1 {
+            body["count"] = json!(count);
+        }
+        // (An ended sandbox brought back, with its machine and data, instead of a new one.)
+        if let Some(sandbox) = resubscribe {
+            body["resubscribe"] = json!(sandbox);
+        }
+        let answer: Answer = self.value(&Request::post("kuvo/account/holds", body))?;
         Ok(Checkout { id: answer.id, url: answer.checkout_url })
     }
 
@@ -550,6 +714,14 @@ mod tests {
         assert!(!pro.price.launch_price && !said.licence.launch_price, "no launch price unless the box says so");
         let launch: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Starter","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
         assert!(!launch.open() && launch.plan("starter").unwrap().price.launch_price && launch.licence.launch_price);
+    }
+
+    #[test]
+    fn a_subscription_billing_several_lists_each_and_one_from_before_lists_its_one() {
+        let several: Subscription = serde_json::from_str(r#"{"id":"sub_1","kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":{"id":"sb_1","plan":"pro","state":"ready"},"sandboxes":[{"id":"sb_1","plan":"pro","state":"ready"},{"id":"sb_2","plan":"pro","state":"starting"}]}"#).unwrap();
+        assert_eq!(several.rentals().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_1", "sb_2"]);
+        let before: Subscription = serde_json::from_str(r#"{"id":"sub_2","kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":{"id":"sb_3","plan":"pro","state":"ready"}}"#).unwrap();
+        assert_eq!(before.rentals().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_3"]);
     }
 
     #[test]

@@ -350,7 +350,7 @@ impl Navigation {
         if matches!(source, "box/crates/kuvo_peers/src/manage.rs" | COMPUTER_WORDS) {
             return vec![
                 "Sidebar".into(),
-                self.area("Computers"),
+                self.area("Settings"),
                 "{computer}".into(),
             ];
         }
@@ -441,8 +441,9 @@ impl Navigation {
                     sidebar("Settings")
                 }
             }
-            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "fleet.rs" => {
-                sidebar("Computers")
+            // (Your computers are listed in Settings, each its own page.)
+            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_rental.rs" | "fleet.rs" => {
+                sidebar("Settings")
             }
             "bots" | "bot_face.rs" => sidebar("Bots"),
             "queue" => sidebar("Queue"),
@@ -464,7 +465,6 @@ impl Navigation {
             ],
             "areas.rs" if function == "bots_rows" => sidebar("Bots"),
             "areas.rs" if function == "queue_rows" => sidebar("Queue"),
-            "areas.rs" if function == "computer_rows" => sidebar("Computers"),
             "conversation.rs"
             | "conversation"
             | "composer"
@@ -971,7 +971,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             if by_section {
                 self.section = name_of(&arm.pat);
             }
-            if self.source.ends_with("/computers.rs") && self.function == "item" {
+            if self.source.ends_with("/computers.rs") && self.function == "item_body" {
                 if let Pat::Struct(p) = &arm.pat
                     && p.path.segments.last().is_some_and(|s| s.ident == "AddFoot")
                 {
