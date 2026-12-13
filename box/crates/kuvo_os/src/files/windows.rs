@@ -397,14 +397,18 @@ pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
 }
 
 pub fn open_payload(path: &Path) -> io::Result<File> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        GetFileInformationByHandle,
-    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    single_file(file)
+}
+
+fn single_file(file: File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+    };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file is open and info is valid writable storage for its metadata.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
@@ -598,11 +602,11 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
-    use std::{os::windows::fs::MetadataExt, path::Component};
+    use std::path::Component;
     use windows_sys::Win32::{
         Foundation::ERROR_SHARING_VIOLATION,
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
             FILE_READ_ATTRIBUTES, FileDispositionInfo,
         },
     };
@@ -624,11 +628,8 @@ pub fn remove_idle_file(
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(false),
         result => result?,
     };
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || &opened_file_stamp(&file)? != expected
-    {
+    let file = single_file(file)?;
+    if &opened_file_stamp(&file)? != expected {
         return Ok(false);
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };

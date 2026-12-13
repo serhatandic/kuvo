@@ -546,61 +546,82 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
+    remove_after_check(anchor, relative, expected, idle)
+}
+
+fn remove_after_check(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+) -> io::Result<bool> {
     use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
     use std::path::Component;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut parent = rfs::open(anchor, flags | OFlags::DIRECTORY, Mode::empty())?;
-    let mut parts = relative.components().peekable();
-    loop {
-        let Some(Component::Normal(name)) = parts.next() else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        if parts.peek().is_some() {
-            parent = rfs::openat(&parent, name, flags | OFlags::DIRECTORY, Mode::empty())?;
-            continue;
+    let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let open_parent = || -> io::Result<_> {
+        let directory = flags | OFlags::DIRECTORY;
+        let mut parent = rfs::open(anchor, directory, Mode::empty())?;
+        for part in relative.parent().ok_or(io::ErrorKind::InvalidInput)?.components() {
+            let Component::Normal(part) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            parent = rfs::openat(&parent, part, directory, Mode::empty())?;
         }
-        let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
-            Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
-        };
-        let meta = open(name)?.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || &stamp(&meta) != expected
-            || !idle(&anchor.join(relative), expected)?
+        Ok(parent)
+    };
+    let parent = open_parent()?;
+    let pinned = rfs::fstat(&parent)?;
+    // An open directory descriptor survives a move outside the downloads tree.
+    // Walk again after each process scan, which can take appreciable time.
+    let still_here = || -> io::Result<bool> {
+        let current = rfs::fstat(open_parent()?)?;
+        Ok(current.st_dev == pinned.st_dev && current.st_ino == pinned.st_ino)
+    };
+    let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
+        Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
+    };
+    let meta = open(name)?.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || &stamp(&meta) != expected
+        || !idle(&anchor.join(relative), expected)?
+    {
+        return Ok(false);
+    }
+    // Unix unlinks by name. Claim this entry under a private random name first,
+    // so a writer reopening the original name cannot lose the new file. Recheck
+    // the claimed inode and its users. Restore without replacing on any doubt.
+    use std::io::Read;
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    let private = format!(".kuvo-remove-{}", hex::encode(nonce));
+    let move_entry = |from: &std::ffi::OsStr, to: &std::ffi::OsStr| {
+        rfs::renameat_with(&parent, from, &parent, to, rfs::RenameFlags::NOREPLACE)
+    };
+    if !still_here()? {
+        return Ok(false);
+    }
+    move_entry(name, private.as_ref())?;
+    let remove = || -> io::Result<bool> {
+        let moved = open(private.as_ref())?.metadata()?;
+        let mut after = stamp(&moved);
+        after.changed_ns = expected.changed_ns; // rename changes ctime
+        if !moved.is_file() || moved.nlink() != 1 || &after != expected
+            || !idle(&anchor.join(relative).with_file_name(&private), expected)?
         {
             return Ok(false);
         }
-        // Unix unlinks by name. Claim this entry under a private random name first,
-        // so a writer reopening the original name cannot lose the new file. Recheck
-        // the claimed inode and its users. Restore without replacing on any doubt.
-        use std::io::Read;
-        let mut nonce = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-        let private = format!(".kuvo-remove-{}", hex::encode(nonce));
-        let move_entry = |from: &std::ffi::OsStr, to: &std::ffi::OsStr| {
-            rfs::renameat_with(&parent, from, &parent, to, rfs::RenameFlags::NOREPLACE)
-        };
-        move_entry(name, private.as_ref())?;
-        let remove = || -> io::Result<bool> {
-            let moved = open(private.as_ref())?.metadata()?;
-            let mut after = stamp(&moved);
-            after.changed_ns = expected.changed_ns; // rename changes ctime
-            if !moved.is_file() || moved.nlink() != 1 || &after != expected
-                || !idle(&anchor.join(relative).with_file_name(&private), expected)?
-            {
-                return Ok(false);
-            }
-            let now = rfs::statat(&parent, private.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
-            if now.st_dev as u64 != meta.dev() || now.st_ino != meta.ino() {
-                return Ok(false);
-            }
-            rfs::unlinkat(&parent, private.as_str(), AtFlags::empty())?;
-            Ok(true)
-        };
-        let result = remove();
-        if !matches!(result, Ok(true)) {
-            move_entry(private.as_ref(), name)?;
+        let now = open(private.as_ref())?.metadata()?;
+        if now.nlink() != 1 || stamp(&now) != stamp(&moved) || !still_here()? {
+            return Ok(false);
         }
-        return result;
+        rfs::unlinkat(&parent, private.as_str(), AtFlags::empty())?;
+        Ok(true)
+    };
+    let result = remove();
+    if !matches!(result, Ok(true)) {
+        move_entry(private.as_ref(), name)?;
     }
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -668,4 +689,26 @@ fn idle(_: &Path, expected: &super::FileStamp) -> io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[test]
+fn moved_download_folder_is_not_cleaned_through_a_pinned_descriptor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
+    let folder = home.join("browser/downloads");
+    let outside = home.join("outside");
+    fs::create_dir_all(&folder).unwrap();
+    let name = Path::new("browser/downloads/report");
+    fs::write(home.join(name), "mine").unwrap();
+    let expected = file_stamp(&home.join(name)).unwrap();
+    let result = remove_after_check(home, name, &expected, |path, _| {
+        if path != home.join(name) {
+            // A folder move during the second open-file check.
+            fs::rename(&folder, &outside)?;
+            fs::create_dir(&folder)?;
+        }
+        Ok(true)
+    });
+    assert!(!matches!(result, Ok(true)));
+    assert_eq!(fs::read(outside.join("report")).unwrap(), b"mine");
 }
