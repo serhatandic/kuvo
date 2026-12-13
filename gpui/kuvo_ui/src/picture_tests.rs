@@ -95,9 +95,9 @@ fn decoded(cx: &mut VisualTestContext) -> Vec<(u64, Arc<RenderImage>)> {
         cx.global::<Pictures>()
             .entries
             .iter()
-            .filter_map(|(key, entry)| match key {
-                Key::Bytes(id) => entry.decoded.clone().map(|decoded| (*id, decoded)),
-                Key::File(_) => None,
+            .filter_map(|(key, entry)| match (key, &entry.state) {
+                (Key::Bytes(id), super::State::Ready(Ok(decoded))) => Some((*id, decoded.clone())),
+                _ => None,
             })
             .collect()
     })
@@ -217,4 +217,64 @@ fn a_cached_view_keeps_its_pictures_while_it_shows_them(cx: &mut TestAppContext)
         }
         assert!(cx.update(|_, cx| Pictures::held(cx)) <= BUDGET + 2 * EACH * DECODED);
     }
+}
+
+#[gpui::test]
+fn switching_away_before_decode_finishes_still_counts_the_pixels(cx: &mut TestAppContext) {
+    const TILE: usize = 64 * 64 * 4;
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        Pictures::set_budget(2 * TILE, cx);
+    });
+    let mut all = vec![vec![]];
+    all.extend((1..=12).map(|i| vec![bmp(64, 64, i)]));
+    let (view, cx) = cx.add_window_view(|_, _| Conversations { all, open: 0, plain: false });
+    settle(cx);
+    for i in 1..=12 {
+        // Draw once and switch back to text before the executor can publish the decode.
+        cx.update(|window, cx| {
+            view.update(cx, |view, _| view.open = i);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |view, cx| {
+                view.open = 0;
+                cx.notify();
+            });
+        });
+        settle(cx);
+        let held = cx.update(|_, cx| Pictures::held(cx));
+        assert!((TILE..=2 * TILE).contains(&held), "{held} bytes after leaving picture {i} before it decoded");
+    }
+    // The most recent picture can still be drawn without decoding it again.
+    let recent = view.read_with(cx, |view, _| view.all[12][0].id());
+    let image = decoded(cx).into_iter().find(|(id, _)| *id == recent).expect("recent picture").1;
+    open(&view, 12, cx);
+    assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
+}
+
+#[gpui::test]
+fn the_default_cache_keeps_a_recent_screen_of_pictures_within_24_mib(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let all = (0..4).map(|i| (0..EACH).map(|j| bmp(W, H, (i * EACH + j) as u32)).collect()).collect();
+    let (view, cx) = cx.add_window_view(|_, _| Conversations { all, open: 0, plain: false });
+    for i in 0..4 {
+        open(&view, i, cx);
+        let held = cx.update(|_, cx| Pictures::held(cx));
+        assert!((EACH * DECODED..=24 << 20).contains(&held), "{held} bytes retained");
+    }
+}
+
+#[gpui::test]
+fn tiny_tiles_are_evicted_even_when_their_pixels_fit(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let all = (0..=super::MAX_ENTRIES).map(|i| vec![bmp(2, 2, i as u32)]).collect();
+    let (view, cx) = cx.add_window_view(|_, _| Conversations { all, open: 0, plain: false });
+    open(&view, 0, cx);
+    let first = decoded(cx).pop().expect("first tile").1;
+    for i in 1..=super::MAX_ENTRIES {
+        open(&view, i, cx);
+    }
+    assert!(!cx.update(|window, _| window.has_image_atlas_entry(&first)));
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert!(cx.update(|_, cx| Pictures::decoded(cx)) <= super::MAX_ENTRIES);
 }

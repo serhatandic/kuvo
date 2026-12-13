@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The model picker labels Claude’s fallback models and shows the account’s own list as soon as it arrives, even on another computer.
+- Kuvo uses less memory when you scroll through pictures or switch conversations while pictures are loading.
 
 - A used-up plan has a red ring. A missing or old reading stays grey.
 - You can pin a plan before its first reading. The card explains a delay or refusal and pauses other pins while a change waits for the main computer.
