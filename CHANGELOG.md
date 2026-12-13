@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A used-up plan has a red ring. A missing or old reading stays grey.
+- You can pin a plan before its first reading. The card explains a delay or refusal and pauses other pins while a change waits for the main computer.
+
 - When only some usage limits are current, the card shows how many and how old each earlier reading is.
 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.

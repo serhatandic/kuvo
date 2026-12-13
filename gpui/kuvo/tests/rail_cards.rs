@@ -632,7 +632,7 @@ fn a_plans_pin_puts_it_on_the_ring_and_pressing_it_again_lets_the_box_choose(cx:
 
     press_pin(cx, "ledger-claude-$20");
     assert_eq!(pins_asked(&stand_in), vec![serde_json::json!({ "agent": "claude", "row": "claude#twenty", "based": "pins-0" })]);
-    assert!(shown(cx, "ring-claude-$20-arc-0-level") && !shown(cx, "ring-claude-Max-arc-0-level"), "the ring shows $20, used up");
+    assert!(shown(cx, "ring-claude-$20-arc-0-used-up") && !shown(cx, "ring-claude-Max-arc-0-level"), "the ring shows $20, used up");
     assert!(shown(cx, "ledger-claude-$20-pin-pinned") && shown(cx, "ledger-claude-Max-pin-unpinned"));
     assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "card-claude-Max-line-five_hour"), "what's selected stays");
     let now = bounds(cx, "ring-card").expect("the card stays open");
@@ -647,6 +647,17 @@ fn a_plans_pin_puts_it_on_the_ring_and_pressing_it_again_lets_the_box_choose(cx:
     assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()));
 }
 
+#[gpui::test]
+fn pin_an_unread_plan_beside_the_only_reading(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, UsageSample::CardsUnread);
+    rest_on(cx, "ring-0");
+    let before = bounds(cx, "ring-card").unwrap();
+    press_pin(cx, "ledger-claude-devbox");
+    assert_eq!(stand_in.ring_pins().get("claude").map(String::as_str), Some("claude#devbox"));
+    assert!(shown(cx, "ring-claude-devbox-arc-0-muted"));
+    assert_eq!(bounds(cx, "ring-card").unwrap(), before);
+}
+
 /// A plan whose week is used up, pinned: the ring shows it, in the box's tone and with nothing left;
 /// the box's own choice is a plan with room.
 #[gpui::test]
@@ -658,12 +669,12 @@ fn a_used_up_week_pinned_to_the_ring_is_shown_on_it(cx: &mut TestAppContext) {
     assert!(shown(cx, "ledger-claude-devbox-pin-unpinned"));
     press_pin(cx, "ledger-claude-mini-local");
     assert_eq!(stand_in.ring_pins().get("claude").map(String::as_str), Some("claude#mini-local"));
-    assert!(shown(cx, "ring-claude-mini-local-arc-0-level"));
+    assert!(shown(cx, "ring-claude-mini-local-arc-0-used-up"));
     assert!(shown(cx, "ledger-claude-mini-local-pin-pinned") && shown(cx, "ledger-claude-serhat-mbp-selected"));
 }
 
 /// A pin the main computer hasn't taken yet (202) turns in its place until the limits have it; the
-/// card doesn't move. One that never comes stops turning, and the card shows what the box says.
+/// card doesn't move. Other choices pause while it waits.
 #[gpui::test]
 fn a_pin_waiting_for_the_main_computer_turns_until_its_taken(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
@@ -679,15 +690,15 @@ fn a_pin_waiting_for_the_main_computer_turns_until_its_taken(cx: &mut TestAppCon
     stand_in.take_ring_pin();
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && shown(cx, "ring-claude-$20-arc-0-level"), "taken");
+    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && shown(cx, "ring-claude-$20-arc-0-used-up"), "taken");
 
-    // (The next never comes: after a while it stops turning, and the card says what's so.)
+    // (The next never comes: the card explains the wait.)
     stand_in.hold_ring_pins();
     press_pin(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-claude-$20-pin-pending"));
     cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
     cx.run_until_parked();
-    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && !shown(cx, "ledger-claude-$20-pin-pending"), "still pinned, as the box says");
+    assert!(shown(cx, "ledger-claude-$20-pin-pending") && !shown(cx, "ledger-claude-Max-pin-unpinned"));
 }
 
 /// Pins changed elsewhere since the card read them (409): nothing's pinned over them; the card
@@ -701,10 +712,10 @@ fn a_pin_over_pins_changed_elsewhere_reads_them_again(cx: &mut TestAppContext) {
     press_pin(cx, "ledger-claude-$20");
     assert!(stand_in.ring_pins().is_empty(), "nothing pinned");
     assert!(stand_in.seen_at("GET", "kuvo/agents/api/kuvo/limits").len() > reads, "read again");
-    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && !shown(cx, "ring-card-pin-said"), "as it was, nothing to say");
+    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && shown(cx, "pin-notice-Changed elsewhere. Try again."));
     press_pin(cx, "ledger-claude-$20");
     assert_eq!(pins_asked(&stand_in)[1]["based"], "pins-1");
-    assert!(shown(cx, "ring-claude-$20-arc-0-level"));
+    assert!(shown(cx, "ring-claude-$20-arc-0-used-up"));
 }
 
 fn pin_stands(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PinStands> {
@@ -738,16 +749,18 @@ fn a_waiting_pin_is_followed_past_its_turning_and_its_card_until_its_taken(cx: &
 
     cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
     cx.run_until_parked();
-    assert!(!shown(cx, "ledger-claude-$20-pin-pending") && !shown(cx, "ring-card-pin-said"), "drawn as before: it stops turning");
+    assert!(shown(cx, "ledger-claude-$20-pin-pending") && shown(cx, "pin-notice-Waiting for main computer"));
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "still not known");
     leave_card(cx);
     rest_on(cx, "ring-0");
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting));
 
+    assert!(shown(cx, "pin-notice-Waiting for main computer"));
     stand_in.take_ring_pin();
     read_limits(&workspace, cx);
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Accepted));
-    assert!(shown(cx, "ring-claude-$20-arc-0-level") && shown(cx, "ledger-claude-$20-pin-pinned"));
+    assert!(shown(cx, "ring-claude-$20-arc-0-used-up") && shown(cx, "ledger-claude-$20-pin-pinned"));
+    assert!(!shown(cx, "ring-card-pin-said"));
     let receipts = stand_in.seen_at("GET", "kuvo/data/edits/op_ring_pin_1").len();
     read_limits(&workspace, cx);
     assert_eq!(stand_in.seen_at("GET", "kuvo/data/edits/op_ring_pin_1").len(), receipts, "known: not read again");
@@ -770,32 +783,7 @@ fn a_waiting_pin_refused_later_is_known_as_its_card_opens_again(cx: &mut TestApp
     rest_on(cx, "ring-0");
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Refused(Some("The main computer changed.".into()))));
     assert!(stand_in.ring_pins().is_empty());
-    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && !shown(cx, "ring-card-pin-said"), "drawn as before");
-}
-
-/// A pin asked for while another waits is followed by its own receipt alone: the older one being
-/// taken says nothing of it.
-#[gpui::test]
-fn an_older_pins_answer_never_stands_for_a_newer_one(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
-    stand_in.hold_ring_pins();
-    rest_on(cx, "ring-0");
-    press_pin(cx, "ledger-claude-$20");
-    cx.executor().advance_clock(kuvo::rail::PIN_WAIT / 2);
-    press_pin(cx, "ledger-claude-Max");
-    assert_eq!(pins_asked(&stand_in).len(), 2);
-
-    stand_in.take_ring_pin();
-    cx.executor().advance_clock(kuvo::rail::PIN_WAIT / 2);
-    cx.run_until_parked();
-    read_limits(&workspace, cx);
-    assert!(shown(cx, "ring-claude-$20-arc-0-level"), "the older one is taken");
-    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "the newer one isn't");
-    assert!(shown(cx, "ledger-claude-Max-pin-pending"), "and turns on, past the older one's wait");
-
-    stand_in.refuse_ring_pin("Changed since.");
-    read_limits(&workspace, cx);
-    assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Refused(Some("Changed since.".into()))));
+    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && shown(cx, "ring-card-pin-said"));
 }
 
 /// A pin whose answer, or whose receipt, was lost is neither taken nor refused, until the limits
@@ -815,6 +803,7 @@ fn a_pin_whose_answer_was_lost_isnt_known_until_the_limits_show_it(cx: &mut Test
             read_limits(&workspace, cx);
         }
         assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}");
+        assert!(shown(cx, "pin-notice-Couldn't confirm the change"));
         cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
         cx.run_until_parked();
         assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}: time doesn't tell");

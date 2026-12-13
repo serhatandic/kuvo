@@ -257,6 +257,7 @@ pub enum UsageSample {
     /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
     /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
     CardsPlans,
+    CardsUnread,
     /// The Cards sample with Lab 30, far down Antigravity's list, pinned to its ring.
     CardsRingLow,
 }
@@ -343,7 +344,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -973,7 +974,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1168,6 +1169,15 @@ fn ringed(rows: &mut [Value], rail: &mut Value, areas: &Areas) {
         let members: Vec<&Value> = item["rows"].as_array().into_iter().flatten().filter_map(|id| rows.iter().find(|row| row["id"] == *id)).collect();
         let key = item["key"].as_str().unwrap_or_default().to_owned();
         let pin = members.iter().copied().find(|row| allowed(row) && pins.get(&key).is_some_and(|id| *id == row["id"]));
+        let count = members.iter().filter(|row| row["windows"].as_array().is_some_and(|windows| !windows.is_empty()) || pin == Some(**row)).count();
+        if item.get("strip").is_some() {
+            if count > 1 {
+                item["count"] = json!(count);
+            } else {
+                item.as_object_mut().unwrap().remove("count");
+                item.as_object_mut().unwrap().remove("summary");
+            }
+        }
         let room = members.iter().copied().filter(|row| matches!(row["card"]["tone"].as_str(), Some("calm" | "warning"))).min_by(|a, b| left(a).total_cmp(&left(b)));
         let soonest = members.iter().copied().filter(|row| row["card"]["tone"] == "danger").min_by(|a, b| back(a).partial_cmp(&back(b)).unwrap_or(std::cmp::Ordering::Equal));
         let ring = pin.or(room).or(soonest).or_else(|| members.first().copied());
@@ -1393,7 +1403,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             rows.push(codex);
             (rows, rail)
         }
-        UsageSample::CardsPlans => {
+        UsageSample::CardsPlans | UsageSample::CardsUnread => {
             let on = |mut row: Value, computer: &str| {
                 row["boxes"] = json!([{ "key": format!("{computer}-key"), "name": computer, "here": true }]);
                 row
@@ -1408,6 +1418,10 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             ], json!({ "title": "Claude · Max", "name": "Max" })), "serhat-mbp");
             let mut devbox = on(row("claude#devbox", "claude", "Claude · Max 20x", "devbox", "Max 20x", Vec::new(), json!({ "title": "Claude · Max 20x", "name": "Max 20x", "note": "Fills in once a session runs on this account" })), "devbox");
             devbox.as_object_mut().unwrap().remove("checked");
+            if matches!(sample, UsageSample::CardsUnread) {
+                let rail = json!([group(vec![serhat.clone(), devbox.clone()]), single(&codex(false))]);
+                return (vec![serhat, devbox, codex(false)], rail);
+            }
             let rail = json!([group(vec![local.clone(), serhat.clone(), devbox.clone()]), single(&codex(false))]);
             (vec![local, serhat, devbox, codex(false)], rail)
         }
