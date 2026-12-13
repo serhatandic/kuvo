@@ -16,13 +16,14 @@ use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background};
 use kuvo_box::bots::{WorkSession, WorkState};
+use kuvo_box::display_words::CountPiece;
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
 use kuvo_box::{BoxClient, Follow, Where};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRow, TypeSize,
     icon::{Mark, provider_mark, provider_mark_color},
-    menu::{PopoverMenu, PopoverMenuHandle, Tooltip},
+    menu::Tooltip,
     small::status_dot,
     text_field::{TextField, TextFieldEvent},
     theme::{radius, space},
@@ -86,9 +87,10 @@ pub struct WorkBars {
     place: Option<Where>,
     /// How full its context is, as its box last said (none: it doesn't say, or not yet measured).
     context: Option<ContextSize>,
-    /// Where it's summarized by itself, to pick in the popover, as its box offers it.
-    summarize: Option<Summarize>,
-    /// Why the summarize point picked last didn't take, in its box's words.
+    /// The owner that supplied the control receives this conversation's edits.
+    summarize: Option<(BoxClient, Summarize)>,
+    summary_edit: Option<(Entity<TextField>, Subscription)>,
+    saving_summary: bool,
     summarize_failure: Option<String>,
     /// Its context was read (or couldn't be): the popover draws once it has.
     context_heard: bool,
@@ -96,6 +98,8 @@ pub struct WorkBars {
     /// The conversation as last told (running, how many messages): its context is read again as
     /// a step or a turn ends.
     told: Option<(bool, usize)>,
+    /// Its own caps ("Pause At"), as its box says them, and their fields.
+    pub(crate) caps: crate::plan_caps::CapsState,
     tasks: Vec<Task<()>>,
 }
 
@@ -156,10 +160,13 @@ impl WorkBars {
             place: None,
             context: None,
             summarize: None,
+            summary_edit: None,
+            saving_summary: false,
             summarize_failure: None,
             context_heard: false,
             context_reads: 0,
             told: None,
+            caps: Default::default(),
             tasks: Vec::new(),
         };
         if live {
@@ -187,6 +194,38 @@ impl WorkBars {
         }));
     }
 
+    /// Runs `work` off the main thread where it follows its box (at once in tests and shots), then
+    /// `then` with what it gave.
+    pub(crate) fn run<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut WorkBars, T, &mut Context<Self>) + 'static) {
+        if self.live {
+            self.spawn(cx, work, then);
+        } else {
+            let result = work();
+            then(self, result, cx);
+        }
+    }
+
+    /// Whether it follows its box (the app), or shows what it's read once (tests and shots).
+    pub(crate) fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Its conversation's box.
+    pub(crate) fn client(&self) -> &BoxClient {
+        &self.client
+    }
+
+    /// Whose caps the card shows: a bot's, by its bot id (they outlast its sessions), else the
+    /// session's.
+    pub(crate) fn cap_owner(&self) -> String {
+        self.bot.clone().unwrap_or_else(|| self.session.clone())
+    }
+
+    /// Its own caps, as the card last read them.
+    pub fn caps(&self) -> &crate::plan_caps::CapsState {
+        &self.caps
+    }
+
     /// How a row opens its conversation.
     pub fn set_panel_opener(&mut self, opener: PanelOpener) {
         self.panel = Some(opener);
@@ -206,9 +245,11 @@ impl WorkBars {
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
-            if shown && crate::activity_sections::shown(Section::Context, cx) {
+            let context = shown && crate::activity_sections::shown(Section::Context, cx);
+            if context {
                 self.read_context(cx);
             }
+            crate::plan_caps::show(self, context, cx);
             cx.notify();
         }
     }
@@ -267,6 +308,11 @@ impl WorkBars {
         }
         self.bot = bot;
         self.rebuild_sessions();
+        // (Its caps are the bot's now, not the session's.)
+        crate::plan_caps::forget(self);
+        if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+            crate::plan_caps::show(self, true, cx);
+        }
         cx.notify();
     }
 
@@ -464,22 +510,25 @@ impl WorkBars {
         self.context_reads += 1;
         let read = self.context_reads;
         let (client, session, place) = (self.client.clone(), self.session.clone(), self.place);
-        let work = move || -> kuvo_box::Result<(Where, SessionContext)> {
-            if let Some(place) = place {
-                return Ok((place, client.session_context_and_point(&session, place)?));
-            }
-            let location = client.where_is(&session)?;
-            let place = client.conversation_runtime(&session, &location)?.place;
-            let owner = client.conversation_owner(&location).ok_or_else(|| kuvo_box::Error::Unreachable(client.describe()))?;
-            Ok((place, owner.session_context_and_point(&session, place)?))
+        let work = move || -> kuvo_box::Result<(BoxClient, SessionContext)> {
+            let (owner, place) = if let Some(place) = place {
+                (client, place)
+            } else {
+                let location = client.where_is(&session)?;
+                let place = client.conversation_runtime(&session, &location)?.place;
+                let owner = client.conversation_owner(&location).ok_or_else(|| kuvo_box::Error::Unreachable(client.describe()))?;
+                (owner, place)
+            };
+            let context = owner.session_context_and_point(&session, place)?;
+            Ok((owner, context))
         };
-        let then = move |this: &mut WorkBars, result: kuvo_box::Result<(Where, SessionContext)>, cx: &mut Context<Self>| {
+        let then = move |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
             if this.context_reads != read { return; }
             this.context_heard = true;
-            if let Ok((place, context)) = result {
-                this.place = Some(place);
-                this.context = context.size;
-                this.summarize = context.summarize;
+            if let Ok((owner, context)) = result {
+                this.take_context(owner, context);
+            } else {
+                this.summarize = None;
             }
             cx.notify();
         };
@@ -491,27 +540,78 @@ impl WorkBars {
         }
     }
 
-    /// Picks where conversations are summarized (a choice's id), through its box's setting, then
-    /// reads its context again for where the box puts the mark now.
-    fn pick_summarize(&mut self, choice: String, cx: &mut Context<Self>) {
-        if self.summarize.as_ref().is_some_and(|summarize| summarize.value == choice) {
-            return;
-        }
-        self.summarize_failure = None;
-        let client = self.client.clone();
-        let work = move || client.pick_summarize_point(&choice);
-        let then = |this: &mut WorkBars, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
-            if let Err(error) = result {
-                this.summarize_failure = Some(kuvo_box::accounts::said(&error));
+    fn take_context(&mut self, owner: BoxClient, context: SessionContext) {
+        self.context = context.size;
+        self.summarize = context.summarize.map(|control| (owner, control));
+    }
+
+    fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, control)) = &self.summarize else { return };
+        if self.saving_summary || !control.can { return; }
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx).in_frame().placeholder(control.placeholder.clone()).submits_on_enter(true);
+            field.set_text(control.value.clone(), cx);
+            field.select_range(0..control.value.len(), cx);
+            field
+        });
+        let events = cx.subscribe(&field, |this, field, event: &TextFieldEvent, cx| {
+            if this.saving_summary { return; }
+            match event {
+                TextFieldEvent::Submit(value) => this.save_summary(value.clone(), cx),
+                TextFieldEvent::Cancel => {
+                    this.summary_edit = None;
+                    this.summarize_failure = None;
+                }
+                TextFieldEvent::Changed => {
+                    this.summarize_failure = None;
+                    field.update(cx, |field, cx| field.set_error(None, cx));
+                }
             }
-            this.read_context(cx);
+            cx.notify();
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.summary_edit = Some((field, events));
+        self.summarize_failure = None;
+        cx.notify();
+    }
+
+    fn save_summary(&mut self, value: String, cx: &mut Context<Self>) {
+        let Some((owner, control)) = &self.summarize else { return };
+        if self.saving_summary || !control.can { return; }
+        let (owner, session) = (owner.clone(), self.session.clone());
+        self.saving_summary = true;
+        self.summarize_failure = None;
+        if let Some((field, _)) = &self.summary_edit {
+            field.update(cx, |field, cx| field.set_read_only(true, cx));
+        }
+        cx.notify();
+        let work = move || owner.set_summarize_point(&session, &value).map(|context| (owner, context));
+        let then = |this: &mut WorkBars, result: kuvo_box::Result<(BoxClient, SessionContext)>, cx: &mut Context<Self>| {
+            this.saving_summary = false;
+            match result {
+                Ok((owner, context)) => {
+                    // A GET started before this reply mustn't put the old number back.
+                    this.context_reads += 1;
+                    this.take_context(owner, context);
+                    this.summary_edit = None;
+                }
+                Err(error) => {
+                    let why = kuvo_box::accounts::said(&error);
+                    if let Some((field, _)) = &this.summary_edit {
+                        field.update(cx, |field, cx| {
+                            field.set_read_only(false, cx);
+                            field.set_error(Some(why.clone().into()), cx);
+                        });
+                    }
+                    this.summarize_failure = Some(why);
+                }
+            }
             cx.notify();
         };
         if self.live {
             self.spawn(cx, work, then);
         } else {
-            let result = work();
-            then(self, result, cx);
+            then(self, work(), cx);
         }
     }
 
@@ -583,14 +683,17 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
     Some((service, path, color))
 }
 
-/// A heading's words from the box's counts, what waits on you first: ("1 waiting for you",
-/// " · 3 working"), "1 waiting" in a narrow card. The working words give way as room runs out, the
-/// waiting ones never do (#5314). The box should send them (#5293); until then, written here and
-/// only here.
-fn counts_words(working: usize, asking: usize, roomy: bool) -> (Option<String>, Option<String>) {
-    let waiting = (asking > 0).then(|| if roomy { format!("{asking} waiting for you") } else { format!("{asking} waiting") });
-    let working = (working > 0).then(|| if asking > 0 { format!(" · {working} working") } else { format!("{working} working") });
-    (waiting, working)
+/// A line of counts as one text for the room there is, and the part of it that waits on you.
+fn counts_line(pieces: &[CountPiece], roomy: bool) -> (String, Option<std::ops::Range<usize>>) {
+    let (mut line, mut attention) = (String::new(), None);
+    for piece in pieces {
+        let start = line.len();
+        line.push_str(piece.fitting(roomy));
+        if piece.attention && attention.is_none() {
+            attention = Some(start..line.len());
+        }
+    }
+    (line, attention)
 }
 
 impl Focusable for WorkBars {
@@ -778,13 +881,9 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// The summarize point's menu open over it.
-    pub fn pick_summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bars) = self.activity.upgrade() else { return };
-        let Some(summarize) = bars.read(cx).summarize.clone() else { return };
-        let menu = summarize_menu(summarize, self.activity.clone(), cx);
-        self.summarize_menu.open(menu, window, cx);
-        cx.notify();
+    /// Edit the number in place for the Activity screenshot.
+    pub fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity.update(cx, |bars, cx| bars.edit_summary(window, cx)).ok();
     }
 
     /// All of its sessions at work, or its commands, in a list of their own.
@@ -861,6 +960,8 @@ pub struct ActivityCard {
     picture_pages: usize,
     picture_more: Option<Task<()>>,
     wake_schedule: Option<Entity<WakeSchedule>>,
+    /// Each cap field's leaving heard, by the field: what was typed is saved then.
+    cap_blurs: HashMap<gpui::EntityId, Subscription>,
     /// Draws again as its schedule is read (it waits for it before drawing).
     _wake_read: Option<Subscription>,
     /// Where its wake-ups and watches are read: the conversation's.
@@ -886,8 +987,6 @@ pub struct ActivityCard {
     /// Its tab isn't on screen: it follows nothing meanwhile.
     paused: bool,
     _conversation: Option<Subscription>,
-    /// The summarize point's menu, while it's open (the card stays open under it).
-    summarize_menu: PopoverMenuHandle,
     /// Held loading, to show how it looks (shots).
     #[cfg(feature = "stand-in")]
     held_loading: bool,
@@ -1055,7 +1154,6 @@ impl ActivityCard {
             loaded_pages: 1,
             picture_pages: 1,
             picture_more: None,
-            summarize_menu: PopoverMenuHandle::default(),
             _wake_read: None,
             wake_schedule: None,
             wake_source,
@@ -1078,12 +1176,16 @@ impl ActivityCard {
             // (A section shown starts what it follows, its context read; one hidden stops.)
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
-                if this.shows(Section::Context, cx) {
-                    this.activity.update(cx, |bars, cx| if !bars.context_heard { bars.read_context(cx) }).ok();
-                }
+                let context = this.shows(Section::Context, cx);
+                this.activity.update(cx, |bars, cx| {
+                    if context && !bars.context_heard { bars.read_context(cx) }
+                    let shown = bars.shown && context;
+                    if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
+                }).ok();
                 cx.notify();
             }),
             sections,
+            cap_blurs: HashMap::new(),
             customizing: false,
             paused: false,
             _conversation: None,
@@ -1187,17 +1289,20 @@ impl ActivityCard {
         width <= px(0.) || width >= CARD_ROOMY
     }
 
-    /// A heading's counts, what waits on you first in the attention colour; the working count
-    /// gives way as room runs out, never the waiting one.
-    fn counts_meta(&self, selector: &str, working: usize, asking: usize, cx: &Context<Self>) -> AnyElement {
+    /// A heading's counts as its box words them, what waits on you in the attention colour; the
+    /// others give way as room runs out, never that one.
+    fn counts_meta(&self, selector: &str, pieces: &[CountPiece], cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let (waiting, working) = counts_words(working, asking, self.roomy());
-        let words = format!("{}{}", waiting.as_deref().unwrap_or(""), working.as_deref().unwrap_or(""));
-        let (all, waiting_selector, working_selector) = (format!("{selector}-{words}"), format!("{selector}-waiting"), format!("{selector}-working"));
+        let roomy = self.roomy();
+        let all = format!("{selector}-{}", counts_line(pieces, roomy).0);
         div().debug_selector(move || all).w_full().min_w_0().flex().overflow_hidden()
             .text_ui(TypeSize::Caption).text_color(c.text_faint)
-            .children(waiting.map(|words| div().debug_selector(move || waiting_selector).flex_none().text_color(c.warning_text).child(words)))
-            .children(working.map(|words| div().debug_selector(move || working_selector).min_w_0().truncate().child(words)))
+            .children(pieces.iter().map(|piece| {
+                let words = piece.fitting(roomy).to_owned();
+                let selector = format!("{selector}-{}", if piece.attention { "waiting" } else { "working" });
+                let part = div().debug_selector(move || selector);
+                if piece.attention { part.flex_none().text_color(c.warning_text).child(words) } else { part.min_w_0().truncate().child(words) }
+            }))
             .into_any_element()
     }
 
@@ -1209,24 +1314,15 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let list = self.subagents.as_ref()?;
         let marks: Vec<Option<String>> = list.active.iter().map(|row| row.provider.clone()).chain(list.done.iter().map(|row| row.provider.clone())).collect();
-        let asking = list.active.iter().filter(|row| row.asking).count();
-        let (working, asking, done) = (list.active.len() - asking, asking, list.done.len());
-        if working + asking + done == 0 {
+        if list.active.is_empty() && list.done.is_empty() {
             return None;
         }
         // Each mark once, in the order they're listed (the newest at work first).
         let mut seen = HashSet::new();
         let marks: Vec<Option<String>> = marks.into_iter().filter(|mark| seen.insert(mark.clone())).take(SUBAGENT_MARKS).collect();
         // (What works and waits is said in its heading; its row says how many are done, or, with
-        // none done yet, the same words.)
-        let (waiting_words, working_words) = counts_words(working, asking, self.roomy());
-        let (label, attention) = if done > 0 {
-            (format!("{done} done"), None)
-        } else {
-            let waiting_words = waiting_words.unwrap_or_default();
-            let attention = (!waiting_words.is_empty()).then(|| 0..waiting_words.len());
-            (format!("{waiting_words}{}", working_words.unwrap_or_default()), attention)
-        };
+        // none done yet, the same words: both as its box words them.)
+        let (heading, (label, attention)) = (list.heading(), counts_line(&list.row(), self.roomy()));
         let icons = div().flex().flex_none().items_center().gap(px(2.)).children(marks.into_iter().map(|mark| {
             let (selector, face) = match mark.as_deref().and_then(session_mark) {
                 Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element()),
@@ -1262,7 +1358,7 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        let meta = (working + asking > 0).then(|| self.counts_meta("activity-subagents-words", working, asking, cx));
+        let meta = (!heading.is_empty()).then(|| self.counts_meta("activity-subagents-words", &heading, cx));
         Some(self.section(bars, Section::Subagents, meta, None, vec![row], cx))
     }
 
@@ -1596,13 +1692,10 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// How full its context is, as its box says: used of its model's window (from 0 before a
-    /// measurement), with a mark where it's summarized by itself and, under it, that point to pick
-    /// (the box's setting, for every conversation); near it, in the warning colour. None where its
-    /// box says neither.
+    /// The measured context and, where offered, this conversation's summary point.
     fn context_strip(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
         let context = bars.context;
-        let summarize = bars.summarize.clone();
+        let summarize = bars.summarize.as_ref().map(|(_, control)| control);
         if context.is_none() && summarize.is_none() {
             return None;
         }
@@ -1626,7 +1719,7 @@ impl ActivityCard {
             div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning_text)
                 .child(format!("Summarizes at {}", short_tokens(at)))
         });
-        let picker = summarize.map(|summarize| self.summarize_row(summarize, near, cx));
+        let row = summarize.map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
         Some(div()
             .debug_selector(|| "activity-context".into())
             .px(space::S2)
@@ -1637,37 +1730,47 @@ impl ActivityCard {
             .child(top)
             .children(context.as_ref().and_then(|context| context_bar(context, cx)))
             .children(note)
-            .children(picker)
-            .children(bars.summarize_failure.clone().map(|why| kuvo_ui::Notice::said("activity-summarize-failure", kuvo_ui::Tone::Warning, why)))
+            .children(row)
+            .children(bars.summarize_failure.clone().map(|why| kuvo_ui::Notice::said("activity-summarize-failure", kuvo_ui::Tone::Error, why)))
             .into_any_element())
     }
 
-    /// "Summarize at", and the point in use, which opens the choices: the box's setting for
-    /// every conversation, as Settings › Conversations has it.
-    fn summarize_row(&self, summarize: Summarize, near: bool, cx: &Context<Self>) -> AnyElement {
+    fn summarize_row(&self, bars: &WorkBars, control: &Summarize, near: bool, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let open = self.summarize_menu.is_open();
-        let current = summarize.current().map(|choice| choice.title.clone()).unwrap_or_else(|| summarize.value.clone());
-        let selector = format!("activity-summarize-at-{current}");
-        let trigger = kuvo_ui::Dropdown::new("activity-summarize", current)
-            .selector(selector)
-            .quiet()
-            .open(open)
-            .when(near, |d| d.tint(c.warning_text, c.warning));
-        let label = summarize.label.clone();
-        let activity = self.activity.clone();
-        let menu = PopoverMenu::new("activity-summarize-menu", trigger, move |_, cx| summarize_menu(summarize.clone(), activity.clone(), cx))
-        .with_handle(self.summarize_menu.clone())
-        .align_right();
-        div()
+        let row = div().h(px(28.)).flex().items_center()
             .when(near, |d| d.debug_selector(|| "activity-context-near".into()))
-            .flex()
-            .items_center()
-            .justify_between()
             .text_ui(TypeSize::Caption)
-            .text_color(if near { c.warning_text } else { c.text_muted })
-            .child(label)
-            .child(menu)
+            .text_color(if near { c.warning_text } else { c.text_muted });
+        let busy = bars.saving_summary;
+        if let Some((field, _)) = &bars.summary_edit {
+            let typed = field.read(cx).text().trim();
+            let input = kuvo_ui::TextInput::new(field).width(px(76.)).min_height(px(26.))
+                .when(!typed.is_empty() && !typed.to_ascii_lowercase().ends_with(&control.suffix), |input| input.unit(control.suffix.clone())).error_shown_elsewhere();
+            return row.gap(space::S2)
+                .child(control.label.clone())
+                .child(div().flex_1())
+                .child(input)
+                .child(Button::new("summary-save", "Save").size(ButtonSize::Small).disabled(busy || !control.can)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity.update(cx, |bars, cx| {
+                            if let Some((field, _)) = &bars.summary_edit {
+                                bars.save_summary(field.read(cx).text().to_owned(), cx);
+                            }
+                        }).ok();
+                    })))
+                .into_any_element();
+        }
+        let action = |id: &'static str, label: &'static str| Button::new(id, label).ghost().quiet().size(ButtonSize::Small).disabled(busy);
+        let selector = format!("summary-{}", control.line);
+        row.child(div().debug_selector(move || selector).flex_1().min_w_0().truncate().child(control.line.clone()))
+            .when(control.can, |row| row.child(div().mr(-space::S2).flex_none().flex()
+                .when(control.can_follow, |d| d.child(action("summary-reset", "Reset").tooltip(control.follow_title.clone())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity.update(cx, |bars, cx| bars.save_summary(String::new(), cx)).ok();
+                    }))))
+                .child(action("summary-change", "Change").on_click(cx.listener(|this, _, window, cx| {
+                    this.activity.update(cx, |bars, cx| bars.edit_summary(window, cx)).ok();
+                })))))
             .into_any_element()
     }
 
@@ -2327,13 +2430,12 @@ impl ActivityCard {
         let recent = &bars.recent_rows;
         if sessions.is_empty() && recent.is_empty() { return None; }
         let c = cx.theme().colors.clone();
-        let asking = sessions.iter().filter(|row| row.state == WorkState::Asking).count();
-        let working = sessions.len() - asking;
         let can_stop = bars.bot.is_some() && !sessions.is_empty();
 
         // ("1 waiting for you · 3 working", said once here and on no row: what waits on you first,
         // in the attention colour, and its row an attention dot.)
-        let meta = (!sessions.is_empty()).then(|| self.counts_meta("activity-sessions-words", working, asking, cx));
+        let heading = bars.activity().map(Activity::heading).unwrap_or_default();
+        let meta = (!sessions.is_empty()).then(|| self.counts_meta("activity-sessions-words", &heading, cx));
         let stop_all = can_stop.then(|| {
             Button::new("activity-stop-all", "Stop All")
                 .ghost()
@@ -2585,6 +2687,10 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
+                shows(Section::Context).then(|| {
+                    let activity = self.activity.clone();
+                    crate::plan_caps::section(bars, move |cx| { activity.update(cx, |bars, cx| crate::plan_caps::follow(bars, cx)).ok(); }, cx)
+                }).flatten(),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
                 self.pictures(bars, cx).filter(|_| shows(Section::Pictures)),
@@ -2731,9 +2837,17 @@ impl ActivityCard {
     }
 }
 
+impl ActivityCard {
+    /// The Activity it draws.
+    pub fn bars(&self) -> Option<Entity<WorkBars>> {
+        self.activity.upgrade()
+    }
+}
+
 impl Render for ActivityCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(activity) = self.activity.upgrade() else { return div().into_any_element() };
+        crate::plan_caps::hear_blurs(&activity, &mut self.cap_blurs, window, cx);
         let bars = activity.read(cx);
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);
@@ -2776,27 +2890,6 @@ impl Render for ActivityCard {
             .child(content)
             .into_any_element()
     }
-}
-
-/// The summarize point's choices, the one in use checked, in its box's words; picking one sends
-/// it to the box.
-fn summarize_menu(summarize: Summarize, activity: WeakEntity<WorkBars>, cx: &mut App) -> Entity<kuvo_ui::menu::Menu> {
-    cx.new(|cx| {
-        let mut menu = kuvo_ui::menu::Menu::new(cx).width(px(150.));
-        for choice in &summarize.choices {
-            let (id, activity) = (choice.id.clone(), activity.clone());
-            let mut entry = kuvo_ui::menu::MenuEntry::new(choice.title.clone()).checked(choice.id == summarize.value)
-                .on_select(move |_, cx| { activity.update(cx, |bars, cx| bars.pick_summarize(id.clone(), cx)).ok(); });
-            if let Some(line) = &choice.line {
-                entry = entry.detail(line.clone());
-            }
-            menu = menu.entry(entry);
-        }
-        if let Some(line) = &summarize.line {
-            menu = menu.separator().header(line.clone());
-        }
-        menu
-    })
 }
 
 /// "412k of 1M", or "412k used" where its box doesn't know the model's window.
@@ -3432,13 +3525,15 @@ mod tests {
         assert_eq!((told.get("d").map(String::as_str), told.get("e").map(String::as_str)), (Some("one/src"), Some("two/src")));
     }
 
+    /// A line is drawn as its box words it, shorter in a narrow card, only what waits on you marked.
     #[test]
-    fn mixed_activity_says_what_waits_on_you_first() {
-        let words = |working, asking, roomy| { let (a, b) = counts_words(working, asking, roomy); (a.as_deref().map(str::to_owned), b) };
-        assert_eq!(words(2, 1, true), (Some("1 waiting for you".into()), Some(" · 2 working".into())));
-        assert_eq!(words(2, 1, false), (Some("1 waiting".into()), Some(" · 2 working".into())), "a narrow card says it shorter");
-        assert_eq!(words(2, 0, true), (None, Some("2 working".into())));
-        assert_eq!(words(0, 3, true), (Some("3 waiting for you".into()), None));
+    fn a_line_of_counts_marks_only_what_waits_on_you() {
+        let pieces = |value: serde_json::Value| serde_json::from_value::<Vec<CountPiece>>(value).unwrap();
+        let mixed = pieces(json!([{ "text": "1 waiting for you", "short": "1 waiting", "attention": true }, { "text": " · 2 working" }]));
+        assert_eq!(counts_line(&mixed, true), ("1 waiting for you · 2 working".into(), Some(0..17)));
+        assert_eq!(counts_line(&mixed, false), ("1 waiting · 2 working".into(), Some(0..9)), "a narrow card says it shorter");
+        assert_eq!(counts_line(&pieces(json!([{ "text": "24 done" }])), false), ("24 done".into(), None));
+        assert_eq!(counts_line(&[], true), (String::new(), None));
     }
 
     #[test]

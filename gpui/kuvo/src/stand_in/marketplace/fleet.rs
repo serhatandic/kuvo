@@ -14,6 +14,8 @@ use super::Market;
 /// Which computers the made-up setup has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
+    /// The same two computers as the stand-in's merged sessions.
+    Setup,
     /// This computer alone.
     One,
     /// This one and Studio Mini.
@@ -126,7 +128,9 @@ impl Market {
             self.fleet = Some(Fleet { pcs, next: 1, ..Fleet::default() });
             return;
         }
-        if layout != Layout::One {
+        if layout == Layout::Setup {
+            pcs = vec![pc("key_stand_in", "Stand-in Mac", true), pc("key_devbox", "devbox", false)];
+        } else if layout != Layout::One {
             pcs.push(pc("mini-key", "Studio Mini", false));
         }
         if matches!(layout, Layout::Three | Layout::ThreeOneAway | Layout::ThreeOneOld) {

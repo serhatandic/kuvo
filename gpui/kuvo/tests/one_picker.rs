@@ -167,7 +167,6 @@ fn fast_is_offered_where_the_provider_has_it_and_kept_by_the_box(cx: &mut TestAp
     assert!(shown(cx, "model-permissions") && !shown(cx, "model-speed"));
     click(cx, "model-rail-codex");
     click(cx, "model-row-codex-cli/gpt-6-luna");
-    click(cx, "model-chip");
     assert!(shown(cx, "model-speed-standard"));
     click(cx, "model-speed-priority");
     assert!(shown(cx, "model-picker"), "a speed isn't a pick");
@@ -266,4 +265,44 @@ fn send_stays_inside_the_composer_however_narrow(cx: &mut TestAppContext) {
     let card = bounds(cx, "composer-card").expect("the composer");
     let send = bounds(cx, "send").expect("Send");
     assert!(send.right() <= card.right(), "Send {send:?} outside {card:?}");
+}
+
+#[gpui::test]
+fn opencode_providers_have_a_group_and_heading_apart_from_codex(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_offered_answer(json!({
+        "known":{"engine":true,"agents":true}, "starred":[],
+        "starting":{"providerID":"openai","id":"gpt-6"},
+        "providers":[
+            {"id":"openai","name":"OpenAI","group":{"id":"opencode","name":"OpenCode","heading":"OpenAI · through OpenCode"}},
+            {"id":"google","name":"Google","group":{"id":"opencode","name":"OpenCode","heading":"Google · through OpenCode"}},
+            {"id":"codex-cli","name":"Codex"}
+        ],
+        "models":[
+            {"providerID":"openai","id":"gpt-6","name":"GPT-6","efforts":[],"aliases":[],"side":"engine"},
+            {"providerID":"openai","id":"health","name":"GPT Healthcare","efforts":[],"aliases":[],"side":"engine"},
+            {"providerID":"google","id":"gemini","name":"Gemini","efforts":[],"aliases":[],"side":"engine"},
+            {"providerID":"codex-cli","id":"gpt-6","name":"GPT-6","efforts":[],"aliases":[],"side":"agents"}
+        ]
+    }));
+    let (_, cx) = window(cx, stand_in, 1280.);
+    click(cx, "model-chip");
+    let group = bounds(cx, "model-group-opencode").expect("OpenCode above its providers");
+    let first = bounds(cx, "model-rail-openai").unwrap();
+    let last = bounds(cx, "model-rail-google").unwrap();
+    let end = bounds(cx, "model-group-divider").unwrap();
+    assert!(group.size.height > px(0.) && end.size.width > px(0.));
+    assert!(group.bottom() <= first.top() && first.bottom() <= last.top() && last.bottom() <= end.top());
+    assert!(end.bottom() <= bounds(cx, "model-rail-codex").unwrap().top());
+    click(cx, "model-rail-openai");
+    assert!(shown(cx, "model-heading-OpenAI · through OpenCode"));
+    click(cx, "model-rail-google");
+    assert!(shown(cx, "model-heading-Google · through OpenCode"));
+    click(cx, "model-rail-codex");
+    assert!(!shown(cx, "model-heading-Google · through OpenCode"));
+    assert!(shown(cx, "model-row-codex-cli/gpt-6"));
+    cx.simulate_input("healthcare");
+    cx.run_until_parked();
+    assert!(shown(cx, "model-row-openai/health"));
+    assert!(!shown(cx, "model-heading-OpenAI · through OpenCode"));
 }

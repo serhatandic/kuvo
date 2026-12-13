@@ -272,10 +272,7 @@ impl Workspace {
                 )
                 .map(|(id, snippet)| {
                     let facts = listing.facts(&id);
-                    let label = facts
-                        .and_then(|facts| facts.title.clone())
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| "New Session".into());
+                    let label = facts.map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
                     // Only a bot's own conversation carries its face; sessions a bot started show
                     // their own agent/provider icon instead.
                     let own_bot = bots

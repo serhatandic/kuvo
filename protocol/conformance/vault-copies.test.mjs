@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const VAULT = "kuvo/vault";
 const header = { "x-kuvo-from": "app" };
@@ -165,7 +166,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
     "read from the app's own computer");
   const devOnly = passwordOn(remoteRows.find(r=>r.id===`item-${privateItem.id}`));
   assert.equal(devOnly.shows, undefined);
-  assert.equal(devOnly.line, "Its value is shown only in Kuvo on devbox.");
+  assert.equal(devOnly.line, "Kept only on devbox, so it can’t be shown here.");
   const devPage = (await b.ask("GET", "kuvo/settings/vault", undefined, header)).json.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r]));
   assert.deepEqual(passwordOn(devPage.find(r=>r.id===`item-${privateItem.id}`)).shows,
     { route: `kuvo/vault/items/${privateItem.id}/values`, field: "password", reason: "show the password for Local login" }, "its own app reads it there");
@@ -346,4 +347,54 @@ test("an older main computer is never sent who may use a new item: an add and a 
   assert.equal(restore.json.code, "main_needs_update");
   assert.equal(restore.json.message, "Main can take a restore once its Kuvo Code updates, which it does by itself. Restore again then.");
   assert.ok(!(await listed(b.ask)).some(entry => entry.name.startsWith("Backed-up login")), "nothing was restored");
+});
+
+// The list is shared even where a value isn't, so an item kept only here is refused as well: the
+// computer holding it back is named, and nobody is sent to it (#5646).
+async function refusesChanges(ask, name) {
+  const message = `${name} needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.`;
+  for (const onlyHere of [false, true]) {
+    const refused = await ask("POST", VAULT + "/items", item(`Held back ${onlyHere}`, secret("held-back"), onlyHere), header);
+    assert.equal(refused.status, 409, refused.text);
+    assert.equal(refused.json.message, message, `onlyHere ${onlyHere}`);
+  }
+  const paused = await ask("POST", VAULT + "/pause", { paused: true }, header);
+  assert.equal(paused.status, 409, paused.text);
+  assert.equal(paused.json.message, message);
+  assert.ok(!(await listed(ask)).some(entry => entry.name.startsWith("Held back")), "nothing was added");
+}
+
+test("a member too old for the Vault holds back shared and only-here items, and says it updates by itself", { timeout: 45000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const main = await computer("Main");
+  const { member, save } = seedPeerSetup(main.home, relay.url);
+  const now = Date.now();
+  save("run/peer-agents.json", { [member.key]: { at: now, heard: now, kind: "machine", list: [], features: ["sessions", "bots", "vault", "vault.copies"] } });
+  const ask = main.connect(await main.start().ready());
+  await refusesChanges(ask, member.name);
+  const values = path.join(main.home, "box/vault/values");
+  assert.deepEqual(fs.existsSync(values) ? fs.readdirSync(values) : [], [], "no value was kept");
+});
+
+// The same with a released kuvo-box that old (KUVO_TEST_OLD_BOX_BIN: 0.8.0-beta.57).
+test("a released older member holds back shared and only-here items, and says it updates by itself", {
+  skip: !process.env.KUVO_TEST_OLD_BOX_BIN && "Give the released beta.57 box: KUVO_TEST_OLD_BOX_BIN", timeout: 120000,
+}, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const older = await fixture.computer("devbox", boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN));
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, header);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => fixture.leases.leaseFor(setup.setup), "main never claimed its lease", 30000);
+  const joined = await older.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const ask = older.connect(await older.start().ready());
+  const key = (await ask("GET", "kuvo/setup")).json.you.key;
+  const heard = await until(async () => (await primary("GET", "kuvo/computers")).json?.computers?.find(row =>
+    row.key === key && row.reach === "connected" && row.features?.length), "main did not hear devbox", 30000);
+  assert.ok(!["vault.copies", "vault.grants-default", "vault.pause-setup"].every(name => heard.features.includes(name)),
+    "this release already takes Vault changes: give an older one");
+  await refusesChanges(primary, "devbox");
 });

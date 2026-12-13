@@ -211,12 +211,7 @@ pub async fn models(ctx: &Context) -> Value {
         }
     };
     let mut groups = Vec::new();
-    let choices: Vec<_> = offered.as_ref().ok().and_then(|v| v["models"].as_array()).into_iter().flatten().filter_map(|model| {
-        let provider = model["providerID"].as_str()?;
-        let id = model["id"].as_str()?;
-        let title = model["name"].as_str().unwrap_or(id);
-        Some(json!({"id":format!("{provider}/{id}"),"title":title,"model":{"providerID":provider,"id":id}}))
-    }).collect();
+    let choices = offered.as_ref().map(kuvo_protocol::settings_pages::model_choices).unwrap_or_default();
     let rows = MODELS.iter().map(|(id,path,title,line,none)| {
         let raw = at_path(&config,path);
         let current = raw.as_str().unwrap_or("automatic");
@@ -337,9 +332,9 @@ pub async fn usage(ctx: &Context) -> Value {
         .or_else(|| data["versions"]["pauseCaps"].is_null().then(Caps::default));
     if let Some(caps) = caps {
         let based = &data["versions"]["pauseCaps"];
-        let mut defaults = card("pause-caps", "Pause at a share of a plan",
-            cap_rows("cap-default-", &caps.default, false, &can, based));
-        defaults["note"] = json!("Applies to new turns, not work already under way. Each conversation can set its own cap; an account's cap is a ceiling for every conversation using it.");
+        let mut defaults = card("pause-caps", "Pause Before a Limit",
+            cap_rows("cap-default-", &caps.default, None, &can, based));
+        defaults["note"] = json!("Work under way finishes; the next turn waits until the limit resets, or until you send it. A bot or session can set its own on its Activity card.");
         groups.push(defaults);
         match accounts {
             Ok(answer) => {
@@ -359,11 +354,13 @@ pub async fn usage(ctx: &Context) -> Value {
                         if !row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| matches!(w["minutes"].as_u64(), Some(300 | 10080)))) { continue; }
                         let empty = Thresholds::default();
                         let threshold = caps.accounts.get(id).unwrap_or(&empty);
-                        let mut settings = cap_rows(&format!("cap-account-{id}:"), threshold, false, &can, based);
+                        let mut settings = cap_rows(&format!("cap-account-{id}:"), threshold, None, &can, based);
                         settings.retain(|setting| row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| {
                             w["minutes"] == if setting["id"].as_str().is_some_and(|s| s.ends_with(":session")) { 300 } else { 10080 }
                         })));
-                        groups.push(card(&format!("cap-account-{id}"), &title, settings));
+                        let mut group = card(&format!("cap-account-{id}"), &title, settings);
+                        group["note"] = json!("For every conversation on this account, whatever its own cap.");
+                        groups.push(group);
                     }
                 } else {
                     groups.push(unavailable("cap-accounts", "Account caps", "Account limits couldn’t be read."));
@@ -380,7 +377,7 @@ pub async fn usage(ctx: &Context) -> Value {
             Err(error) => groups.push(unavailable("cap-accounts", "Account caps", &said(error, "Account limits couldn’t be read.").await)),
         }
     } else {
-        groups.push(unavailable("pause-caps", "Pause at a share of a plan", "Usage caps couldn’t be read."));
+        groups.push(unavailable("pause-caps", "Pause Before a Limit", "Usage caps couldn’t be read."));
     }
     let mut result = page("usage", "Usage", groups);
     result["notes"] = json!(
@@ -403,16 +400,18 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
             .or_else(|| data["versions"]["pauseCaps"].is_null().then(crate::usage::caps::Caps::default))
             .ok_or_else(|| bad("Usage caps couldn’t be read."))?;
         if data["versions"]["pauseCaps"] != at["based"] { return Err(stale(usage(ctx).await)); }
-        let percent = value.as_str().and_then(|v| v.parse::<u8>().ok()).filter(|p| *p <= 100)
-            .ok_or_else(|| bad("Choose a percentage from 0 to 100."))?;
+        // (Empty is off for a default and no extra cap for an account, as 0 is.)
+        let percent = value.as_str().ok_or_else(|| bad(crate::usage::caps::REFUSED))
+            .and_then(|text| crate::usage::caps::parse(text).map_err(bad))?
+            .filter(|p| *p > 0);
         let (threshold, field) = if let Some(field) = id.strip_prefix("cap-default-") {
             (&mut caps.default, field)
         } else if let Some((account, field)) = id.strip_prefix("cap-account-").and_then(|id| id.rsplit_once(':')) {
             (caps.accounts.entry(account.to_owned()).or_default(), field)
         } else { return Err(no_action()); };
         match field {
-            "session" => threshold.session = Some(percent),
-            "weekly" => threshold.weekly = Some(percent),
+            "session" => threshold.session = percent,
+            "weekly" => threshold.weekly = percent,
             _ => return Err(no_action()),
         }
         let answer = ctx.ask(Method::PUT, USAGE, Some(json!({"pauseCaps":caps,"based":{"pauseCaps":at["based"]}}))).await?;

@@ -308,6 +308,7 @@ vault.holder-changes
 vault.holder-conditional
 vault.import
 vault.pause-setup
+vault.request-key
 vault.run
 vault.same
 vault.ssh-agent

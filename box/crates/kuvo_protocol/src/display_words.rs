@@ -1,9 +1,19 @@
-//! One rule for file sizes and relative times. A box applies it when making a reply,
-//! never when saving a record. The raw value remains the source for sorting and refreshes.
+//! One rule for file sizes, relative times and how many are at work. A box applies it when making
+//! a reply, never when saving a record. The raw value remains the source for sorting and refreshes.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::settings_pages::file_size;
+
+/// What a session is called while it has no title of its own.
+pub const UNTITLED_SESSION: &str = "New Session";
+
+/// A session's name as everyone shows it: its title, or the words for one that has none. The title
+/// itself stays what it is (none), so it can still be named, by someone or by itself.
+pub fn session_title(title: Option<&str>) -> &str {
+    title.filter(|title| !title.trim().is_empty()).unwrap_or(UNTITLED_SESSION)
+}
 
 const MINUTE: f64 = 60_000.;
 const HOUR: f64 = 60. * MINUTE;
@@ -181,9 +191,102 @@ pub fn size_fields(row: &mut Value) {
     }
 }
 
+/// One piece of a line of counts, the pieces drawn in order, one right after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CountPiece {
+    /// "1 waiting for you", " · 3 working".
+    pub text: String,
+    /// The same where there's little room ("1 waiting"); none where it says it no shorter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    /// It waits on you: drawn in the attention colour and never cut (the others give way).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
+}
+
+impl CountPiece {
+    fn quiet(text: String) -> Self {
+        CountPiece { text, short: None, attention: false }
+    }
+
+    /// Its words for the room there is.
+    pub fn fitting(&self, roomy: bool) -> &str {
+        self.short.as_deref().filter(|_| !roomy).unwrap_or(&self.text)
+    }
+}
+
+/// How many wait on you and work, what waits on you first: "1 waiting for you · 3 working". Nothing
+/// where none do.
+pub fn at_work(working: usize, asking: usize) -> Vec<CountPiece> {
+    let waiting = (asking > 0).then(|| CountPiece {
+        text: format!("{asking} waiting for you"),
+        short: Some(format!("{asking} waiting")),
+        attention: true,
+    });
+    let between = if asking > 0 { " · " } else { "" };
+    let working = (working > 0).then(|| CountPiece::quiet(format!("{between}{working} working")));
+    waiting.into_iter().chain(working).collect()
+}
+
+/// A conversation's subagents in one row, under a heading that says [`at_work`]: how many are done,
+/// or, with none done yet, the heading's words.
+pub fn subagents_row(working: usize, asking: usize, done: usize) -> Vec<CountPiece> {
+    if done > 0 { vec![CountPiece::quiet(format!("{done} done"))] } else { at_work(working, asking) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The line as it's drawn where there's room or not, and the part of it that waits on you.
+    fn line(pieces: &[CountPiece], roomy: bool) -> (String, Vec<&str>) {
+        (
+            pieces.iter().map(|piece| piece.fitting(roomy)).collect(),
+            pieces.iter().filter(|piece| piece.attention).map(|piece| piece.fitting(roomy)).collect(),
+        )
+    }
+
+    #[test]
+    fn counts_say_what_waits_on_you_first_and_shorter_in_a_narrow_place() {
+        for (working, asking, wide, narrow) in [
+            (0, 0, ("", vec![]), ("", vec![])),
+            (2, 0, ("2 working", vec![]), ("2 working", vec![])),
+            (0, 3, ("3 waiting for you", vec!["3 waiting for you"]), ("3 waiting", vec!["3 waiting"])),
+            (2, 1, ("1 waiting for you · 2 working", vec!["1 waiting for you"]), ("1 waiting · 2 working", vec!["1 waiting"])),
+        ] {
+            let pieces = at_work(working, asking);
+            assert_eq!(line(&pieces, true), (wide.0.to_owned(), wide.1), "{working} working, {asking} asking, wide");
+            assert_eq!(line(&pieces, false), (narrow.0.to_owned(), narrow.1), "{working} working, {asking} asking, narrow");
+        }
+        assert!(at_work(0, 0).is_empty());
+    }
+
+    #[test]
+    fn the_subagents_row_says_how_many_are_done_or_else_what_its_heading_says() {
+        assert!(subagents_row(0, 0, 0).is_empty());
+        assert_eq!(line(&subagents_row(0, 0, 24), true), ("24 done".into(), vec![]));
+        assert_eq!(line(&subagents_row(2, 1, 24), false), ("24 done".into(), vec![]), "what works is said in the heading");
+        assert_eq!(subagents_row(2, 1, 0), at_work(2, 1));
+    }
+
+    #[test]
+    fn a_count_piece_says_on_the_wire_only_what_it_has() {
+        let pieces = at_work(2, 1);
+        let sent = serde_json::json!([
+            { "text": "1 waiting for you", "short": "1 waiting", "attention": true },
+            { "text": " · 2 working" },
+        ]);
+        assert_eq!(serde_json::to_value(&pieces).unwrap(), sent);
+        assert_eq!(serde_json::from_value::<Vec<CountPiece>>(sent).unwrap(), pieces);
+    }
+
+    #[test]
+    fn a_session_without_a_title_is_still_called_something() {
+        assert_eq!(session_title(Some("Fix the sign-up form")), "Fix the sign-up form");
+        for none in [None, Some(""), Some("  ")] {
+            assert_eq!(session_title(none), "New Session");
+        }
+    }
 
     #[test]
     fn words_accompany_only_known_raw_values() {

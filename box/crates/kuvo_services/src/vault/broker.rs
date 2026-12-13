@@ -15,7 +15,7 @@ use super::{
     asks::{Answer, AskKind, Book, Decision, Question},
     helper::millis,
     identity::{Identity, Reader},
-    items::one_line,
+    items::{ItemVersion, one_line},
     mask,
     routes::{Local, Resident},
 };
@@ -72,7 +72,7 @@ pub(super) struct Broker {
     /// Whether Settings › Permissions are the desktop app's (a Mac's box) or the computer's.
     pub desktop: bool,
     pub ledger: Arc<super::replay::Ledger>,
-    once: Mutex<HashMap<(String, String), u64>>,
+    once: Mutex<HashMap<(String, ItemVersion), u64>>,
     filled: Mutex<VecDeque<String>>,
     /// Marks an agent's words while the vault's own key isn't here: until this process ends.
     start_key: OnceLock<super::crypto::Key>,
@@ -161,19 +161,19 @@ impl Broker {
         true
     }
 
-    pub fn allow_once(&self, caller: &Identity, item: &str) {
+    pub fn allow_once(&self, caller: &Identity, item: &Item) {
         if let Ok(mut once) = self.once.lock() {
             let now = millis();
             once.retain(|_, until| *until >= now);
-            once.insert((caller.root.clone(), item.into()), now + ONCE_FOR);
+            once.insert((caller.root.clone(), item.version()), now + ONCE_FOR);
         }
     }
 
-    pub(crate) fn has_once(&self, caller: &Identity, item: &str, take: bool) -> bool {
+    pub(crate) fn has_once(&self, caller: &Identity, item: &Item, take: bool) -> bool {
         let Ok(mut once) = self.once.lock() else {
             return false;
         };
-        let key = (caller.root.clone(), item.into());
+        let key = (caller.root.clone(), item.version());
         let valid = once.get(&key).is_some_and(|until| *until >= millis());
         if take || !valid {
             once.remove(&key);
@@ -282,7 +282,7 @@ impl Resident {
             if grant == Some(How::Own) {
                 return Ok(Weighed::Allowed(Allowed::Own));
             }
-            if resident.broker.has_once(caller, &item.id, true) {
+            if resident.broker.has_once(caller, item, true) {
                 return Ok(Weighed::Allowed(Allowed::Once));
             }
             if grant.is_none() && !ask_without {
@@ -371,7 +371,7 @@ impl Resident {
                 let grants = local.vault.grants()?;
                 let mut hidden = Vec::new();
                 for item in local.vault.items()?.into_iter().filter(Item::for_commands) {
-                    if caller.grant(&item, &grants, false).is_none() && !resident.broker.has_once(&caller, &item.id, false) {
+                    if caller.grant(&item, &grants, false).is_none() && !resident.broker.has_once(&caller, &item, false) {
                         continue;
                     }
                     for (field, value) in local.vault.values(&item.id)? {

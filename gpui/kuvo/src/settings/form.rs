@@ -187,6 +187,7 @@ impl EventEmitter<FormEvent> for FormSheet {}
 
 pub(super) fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_picker::Catalog {
     let offered = kuvo_box::models::Offered {
+        providers: choices.iter().filter_map(|choice| choice.model_provider.clone()).collect(),
         models: choices.iter().filter_map(|choice| {
             let model = choice.model.as_ref()?;
             Some(kuvo_box::models::OfferedModel { provider_id: model.provider_id.clone(), id: model.id.clone(), name: choice.title.clone(), side: kuvo_box::models::Side::Engine, efforts: Vec::new(), aliases: Vec::new(), retiring: false, hidden: false, free: false, speeds: Vec::new() })

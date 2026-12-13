@@ -403,7 +403,7 @@ fn accounts_has_no_insights_link_and_says_nothing_of_devin(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    assert!(shown(cx, "row-account-agents-claude-code") && shown(cx, "row-underTenPercent"));
+    assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
     assert!(!shown(cx, "settings-open-insights"));
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Devin"));
 }
@@ -591,8 +591,10 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     use kuvo::settings::layout::{ELSEWHERE, SHARED, tab_for};
     for section in kuvo_protocol::settings_pages::sections::SECTIONS {
         let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
-        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), section.tab, "{}", section.id);
-        assert_eq!(off_tabs, section.tab.is_none(), "{} is on a tab, or placed off them", section.id);
+        // Computers still serve Usage on Accounts to older apps. This app replaces it on Notifications.
+        let tab = if section.id == "usage" { None } else { section.tab };
+        assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), tab, "{}", section.id);
+        assert_eq!(off_tabs, tab.is_none(), "{} is on a tab, or placed off them", section.id);
     }
 }
 
@@ -610,18 +612,21 @@ fn new_sessions_mode_is_changed_on_permissions_first_row(cx: &mut TestAppContext
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("default-mode"), json!("acceptEdits")));
     assert!(!shown(cx, "settings-problem"));
-    // Not again on the Agents tab.
+    // Same saved choice in the picker.
     section(&workspace, cx, "new-sessions");
-    assert!(shown(cx, "row-agent") && !shown(cx, "row-mode"));
+    assert!(!shown(cx, "row-default-mode"));
+    click(cx, "row-new-model-menu");
+    click(cx, "model-permissions");
+    assert!(shown(cx, "model-permission-title-Accept Edits"));
+    assert!(!shown(cx, "model-permission-fullAccess"));
 }
 
 #[gpui::test]
 fn new_sessions_agent_menu_is_short_choices_with_bare_marks_and_the_check_at_the_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "new-sessions");
-    // The row says what Automatic is; the choices are names alone, never cut short.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-agent")).as_deref(), Some("The coding agent a new session starts on. Automatic: the one your model for new sessions runs on."));
+    section(&workspace, cx, "new-sessions");
+    click(cx, "row-new-model-menu");
     click(cx, "row-agent-menu");
     for agent in ["Automatic", "OpenCode", "Claude Code", "Codex", "Cursor", "Grok"] {
         assert!(shown(cx, &format!("menu-item-{agent}")) && !shown(cx, &format!("menu-item-{agent}-description")), "{agent}");
@@ -642,8 +647,9 @@ fn every_settings_menu_has_its_check_at_the_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "new-sessions");
-    click(cx, "row-thinking-menu");
-    let (row, check) = (bounds(cx, "menu-item-The Model’s Own").unwrap(), bounds(cx, "menu-item-The Model’s Own-check").unwrap());
+    click(cx, "row-new-model-menu");
+    click(cx, "row-agent-menu");
+    let (row, check) = (bounds(cx, "menu-item-Automatic").unwrap(), bounds(cx, "menu-item-Automatic-check").unwrap());
     assert!(check.left() > row.center().x, "{check:?} in {row:?}");
 }
 
@@ -734,6 +740,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/samples/cache/clear").len(), 1);
     click(cx, "row-cache-show");
     assert!(stand_in.seen_at("POST", "kuvo/settings/samples/cache/show").is_empty());
+    assert!(shown(cx, "row-cache-why"));
     assert_eq!(view.read_with(cx, |view, _| view.row_why("row-cache")).as_deref(), Some("A build is using it now."));
     // What only an installed app does says the box's why; a page opens; a section opens in Settings.
     assert_eq!(view.read_with(cx, |view, _| view.row_why("row-background")).as_deref(), Some("Only a Mac keeps working with the app closed."));
@@ -783,7 +790,8 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Permissions".to_owned()]);
+    // Full Access is a choice both for new sessions under Agents and under Permissions.
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     // Nothing anywhere says so.
@@ -1032,8 +1040,7 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(words));
     // The engine's accounts are still there.
     assert!(shown(cx, "row-account-engine-github-copilot") && !shown(cx, "row-account-agents-claude-code"));
-    // Usage says the same in its notices' place, and no notices' error.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-notices-unavailable")).as_deref(), Some(words));
+    assert!(!shown(cx, "row-notices-unavailable"));
     assert!(!page.contains("couldn’t be read") && !shown(cx, "row-underTenPercent"), "{page}");
 
     // Read again: its sentence as the box says it now.
@@ -1044,11 +1051,11 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(later));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)), None, "its state is the page's, not a problem over it");
 
-    // Running again: their accounts, and the notices.
+    // Running again: their accounts return.
     stand_in.agents_running(true);
     section(&workspace, cx, "Browser");
     section(&workspace, cx, "Accounts");
-    assert!(!shown(cx, "row-coding-agents-unavailable") && shown(cx, "row-account-agents-claude-code") && shown(cx, "row-underTenPercent"));
+    assert!(!shown(cx, "row-coding-agents-unavailable") && shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
 }
 
 #[gpui::test]
@@ -2894,13 +2901,15 @@ fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestA
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "new-sessions");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
-    assert!(shown(cx, "row-agent") && shown(cx, "row-thinking"));
-    let last = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/settings/new-sessions").last().map(|sent| (sent["row"].clone(), sent["value"].clone()));
-    for (row, item, value) in [("agent", "Codex", "codex-cli"), ("thinking", "High", "high")] {
-        click(cx, &format!("row-{row}-menu"));
-        click(cx, &format!("menu-item-{item}"));
-        assert_eq!(last(&stand_in), Some((json!(row), json!(value))));
-    }
+    click(cx, "row-new-model-menu");
+    click(cx, "row-agent-menu");
+    click(cx, "menu-item-Codex");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
+    assert_eq!(sent[0]["value"], "codex-cli");
+    assert!(shown(cx, "model-picker"));
+    click(cx, "model-effort-high");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
+    assert_eq!(sent[1]["value"], "high");
     assert!(!shown(cx, "settings-problem"));
 }
 
@@ -2912,7 +2921,7 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "new-sessions");
-    assert!(shown(cx, "row-new-model") && shown(cx, "row-thinking"), "on one tab");
+    assert!(shown(cx, "row-new-model") && !shown(cx, "row-thinking"), "on one tab");
     click(cx, "row-new-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
@@ -2920,8 +2929,7 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("new-model"), json!("openai/gpt-6")));
     let model = view.read_with(cx, |view, _| view.row_shown("row-new-model")).expect("the model for new sessions");
     assert!(!model.contains(" · "), "{model}: no level picked yet");
-    click(cx, "row-thinking-menu");
-    click(cx, "menu-item-High");
+    click(cx, "model-effort-high");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("thinking"), json!("high")));
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-new-model")), Some(format!("{model} · High")));
@@ -3815,4 +3823,64 @@ fn show_logs_saves_the_selected_computers_snapshot_here(cx: &mut TestAppContext)
     assert!(!shown(cx, "settings-logs-save"), "an offline read must not reopen an old snapshot");
     assert!(settings(&workspace, cx).read_with(cx, |view, _| view.problem().is_some()));
     assert!(stand_in.seen_at("POST", action).is_empty());
+}
+
+#[gpui::test]
+fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_offered_answer(json!({
+        "known":{"engine":true,"agents":true},
+        "providers":[{"id":"openai","name":"OpenAI","group":{"id":"opencode","name":"OpenCode","heading":"OpenAI · through OpenCode"}}],
+        "models":[{"providerID":"openai","id":"gpt-6","name":"GPT-6","side":"engine","aliases":[],"efforts":[]}]
+    }));
+    let (workspace, cx) = open(cx, stand_in);
+    let view = section(&workspace, cx, "new-sessions");
+    assert!(view.read_with(cx, |view, _| view.page_words().contains("Checking which model will start")));
+    click(cx, "row-new-model-menu");
+    click(cx, "model-rail-openai");
+    assert!(shown(cx, "model-heading-OpenAI · through OpenCode"));
+}
+
+#[gpui::test]
+fn flow_new_session_picker_saves_all_defaults(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand.clone());
+    section(&workspace, cx, "permissions");
+    click(cx, "row-default-mode-segment-1");
+    let view = section(&workspace, cx, "new-sessions");
+    assert!(view.read_with(cx, |view, _| view.page_words().contains("new sessions start with Claude Opus 5.5 · High")));
+    assert!(!shown(cx, "row-thinking") && !shown(cx, "row-agent"));
+    assert!(shown(cx, "model-chip-name-Claude Sonnet 5.5"));
+    click(cx, "row-new-model-menu");
+    click(cx, "model-permissions");
+    click(cx, "model-permission-askFirst");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    click(cx, "model-effort-high");
+    assert!(!shown(cx, "model-picker"));
+    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    section(&workspace, cx, "permissions");
+    section(&workspace, cx, "new-sessions");
+    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    let saved = bodies(&stand, "PATCH", "kuvo/settings/new-sessions");
+    assert_eq!(saved[0]["value"], "askFirst");
+    assert_eq!(saved[1]["value"], "high");
+}
+
+#[gpui::test]
+fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallback(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.set_offered_answer(json!({
+        "known":{"engine":true,"agents":true},
+        "starting":{"providerID":"codex-cli","id":"gpt","variant":"high"},
+        "providers":[{"id":"codex-cli","name":"Codex Work"}],
+        "models":[{"providerID":"codex-cli","id":"gpt","name":"GPT Work","side":"agents","aliases":[],"efforts":["high"]}]
+    }));
+    let (workspace, cx) = open(cx, stand);
+    let view = section(&workspace, cx, "new-sessions");
+    let words = view.read_with(cx, |view, _| view.page_words());
+    assert!(words.contains("new sessions start with GPT Work · High · Codex Work."), "{words}");
+    let cards = view.read_with(cx, |view, _| view.page_cards());
+    assert!(cards.contains(&("New Sessions".into(), vec!["row-new-model".into()])));
+    assert!(cards.contains(&("Session Titles and Subagents".into(), vec!["row-title-model".into(), "row-subagent-model".into()])));
 }

@@ -468,3 +468,29 @@ fn the_card_of_going_back_covers_nothing_thats_worked_with(cx: &mut TestAppConte
     app.click("went-back-close");
     assert!(!app.shows("went-back"));
 }
+
+/// After going back, the version before opens with what the newer one saved: what it doesn't know in its own
+/// files is passed over, and what it knows is there.
+#[gpui::test]
+fn after_going_back_the_older_app_opens_with_what_the_newer_one_saved(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.write("still here");
+    app.goes();
+    // The newer version wrote both files, with what this one doesn't know beside what it does.
+    for name in ["settings.json", "unsent.json"] {
+        let file = folder.path().join(name);
+        let mut saved: serde_json::Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_else(|| serde_json::json!({}));
+        if let Some(saved) = saved.as_object_mut() {
+            saved.insert("fromANewerVersion".into(), serde_json::json!({ "kept": [1, 2, 3] }));
+            for (_, inner) in saved.iter_mut() {
+                if let Some(inner) = inner.as_object_mut() {
+                    inner.insert("newerField".into(), serde_json::json!(true));
+                }
+            }
+        }
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+    let mut app = open(cx, folder.path());
+    assert_eq!(app.written(), "still here");
+}

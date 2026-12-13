@@ -159,13 +159,23 @@ pub(super) fn shown(home: &Path, stop: &LimitStop) -> Value {
     }
     shown["said"] = said(home, stop.account.as_deref(), Status::of(stop), disk::now());
     if let Some(cap) = &stop.cap {
-        shown["cap"] = serde_json::json!({"account":cap.account,"window":cap.window,"percent":cap.percent,"resetsAt":cap.resets_at});
-        shown["said"]["title"] = "Your usage cap".into();
-        shown["said"]["note"] = stop.message.clone().into();
-        if stop.resets_at.is_none() || stop.resets_at.is_some_and(|at| at <= disk::now()) {
+        shown["cap"] = serde_json::json!({"account":cap.account,"window":cap.window,"percent":cap.percent,"resetsAt":cap.resets_at,"from":cap.from});
+        shown["said"]["title"] = "Paused at your cap".into();
+        shown["said"]["note"] = format!("{} Send Now sends a message past it.", stop.message).into();
+        // (No reset known, or one due and not yet seen: it goes on once a reading shows room, never
+        // at a time made up.)
+        let due = stop.resets_at.is_some_and(|at| at <= disk::now());
+        if stop.resets_at.is_none() || due {
             if let Some(said) = shown["said"].as_object_mut() { said.remove("countdown"); }
-            shown["said"]["status"] = "Waiting for a new usage reading".into();
-            shown["said"]["row"] = "waiting for a new usage reading".into();
+            let (status, row) = if due { ("Checking the reset", "checking the reset") } else { ("Waiting for a new usage reading", "waiting for a new usage reading") };
+            shown["said"]["status"] = status.into();
+            shown["said"]["row"] = row.into();
+            let service = cap.account.split(" · ").next().unwrap_or(&cap.account);
+            shown["said"]["note"] = if due {
+                format!("{} Kuvo goes on once a reading shows room.", stop.message)
+            } else {
+                format!("{} {service} didn’t say when it resets; Kuvo goes on once a reading shows room.", stop.message)
+            }.into();
             shown["goesOn"] = "check".into();
         }
     }
@@ -271,12 +281,62 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
     stop.model = Some(context.model);
 }
 
+/// What a conversation's cap is read for: its account and model, and itself with its same-plan
+/// leads and their bots.
+#[derive(Clone)]
+struct CapContext {
+    provider: String,
+    model: String,
+    conversations: Vec<String>,
+    identity: Option<String>,
+}
+
+impl CapContext {
+    fn cap(&self, models: &dyn crate::AgentModelSource) -> Option<crate::PlanCap> {
+        models.plan_cap(&self.provider, &self.model, &self.conversations)
+    }
+}
+
+/// `late`: a saved conversation it needs hadn't been read in time, so what's missing from
+/// `context` says nothing of the cap. One that can't be read at all isn't late.
+struct CapReading {
+    context: Option<CapContext>,
+    late: bool,
+}
+
+/// How long each saved conversation is waited for where the conversation's turn is held.
+const CAP_READ: Option<Duration> = Some(Duration::from_secs(1));
+
+async fn saved_context(
+    source: &dyn crate::AgentSessionSource,
+    session: &str,
+    within: Option<Duration>,
+    late: &mut bool,
+) -> Option<crate::PlanLimitContext> {
+    let read = source.plan_limit_context(session);
+    let read = match within {
+        Some(within) => match tokio::time::timeout(within, read).await {
+            Ok(read) => read,
+            Err(_) => {
+                *late = true;
+                return None;
+            }
+        },
+        None => read.await,
+    };
+    read.ok().flatten()
+}
+
 /// Read the saved model and any same-plan local lead. No model discovery or usage refresh is
 /// required to decide; only the account's accepted reading is used.
-async fn cap_context(engine: &Engine, session: &str) -> Option<(String, String, Vec<String>, Option<String>)> {
-    let models = engine.agent_models.as_ref()?;
-    let source = engine.agent_source()?;
-    let context = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await.ok()?.ok()??;
+async fn cap_reading(engine: &Engine, session: &str, within: Option<Duration>) -> CapReading {
+    let mut late = false;
+    let (Some(models), Some(source)) = (engine.agent_models.as_ref(), engine.agent_source()) else {
+        return CapReading { context: None, late };
+    };
+    let Some(context) = saved_context(source.as_ref(), session, within, &mut late).await else {
+        return CapReading { context: None, late };
+    };
     let identity = models.plan_identity(&context.provider);
     let mut conversations = vec![session.to_owned()];
     let mut parent = context.started_by;
@@ -285,7 +345,7 @@ async fn cap_context(engine: &Engine, session: &str) -> Option<(String, String, 
     // Bound ancestry reads and avoid loops in imported histories.
     for _ in 0..8 {
         let Some(id) = parent.take().filter(|id| !conversations.contains(id)) else { break };
-        let Ok(Ok(Some(lead))) = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(&id)).await else { break };
+        let Some(lead) = saved_context(source.as_ref(), &id, within, &mut late).await else { break };
         if lead.provider != context.provider && (identity.is_none() || models.plan_identity(&lead.provider) != identity) { break; }
         conversations.push(id);
         if let Some(bot) = lead.bot { conversations.push(bot); }
@@ -303,29 +363,119 @@ async fn cap_context(engine: &Engine, session: &str) -> Option<(String, String, 
             }
         }
     }
-    Some((context.provider, context.model, conversations, identity))
+    let context = CapContext { provider: context.provider, model: context.model, conversations, identity };
+    CapReading { context: Some(context), late }
 }
 
-async fn cap_for(engine: &Engine, session: &str) -> Option<(String, String, Option<crate::PlanCap>, bool)> {
-    let models = engine.agent_models.as_ref()?;
-    let (provider, model, conversations, _) = cap_context(engine, session).await?;
-    let cap = models.plan_cap(&provider, &model, &conversations);
-    let enabled = models.plan_caps_enabled(&provider, &conversations);
-    Some((provider, model, cap, enabled))
+/// The account, model and conversations `session`'s meters are read for, as its next turn's cap is.
+/// None where its saved state or a lead's is late, as a stricter cap may be missing from what was
+/// read, or where its account isn't known.
+pub(crate) async fn meter_context(engine: &Engine, session: &str) -> Option<(String, String, Vec<String>)> {
+    let CapReading { context: Some(context), late: false } = cap_reading(engine, session, CAP_READ).await else {
+        return None;
+    };
+    context.identity.as_ref()?;
+    Some((context.provider, context.model, context.conversations))
+}
+
+/// The checks made away from their conversation's turn, as its saved state was late: one at a time
+/// for each conversation.
+#[derive(Clone, Default)]
+pub(super) struct CapChecks(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, CapCheck>>>);
+
+enum CapCheck {
+    Reading,
+    /// Read, and being taken to the queue.
+    Read(Option<CapContext>),
+}
+
+impl CapChecks {
+    fn checks(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, CapCheck>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a check is to start: one still reading answers for this ask too.
+    fn begin(&self, session: &str) -> bool {
+        !matches!(self.checks().insert(session.to_owned(), CapCheck::Reading), Some(CapCheck::Reading))
+    }
+
+    /// What the check that just ended read, where one did.
+    fn read(&self, session: &str) -> Option<Option<CapContext>> {
+        match self.checks().get(session) {
+            Some(CapCheck::Read(context)) => Some(context.clone()),
+            _ => None,
+        }
+    }
+
+    fn end(&self, session: &str) {
+        let mut checks = self.checks();
+        if matches!(checks.get(session), Some(CapCheck::Read(_))) {
+            checks.remove(session);
+        }
+    }
+}
+
+/// Look at the conversation's cap without holding its turn or the agents' actor, however long its
+/// saved state takes to read; then what waits is held at the cap, or goes on.
+pub(super) fn check_later(engine: &Engine, session: &str) {
+    if !engine.queues.cap_checks.begin(session) {
+        return;
+    }
+    let (engine, session) = (engine.clone(), session.to_owned());
+    tokio::spawn(async move {
+        let context = cap_reading(&engine, &session, None).await.context;
+        engine.queues.cap_checks.checks().insert(session.clone(), CapCheck::Read(context));
+        if let Err(error) = checked(&engine, &session).await {
+            eprintln!("Kuvo could not go on with what waits in {session} after looking at its usage cap: {error}");
+        }
+        engine.queues.cap_checks.end(&session);
+    });
+}
+
+/// Once a check has read what it needs: the cap is decided now, with the conversation's turn held,
+/// as it's set and read at this moment. The agents' line is always answered, if it asked.
+async fn checked(engine: &Engine, session: &str) -> io::Result<()> {
+    let _turn = engine.turn(session).await;
+    let Some(source) = engine.agent_source() else { return Ok(()) };
+    let target = super::Target(source.as_ref());
+    let admitted = crate::session_move::admit(engine, session, None).await.ok();
+    let goes = match &admitted {
+        Some(_) => may_go(engine, target, session).await,
+        None => Ok(false),
+    };
+    let asked = source.go_on(session, matches!(goes, Ok(true))).await?;
+    if !goes? || asked {
+        return Ok(());
+    }
+    let saved = engine.queues.get(session).await?;
+    let entries = inbox(engine, target, session).await.map_err(io::Error::other)?;
+    drain(engine, target, session, &saved, &entries).await.map(drop)
+}
+
+async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
+    let saved = engine.queues.get(session).await?;
+    if saved.paused || saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
+        return Ok(false);
+    }
+    if hold_at_cap(engine, target, session).await? {
+        return Ok(false);
+    }
+    // (Pause and Stop don't wait for the turn held here.)
+    Ok(!engine.queues.get(session).await?.paused)
 }
 
 impl Engine {
     /// Account and same-account ancestors of a lead, for a start on another computer.
     /// No credentials or readings are sent.
     pub async fn plan_cap_lead(&self, session: &str) -> Option<Value> {
-        let (_, _, conversations, identity) = cap_context(self, session).await?;
-        Some(serde_json::json!({"account":identity?, "conversations":conversations}))
+        let context = cap_reading(self, session, CAP_READ).await.context?;
+        Some(serde_json::json!({"account":context.identity?, "conversations":context.conversations}))
     }
 }
 
 fn cap_stop(provider: String, model: String, cap: crate::PlanCap, since: u64) -> LimitStop {
     LimitStop {
-        message: format!("Paused at your {}% cap for {}’s {} limit.", cap.percent, cap.account, cap.window),
+        message: cap_words(&cap),
         resets_at: cap.resets_at,
         stopped_at: Some(since),
         account: Some(cap.account.clone()),
@@ -341,32 +491,81 @@ fn cap_stop(provider: String, model: String, cap: crate::PlanCap, since: u64) ->
     }
 }
 
+/// Why a conversation waits at a cap, in a sentence: the share of which limit, and the setting
+/// it comes from ("80% of the weekly limit is used: Mira’s own cap.").
+fn cap_words(cap: &crate::PlanCap) -> String {
+    let window = match cap.minutes {
+        300 => "5-hour limit".to_owned(),
+        10080 => "weekly limit".to_owned(),
+        _ => format!("{} limit", cap.window.to_lowercase()),
+    };
+    let name = cap.name.as_deref().filter(|name| !name.trim().is_empty());
+    let from = match (cap.from.as_deref(), name) {
+        (Some("own"), _) => "this session’s own cap".to_owned(),
+        (Some("bot"), Some(name)) => format!("{name}’s own cap"),
+        (Some("bot"), None) => "this bot’s own cap".to_owned(),
+        (Some("default"), _) => "the cap in Settings".to_owned(),
+        (Some("account"), _) => format!("the cap for every conversation on {}", cap.account),
+        (Some("lead"), Some(name)) => format!("{name}’s cap, as {name} started this session on the same plan"),
+        (Some("lead"), None) => "the cap of the conversation that started it on the same plan".to_owned(),
+        _ => "your cap".to_owned(),
+    };
+    format!("{}% of the {window} is used: {from}.", cap.percent)
+}
+
+/// The cap with its bot's name, as its folder here says it (none where it isn't a bot's, or the
+/// bot isn't kept here).
+async fn named(engine: &Engine, mut cap: crate::PlanCap) -> crate::PlanCap {
+    if let Some(id) = &cap.whose {
+        cap.name = bot_name(engine, id).await;
+    }
+    cap
+}
+
+pub(crate) async fn bot_name(engine: &Engine, id: &str) -> Option<String> {
+    let id = Some(id).filter(|id| id.starts_with("bot_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()) && id.len() > 4)?;
+    let bytes = tokio::fs::read(engine.home.join("bots").join(id).join("bot.json")).await.ok()?;
+    let bot = serde_json::from_slice::<Value>(&bytes).ok()?;
+    bot["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80).map(str::to_owned)
+}
+
 /// At the handoff boundary, while the conversation's turn lock is held. Keep existing manual
 /// and provider stops; a configured cap is separate and must not overwrite either.
+/// True too where the conversation's saved state is late: that says nothing of its cap, so what
+/// waits stays until `check_later` has read it.
 pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
     let saved = engine.queues.get(session).await?;
     if saved.paused && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
         return Ok(true);
     }
-    if !engine.agent_models.as_ref().is_some_and(|m| m.has_plan_caps()) { return Ok(false); }
-    let mut context = cap_for(engine, session).await;
+    let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else { return Ok(false) };
+    let mut reading = cap_reading(engine, session, CAP_READ).await;
     // An older saved conversation may not have a model yet. Resolve the same
     // starting model its next prompt would use before the admission decision.
-    if context.is_none()
+    if reading.context.is_none() && !reading.late
         && let Ok(Ok(Some(header))) = tokio::time::timeout(Duration::from_secs(1), target.0.session(session)).await
         && !header.get("model").is_some_and(|model| model["providerID"].is_string())
         && let Some(model) = crate::start_session::starting_model(engine).await
         && target.0.select_model(session, model).await?
     {
-        context = cap_for(engine, session).await;
+        reading = cap_reading(engine, session, CAP_READ).await;
     }
-    let Some((provider, model, Some(cap), _)) = context else { return Ok(false); };
+    let mut cap = reading.context.as_ref().and_then(|context| context.cap(models.as_ref()));
+    if cap.is_none() && reading.late {
+        let Some(context) = engine.queues.cap_checks.read(session) else {
+            if !saved.paused { check_later(engine, session); }
+            return Ok(true);
+        };
+        cap = context.as_ref().and_then(|context| context.cap(models.as_ref()));
+        reading.context = context;
+    }
+    let (Some(CapContext { provider, model, .. }), Some(cap)) = (reading.context, cap) else { return Ok(false) };
     // A user Stop or real provider refusal continues to take precedence in the UI.
     // Nevertheless a normal steer cannot slip past the configured cap.
     if saved.paused { return Ok(true); }
     let entries = inbox(engine, target, session).await.map_err(io::Error::other)?;
     let ids = entries.iter().filter(|item| item.is_message() && !item.send_now).map(|item| item.id.clone()).collect();
-    let stop = cap_stop(provider, model, cap, disk::now());
+    let stop = cap_stop(provider, model, named(engine, cap).await, disk::now());
     engine.queues.put(session, |state| {
         state.paused = true;
         let send_now = state.waiting.iter().filter(|row| row.send_now).map(|row| row.id.clone()).collect::<Vec<_>>();
@@ -387,13 +586,14 @@ pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &
     if hold_at_cap(engine, target, session).await? {
         return Ok(true);
     }
-    if !engine.agent_models.as_ref().is_some_and(|m| m.has_plan_caps()) {
+    let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else {
         return Ok(false);
-    }
+    };
     if !target.is_running(engine, session).await.map_err(io::Error::other)? {
         return Ok(false);
     }
-    Ok(cap_for(engine, session).await.is_some_and(|(_, _, _, enabled)| enabled))
+    Ok(cap_reading(engine, session, CAP_READ).await.context
+        .is_some_and(|context| models.plan_caps_enabled(&context.provider, &context.conversations)))
 }
 
 impl Engine {
@@ -635,9 +835,10 @@ pub(crate) async fn release_ready(
     };
     if let Some(held) = &stop.cap {
         if !stop.releasing {
-            let Some((provider, model, conversations, _)) = cap_context(engine, session).await else {
+            let CapReading { context: Some(context), late: false } = cap_reading(engine, session, CAP_READ).await else {
                 return Ok(false); // Saved context not available yet.
             };
+            let CapContext { provider, model, conversations, .. } = context;
             let Some(models) = engine.agent_models.as_ref() else { return Ok(false); };
             let reset = stop.resets_at.is_some_and(|at| at <= disk::now());
             let changed = stop.provider.as_deref() != Some(provider.as_str())
@@ -646,7 +847,7 @@ pub(crate) async fn release_ready(
             if let Some(cap) = models.plan_cap(&provider, &model, &conversations) {
                 // Don't forget a still-unconfirmed stop just because some other meter was read.
                 if cleared || held.window_key == cap.window_key && held.account_key == cap.account_key {
-                    let replacement = cap_stop(provider, model, cap, stop.stopped_at.unwrap_or_else(disk::now));
+                    let replacement = cap_stop(provider, model, named(engine, cap).await, stop.stopped_at.unwrap_or_else(disk::now));
                     if *stop != replacement {
                         engine.queues.put(session, |state| state.limit_stop = Some(replacement)).await?;
                     }

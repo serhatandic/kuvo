@@ -170,13 +170,15 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         ctx.settings.watch_files(*section, files);
                     }
                     let answer = read(&ctx, tab).await;
+                    let words = words_change_in(&answer, kuvo_store::now_ms());
                     if previous.as_ref() != Some(&answer) {
                         let line = serde_json::from_value(answer.clone()).map_err(io::Error::other).and_then(JsonLine::new);
                         previous = Some(answer);
                         yield line;
                     }
                     // Recover missed external events and parts which timed out; only while followed.
-                    let interval = if tab.0 == "accounts" { 2 } else { 10 };
+                    let interval = Duration::from_secs(if tab.0 == "accounts" { 2 } else { 10 });
+                    let interval = words.map_or(interval, |words| interval.min(words));
                     tokio::select! {
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
@@ -194,7 +196,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                             use futures_util::StreamExt;
                             watchers.next().await;
                         } => {},
-                        _ = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::SettingsFollow, Duration::from_secs(interval)) => {},
+                        _ = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::SettingsFollow, interval) => {},
                     }
                 }
             }))

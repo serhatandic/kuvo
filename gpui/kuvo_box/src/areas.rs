@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 
+use crate::bot_words;
 use crate::client::BoxClient;
 use crate::error::{Error, Result};
 use crate::paths::segment;
@@ -226,6 +227,48 @@ pub enum BotState {
     Asleep,
 }
 
+impl BotState {
+    /// The box's word for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BotState::Idle => "idle",
+            BotState::Working => "working",
+            BotState::Thinking => "thinking",
+            BotState::NeedsYou => "needsYou",
+            BotState::Blocked => "blocked",
+            BotState::Done => "done",
+            BotState::Asleep => "asleep",
+        }
+    }
+}
+
+impl BotNow {
+    /// As a row is worded from it.
+    pub fn doing(&self) -> bot_words::Doing<'_> {
+        bot_words::Doing {
+            state: self.state.name(),
+            working: self.working as u64,
+            asking: self.asking as u64,
+            waking: self.waking,
+            blocked_by: self.blocked_by.as_deref(),
+            finished: self.finished,
+        }
+    }
+}
+
+impl Bot {
+    /// The facts its row is worded from.
+    pub fn row(&self) -> bot_words::Row<'_> {
+        bot_words::Row {
+            doing: Some(self.now.doing()),
+            paused: self.paused,
+            unfinished: self.unfinished,
+            wake: self.wakes_short.as_deref().zip(self.wakes_words.as_deref()),
+            there: None,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for BotState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         Ok(match Option::<String>::deserialize(deserializer)?.as_deref() {
@@ -272,6 +315,16 @@ pub struct Bot {
     /// What it's doing now.
     #[serde(default)]
     pub now: BotNow,
+    /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
+    /// box from before it worded them.
+    #[serde(default, deserialize_with = "lenient")]
+    pub line: Option<bot_words::Line>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub mark: Option<bot_words::Mark>,
+    /// Its model and effort in its box's words ("Opus 5.5 · High"). None: not known there yet, or
+    /// a box from before it worded them.
+    #[serde(default, rename = "modelWords")]
+    pub model_words: Option<String>,
     /// All of its job (`job` is its line).
     #[serde(default, rename = "jobDetails")]
     pub job_details: String,
@@ -1070,10 +1123,24 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
 pub enum RingPinOutcome {
     /// Saved: the limits as they are now.
     Saved(Box<UsageSnapshot>),
-    /// Waiting for the main computer: the limits' events say when it's taken.
+    /// Waiting for the main computer: the limits' events say when it's taken, and the receipt of its
+    /// `operation` how it went ([`BoxClient::ring_pin_receipt`]); none where the box named none.
+    Pending { operation: Option<String> },
+    /// The pins changed since the card was read: read it again. With what the box said.
+    Changed(crate::Refusal),
+}
+
+/// How a ring pin that waited for the main computer stands, by its receipt (`data/edits/:operation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RingPinReceipt {
+    /// Not answered yet: it may still be taken.
     Pending,
-    /// The pins changed since the card was read: read it again.
-    Changed,
+    /// The main computer took it.
+    Accepted,
+    /// The main computer didn't take it, and why, where it said.
+    Refused(Option<String>),
+    /// It can't be known: the box has no such receipt, or one this app doesn't know.
+    Unknown,
 }
 
 /// Display-ready plan limits for the Usage page.
@@ -1120,6 +1187,10 @@ pub struct UsageSnapshot {
     /// none from a box before pins.
     #[serde(default)]
     pub ring_pins_version: Option<String>,
+    /// When the first of the cards' words changes by the clock alone (`wordsChangeAt`): read again
+    /// then. None from a box before it, or where none do.
+    #[serde(default)]
+    pub words_change_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1183,8 +1254,11 @@ pub struct Account {
     pub card: Option<Card>,
 }
 
-/// A piece of a card's line, as the box words it: its text, then the moment `at` written in this
-/// computer's time (`as`: `time`, `date`, or `in`: how long from now), in its tone.
+/// A piece of a card's line, as the box words it, in its tone: whole (`words`) until they change
+/// (`words_change_at`, ms since 1970).
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+/// One sends its text alone, then the moment `at` to write in this computer's time (`as`: `time`,
+/// `date`, or `in`: how long from now).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CardWord {
     #[serde(default)]
@@ -1193,6 +1267,10 @@ pub struct CardWord {
     pub at: Option<f64>,
     #[serde(default, rename = "as")]
     pub written_as: Option<String>,
+    #[serde(default)]
+    pub words: Option<String>,
+    #[serde(default, rename = "wordsChangeAt")]
+    pub words_change_at: Option<f64>,
     #[serde(default)]
     pub tone: Option<String>,
     #[serde(default)]
@@ -1227,6 +1305,11 @@ pub struct CardLine {
     /// Its reading is old (over 30 minutes, the box's word): drawn muted, never in its tone.
     #[serde(default)]
     pub stale: bool,
+    /// The same deadline as its meter, including windows without a ring.
+    #[serde(default, rename = "freshUntil")]
+    pub fresh_until: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub age: Option<CardWord>,
     /// When it resets, written short for a row's last column; none where the box knows no reset.
     #[serde(default, deserialize_with = "lenient")]
     pub resets: Option<CardWord>,
@@ -1281,6 +1364,14 @@ pub struct CardResets {
     pub confirm: CardConfirm,
 }
 
+/// Words that replace the update time when one or more limits go stale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardFreshness {
+    pub at: f64,
+    pub header: String,
+    pub current: Option<String>,
+}
+
 /// An account's card, as the box words it (PROTOCOL.md, "Cards and the rail").
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1307,6 +1398,8 @@ pub struct Card {
     /// empty where `asOf` says it, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
+    #[serde(default, deserialize_with = "readable")]
+    pub freshness: Vec<CardFreshness>,
     /// All its readings are old (the box's word, with `asOf`): its ring is drawn muted.
     #[serde(default)]
     pub stale: bool,
@@ -1466,9 +1559,11 @@ impl Account {
         ring.current_at(now).map_or_else(|| self.card.as_ref().is_some_and(|card| card.stale), |current| !current)
     }
 
-    /// When the next of its rings stops being current, after `now` (its `freshUntil`).
+    /// When the next of its rings or card lines stops being current.
     pub fn next_old_at(&self, now: f64) -> Option<f64> {
-        self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until).filter(|until| *until > now).min_by(f64::total_cmp)
+        let rings = self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until);
+        let lines = self.card.iter().flat_map(|card| &card.lines).filter_map(|line| line.fresh_until);
+        rings.chain(lines).filter(|until| *until > now).min_by(f64::total_cmp)
     }
 
     /// Signed in on the computer whose box answered (one of its `boxes` is `here`).
@@ -1716,10 +1811,44 @@ impl BoxClient {
                 }
                 Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
             }
-            202 => Ok(RingPinOutcome::Pending),
-            409 => Ok(RingPinOutcome::Changed),
+            202 => {
+                // (Waiting all the same where it can't be read: the limits still say when it's taken.)
+                let answer: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
+                Ok(RingPinOutcome::Pending { operation: answer["data"]["operation"].as_str().filter(|operation| !operation.is_empty()).map(str::to_owned) })
+            }
+            409 => Ok(RingPinOutcome::Changed(crate::error::Refusal::from_answer(409, &response.body))),
             status => Err(Error::Refused(crate::error::Refusal::from_answer(status, &response.body))),
         }
+    }
+
+    /// How a pin that waited (`RingPinOutcome::Pending`) stands now. An error says nothing of the
+    /// pin: ask again.
+    pub fn ring_pin_receipt(&self, operation: &str) -> Result<RingPinReceipt> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            operation: String,
+            status: String,
+            #[serde(default)]
+            message: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            receipt: Receipt,
+        }
+        let receipt = match self.get::<Answer>(&format!("kuvo/data/edits/{}", crate::paths::segment(operation))) {
+            Ok(answer) => answer.receipt,
+            Err(error) if error.status() == Some(404) => return Ok(RingPinReceipt::Unknown),
+            Err(error) => return Err(error),
+        };
+        if receipt.operation != operation {
+            return Err(Error::BadAnswer("The receipt is for another change.".into()));
+        }
+        Ok(match receipt.status.as_str() {
+            "pending" => RingPinReceipt::Pending,
+            "committed" => RingPinReceipt::Accepted,
+            "refresh" | "interrupted" | "capacity" | "deleted" => RingPinReceipt::Refused(receipt.message),
+            _ => RingPinReceipt::Unknown,
+        })
     }
 
     /// A signal to read the latest snapshot, also sent when first connecting to cover missed events.
@@ -1838,6 +1967,17 @@ mod tests {
         assert!(meter.old_at(Duration::from_millis(500)));
         let older: Account = serde_json::from_value(serde_json::json!({ "service": "claude" })).unwrap();
         assert!(older.usage.is_none());
+    }
+
+    /// A piece's finished words come with when they change; an older box's piece has neither.
+    #[test]
+    fn a_cards_words_come_whole_with_their_next_change() {
+        let snapshot: UsageSnapshot = serde_json::from_str(r#"{"rows":[],"wordsChangeAt":60}"#).unwrap();
+        assert_eq!(snapshot.words_change_at, Some(60.));
+        let card: Card = serde_json::from_str(r#"{"lines":[{"window":"a","resets":{"text":"","at":90,"as":"in","words":"2h 10m","wordsChangeAt":60}},{"window":"b","resets":{"text":"","at":90,"as":"in"}}]}"#).unwrap();
+        let said = |ix: usize| card.lines[ix].resets.clone().map(|word| (word.words, word.words_change_at, word.at)).unwrap();
+        assert_eq!(said(0), (Some("2h 10m".to_owned()), Some(60.), Some(90.)));
+        assert_eq!(said(1), (None, None, Some(90.)));
     }
 
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -1970,5 +2110,72 @@ mod computer_action_tests {
             ComputerRename::Named { name: "Original Box".into() });
         assert!(matches!(client.rename_computer_with_receipt("refused", "Refused"), Err(Error::Refused(_))));
         assert!(matches!(client.hand_over_setup("peer", 2).unwrap(), SetupLeadershipReply::Accepted(position) if position.epoch == 3));
+    }
+}
+
+#[cfg(test)]
+mod ring_pin_tests {
+    use super::*;
+    use crate::transport::{Closer, Response, Stream, Transport};
+    use serde_json::{Value, json};
+
+    /// A box that answers a pin, and the receipt of `op_1`, as given.
+    struct PinBox {
+        pin: (u16, Value),
+        receipt: (u16, Value),
+    }
+
+    impl Transport for PinBox {
+        fn send(&self, request: &Request) -> Result<Response> {
+            let (status, value) = match (request.method.as_str(), request.route()) {
+                ("GET", "kuvo/info") => (200, json!({ "kind": "machine", "name": "Box", "features": crate::gate::REQUIRED })),
+                ("PUT", "kuvo/agents/api/kuvo/limits/ring-pin") => self.pin.clone(),
+                ("GET", "kuvo/data/edits/op_1") => self.receipt.clone(),
+                _ => panic!("unexpected request {request:?}"),
+            };
+            Ok(Response { status, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
+        }
+
+        fn open(&self, _: &Request, _: &dyn Fn(Closer) -> bool) -> Result<Stream> { unreachable!() }
+        fn streams(&self) -> bool { false }
+        fn describe(&self) -> String { "Pin box".into() }
+    }
+
+    fn pinned(status: u16, value: Value) -> Result<RingPinOutcome> {
+        BoxClient::new(PinBox { pin: (status, value), receipt: (500, json!({})) }).set_ring_pin("claude", Some("claude#one"), None)
+    }
+
+    fn receipt(status: u16, value: Value) -> Result<RingPinReceipt> {
+        BoxClient::new(PinBox { pin: (500, json!({})), receipt: (status, value) }).ring_pin_receipt("op_1")
+    }
+
+    #[test]
+    fn a_waiting_pin_keeps_the_operation_its_receipt_is_under() {
+        let waiting = pinned(202, json!({ "data": { "operation": "op_1", "status": "pending", "message": "Saved here." } }));
+        assert!(matches!(waiting, Ok(RingPinOutcome::Pending { operation: Some(operation) }) if operation == "op_1"));
+        assert!(matches!(pinned(202, json!({ "data": {} })), Ok(RingPinOutcome::Pending { operation: None })), "still waiting, with none named");
+        assert!(matches!(pinned(409, json!({ "message": "The ring changed." })), Ok(RingPinOutcome::Changed(said)) if said.message == "The ring changed."));
+    }
+
+    /// Waiting, taken, refused and not known are four answers; a box that can't say just now is none.
+    #[test]
+    fn a_receipt_says_only_whats_known_of_its_pin() {
+        let said = |status: &str, message: Option<&str>| {
+            let mut receipt = json!({ "operation": "op_1", "status": status });
+            if let Some(message) = message {
+                receipt["message"] = json!(message);
+            }
+            json!({ "receipt": receipt, "recovery": {} })
+        };
+        assert_eq!(receipt(200, said("pending", Some("Saved here."))).unwrap(), RingPinReceipt::Pending);
+        assert_eq!(receipt(200, said("committed", None)).unwrap(), RingPinReceipt::Accepted);
+        assert_eq!(receipt(200, said("refresh", None)).unwrap(), RingPinReceipt::Refused(None));
+        assert_eq!(receipt(200, said("interrupted", Some("Try again."))).unwrap(), RingPinReceipt::Refused(Some("Try again.".into())));
+        assert_eq!(receipt(200, said("capacity", Some("Too many."))).unwrap(), RingPinReceipt::Refused(Some("Too many.".into())));
+        assert_eq!(receipt(200, said("a newer word", None)).unwrap(), RingPinReceipt::Unknown);
+        assert_eq!(receipt(404, json!({ "message": "There is no such edit on this computer." })).unwrap(), RingPinReceipt::Unknown);
+        assert!(receipt(503, json!({ "message": "Starting." })).is_err());
+        let other = json!({ "receipt": { "operation": "op_2", "status": "committed" }, "recovery": {} });
+        assert!(receipt(200, other).is_err(), "another change's receipt says nothing of this one");
     }
 }

@@ -65,6 +65,16 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
             let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
             let given = body(&call.request);
+            let id = call
+                .param("id")
+                .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
+            let id = id.ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            let ask = resident.broker.asks.list().into_iter().find(|ask| ask.id == &*id)
+                .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            if let Some(action @ ("reserveKey" | "releaseKey" | "allowKey")) = given.get("answer").and_then(Value::as_str) {
+                inline_key(&resident, ask, by, action, &given).await?;
+                return typed::<_, 200>(json!({}));
+            }
             let decision = given
                 .get("answer")
                 .and_then(|value| serde_json::from_value::<Decision>(value.clone()).ok())
@@ -74,12 +84,6 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .and_then(Value::as_str)
                 .filter(|item| !item.is_empty())
                 .map(str::to_owned);
-            let id = call
-                .param("id")
-                .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
-            let id = id.ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
-            let ask = resident.broker.asks.list().into_iter().find(|ask| ask.id == &*id)
-                .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
             if let Some(item) = &item {
                 let (item, asked) = (item.clone(), ask.clone());
                 resident.block(move |local| {
@@ -103,4 +107,60 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             typed::<_, 200>(json!({}))
         }
     });
+}
+
+/// The conversation's owner serializes the decision. These messages carry
+/// metadata only, even when the app that has the key is on another computer.
+async fn inline_key(
+    resident: &Arc<Resident>, ask: Question, by: String, action: &str,
+    given: &serde_json::Map<String, Value>,
+) -> super::Result<()> {
+    let invalid = || Error::refused(409, "Check the Vault request again.");
+    let ticket = given.get("ticket").and_then(Value::as_str)
+        .filter(|ticket| !ticket.is_empty() && ticket.len() <= 128).ok_or_else(invalid)?.to_owned();
+    let book = resident.broker.asks.clone();
+    let id = ask.id.clone();
+    if action == "releaseKey" {
+        return resident.on_lane(move |_| book.release_key(&id, &ticket)).await;
+    }
+    let session = ask.session.as_deref().ok_or_else(invalid)?;
+    if ask.kind != super::asks::AskKind::Item || ask.want_kind.as_deref() != Some("api-key") {
+        return Err(invalid());
+    }
+    let caller = resident.broker.reader.caller(session).await;
+    if caller.root != session || caller.bot.as_ref().map(|bot| &bot.id) != ask.bot.as_ref()
+        || caller.bot.as_ref().map(|bot| &bot.name) != ask.bot_name.as_ref()
+        || caller.group.as_ref().is_some_and(|group| ask.group.as_ref() != Some(group))
+    {
+        return Err(invalid());
+    }
+    if action == "reserveKey" {
+        if given.get("session").and_then(Value::as_str) != Some(session) { return Err(invalid()); }
+        let runtime = tokio::runtime::Handle::current();
+        return resident.block(move |local| {
+            local.require_unlocked()?;
+            local.vault.check_whole()?;
+            if local.vault.items()?.iter().any(|item| item.for_agents() && ask.accepts(item)) {
+                return Err(invalid());
+            }
+            book.reserve_key(&id, ticket, runtime)
+        }).await;
+    }
+    let saved = super::items::ItemVersion {
+        id: given.get("item").and_then(Value::as_str).ok_or_else(invalid)?.to_owned(),
+        changed: given.get("changed").and_then(Value::as_u64).ok_or_else(invalid)?,
+        revision: given.get("revision").and_then(Value::as_str).map(str::to_owned),
+    };
+    let reply = resident.block(move |local| {
+        local.require_unlocked()?;
+        // A catalogue entry isn't a copy. Until the item and its encrypted
+        // value are installed, leave the reservation intact for a retry.
+        let item = local.vault.item(&saved.id)?.ok_or_else(|| Error::refused(425, "Waiting for the saved key on this computer."))?;
+        if !ask.accepts(&item) || !item.for_agents() || item.version() != saved { return Err(invalid()); }
+        drop(local.vault.values_for_use(&item)?);
+        book.reply_with_ticket(&id, ask.session.as_deref(), Answer {
+            decision: Decision::Once, item: Some(item.id), saved: Some(saved), by: Some(by), ..Default::default()
+        }, Some(&ticket))
+    }).await?;
+    resident.finish_reply(reply).await
 }

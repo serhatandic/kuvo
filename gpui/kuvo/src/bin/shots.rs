@@ -34,6 +34,11 @@ mod pieces;
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
+/// The caps Kuvo holds turns at: Settings › Usage, a bot's own on its Activity card, and its
+/// conversation waiting at one (`caps-*`).
+#[path = "shots/plan_caps.rs"]
+mod plan_caps;
+
 /// The Vault over two real boxes, asked for by name (`joined-vault-token`).
 #[path = "shots/joined.rs"]
 mod joined;
@@ -1656,8 +1661,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-many-all", width: 1240., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_sessions) },
     Screen { slug: "activity-many-processes-narrow", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_processes) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    // The summarize point picked in Activity (2026-11-23, option B): early, its menu open, near
-    // it, and before anything's measured.
+    // Activity with an inherited number above the model limit, editing, near its own number,
+    // and before the model's size is known.
     Screen { slug: "activity-summarize-early", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity-summarize-picking", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_picking) },
     Screen { slug: "activity-summarize-near", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -1723,6 +1728,16 @@ const SCREENS: &[Screen] = &[
     // sidebar beside it, and a bot at work with its row in Bots; no card, count or line.
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    // Caps Kuvo holds turns at (#5768): typed in Settings › Usage, a bot's own on its Activity card
+    // (its own, following Settings, a stricter one over it, read off the main computer), and its conversation waiting at
+    // one with three messages, a reset known or not.
+    Screen { slug: "caps-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
+    Screen { slug: "caps-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-follows", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-stricter", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-card-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
+    Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
+    Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
@@ -1980,7 +1995,7 @@ fn activity_customizing(workspace: &mut Workspace, _: &mut Window, cx: &mut Cont
 }
 
 fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    activity_with(workspace, cx, |card, cx| card.pick_summarize(window, cx));
+    activity_with(workspace, cx, |card, cx| card.edit_summary(window, cx));
 }
 
 fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2889,37 +2904,54 @@ settings_shot!(stale994_devbox, "box/key_devbox/browser", "");
 settings_shot!(stale994_never, "box/key_studio/browser", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
-/// The title bar's bell, with news set to show in Kuvo (#5210).
-fn settings1130_bell(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+/// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
+fn bell_listing(w: &mut Workspace, cx: &mut Context<Workspace>, rows: Vec<serde_json::Value>) -> gpui::Entity<kuvo::notifications::Notifier> {
     use kuvo::notifications::{Effects, Notifier, Shared};
-    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
-    cx.set_global(Shared(notifier.clone()));
-    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
-    notifier.update(cx, |notifier, cx| {
-        notifier.take_notices("", told(serde_json::json!([])), cx);
-        notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
-            { "id": "ntc_2", "at": 2, "notice": { "title": "Fix the flaky test", "subtitle": "kuvo-ai", "body": "May it run npm install?", "category": "permission", "data": { "session": "ses_recipes" } } },
-        ])), cx);
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
     });
+    cx.set_global(Shared(notifier.clone()));
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+        "notices": [],
+        "bellCount": rows.len(),
+        "unseenCount": rows.iter().filter(|row| row["seen"] == false).count(),
+        "clearable": rows.iter().filter(|row| row["progress"]["state"] != "updating").count(),
+        "bell": rows,
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, client, cx));
+    notifier
+}
+
+/// An agent's update in the bell on a computer (its key and name), as its box words it in `state`.
+fn bell_update(id: &str, title: &str, (service, provider): (&str, &str), (key, name): (&str, &str), state: &str) -> serde_json::Value {
+    let mut row = serde_json::json!({ "id": id, "at": 1, "atWords": "2m ago", "computer": key, "computerName": name, "title": title, "detail": name, "seen": false, "service": service, "provider": provider });
+    match state {
+        "updating" => row["progress"] = serde_json::json!({ "state": state, "title": "Updating…" }),
+        "updated" => row["progress"] = serde_json::json!({ "state": state, "title": "Updated" }),
+        _ => row["action"] = serde_json::json!({ "id": "update", "title": if state == "failed" { "Try Again" } else { "Update" }, "primary": false, "busy": "Updating…", "again": "Try Again" }),
+    }
+    if state == "failed" {
+        row["detail"] = format!("{name} · The update could not be installed. See Accounts for details.").into();
+    }
+    row
+}
+
+/// The title bar's bell, with what needs you in it.
+fn settings1130_bell(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_listing(w, cx, vec![serde_json::json!({ "id": "ntc_2", "at": 2, "atWords": "just now", "computer": "here", "session": "ses_recipes", "title": "Fix the flaky test · kuvo-ai", "detail": "May it run npm install?", "seen": false,
+        "action": { "id": "open", "title": "Open" } })]);
     w.toggle_notifications(cx);
 }
 
 /// The bell holds notices, not messages (#5307): an agent's update listed; a session's finish and
 /// a bot's report, told just as it, are notifications only.
 fn bell1201_notices(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::notifications::{Effects, Notifier, Shared};
-    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
-    cx.set_global(Shared(notifier.clone()));
-    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
-    notifier.update(cx, |notifier, cx| {
-        notifier.take_notices("", told(serde_json::json!([])), cx);
-        notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
-            { "id": "ntc_2", "at": 2, "notice": { "title": "Codex 0.60 is available", "body": "You have 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "upd_1" } } },
-            { "id": "ntc_3", "at": 3, "notice": { "title": "Mira", "body": "The nightly build is green.", "category": "report", "data": { "session": "ses_recipes", "bell": "0" } } },
-        ])), cx);
-    });
+    bell_listing(w, cx, vec![bell_update("ntc_2", "Codex 0.60 is available", ("codex", "codex-cli"), ("here", "This Mac"), "available")]);
     w.toggle_notifications(cx);
 }
 
@@ -2940,81 +2972,37 @@ fn bell1202_updating(w: &mut Workspace, _window: &mut Window, cx: &mut Context<W
 /// The bell with Claude Code's update waiting on devbox (#5176): told before the app was there, and
 /// named with its computer.
 fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::notifications::{Effects, Notifier, Shared};
-    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
-    cx.set_global(Shared(notifier.clone()));
-    let told = serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": [
-        { "id": "ntc_update_key_devbox_claude-available-2.4.2", "at": 1, "notice": { "title": "Claude Code 2.4.2 is available", "subtitle": "devbox", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude",
-          "data": { "notice": "claude-available-2.4.2", "pending": "1", "service": "claude", "provider": "claude-code", "update": "available", "action": "update", "version": "2.4.2", "computerID": "key_devbox", "computerName": "devbox" } } },
-    ] })).expect("told");
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told, cx));
+    bell_listing(w, cx, vec![bell_update("ntc_update_key_devbox_claude-available-2.4.2", "Claude Code 2.4.2 is available", ("claude", "claude-code"), ("key_devbox", "devbox"), "available")]);
     w.toggle_notifications(cx);
 }
 
-/// Agents' updates on three computers as a box that keeps the bell lists them (#5382).
-fn bell5382_rows() -> Vec<serde_json::Value> {
-    let row = |id: &str, at: f64, title: &str, body: &str, service: &str, provider: &str, (key, name): (&str, &str)| serde_json::json!({ "id": id, "at": at, "computer": { "id": key, "name": name }, "notice": {
-        "title": title, "body": body, "subtitle": name, "category": "update", "thread": format!("update:{service}"),
-        "data": { "notice": id, "pending": "1", "service": service, "provider": provider, "update": "available", "action": "update", "computerID": key, "computerName": name } } });
-    let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
-    vec![
-        row("ntc_1", 1.0, "Grok 1.0.97 is available", "You have 1.0.77.", "grok", "grok-cli", studio),
-        row("ntc_2", 2.0, "Codex 0.172.0 is available", "You have 0.169.0.", "codex", "codex-cli", devbox),
-        row("ntc_3", 3.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", devbox),
-        row("ntc_4", 4.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", studio),
-        row("ntc_5", 5.0, "Codex 0.172.0 is available", "You have 0.171.0.", "codex", "codex-cli", here),
-        row("ntc_6", 6.0, "Claude Code 2.1.333 is available", "You have 2.1.330.", "claude", "claude-code", here),
-    ]
-}
-
-/// The bell a box keeps, opened (#5382): every computer's update with its Update, the rows lined
-/// up under the heading, and Clear All.
+/// The bell a box keeps, opened: agents' updates on three computers, each with its Update,
+/// the rows lined up under the heading, and Clear All.
 fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::notifications::{Effects, Notifier, Shared};
-    let client = w.client().clone();
-    let notifier = cx.new(|cx| {
-        let mut notifier = Notifier::new(Effects::none(), cx);
-        let reach = client.clone();
-        notifier.reach_with(move |_| Some(reach.clone()));
-        notifier
-    });
-    cx.set_global(Shared(notifier.clone()));
-    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
-        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
-        "notices": bell5382_rows(),
-    })).expect("told");
-    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
+    let (claude, codex, grok) = (("claude", "claude-code"), ("codex", "codex-cli"), ("grok", "grok-cli"));
+    bell_listing(w, cx, vec![
+        bell_update("ntc_6", "Claude Code 2.1.333 is available", claude, here, "available"),
+        bell_update("ntc_5", "Codex 0.172.0 is available", codex, here, "available"),
+        bell_update("ntc_4", "Claude Code 2.1.333 is available", claude, studio, "available"),
+        bell_update("ntc_3", "Claude Code 2.1.333 is available", claude, devbox, "available"),
+        bell_update("ntc_2", "Codex 0.172.0 is available", codex, devbox, "available"),
+        bell_update("ntc_1", "Grok 1.0.97 is available", grok, studio, "available"),
+    ]);
     w.toggle_notifications(cx);
 }
 
 /// Agents' updates on three computers in each state their boxes say (#5534): one updated, one
 /// under way, one that couldn't, one out. None is ever without its state, each names its computer.
 fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::notifications::{Effects, Notifier, Shared};
-    let client = w.client().clone();
-    let notifier = cx.new(|cx| {
-        let mut notifier = Notifier::new(Effects::none(), cx);
-        let reach = client.clone();
-        notifier.reach_with(move |_| Some(reach.clone()));
-        notifier
-    });
-    cx.set_global(Shared(notifier.clone()));
-    let row = |id: &str, at: f64, title: &str, body: &str, (service, provider, version): (&str, &str, &str), (key, name): (&str, &str), state: serde_json::Value| {
-        let mut data = serde_json::json!({ "notice": id, "pending": "1", "service": service, "provider": provider, "version": version, "computerID": key, "computerName": name });
-        data.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
-        serde_json::json!({ "id": id, "at": at, "computer": { "id": key, "name": name }, "notice": { "title": title, "body": body, "subtitle": name, "category": "update", "thread": format!("update:{service}"), "data": data } })
-    };
     let (hetzner, mini, here) = (("key_hetzner", "hetzner"), ("key_mini", "mini-local"), ("here", "This Mac"));
-    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
-        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
-        "notices": [
-            row("ntc_1", 1.0, "Codex 0.174.0 is available", "You have 0.173.0.", ("codex", "codex-cli", "0.174.0"), here, serde_json::json!({ "update": "available", "action": "update", "updateState": "available", "updateLabel": "Update" })),
-            row("ntc_2", 2.0, "Claude Code 2.1.336 is available", "You have 2.1.335.", ("claude", "claude-code", "2.1.336"), mini, serde_json::json!({ "update": "available", "action": "update", "updateState": "failed", "updateError": "The update could not be installed. See Accounts for details.", "updateLabel": "Try Again" })),
-            row("ntc_3", 3.0, "Claude Code 2.1.336 is available", "You have 2.1.335.", ("claude", "claude-code", "2.1.336"), hetzner, serde_json::json!({ "update": "available", "updateState": "updating", "updateLabel": "Updating…" })),
-            row("ntc_4", 4.0, "Codex updated to 0.174.0", "", ("codex", "codex-cli", "0.174.0"), hetzner, serde_json::json!({ "update": "updated", "updateState": "updated", "updateLabel": "Updated", "system": "0" })),
-        ],
-    })).expect("told");
-    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    let (claude, codex) = (("claude", "claude-code"), ("codex", "codex-cli"));
+    bell_listing(w, cx, vec![
+        bell_update("ntc_4", "Codex updated to 0.174.0", codex, hetzner, "updated"),
+        bell_update("ntc_3", "Claude Code 2.1.336 is available", claude, hetzner, "updating"),
+        bell_update("ntc_2", "Claude Code 2.1.336 is available", claude, mini, "failed"),
+        bell_update("ntc_1", "Codex 0.174.0 is available", codex, here, "available"),
+    ]);
     w.toggle_notifications(cx);
 }
 
@@ -3051,7 +3039,7 @@ fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
         "bellCount": rows.len(),
         "unseenCount": rows.len(),
     })).expect("told");
-    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, client, cx));
     w.toggle_notifications(cx);
 }
 /// The bell a box words: an ask, an update at work, three that can be started (with Update All),
@@ -3099,7 +3087,7 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
         told["updateAll"] = serde_json::json!({ "title": "3 updates available", "detail": "On mini-local, lokum and This Mac", "button": "Update All", "ids": ["ntc_up1", "ntc_up2", "ntc_up3"] });
     }
     let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(told).expect("told");
-    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, client, cx));
     w.toggle_notifications(cx);
 }
 fn bell_times_update_all(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3184,24 +3172,10 @@ fn sidebar5386_unread_hidden(workspace: &mut Workspace, _window: &mut Window, cx
 }
 
 fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::notifications::Notifier> {
-    use kuvo::notifications::{Effects, Notifier, Shared};
-    let client = w.client().clone();
-    let notifier = cx.new(|cx| {
-        let mut notifier = Notifier::new(Effects::none(), cx);
-        notifier.reach_with(move |_| Some(client.clone()));
-        notifier
-    });
-    cx.set_global(Shared(notifier.clone()));
-    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
-    notifier.update(cx, |notifier, cx| {
-        notifier.take_notices("", told(serde_json::json!([])), cx);
-        notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_itself", "at": 1, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
-            { "id": "ntc_reply", "at": 2, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
-            { "id": "ntc_out", "at": 3, "notice": { "title": "Claude Code 2.4.2 is available", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude", "data": { "notice": "claude-available-2.4.2", "service": "claude", "provider": "claude-code", "update": "available", "action": "update" } } },
-        ])), cx);
-    });
-    notifier
+    bell_listing(w, cx, vec![
+        bell_update("ntc_out", "Claude Code 2.4.2 is available", ("claude", "claude-code"), ("here", "This Mac"), "available"),
+        bell_update("ntc_itself", "Codex updated to 0.60.0", ("codex", "codex-cli"), ("here", "This Mac"), "updated"),
+    ])
 }
 
 fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
@@ -5591,6 +5565,9 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             }
+            if screen.slug.starts_with("caps-") {
+                plan_caps::stand_in(&stand_in, screen.slug, NOW);
+            }
             if screen.slug == "settings5799-vault" {
                 stand_in.with_vault(|vault| vault.drawn("three"));
             }
@@ -5810,9 +5787,6 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("no-messages") {
                     stand_in.set_facts("ses_sub", |facts| facts["messages"] = serde_json::json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
                 }
-            }
-            if screen.slug == "bell5382-kept" {
-                stand_in.keep_bell(bell5382_rows());
             }
             if screen.slug.starts_with("remove993") {
                 // Each agent's own row offers Remove (#993), and says where its program is.
@@ -6497,17 +6471,18 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("activity-summarize") {
                 use serde_json::json;
-                stand_in.add_settings_section(
-                    json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "When supported agents summarize long conversations on this computer." }),
-                    json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "context", "title": "Context", "rows": [{
-                        "id": "compaction", "title": "Summarize long conversations at", "kind": "choice", "value": "400000", "can": true,
-                        "choices": [{ "id": "200000", "title": "200k tokens" }, { "id": "400000", "title": "400k tokens" }, { "id": "600000", "title": "600k tokens" }, { "id": "never", "title": "Never (large windows)" }] }] }] }),
-                );
-                let choices = json!([{ "id": "200000", "title": "200k" }, { "id": "400000", "title": "400k", "line": "Default" }, { "id": "600000", "title": "600k" }, { "id": "never", "title": "Never" }]);
                 let session = if screen.slug == "activity-summarize-unmeasured" { "ses_recipes" } else { "ses_signup" };
-                stand_in.set_summarize(session, json!({ "value": "400000", "label": "Summarize at", "choices": choices, "line": "All conversations" }));
-                let used = match screen.slug { "activity-summarize-near" => 372_000, "activity-summarize-unmeasured" => 0, _ => 89_000 };
-                stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
+                let own = screen.slug == "activity-summarize-near";
+                let unmeasured = screen.slug == "activity-summarize-unmeasured";
+                stand_in.set_summarize(session, json!({
+                    "kind":"text", "label":"Summarize at", "suffix":"k", "placeholder":"400k",
+                    "value":if own { "200" } else { "" }, "can":true, "canFollow":own, "followTitle":"Follow Settings",
+                    "line":if own { "Summarizes at 200k" } else if unmeasured { "Summarizes at 400k or sooner" } else { "400k exceeds model limit" },
+                    "effective":own.then_some(200000)
+                }));
+                if !unmeasured {
+                    stand_in.set_context(session, json!({ "used": 196000, "window": 258400, "summarizeAt":own.then_some(200000) }));
+                }
             }
             if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-") {
                 use serde_json::json;
@@ -7780,6 +7755,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
+    plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);

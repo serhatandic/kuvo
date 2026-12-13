@@ -60,6 +60,9 @@ pub struct Settings {
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default.
     pub approval: super::work_bars::Here,
     browser: Value,
+    pub(super) plan_notices: Result<Value, u16>,
+    pub(super) plan_pending: bool,
+    plan_operation: Option<String>,
     usage: Value,
     usage_version: u32,
     /// The sessions' archive choices (`autoArchiveDays`, `autoArchiveMerged`), as set; both off until then.
@@ -75,6 +78,11 @@ pub struct Settings {
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
     more_sections: Vec<(Value, Value)>,
+    /// Groups a test put after Usage's Notices (the caps the box draws there), as the box sends them.
+    pub usage_groups: Vec<Value>,
+    /// The caps it holds turns at (`pauseCaps`: `default`, `conversations`), once a test gives it
+    /// some; it advertises `usage.pause-caps` then.
+    pub caps: Option<Caps>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
@@ -325,6 +333,9 @@ impl Default for Settings {
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: super::work_bars::Here::default(),
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
+            plan_notices: Ok(json!({"revision":"first","fields":{},"choices":[],"deleted":false,"owner":"main","stale":false})),
+            plan_pending: false,
+            plan_operation: None,
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
             archive: Default::default(),
@@ -334,6 +345,8 @@ impl Default for Settings {
             new_thinking: "automatic".into(),
             when: BTreeMap::new(),
             more_sections: Vec::new(),
+            usage_groups: Vec::new(),
+            caps: None,
             activity_card: BTreeMap::new(),
             activity_older: false,
             rented: false,
@@ -556,6 +569,43 @@ impl Settings {
 
     /// Its answer to `method route` (`query`: a query value by name), if it's one of these routes.
     pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
+        if route == "kuvo/data/edits/outbox" {
+            let mut entries = vec![];
+            if self.plan_pending
+                && let Some(operation) = &self.plan_operation
+            {
+                entries.push(
+                    json!({"ref":{"kind":"setupUsageNotices"},"owner":"main","receipt":{"operation":operation,"status":"pending","message":"Saved here."}}),
+                );
+            }
+            return Some((200, json!({"entries":entries})));
+        }
+        if route == "kuvo/data/edits" {
+            let view = match &mut self.plan_notices {
+                Ok(view) => view,
+                Err(status) => return Some((*status, json!({"message":"Name the record to edit."}))),
+            };
+            if method == "GET" && query("kind").as_deref() == Some("setupUsageNotices") {
+                return Some((200, view.clone()));
+            }
+            if method == "POST" && body["ref"]["kind"] == "setupUsageNotices" && body["baseRevision"] == view["revision"] {
+                let operation = &body["operation"];
+                if self.plan_pending {
+                    self.plan_operation = operation.as_str().map(str::to_owned);
+                    return Some((202, json!({"operation":operation,"status":"pending","message":"Saved here."})));
+                }
+                if let Some(fields) = body["fields"].as_object() {
+                    view["fields"].as_object_mut()?.extend(fields.clone());
+                } else {
+                    let choice = view["choices"][0].clone();
+                    assert_eq!(choice["id"], body["resolve"]["id"]);
+                    view["fields"][choice["field"].as_str()?] = choice[body["resolve"]["use"].as_str()?].clone();
+                    view["choices"] = json!([]);
+                }
+                view["revision"] = json!("next");
+                return Some((200, json!({"operation":operation,"status":"committed","revision":"next","choices":[]})));
+            }
+        }
         if (method, route) == ("POST", "kuvo/sign-in/action") {
             let account = query("integration")?;
             let side = if query("agents").as_deref() == Some("1") { "kuvo/agents/api" } else { "api" };
@@ -864,6 +914,22 @@ impl Settings {
                 }
                 (200, self.browser.clone())
             }
+            ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
+                let conversation = query("conversation").unwrap_or_default();
+                let caps = self.caps.as_ref()?;
+                match &caps.fails {
+                    Some(words) => (503, json!({ "message": words })),
+                    None => (200, caps.answer(&conversation)),
+                }
+            }
+            ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) if query("conversation").is_some() && self.caps.is_some() => {
+                let conversation = query("conversation").unwrap_or_default();
+                let caps = self.caps.as_mut()?;
+                match caps.change(&conversation, body) {
+                    Ok(()) => (200, caps.answer(&conversation)),
+                    Err((status, message)) => (status, json!({ "message": message })),
+                }
+            }
             ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => (200, self.usage_answer(&[])),
             ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => {
                 // (The notices are one part with a version; each archive choice stands alone.)
@@ -893,12 +959,6 @@ impl Settings {
     pub fn add_section(&mut self, section: Value, page: Value) {
         self.more_sections.retain(|(listed, _)| listed["id"] != section["id"]);
         self.more_sections.push((section, page));
-    }
-
-    /// The value of a row on a section a test added (`add_section`), as it is now.
-    pub fn row_value(&self, section: &str, row: &str) -> Option<Value> {
-        let (_, page) = self.more_sections.iter().find(|(listed, _)| listed["id"] == serde_json::json!(section))?;
-        page["groups"].as_array()?.iter().flat_map(|group| group["rows"].as_array().into_iter().flatten()).find(|each| each["id"] == serde_json::json!(row)).map(|each| each["value"].clone())
     }
 
     /// A browser setting changes, as from another client meanwhile.
@@ -1363,3 +1423,99 @@ mod tests {
         }
     }
 }
+
+/// The caps a box holds turns at, as its usage settings keep them (`pauseCaps`), and what it says
+/// of one conversation's (`conversationCaps`), as the box words them (`kuvo_services::usage::caps`).
+#[derive(Debug, Clone)]
+pub struct Caps {
+    /// Settings' default for each window (none: off).
+    pub default: (Option<u8>, Option<u8>),
+    /// Each conversation's own, by its id (none: it follows; 0: off).
+    pub conversations: BTreeMap<String, (Option<u8>, Option<u8>)>,
+    pub version: u32,
+    /// Why they can't be changed from here, where they can't.
+    pub why_not: Option<String>,
+    /// How much of each window is used (none: no current reading).
+    pub used: (Option<f64>, Option<f64>),
+    /// The account's own cap on the week, for every conversation on it.
+    pub account: Option<u8>,
+    /// It can't read them now, in these words.
+    pub fails: Option<String>,
+    /// COMPAT(2027-03-12): it plays a box from before caps were typed, whose rows are lists to pick from.
+    /// Goes when no box that old is supported.
+    pub older: bool,
+}
+
+impl Caps {
+    pub fn new(default: (Option<u8>, Option<u8>)) -> Self {
+        Caps { default, conversations: BTreeMap::new(), version: 1, why_not: None, used: (Some(0.22), Some(0.64)), account: None, fails: None, older: false }
+    }
+
+    fn answer(&self, conversation: &str) -> Value {
+        if self.older {
+            let row = |window: &str, title: &str| json!({ "id": format!("cap-conversation-{window}"), "title": title, "kind": "choice", "value": "80", "options": [{ "id": "80", "title": "80%" }], "can": true });
+            return json!({ "data": { "versions": { "pauseCaps": self.version }, "conversationCaps": { "id": conversation, "rows": [row("session", "5-hour limit"), row("weekly", "Weekly limit")], "can": true, "based": self.version } } });
+        }
+        let own = self.conversations.get(conversation).copied().unwrap_or_default();
+        let unit = json!({ "name": "%", "factor": 1, "decimals": 0, "rounding": "nearest" });
+        let can = self.why_not.as_ref().map_or(json!(true), |why| json!({ "why": why }));
+        let rows: Vec<Value> = [("session", "5-hour limit", "5 hours", own.0, self.default.0, self.used.0, None), ("weekly", "Weekly limit", "Week", own.1, self.default.1, self.used.1, self.account)].into_iter().map(|(window, title, short, cap, default, used, account)| {
+            let value = match cap { Some(0) => "Off".to_owned(), Some(p) => p.to_string(), None => String::new() };
+            let placeholder = match default.filter(|p| *p > 0) { Some(p) => format!("{p}%"), None => "Off".to_owned() };
+            let mut row = json!({ "id": format!("cap-conversation-{window}"), "window": window, "title": title, "short": short, "kind": "text", "unit": unit, "value": value, "placeholder": placeholder, "can": can, "based": self.version });
+            let from = if cap.is_none() { "default" } else if conversation.starts_with("bot_") { "bot" } else { "own" };
+            let mut force = cap.or(default).filter(|p| *p > 0).map(|p| (p, from));
+            if let Some(account) = account.filter(|account| force.is_none_or(|(p, _)| *account < p)) {
+                force = Some((account, "account"));
+                row["stricter"] = json!(format!("Claude Code · Max pauses every conversation at {account}% of the week."));
+            }
+            if let Some((percent, from)) = force {
+                row["cap"] = json!({ "percent": percent, "from": from });
+            }
+            match used {
+                Some(used) => row["meter"] = json!({ "used": used, "near": force.is_some_and(|(p, _)| used * 100. >= f64::from(p) - 10.) }),
+                None => row["unread"] = json!("No current reading"),
+            }
+            row
+        }).collect();
+        let mine = own.0.is_some() || own.1.is_some();
+        let whose = mine.then(|| if conversation.starts_with("bot_") { "This bot’s own" } else { "This session’s own" });
+        json!({ "data": { "versions": { "pauseCaps": self.version }, "conversationCaps": {
+            "id": conversation, "rows": rows, "can": can, "based": self.version, "own": whose, "follow": whose.map(|_| "Follow Settings"),
+        } } })
+    }
+
+    fn change(&mut self, conversation: &str, body: &Value) -> Result<(), (u16, &'static str)> {
+        if self.why_not.is_some() {
+            return Err((403, "Change your setup’s usage settings on its main computer."));
+        }
+        if body["based"] != json!(self.version) {
+            return Err((409, "Usage caps changed. Read them again."));
+        }
+        let own = self.conversations.entry(conversation.to_owned()).or_default();
+        if body["follow"] == json!(true) {
+            *own = (None, None);
+        } else {
+            let typed = body["value"].as_str().ok_or((400, REFUSED))?.trim();
+            let typed = typed.strip_suffix('%').unwrap_or(typed).trim();
+            let value = if typed.is_empty() { None } else if typed.eq_ignore_ascii_case("off") { Some(0) } else { Some(typed.parse::<u8>().ok().filter(|p| *p <= 100).ok_or((400, REFUSED))?) };
+            match body["window"].as_str() {
+                Some("session") => own.0 = value,
+                Some("weekly") => own.1 = value,
+                _ => return Err((400, "Choose the window to cap.")),
+            }
+        }
+        if *own == (None, None) {
+            self.conversations.remove(conversation);
+        }
+        self.version += 1;
+        Ok(())
+    }
+
+    /// One conversation's own, as kept now.
+    pub fn own(&self, conversation: &str) -> (Option<u8>, Option<u8>) {
+        self.conversations.get(conversation).copied().unwrap_or_default()
+    }
+}
+
+const REFUSED: &str = "Enter a whole percentage from 0 to 100, such as 65.";

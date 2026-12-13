@@ -108,6 +108,8 @@ struct State {
     setup_lists_behind: bool,
     /// Test fixture: the computer names the unread targets in the merged list.
     names_unread_targets: bool,
+    /// Its lists say neither what to call a row nor Chats and Pinned, as a box's before it did.
+    older_lists: bool,
     delivery_enabled: bool,
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
@@ -203,10 +205,14 @@ struct State {
     /// What each session's `data.context` says (`{used, window?, summarizeAt?}`), where a test said.
     contexts: HashMap<String, Value>,
     summarize: HashMap<String, Value>,
+    summary_replies: HashMap<(String, String), Value>,
     /// The coding agents' bridge can't say its models now (it's starting again).
     agents_unknown: bool,
     /// Your starred models, as `kuvo/models/starred` keeps them.
     starred: Vec<Value>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
+    /// It lists its bots without their words (a box before `line`, `mark` and `modelWords`).
+    bots_unworded: bool,
     /// More models besides, from other providers (a box with hundreds: shots and timings).
     more_models: usize,
     /// Your Claude Code accounts (name, plan), the agent's own sign-in first; none: as before.
@@ -250,7 +256,7 @@ struct State {
     areas: areas::Areas,
     /// What was handed over (`kuvo/library`).
     library: library::Library,
-    /// The setup's bell, where it keeps it (`notices.retained`).
+    /// The setup's bell, as the box keeps it (`notices.retained`).
     bell: bell::Bell,
     /// Bringing bots over from another bot app (`bots.import`).
     bot_import: bot_import::BotImport,
@@ -402,6 +408,12 @@ impl StandIn {
     /// The stand-in names the unread root sessions in its merged list, as the new box does.
     pub fn name_unread_targets(&self) {
         self.state().names_unread_targets = true;
+    }
+
+    /// Its lists leave a client to name what has no title or name, and to put Chats in order, as a
+    /// box's did before it said them.
+    pub fn lists_as_before(&self) {
+        self.state().older_lists = true;
     }
 
     /// The local box accepts sends even when their owner isn't reachable.
@@ -570,6 +582,9 @@ impl StandIn {
                 }).collect();
             listing["unreadSessions"] = json!(targets);
         }
+        if !self.state().older_lists {
+            say_shown(&mut listing, 'm');
+        }
         listing
     }
 
@@ -615,6 +630,29 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// The caps it holds turns at, as its usage settings keep them (it advertises them then).
+    pub fn set_caps(&self, caps: Option<settings::Caps>) {
+        self.state().settings.caps = caps;
+    }
+
+    /// The caps, or how much of the plan is used, change elsewhere (another computer, a new
+    /// reading): the limits' followers hear it.
+    pub fn change_caps_elsewhere(&self, caps: settings::Caps) {
+        let mut state = self.state();
+        state.settings.caps = Some(caps);
+        state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// The caps as kept now.
+    pub fn caps(&self) -> Option<settings::Caps> {
+        self.state().settings.caps.clone()
+    }
+
+    /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
+    pub fn set_usage_groups(&self, groups: Vec<Value>) {
+        self.state().settings.usage_groups = groups;
+    }
+
     /// Its MCP Servers section is listed (`kuvo/settings/mcp`).
     pub fn show_mcp(&self) {
         self.state().settings.mcp.on = true;
@@ -638,6 +676,12 @@ impl StandIn {
     /// Its MCP servers' state, to change or read (a sign-in going through, what its forms sent).
     pub fn with_mcp<T>(&self, work: impl FnOnce(&mut crate::stand_in::settings::Settings) -> T) -> T {
         work(&mut self.state().settings)
+    }
+
+    pub fn plan_notices(&self, view: std::result::Result<Value, u16>, pending: bool) {
+        let mut state = self.state();
+        state.settings.plan_notices = view;
+        state.settings.plan_pending = pending;
     }
 
     /// A browser setting changes, as from another client meanwhile.
@@ -1524,16 +1568,25 @@ impl StandIn {
         }
     }
 
+    /// Its cards say every moment whole from now on, as `time`, until `changes_at` (ms since 1970).
+    pub fn set_usage_words(&self, time: &str, changes_at: f64) {
+        self.state().areas.usage_words = Some((time.to_owned(), changes_at));
+    }
+
     /// Pins wait for the main computer (`limits/ring-pin` answers 202) until `take_ring_pin`.
     pub fn hold_ring_pins(&self) {
         self.state().areas.ring_pin_held = true;
     }
 
-    /// The main computer takes the pin that waited: the limits say it, and followers hear it.
+    /// The main computer takes the pin that waited longest: the limits and its receipt say it, and
+    /// followers hear it.
     pub fn take_ring_pin(&self) {
         let mut state = self.state();
         state.areas.ring_pin_held = false;
-        if let Some((agent, row)) = state.areas.ring_pin_waiting.take() {
+        if !state.areas.ring_pins_waiting.is_empty() {
+            let (operation, agent, row) = state.areas.ring_pins_waiting.remove(0);
+            let receipt = json!({ "operation": operation, "status": "committed", "revision": "revision", "choices": [] });
+            state.areas.ring_pin_receipts.insert(operation, receipt);
             match row {
                 Some(row) => state.areas.ring_pins.insert(agent, row),
                 None => state.areas.ring_pins.remove(&agent),
@@ -1541,6 +1594,25 @@ impl StandIn {
             state.areas.ring_pins_version += 1;
         }
         state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// The main computer refuses the pin that waited longest. Only its receipt says so: the pins
+    /// didn't change, so followers hear nothing.
+    pub fn refuse_ring_pin(&self, message: &str) {
+        let mut state = self.state();
+        let (operation, _, _) = state.areas.ring_pins_waiting.remove(0);
+        let receipt = json!({ "operation": operation, "status": "interrupted", "message": message });
+        state.areas.ring_pin_receipts.insert(operation, receipt);
+    }
+
+    /// The next pin is kept as asked, but the connection closes before its answer.
+    pub fn lose_ring_pin_answer(&self) {
+        self.state().areas.ring_pin_answer_lost = true;
+    }
+
+    /// The receipts of the pins that waited are gone.
+    pub fn forget_ring_pin_receipts(&self) {
+        self.state().areas.ring_pin_receipts.clear();
     }
 
     /// Another client changes the pins (`ringPinsVersion` moves on): a pin based on the old ones is
@@ -1724,6 +1796,21 @@ impl StandIn {
         let now = state.made.unwrap_or_else(now_ms);
         state.bots.add(id, name, look, now);
         state.sync_bots();
+    }
+
+    /// What the box says `bot`'s model and effort are, in its words (`modelWords`).
+    pub fn set_bot_model_words(&self, bot: &str, words: &str) {
+        let mut state = self.state();
+        if let Some(row) = state.bots.bots.iter_mut().find(|row| row["id"] == json!(bot)) {
+            row["modelWords"] = json!(words);
+        }
+        state.sync_bots();
+    }
+
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
+    /// Lists its bots as a box from before their words does.
+    pub fn bots_unworded(&self) {
+        self.state().bots_unworded = true;
     }
 
     /// What `bot` is doing now, as its box says it (`bots.now`): those following the bots hear it.
@@ -2149,17 +2236,16 @@ impl StandIn {
         self.state().bot_import.set_done(id);
     }
 
-    /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
-    /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
-    pub fn keep_bell(&self, rows: Vec<Value>) {
-        let mut state = self.state();
-        state.bell.rows = Some(rows);
+    /// The setup's notices, oldest first, as the merged feed says them, for system notifications
+    /// ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
+    pub fn tell_notices(&self, notices: Vec<Value>) {
+        self.state().bell.notices = notices;
     }
 
-    /// It lists the bell's own rows too (`bell`, #5619), newest first, each as the box words it:
-    /// its frames carry them, what's seen and dismissed marked so, and their counts.
+    /// The bell's own rows (`bell`), newest first, each as the box words it: its frames carry them,
+    /// what's seen and dismissed marked so, and their counts.
     pub fn list_bell(&self, rows: Vec<Value>) {
-        self.state().bell.said = Some(rows);
+        self.state().bell.rows = rows;
     }
 
     /// It offers Update All (`updateAll`), as given.
@@ -2167,9 +2253,11 @@ impl StandIn {
         self.state().bell.update_all = update_all;
     }
 
-    /// The bell as `kuvo/setup/notices/events` says it now.
+    /// The bell as `kuvo/setup/notices/events` says it now, held to that route's contract.
     pub fn bell_frame(&self) -> Value {
-        self.state().bell.frame()
+        let frame = self.state().bell.frame();
+        contract::line("kuvo/setup/notices/events", &frame, contract::stops());
+        frame
     }
 
     /// The bell's notices told seen, and those dismissed (Clear All's too), by id.
@@ -2209,11 +2297,15 @@ impl StandIn {
         self.state().contexts.insert(session.to_owned(), context);
     }
 
-    /// What `session`'s `GET api/session/<id>` offers of where it's summarized (`data.summarize`),
-    /// its choice in use following this stand-in's Settings › Conversations, where a test added it
-    /// (`add_settings_section`).
+    /// The summary control on the conversation's header.
     pub fn set_summarize(&self, session: &str, summarize: Value) {
+        self.add_agent_session(session);
         self.state().summarize.insert(session.to_owned(), summarize);
+    }
+
+    /// What the owner will say after a Save or Reset. A refusal has just a message.
+    pub fn summary_reply(&self, session: &str, value: &str, reply: Value) {
+        self.state().summary_replies.insert((session.to_owned(), value.to_owned()), reply);
     }
 
     /// `session`'s subagents that are done, newest first (as `kuvo/work/subagents/<session>` lists
@@ -2833,10 +2925,20 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
         (json!("There’s no API key in this computer’s Vault to give it yet. To add one, open Settings › Vault and choose Give… under Waiting for You: it’s saved, then given to Scout."), Vec::new())
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
-    json!({
+    let mut card = json!({
         "id": "q_openai", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
-    })
+    });
+    if !has_key {
+        card["addApiKey"] = json!({
+            "name": "OPENAI_API_KEY", "title": "Let Scout use an OpenAI API key once?",
+            "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
+            "onlyHere": false, "storage": "Kuvo will keep the key on all your computers.",
+            "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+            "answerFailed": "The key is saved. Check the request in Vault."
+        });
+    }
+    card
 }
 
 /// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
@@ -3016,6 +3118,49 @@ fn shown_of(cursor: &str) -> Option<(usize, u32)> {
     Some((shown.parse().ok()?, step.parse().ok()?))
 }
 
+/// Chats or Pinned (`list`) of a list's sessions as the box cuts it: pinned first, then the newest,
+/// "Show more" adding all the rest. `from` begins its cursor: `s` a box's own list, `m` the setup's.
+fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
+    let pinned = |facts: &Value| facts["pinned"] == json!(true);
+    let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
+    let holds = |facts: &Value| match list {
+        "chats" => facts["kind"] == "chat",
+        _ => pinned(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")),
+    };
+    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(_, facts)| facts["archived"] != json!(true) && holds(facts)).collect();
+    rows.sort_by(|a, b| pinned(b.1).cmp(&pinned(a.1)).then_with(|| updated(b.1).total_cmp(&updated(a.1))).then_with(|| a.0.cmp(b.0)));
+    let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
+    let mut said = json!({ "shown": ids, "total": rows.len() });
+    if let Some(newest) = rows.iter().map(|(_, facts)| updated(facts)).max_by(f64::total_cmp) {
+        said["updated"] = json!(newest);
+    }
+    if rows.len() > shown {
+        said["more"] = json!({ "cursor": format!("{from}5000.0"), "count": rows.len() - shown });
+    }
+    said
+}
+
+/// A list with what to call each of its rows, and Chats and Pinned, as the box says them beside it.
+fn say_shown(listing: &mut Value, from: char) {
+    for facts in listing["sessions"].as_object_mut().into_iter().flat_map(|rows| rows.values_mut()) {
+        if facts["displayTitle"].is_null() {
+            let title = facts["title"].as_str().filter(|title| !title.trim().is_empty()).unwrap_or("New Session").to_owned();
+            facts["displayTitle"] = json!(title);
+        }
+    }
+    for (directory, facts) in listing["projects"].as_object_mut().into_iter().flatten() {
+        if facts["displayName"].is_null() {
+            let named = facts["name"].as_str().or_else(|| directory.rsplit('/').next());
+            let name = named.filter(|name| !name.is_empty()).unwrap_or(directory).to_owned();
+            facts["displayName"] = json!(name);
+        }
+    }
+    for list in ["chats", "pinned"] {
+        let cut = cut_list(&listing["sessions"], list, 6, from);
+        listing[list] = cut;
+    }
+}
+
 impl State {
     /// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
     /// you, then newest; "Show more" adding 10, then twice as many each time.
@@ -3073,7 +3218,11 @@ impl State {
                 facts["unread"] = unread.clone();
             }
         }
-        json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups })
+        let mut said = json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups });
+        if !self.older_lists {
+            say_shown(&mut said, 's');
+        }
+        said
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -3870,17 +4019,32 @@ impl StandIn {
             if body["based"] != json!(format!("pins-{}", state.areas.ring_pins_version)) {
                 return answer(409, json!({ "message": "The ring changed. Read the usage card and choose again." }));
             }
+            let lost = std::mem::take(&mut state.areas.ring_pin_answer_lost);
+            let no_answer = || Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
             if state.areas.ring_pin_held {
-                state.areas.ring_pin_waiting = Some((agent, row));
-                return answer(202, json!({ "data": { "operation": "op_ring_pin", "status": "pending" } }));
+                let operation = format!("op_ring_pin_{}", state.areas.ring_pin_receipts.len() + 1);
+                let receipt = json!({ "operation": operation, "status": "pending", "message": "Saved here. Waiting for the current owner to accept it." });
+                state.areas.ring_pins_waiting.push((operation.clone(), agent, row));
+                state.areas.ring_pin_receipts.insert(operation, receipt.clone());
+                return if lost { no_answer() } else { answer(202, json!({ "data": receipt })) };
             }
             match row {
                 Some(row) => state.areas.ring_pins.insert(agent, row),
                 None => state.areas.ring_pins.remove(&agent),
             };
             state.areas.ring_pins_version += 1;
+            if lost {
+                return no_answer();
+            }
             let (_, limits) = state.area("GET", "kuvo/agents/api/kuvo/limits").unwrap_or((200, json!({})));
             return answer(200, limits);
+        }
+        // How a pin that waited went, by its operation.
+        if let Some(operation) = route.strip_prefix("kuvo/data/edits/").filter(|id| method == "GET" && *id != "outbox") {
+            return match state.areas.ring_pin_receipts.get(operation) {
+                Some(receipt) => answer(200, json!({ "receipt": receipt, "recovery": {} })),
+                None => answer(404, json!({ "message": "There is no such edit on this computer." })),
+            };
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") && !state.areas.usage_refresh_failed {
             state.areas.usage_refresh_pending = state.areas.usage_refresh_delayed;
@@ -3958,10 +4122,6 @@ impl StandIn {
                 listed
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
-        }
-        // An agent's update notice seen: no longer pending on this computer (`agents.updates.notices`).
-        if method == "DELETE" && route.starts_with("kuvo/agents/api/kuvo/updates/notices/") {
-            return answer(200, json!({}));
         }
         // Mark All as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
@@ -4198,12 +4358,14 @@ impl StandIn {
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
-                if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
+                features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
+                features.push(kuvo_box::vault::REQUEST_KEY);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
+                if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)
@@ -4337,7 +4499,24 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", "list"]) => answer(200, state.line(true)),
             ("GET", ["kuvo", "sessions", "page"]) => {
                 let project = query(path, "project").map(decoded).unwrap_or_default();
-                match query(path, "cursor").map(decoded).as_deref().and_then(shown_of) {
+                let cursor = query(path, "cursor").map(decoded);
+                // (Chats and Pinned: of this box's list, or the setup's, as the cursor says.)
+                if matches!(project.as_str(), "chats" | "pinned") {
+                    let cursor = cursor.unwrap_or_default();
+                    let setup = cursor.starts_with('m');
+                    let Some((shown, _)) = shown_of(&cursor.replacen('m', "s", 1)) else {
+                        return answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." }));
+                    };
+                    let listing = if setup {
+                        drop(state);
+                        self.merged_sessions()
+                    } else {
+                        state.line(true)
+                    };
+                    let list = cut_list(&listing["sessions"], &project, shown, if setup { 'm' } else { 's' });
+                    return answer(200, json!({ "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"] }));
+                }
+                match cursor.as_deref().and_then(shown_of) {
                     Some((shown, step)) => answer(200, state.page(&project, shown, step)),
                     None => answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." })),
                 }
@@ -4839,6 +5018,19 @@ impl StandIn {
             }
             ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
+            ("POST", ["kuvo", "vault", "asks", ask]) => {
+                let body = request.body.as_ref().unwrap();
+                let session = body["session"].as_str().unwrap();
+                let Some(asks) = state.asks.get_mut(session) else { return answer(404, json!({})) };
+                let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({})) };
+                if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() {
+                    return answer(409, json!({"message":"No longer missing."}));
+                }
+                if body["answer"] == "allowKey" {
+                    asks.remove(at);
+                }
+                answer(200, json!({}))
+            }
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
@@ -5007,11 +5199,9 @@ impl StandIn {
                 answer(200, json!({}))
             }
             ("GET", ["kuvo", "sessions", session, "location"]) => {
-                if state.sessions.contains_key(*session) {
-                    return answer(200, json!({ "place": "engine", "running": state.running.contains(*session) }));
-                }
-                if state.agent_sessions.contains(*session) {
-                    return answer(200, json!({ "place": "agents", "running": false }));
+                if state.agent_sessions.contains(*session) || state.sessions.contains_key(*session) {
+                    let place = if state.agent_sessions.contains(*session) { "agents" } else { "engine" };
+                    return answer(200, json!({ "place": place, "running": state.running.contains(*session) }));
                 }
                 // Another computer's, as the setup's lists say it: on that computer, as it stands.
                 let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
@@ -5055,16 +5245,25 @@ impl StandIn {
                     .collect();
                 answer(200, json!({ "data": active }))
             }
+            ("PATCH", ["kuvo", "agents", "api", "session", session, "summarize"]) => {
+                let value = request.body.as_ref().and_then(|body| body["value"].as_str()).unwrap();
+                let reply = state.summary_replies.get(&((*session).into(), value.into())).cloned()
+                    .expect("supply the owner's summary_reply");
+                if reply.get("message").is_some() {
+                    return answer(400, reply);
+                }
+                state.summarize.insert((*session).into(), reply["summarize"].clone());
+                state.contexts.insert((*session).into(), reply["context"].clone());
+                answer(200, json!({ "data": reply }))
+            }
             ("GET", ["kuvo", "agents", "api", "session", session]) |
             ("GET", ["api", "session", session]) if state.sessions.contains_key(*session)
                 && (!route.starts_with("kuvo/agents/") || state.agent_sessions.contains(*session)) => {
                 let mut data = json!({ "id": session });
                 if let Some(model) = state.models.get(*session) { data["model"] = model.clone(); }
                 if let Some(context) = state.contexts.get(*session) { data["context"] = context.clone(); }
-                if let Some(mut summarize) = state.summarize.get(*session).cloned() {
-                    // (Its choice in use is the setting's, as a box reads it.)
-                    if let Some(value) = state.settings.row_value("conversations", "compaction") { summarize["value"] = value; }
-                    data["summarize"] = summarize;
+                if let Some(summarize) = state.summarize.get(*session) {
+                    data["summarize"] = summarize.clone();
                 }
                 answer(200, json!({ "data": data }))
             }
@@ -5080,7 +5279,8 @@ impl StandIn {
                 let skip: usize = query(path, "cursor").and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
                 let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
-                answer(200, json!({ "data": page, "cursor": { "next": next } }))
+                let cursor = next.map_or_else(|| json!({}), |next| json!({ "next": next }));
+                answer(200, json!({ "data": page, "cursor": cursor }))
             }
             // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),
@@ -5365,7 +5565,11 @@ impl StandIn {
     fn worded(&self, request: &Request, mut response: Response) -> Response {
         let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
         if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
-            worded::word(request.route(), &mut value, self.state().made.unwrap_or_else(now_ms));
+            let (now, unworded) = { let state = self.state(); (state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+            worded::word(request.route(), &mut value, now);
+            if unworded {
+                worded::unword_bots(request.route(), &mut value);
+            }
             response.body = value.to_string().into_bytes();
         }
         response
@@ -5378,8 +5582,13 @@ impl StandIn {
         if status >= 300 {
             return Stream { status, content_type, reader, closer };
         }
-        let (route, now) = (request.route().to_owned(), self.state().made.unwrap_or_else(now_ms));
-        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| worded::word(&route, value, now)));
+        let (route, now, unworded) = { let state = self.state(); (request.route().to_owned(), state.made.unwrap_or_else(now_ms), state.bots_unworded) };
+        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| {
+            worded::word(&route, value, now);
+            if unworded {
+                worded::unword_bots(&route, value);
+            }
+        }));
         Stream { status, content_type, reader, closer }
     }
 

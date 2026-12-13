@@ -67,6 +67,9 @@ fn push(fields: &mut Fields, field: Field) {
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let face = shape(json!({"object": {"bot": "string", "color": "string", "shape": "string", "face": "string"}}))?;
+    let model_provider = shape(json!({"object": {"id":"string", "name":"string", "group":{"object":{
+        "id":"string", "name":"string", "heading":"string"
+    }}}}))?;
     let style = shape(json!({"oneOf": [{"literal": "default"}, {"literal": "destructive"}, {"literal": "primary"}, {"literal": "quiet"}]}))?;
     let mut found = (0, 0, 0, 0);
     for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {
@@ -98,6 +101,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             objects(answer, &mut |fields| {
                 if has(fields, "verified") && has(fields, "model") {
                     push(fields, optional("face", face.clone()));
+                    push(fields, optional("modelProvider", model_provider.clone()));
                     choice.get_or_insert_with(|| Shape::Compound(Compound::Object(fields.clone())));
                 }
             });

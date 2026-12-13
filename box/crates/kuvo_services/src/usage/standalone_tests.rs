@@ -256,6 +256,248 @@ async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
     assert!(!limits.defer_passive(&account, at + every, every));
 }
 
+/// Cursor's calls as a local stand-in answers them: each path's status and body, else a 404.
+mod cursor_calls {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const AT: u64 = 1_800_000_000_000;
+    const HOUR: u64 = 60 * MINUTE;
+    type Replies = Arc<Mutex<BTreeMap<String, (u16, Value)>>>;
+
+    async fn answer(mut stream: tokio::net::TcpStream, replies: Replies) -> std::io::Result<()> {
+        let mut asked = Vec::new();
+        let head = loop {
+            let mut chunk = [0; 1024];
+            let n = stream.read(&mut chunk).await?;
+            asked.extend_from_slice(&chunk[..n]);
+            if let Some(end) = asked.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                break end + 4;
+            }
+            if n == 0 {
+                return Ok(());
+            }
+        };
+        let text = String::from_utf8_lossy(&asked[..head]).to_string();
+        let length = text
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, value)| value.trim().parse().unwrap());
+        let mut rest = vec![0; (head + length).saturating_sub(asked.len())];
+        stream.read_exact(&mut rest).await?;
+        let path = text.split_whitespace().nth(1).unwrap().trim_start_matches("/cursor/");
+        let path = path.split("?user=").next().unwrap();
+        let (status, body) = replies.lock().unwrap().get(path).cloned().unwrap_or((404, json!({})));
+        let body = body.to_string();
+        stream.write_all(format!(
+            "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ).as_bytes()).await
+    }
+
+    struct Cursor {
+        _home: tempfile::TempDir,
+        readers: Readers,
+        replies: Replies,
+        server: tokio::task::JoinHandle<()>,
+    }
+    impl Drop for Cursor {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+    impl Cursor {
+        async fn new() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let replies = Replies::default();
+            let served = replies.clone();
+            let server = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let _ = answer(stream, served.clone()).await;
+                }
+            });
+            let folder = tempfile::tempdir().unwrap();
+            let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
+            let readers = Readers {
+                root: home.root().join("agents"),
+                personal: folder.path().to_owned(),
+                accounts: Accounts::for_home(&home),
+                env: Default::default(),
+                client: reqwest::Client::builder().no_proxy().build().unwrap(),
+                fixture: Some(url::Url::parse(&format!("http://{address}/")).unwrap()),
+                isolated: true,
+                cursor: Default::default(),
+                antigravity: Default::default(),
+                agents: Default::default(),
+            };
+            // (Signed in as "auth0|fixture-user".)
+            let cursor = Self { _home: folder, readers, replies, server };
+            cursor.says("exchange", 200, json!({
+                "accessToken":"e30.eyJzdWIiOiJhdXRoMHxmaXh0dXJlLXVzZXIifQ.fixture"
+            }));
+            cursor
+        }
+        fn says(&self, path: &str, status: u16, body: Value) {
+            self.replies.lock().unwrap().insert(path.into(), (status, body));
+        }
+        /// A Pro plan with its total, 20% used, and every other call answered with nothing more.
+        fn pro(&self) {
+            self.says("GetCurrentPeriodUsage", 200, json!({
+                "enabled":true,"billingCycleStart":AT - 10 * DAY,"billingCycleEnd":AT + 20 * DAY,
+                "planUsage":{"limit":10000,"totalPercentUsed":20}
+            }));
+            self.says("GetPlanInfo", 200, json!({"planInfo":{"planName":"pro"}}));
+            for path in [
+                "GetCreditGrantsBalance", "auth/stripe", "GetSandUsageStatus", "usage-summary",
+                "usage", "GetComplatCreditBalance", "dashboard/v2/usage-status?scope=user",
+            ] {
+                self.says(path, 200, json!({}));
+            }
+        }
+        async fn read(&self, at: u64) -> (Vec<Window>, Facts) {
+            let (windows, facts, _) = self
+                .readers
+                .cursor_read(&account(), "fixture-cursor", at, true)
+                .await
+                .unwrap_or_else(|problem| panic!("{problem:?}"));
+            (windows, facts)
+        }
+    }
+    fn account() -> Account {
+        Account {
+            provider: "cursor".into(),
+            service: Provider::Cursor,
+            account: Some("default".into()),
+            identity: Some("abcdefabcdefabcd".into()),
+            sign_in: "fixture-sign-in".into(),
+            label: None,
+            login: None,
+            notice_card: None,
+        }
+    }
+    fn time(at: u64) -> Value {
+        json!(jiff::Timestamp::from_millisecond(at as i64).unwrap().to_string())
+    }
+    fn grok_bot(used: u64, reset: u64) -> Value {
+        json!({"usagePercent":used,"currentPeriodStart":time(reset - 7 * DAY),
+            "nextResetTimestampUtc":time(reset)})
+    }
+
+    /// A ↻ whose question about Grok Bot's limit failed hasn't learnt that the limit is gone:
+    /// the account stays unknown until Cursor says what the limit is, or that there's none.
+    #[tokio::test]
+    async fn a_refresh_that_could_not_read_grok_bot_keeps_the_account_unknown() {
+        let cursor = Cursor::new().await;
+        cursor.pro();
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let limits = Service::new(
+            home.path().to_owned(),
+            crate::usage::settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        );
+        let reset = AT + 2 * HOUR;
+        let late = reset + HOUR;
+        let read = grok_bot(50, reset);
+        let gone = json!({"hasNonZeroIncludedLimit":false});
+        for (at, status, body, tone, left) in [
+            (AT, 200, read, "calm", Some(50.)),
+            (AT + HOUR, 503, json!({}), "unknown", None),
+            (late, 503, json!({}), "unknown", None),
+            (late + MINUTE, 200, grok_bot(40, late + 2 * DAY), "calm", Some(60.)),
+            (late + HOUR, 503, json!({}), "unknown", None),
+            (late + 2 * HOUR, 200, gone, "calm", Some(80.)),
+            (late + 3 * HOUR, 503, json!({}), "calm", Some(80.)),
+        ] {
+            cursor.says("GetSandUsageStatus", status, body);
+            let (windows, facts) = cursor.read(at).await;
+            assert_eq!(facts.partial, status != 200);
+            limits
+                .observe_facts(account(), windows, Some(Facts { checked: Some(at), ..facts }), at)
+                .unwrap();
+            let answer = limits.answer(at);
+            let card = &answer["data"]["rows"][0]["card"];
+            assert_eq!(card["tone"], tone, "{answer}");
+            assert_eq!(card["left"].as_f64().map(|left| (left * 100.).round()), left, "{answer}");
+        }
+    }
+
+    /// Only an answered call says a limit is gone. A failed one that could have held a limit the
+    /// reading lacks leaves the reading partial; one that only says credits, or a limit already
+    /// read elsewhere, doesn't.
+    #[tokio::test]
+    async fn a_cursor_reading_is_partial_only_when_a_limits_call_failed() {
+        let cursor = Cursor::new().await;
+        let usage = |plan: Value, spend: Value| json!({
+            "enabled":true,"billingCycleStart":AT - 10 * DAY,"billingCycleEnd":AT + 20 * DAY,
+            "planUsage":plan,"spendLimitUsage":spend
+        });
+        let total = json!({"limit":10000,"totalSpend":2000,"totalPercentUsed":20});
+        let pro = usage(total.clone(), Value::Null);
+        let capped = usage(total.clone(), json!({"individualLimit":5000,"individualUsed":1000}));
+        let team = usage(total.clone(), json!({"limitType":"team"}));
+        let requests = usage(json!({}), Value::Null);
+        let named = json!({"planInfo":{"planName":"pro"}});
+        let merged = json!({"isMerged":true,"planInfo":{"planName":"pro"}});
+        let summary = json!({"individualUsage":{"plan":{"totalPercentUsed":20}}});
+        let status = "dashboard/v2/usage-status?scope=user";
+        for (usage, info, failed, partial) in [
+            (&pro, &named, "", false),
+            (&pro, &named, "GetSandUsageStatus", true),
+            (&pro, &named, "GetCreditGrantsBalance", false),
+            (&pro, &named, "auth/stripe", false),
+            // Without the plan's details, whether it has a separate on-demand limit isn't known.
+            (&pro, &named, "GetPlanInfo", true),
+            (&capped, &named, "GetPlanInfo", false),
+            (&team, &named, "", false),
+            (&team, &named, "usage-summary", true),
+            (&pro, &merged, "", false),
+            (&pro, &merged, "GetComplatCreditBalance", false),
+            (&pro, &merged, status, true),
+            (&requests, &named, "", false),
+            (&requests, &named, "usage-summary", true),
+            // (The summary has the total too.)
+            (&requests, &named, "usage", false),
+        ] {
+            cursor.pro();
+            cursor.says("GetCurrentPeriodUsage", 200, usage.clone());
+            cursor.says("GetPlanInfo", 200, info.clone());
+            cursor.says("usage-summary", 200, summary.clone());
+            if failed == "usage-summary" {
+                cursor.says("usage", 200, json!({"gpt-4":{"numRequests":100,"maxRequestUsage":500}}));
+            }
+            if !failed.is_empty() {
+                cursor.says(failed, 503, json!({}));
+            }
+            let (windows, facts) = cursor.read(AT).await;
+            assert_eq!(facts.partial, partial, "{failed} failed: {usage} {info}");
+            let shown = windows.iter().find(|limit| limit.id == "total").unwrap();
+            assert_eq!(shown.used, 0.2, "{failed} failed: {usage} {info}");
+        }
+        // Every way Cursor says there's no Grok Bot limit is an answer.
+        for said in [
+            json!({"usesPooledEnterpriseAllowance":true,"usagePercent":5}),
+            json!({"hasNonZeroIncludedLimit":false,"usagePercent":5}),
+            json!({"includedLimitZero":true,"usagePercent":5}),
+        ] {
+            cursor.pro();
+            cursor.says("GetSandUsageStatus", 200, said.clone());
+            let (windows, facts) = cursor.read(AT).await;
+            assert!(!facts.partial, "{said}");
+            assert!(!windows.iter().any(|limit| limit.id == "grok_bot"), "{said}");
+        }
+    }
+}
+
 /// #5779: which of agy's models each quota window counts, from agy's own answers as agy 1.5.27
 /// gave them on the Mac mini: a group's description names its models, its status lists each
 /// model's label (with its thinking level) and ID. A group naming no model agy lists counts none.

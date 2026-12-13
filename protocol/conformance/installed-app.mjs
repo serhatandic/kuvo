@@ -174,7 +174,7 @@ export async function releases(t) {
 /** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. `starts`: its
  *  updater is run by the starter, as on Windows (which `runs` does, as `launch` would); `rescues`: it has a rescue job's program, as elsewhere,
  *  and `first` has the updates before the keeper starts: the "rescue" program, or the "version"'s own. */
-export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, env: more = {} } = {}) {
+export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, deferStart = false, env: more = {} } = {}) {
   // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
   let ends = () => {};
   t.after(() => ends());
@@ -272,6 +272,15 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
       stopped.add(identity.pid);
     }
     await Promise.all(liveKeepers.map(each => each.exited));
+    if (env.KUVO_TEST_MAC_APP_FOLDER && process.platform === "darwin") {
+      // SIGKILL is asynchronous. The keeper can exit before its resident and
+      // updater. Simulate power returning only once those processes are gone.
+      const gone = pid => {
+        try { process.kill(pid, 0); return false; }
+        catch (error) { if (error.code === "ESRCH") return true; throw error; }
+      };
+      await until(() => [...stopped].every(gone), "the test computer should be off before it restarts", 20000, 50);
+    }
     logs.push(keeper.log());
   };
   /** Opens the app as its launcher does; it's read from the same files. */
@@ -318,8 +327,10 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
     itsFirst = boxCommand({ file: first === "rescue" ? path.join(home, "rescue/kuvo-box") : path.join(home, release, "bin/kuvo-box") }, home, env, relay, ["keep", "updates"], {}, "pipe");
     await until(() => updater() === itsFirst.child.pid, () => `it has the updates\n${itsFirst.log()}`, 30000);
   }
-  start();
-  await on(version);
+  if (!deferStart) {
+    start();
+    await on(version);
+  }
   return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay, closing: () => closing,
     app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
     becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };

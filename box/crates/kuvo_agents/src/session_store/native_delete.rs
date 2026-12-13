@@ -1,7 +1,7 @@
 //! Retire native transcripts using the saved vendor identity, never the Kuvo
 //! session ID or a whole shared project/account directory.
 
-use super::{SessionHeader, SessionStore, read_agent, read_header, slots, valid_id};
+use super::{SessionHeader, SessionStore, native_earlier, read_agent, read_header, slots, valid_id};
 use crate::accounts::{Accounts, AgentKind, Provider};
 use kuvo_store::home::Home;
 use serde_json::{Map, Value};
@@ -10,7 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-fn identity(kind: AgentKind, state: &Map<String, Value>) -> Option<&str> {
+pub(super) fn identity(kind: AgentKind, state: &Map<String, Value>) -> Option<&str> {
     let key = match kind {
         AgentKind::Claude => "claudeSession",
         AgentKind::Codex => "codexThread",
@@ -43,7 +43,8 @@ fn plain_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
     }
 }
 
-fn lanes(folder: &Path, header: &SessionHeader) -> io::Result<Vec<(Provider, String)>> {
+/// Its agents' record, only from a plain file (none reads as an empty one).
+fn record(folder: &Path) -> io::Result<Map<String, Value>> {
     let record = folder.join("agent.json");
     match fs::symlink_metadata(&record) {
         Ok(meta) if !meta.is_file() || linked(&meta) => {
@@ -55,8 +56,16 @@ fn lanes(folder: &Path, header: &SessionHeader) -> io::Result<Vec<(Provider, Str
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut agent = read_agent(folder)?;
-    Ok(slots(folder, header, &mut agent)?
+    read_agent(folder)
+}
+
+/// What its slots name now.
+fn lanes(
+    folder: &Path,
+    header: &SessionHeader,
+    agent: &mut Map<String, Value>,
+) -> io::Result<Vec<(Provider, String)>> {
+    Ok(slots(folder, header, agent)?
         .iter()
         .filter_map(|(name, slot)| {
             let provider = Provider::of_model(name)?;
@@ -84,9 +93,12 @@ fn shared(root: &Path, id: &str, kind: AgentKind, native: &str) -> io::Result<bo
             continue;
         }
         if let Some(header) = plain_header(&entry.path(), other)? {
-            if lanes(&entry.path(), &header)?
-                .iter()
-                .any(|(p, n)| p.kind == kind && n.eq_ignore_ascii_case(native))
+            let mut agent = record(&entry.path())?;
+            // (One it had before counts too: it still names it.)
+            if native_earlier::claims(&agent, kind, native)?
+                || lanes(&entry.path(), &header, &mut agent)?
+                    .iter()
+                    .any(|(p, n)| p.kind == kind && n.eq_ignore_ascii_case(native))
             {
                 return Ok(true);
             }
@@ -151,7 +163,22 @@ pub(super) fn retire(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
         return Ok(());
     };
     let accounts = Accounts::for_home(&home);
-    for (provider, native) in lanes(folder, &header)? {
+    let mut agent = record(folder)?;
+    let mut threads = lanes(folder, &header, &mut agent)?;
+    match native_earlier::threads(&agent) {
+        Ok(earlier) => {
+            for thread in earlier {
+                if !threads
+                    .iter()
+                    .any(|(p, n)| *p == thread.0 && n.eq_ignore_ascii_case(&thread.1))
+                {
+                    threads.push(thread);
+                }
+            }
+        }
+        Err(error) => eprintln!("Keeping the earlier native conversations of {id}: {error}"),
+    }
+    for (provider, native) in threads {
         if provider.kind == AgentKind::OpenCode {
             continue;
         }

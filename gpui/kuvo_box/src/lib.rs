@@ -34,6 +34,9 @@ pub use kuvo_protocol::FEATURES;
 /// every size and time it sends by: for bytes only this app holds (a pasted picture, a tile before
 /// its box says it) and a time that ticks on screen between the box's answers.
 pub use kuvo_protocol::display_words;
+/// What a bot's row says, by the one rule its box words it by: for a row an older box sent
+/// unworded, and for an age that keeps counting while the box can't be heard.
+pub use kuvo_protocol::bot_words;
 pub mod git;
 pub mod help;
 pub mod groups;
@@ -58,6 +61,7 @@ pub mod paths;
 pub mod permissions;
 pub mod pictures;
 pub mod plans;
+pub mod plan_caps;
 pub mod place;
 pub mod printed;
 pub mod pty;

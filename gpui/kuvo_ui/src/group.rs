@@ -114,6 +114,7 @@ enum Form {
     Dense,
     /// A line of words on a page, under what it's about.
     Line,
+    Reason,
     /// In a picture's or a file's place, filling the room kept for it.
     Tile,
     /// Over a picture opened in the viewer: a dark box of its own.
@@ -247,6 +248,13 @@ impl Empty {
         self
     }
 
+    /// Why a control is unavailable. In a row, add the info icon. Under a full-width
+    /// field, leave a little more space and align the words with the field.
+    pub fn reason(mut self) -> Self {
+        self.form = Form::Reason;
+        self
+    }
+
     /// In a picture's or a file's place (in a conversation, an attachment): a quiet sunken tile
     /// filling the room kept for it, its mark, its words and its actions centred. Its corners are
     /// a picture's own, so what's drawn there later takes its place exactly.
@@ -314,6 +322,18 @@ impl RenderOnce for Empty {
                 .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_faint)))
                 .child(div().debug_selector(move || words_selector).flex_1().min_w_0().truncate().text_color(c.text_muted).child(self.words))
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S1).children(actions)))
+                .into_any_element(),
+            Form::Reason => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .pt(if self.icon.is_some() { space::S0_5 } else { space::S2 })
+                .flex()
+                .items_start()
+                .gap(space::S1)
+                .text_ui(TypeSize::Small)
+                .text_color(c.text_faint)
+                .children(self.icon.map(|icon| div().pt(space::S0_5).child(Icon::new(icon).size(IconSize::Nav).color(c.text_faint))))
+                .child(div().flex_1().min_w_0().child(self.words))
                 .into_any_element(),
             Form::Line => div()
                 .id(self.id)

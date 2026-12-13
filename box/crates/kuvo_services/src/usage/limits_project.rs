@@ -204,7 +204,11 @@ impl Service {
                 .filter(|n| !entry.no_allowance() && n.current(now))
             {
                 if !notices.iter().any(|n| n.id == fact.id) {
-                    notices.push(fact.clone());
+                    // The computer forwarding the warning may not hold this sign-in.
+                    let mut fact = fact.clone();
+                    let side = if account.account.is_some() { "agents" } else { "engine" };
+                    fact.open = format!("usage:{}|{key}|account-{side}-{}", fact.row, account.provider);
+                    notices.push(fact);
                 }
             }
         };
@@ -312,11 +316,13 @@ impl Service {
                 book.groups.remove(&id);
                 continue;
             }
-            if group.entry.account.service == Provider::Claude {
+            {
                 use super::super::readings::Source;
                 // A complete maker inventory establishes which scoped
                 // meters exist, even after its next attempt fails. Older
                 // peer-only meters cannot reappear as it gets stale.
+                let claude = group.entry.account.service == Provider::Claude;
+                let members = &group.members;
                 let inventory = |member: &view::Member| {
                     let entry = &member.entry;
                     entry.facts.window_set_read.or_else(|| {
@@ -328,14 +334,30 @@ impl Service {
                             })).then_some(read)
                     })
                 };
-                if let Some((checked, full)) = group.members.iter()
+                if let Some((checked, full)) = members.iter()
                     .filter_map(|member| Some((inventory(member)?, member)))
                     .max_by_key(|(checked, _)| *checked)
                 {
                     let keys = full.entry.trails.values()
                         .map(|trail| trail.current.limit_key()).collect::<BTreeSet<_>>();
+                    // For other makers it only ends the wait for a limit that has
+                    // reset and that nothing but partial readings still remembers.
+                    let only_remembered = |id: &String, trails: &[Trail]| {
+                        trails.iter().all(|t| t.current.expired(now) && t.current.read <= checked)
+                            && members.iter().all(|member| {
+                                member.entry.facts.partial
+                                    || member.entry.trails.values()
+                                        .all(|t| t.current.limit_key() != *id)
+                            })
+                    };
                     group.candidates.retain(|id, trails| {
-                        keys.contains(id) || trails.iter().any(|trail| {
+                        if keys.contains(id) {
+                            return true;
+                        }
+                        if !claude {
+                            return !only_remembered(id, trails);
+                        }
+                        trails.iter().any(|trail| {
                             trail.current.read > checked
                                 && (trail.current.source == Source::Usage
                                     || now.saturating_sub(checked) >= super::super::readings::FRESH_WINDOW_MS)
@@ -582,6 +604,14 @@ impl Service {
         if updated > 0 {
             data["usageUpdatedAt"] = json!(updated);
         }
+        // (Last: what's drawn is put together and ordered by its moments, never by their words.)
+        let zone = kuvo_store::time_labels::display_zone(&self.home);
+        let rail = view::word(&mut data["rail"], now, &zone);
+        let cards = data["rows"].as_array_mut().into_iter().flatten()
+            .filter_map(|row| view::word(&mut row["card"], now, &zone));
+        if let Some(at) = cards.chain(rail).min() {
+            data["wordsChangeAt"] = json!(at);
+        }
         (json!({"data":data}), own_notices)
     }
 }
@@ -817,6 +847,7 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     let mut local = json!({"provider":acc.provider,"service":acc.service,"title":title,"windows":ordered.iter().map(|t| shown(&t.current, now)).collect::<Vec<_>>()});
     if let Ok(Value::Object(mut facts)) = serde_json::to_value(&entry.facts) {
         facts.shift_remove("partial");
+        facts.shift_remove("windowSetRead");
         facts.shift_remove("valuesRead");
         facts.shift_remove("goEntitlement");
         facts.shift_remove("consecutiveFailures");

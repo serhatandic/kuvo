@@ -13,8 +13,10 @@
 //! changes (the box's facts, the search, a change on its way), then a virtual list that lays out
 //! only the rows on screen. Each group of rows is one card.
 
+mod defaults;
 mod described;
 mod old_sign_ins;
+mod plan_notices;
 pub mod form;
 pub mod keyboard;
 pub mod layout;
@@ -224,6 +226,7 @@ pub struct SettingsView {
     reveal: Option<(String, String)>,
     /// The area is on screen: the tab open is read again while it is.
     visible: bool,
+    plan_notices: plan_notices::Notices,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
@@ -490,6 +493,7 @@ impl SettingsView {
             searches: Default::default(),
             reveal: None,
             visible: false,
+            plan_notices: Default::default(),
             analytics: Reading::NotYet,
             queue_preferences: Reading::NotYet,
             archive: Reading::NotYet,
@@ -676,7 +680,7 @@ impl SettingsView {
                 self.client = client;
                 self.follow.clear();
                 self.stop_tab();
-                self.tasks.clear();
+                self.tasks.retain(|name, _| name == "plan-save");
                 // Canceling the read must leave Show Logs usable on reconnect.
                 self.done(&described::key("logs-folder"));
                 self.pending.clear();
@@ -812,7 +816,7 @@ impl SettingsView {
         self.reaching = None;
         self.busy.clear();
         self.replacing.clear();
-        self.tasks.clear();
+        self.tasks.retain(|name, _| name == "plan-save");
         self.follow.clear();
         self.stop_tab();
         self.problem = None;
@@ -1074,7 +1078,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
@@ -1091,14 +1095,19 @@ impl SettingsView {
             },
             Drawn::Tab => {
                 let many = entry.sections.len() > 1;
-                entry.sections.iter().flat_map(|section| {
+                let mut blocks = entry.sections.iter().flat_map(|section| {
                     let mut blocks = self.blocks(section);
                     // (Several sections on one tab: each's first group is named for it.)
                     if many && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                         *label = section.title.clone();
                     }
                     blocks
-                }).collect()
+                }).collect();
+                if entry.id == "agents" {
+                    let saving = self.busy.iter().any(|(key, _)| matches!(key.as_str(), "row-agent" | "row-thinking" | "row-new-model"));
+                    defaults::combine(&mut blocks, saving, !self.elsewhere() || self.fresh.writes());
+                }
+                blocks
             }
         }
     }
@@ -1870,6 +1879,9 @@ impl SettingsView {
     /// a topic (the rest of a topic reads nothing). Its box's sections are asked for first, where
     /// they aren't read yet or couldn't be the last time.
     fn read_open(&mut self, cx: &mut Context<Self>) {
+        if self.side == Side::Yours && self.yours == "notifications" {
+            self.read_plan_notices(true, cx);
+        }
         if self.side == Side::Yours && self.yours == "privacy" {
             let home = self.home.clone();
             self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
@@ -2578,6 +2590,7 @@ impl SettingsView {
                 // (What it says now, at once: the observer above goes after this.)
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
+            Act::PlanNotice(edit) => self.change_plan_notice(edit, cx),
             Act::Yours(change) => crate::yours::change(change, cx),
         }
         self.rebuild(cx);

@@ -20,6 +20,10 @@ impl App {
     /// Whether the app is here: its folder, and Kuvo's own (a folder by that name may be another
     /// program's).
     pub fn installed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.mac {
+            return self.mac_installed();
+        }
         std::fs::symlink_metadata(&self.folder).is_ok_and(|folder| folder.is_dir()) && self.folder.join(MARK).is_file()
     }
 }

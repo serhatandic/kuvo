@@ -373,6 +373,21 @@ impl View {
             })
     }
 
+    /// A live bot conversation here or one another computer still lists as a bot.
+    pub fn bot_starter(&self, starter: &str) -> bool {
+        if let Some(row) = self.local.list.as_ref().and_then(|list| list.sessions.get(starter))
+            && row.facts.away != Some(true)
+        {
+            return row.facts.archived != Some(true) && self.local.bots.iter().flatten()
+                .any(|(_, bot)| bot.session == starter && bot.unfinished != Some(true));
+        }
+        self.roster.members.iter()
+            .filter_map(|member| self.announced.get(&encode(&member.key)))
+            .flat_map(|copy| &copy.list)
+            .filter_map(AnnouncedAgent::work_bot)
+            .any(|(_, session, _)| session == starter)
+    }
+
     pub fn peer_bot_named(&self, name: &str) -> Option<&AnnouncedAgent> {
         let lowered = name.to_lowercase();
         let mut candidates = self

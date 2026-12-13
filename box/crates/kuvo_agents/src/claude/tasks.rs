@@ -58,6 +58,11 @@ struct Known {
     /// their work hold until the inbox handles them; older readers won't replay them.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     routed: HashMap<String, RoutedCompletion>,
+    /// Tasks whose result Claude Code already gave its model in a turn that has ended, by that
+    /// turn's last frame. Their task_notification may still come, even to the next resident.
+    /// Older readers ignore them.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    delivered: HashMap<String, u64>,
 }
 
 /// Claude's Monitor can follow a task's output long after the task has ended. Count
@@ -218,6 +223,13 @@ impl Tasks {
             commands,
             completing: known.completing.clone(),
             routed: known.routed.clone(),
+            // Only a task still going can end later.
+            delivered: known
+                .delivered
+                .iter()
+                .filter(|(id, _)| known.live.contains(*id) || known.completing.contains_key(*id))
+                .map(|(id, through)| (id.clone(), *through))
+                .collect(),
         })
     }
 
@@ -574,6 +586,28 @@ impl Tasks {
         }
     }
 
+    /// The turn Claude Code gave this task's result in ended at `through`.
+    pub fn mark_delivered(&self, id: &str, through: u64) {
+        self.known().delivered.insert(id.into(), through);
+    }
+
+    pub fn delivered(&self, id: &str) -> bool {
+        self.known().delivered.contains_key(id)
+    }
+
+    /// The task started again, or has a new result under way, unless `sequence` is a replayed
+    /// frame from before its delivery ended.
+    pub fn renew_delivery(&self, id: &str, sequence: u64) {
+        let mut known = self.known();
+        if known
+            .delivered
+            .get(id)
+            .is_some_and(|through| sequence > *through)
+        {
+            known.delivered.remove(id);
+        }
+    }
+
     pub fn finish_completion(&self, id: &str) {
         let mut known = self.known();
         known.completing.remove(id);
@@ -739,6 +773,7 @@ impl Tasks {
             known.live.clear();
             known.completing.clear();
             known.routed.clear();
+            known.delivered.clear();
             known
                 .tasks
                 .values()
@@ -986,6 +1021,42 @@ mod tests {
         tasks.gone();
         assert!(background.work(false).is_empty());
         assert!(!tasks.keeps_working());
+    }
+
+    #[test]
+    fn a_delivered_result_is_kept_with_its_task_and_older_snapshots_still_open() {
+        let tasks = || Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+        let first = tasks();
+        for id in ["A", "B"] {
+            first.frame(&json!({"type":"system","subtype":"task_started","task_id":id,
+                "task_type":"local_bash","is_backgrounded":true}));
+        }
+        first.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"A","task_type":"local_bash"},{"task_id":"B","task_type":"local_bash"}
+        ]}));
+        // Nothing new is written until a result was delivered.
+        let older = first.snapshot();
+        assert!(older.get("delivered").is_none());
+
+        first.mark_delivered("A", 20);
+        first.mark_delivered("ended long ago", 4);
+        let saved = first.snapshot();
+        assert_eq!(saved["delivered"], json!({"A":20}));
+
+        let next = tasks();
+        next.restore(saved);
+        assert!(next.delivered("A") && !next.delivered("B"));
+        next.renew_delivery("A", 12);
+        assert!(next.delivered("A"), "a replayed start isn't a new one");
+        next.renew_delivery("A", 21);
+        assert!(!next.delivered("A"));
+
+        // One saved before deliveries were kept: its tasks go on, and their ends are news.
+        let old = tasks();
+        old.restore(older);
+        assert!(old.keeps_working() && !old.delivered("A"));
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"A","status":"completed"});
+        assert!(old.keep_completion(30, &end, false).is_some());
     }
 
     #[test]

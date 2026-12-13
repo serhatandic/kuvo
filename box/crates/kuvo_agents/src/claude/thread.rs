@@ -568,7 +568,7 @@ impl Conversation {
                 pending_completions,
                 completion_inbox: context.completion_inbox,
                 fallback_at: None,
-                native_notifications: HashSet::new(),
+                native_notifications: HashMap::new(),
                 assumed_native: None,
                 legacy_task_ids,
                 last_rules: None,
@@ -776,8 +776,9 @@ struct Actor {
     pending_completions: Vec<PendingCompletion>,
     completion_inbox: Option<crate::session_store::SessionStore>,
     fallback_at: Option<Instant>,
-    /// Native task-notification delivery may precede the task lifecycle event.
-    native_notifications: HashSet<String>,
+    /// Native task-notification delivery may precede the task lifecycle event: each task's, by
+    /// the frame it began at, until its turn ends. The holder keeps those after that.
+    native_notifications: HashMap<String, u64>,
     /// Older native state frames say a follow-up began, but not which task it is for.
     /// Assume its first completion only if no explicit native task ID arrives before its result.
     assumed_native: Option<String>,
@@ -1921,7 +1922,13 @@ impl Actor {
         {
             return;
         }
-        if self.native_notifications.contains(task_id) {
+        if self.tasks.delivered(task_id) {
+            // Its native turn already ended, here or with an earlier resident. The late
+            // lifecycle event only finishes the task; it does not need another turn.
+            self.tasks.finish_completion(task_id);
+            return;
+        }
+        if self.native_notifications.contains_key(task_id) {
             self.pending_completions
                 .retain(|pending| pending.message["task_id"] != task_id);
             if self.running.is_some() {
@@ -1930,8 +1937,7 @@ impl Actor {
                 self.tasks.resume_from(task_id, own.from.saturating_add(1));
                 remember_notification(&mut own.notifications, message);
             } else {
-                // Native delivery and its result were observed already. The late lifecycle
-                // event only finishes the task; it does not need another turn.
+                // Its native turn went without a result here: nothing to add to.
                 self.tasks.finish_completion(task_id);
             }
             return;
@@ -2348,10 +2354,32 @@ impl Actor {
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
     /// and what it asked goes by the last turn's rules.
     async fn turn_away(&mut self) -> io::Result<()> {
+        // Stopped, not left to the next resident: a late task_notification must not begin
+        // again what it was handling.
+        if !self.own_turns.handing_over() && self.own.as_ref().is_some_and(|own| !own.turned_away) {
+            self.native_turn_ended(None);
+        }
         for (id, request) in self.stop_own().await? {
             self.ask(id, request).await?;
         }
         Ok(())
+    }
+
+    /// A turn ended (or was stopped) at `through`: the results Claude Code gave it are dealt
+    /// with, whenever their lifecycle events come. One given since belongs to the next turn.
+    fn native_turn_ended(&mut self, through: Option<u64>) {
+        let Some(through) = through.or_else(|| self.pipe.as_ref().map(|pipe| pipe.sequence)) else {
+            self.native_notifications.clear();
+            return;
+        };
+        let tasks = &self.tasks;
+        self.native_notifications.retain(|id, from| {
+            if *from > through {
+                return true;
+            }
+            tasks.mark_delivered(id, through);
+            false
+        });
     }
 
     /// Stops the turn it began on its own, if one waits: what it asked, still to be answered.
@@ -2783,13 +2811,17 @@ impl Actor {
                 {
                     let ids = native_notification_ids(&message);
                     routed_native = self.register_native_completions(sequence, &ids).await?;
-                    self.native_notifications.extend(ids);
+                    for id in ids {
+                        self.tasks.renew_delivery(&id, sequence);
+                        self.native_notifications.insert(id, sequence);
+                    }
                 }
                 if unseen
                     && message["subtype"] == "task_started"
                     && let Some(id) = message["task_id"].as_str()
                 {
                     self.native_notifications.remove(id);
+                    self.tasks.renew_delivery(id, sequence);
                 }
                 if unseen {
                     for task in self.tasks.disappeared(&message) {
@@ -3690,6 +3722,7 @@ impl Actor {
         let Some(turn) = self.running.take() else {
             return Ok(());
         };
+        self.native_turn_ended(position.map(|position| position.sequence));
         self.last_rules = turn.sink.after_turn();
         let ended: Vec<_> = self
             .children
@@ -3764,7 +3797,12 @@ impl Actor {
         self.note_children().await?;
         if let Some(pipe) = &mut self.pipe {
             let mut meta = turn_note(None)?;
-            meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
+            // With what it delivered goes how far that reaches, so a replay for other work
+            // doesn't take this turn's frames for a new one.
+            let through = position
+                .map(|position| position.sequence)
+                .filter(|_| pipe.task_checkpoint.is_some());
+            meta.extend(pipe.task_meta(self.tasks.snapshot(), through));
             pipe.input.note(meta).await?;
         }
         if !keep && let Some(pipe) = self.pipe.take() {

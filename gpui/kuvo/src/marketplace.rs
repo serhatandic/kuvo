@@ -558,8 +558,14 @@ impl MarketplaceView {
     /// Integrations, with one integration's sheet open, by its id (from its token's row in the
     /// Vault, which is managed here: #5638). With `computer`, the sheet is for that computer's
     /// sign-in: its row is shown and marked, with its actions, and nothing is ticked.
+    /// A sign-in under way for that computer goes on; one the open sheet had for another is canceled.
     pub fn open_integration(&mut self, id: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_section(Section::Apps, cx);
+        if self.still_on(id, computer) && matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.sign_in.is_some()) {
+            self.reread_app(cx);
+            return;
+        }
+        self.close_sheet(cx);
         self.open_app_on(id, None, computer.map(str::to_owned), window, cx);
     }
 
@@ -1093,9 +1099,14 @@ impl MarketplaceView {
         self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist, focus: focus.clone() }));
         self.sheet_problem = None;
         let wanted = id.to_owned();
+        let (asked, asked_on) = (wanted.clone(), focus.clone());
         self.run(
             move |client| client.marketplace_app_on(&wanted, focus.as_deref()),
-            |this, read, window, cx| {
+            move |this, read, window, cx| {
+                // (Closed, or opened for another integration or computer meanwhile: not this sheet's.)
+                if !this.still_on(&asked, asked_on.as_deref()) {
+                    return;
+                }
                 let fields = match &read {
                     Ok(details) => details.form.as_ref().map(|form| this.fields_of(form, cx)).unwrap_or_default(),
                     Err(_) => Vec::new(),
@@ -1130,10 +1141,10 @@ impl MarketplaceView {
         let (id, focus, client) = (sheet.id.clone(), sheet.focus.clone(), self.client.clone());
         self.sheet_again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
-            let wanted = id.clone();
-            let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, focus.as_deref()) }).await;
+            let (wanted, on) = (id.clone(), focus.clone());
+            let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) }).await;
             this.update(cx, |this, cx| {
-                if !matches!(&this.sheet, Some(Sheet::App(sheet)) if sheet.id == id) {
+                if !this.still_on(&id, focus.as_deref()) {
                     return;
                 }
                 // (What it said stays while it can't say more; it's asked again.)

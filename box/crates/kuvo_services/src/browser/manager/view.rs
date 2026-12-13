@@ -151,7 +151,7 @@ impl Living {
             return Ok(());
         }
         drop(tabs);
-        self.pipe.call("Emulation.setDeviceMetricsOverride",json!({"width":size.width,"height":size.height,"deviceScaleFactor":size.scale,"mobile":false}),Some(&p.session)).await?;
+        self.pipe.set_viewport(&p.session, size).await?;
         self.pipe
             .call(
                 "Emulation.setPageScaleFactor",

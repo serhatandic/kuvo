@@ -196,11 +196,21 @@ pub struct Unavailable {
 
 }
 
+/// A group on the provider strip and this provider's heading within it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProviderGroup {
+    pub id: String,
+    pub name: String,
+    pub heading: String,
+}
+
 /// A provider of the models offered, named as its side names it (`models.offered.providers`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub group: Option<ProviderGroup>,
     /// Its account's own label (a coding agent's second sign-in, "Work").
     #[serde(default)]
     pub label: Option<String>,
@@ -567,18 +577,8 @@ impl BoxClient {
     }
 }
 
-/// An effort's name as a chip shows it ("xhigh" → "Extra"), as KuvoClient's `EffortLevel` does.
-pub fn effort_title(id: &str) -> String {
-    match id.to_lowercase().as_str() {
-        "xhigh" | "x-high" | "extra-high" | "extra_high" | "extrahigh" => "Extra".into(),
-        "max" | "maximum" => "Max".into(),
-        "none" | "off" => "Off".into(),
-        _ => {
-            let mut chars = id.chars();
-            chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-        }
-    }
-}
+/// An effort's name as a chip shows it ("xhigh" → "Extra"), by the box's own rule.
+pub use crate::bot_words::effort_title;
 
 #[cfg(test)]
 mod tests {

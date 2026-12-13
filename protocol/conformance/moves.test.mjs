@@ -3130,6 +3130,53 @@ test("a computer that predates moves is listed as needing an update and refuses 
   assert.equal(agentSessionIds(here)[0], id);
 });
 
+test("notes an older computer can't take keep the conversation here, and say it updates by itself", { timeout: 60000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("notes-source");
+  const { main, member, save } = seedPeerSetup(here.home, relay.url);
+  const id = "ses_notesNeedNewer", directory = path.join(here.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  here.agents.seed(id, { title: "Trip plans", directory });
+  const note = path.join(here.home, "run/work/notes", id + ".ordinary.json");
+  const notes = { version: 1, notes: { carried: {
+    versions: [{ revision: "R".repeat(43), deleted: false, fields: { text: "Keep this." } }], choices: [], receipts: [], additions: {},
+  } } };
+  write(note, JSON.stringify(notes));
+  const now = Date.now();
+  // (It takes moves, but never said it takes a conversation's notes.)
+  save("run/peer-agents.json", { [member.key]: { at: now, heard: now, kind: "machine", list: [],
+    features: ["moves", "moves.two-computers", "moves.agents"] } });
+  const old = relay.device(Buffer.alloc(32, 52));
+  t.after(() => old.leave());
+  const child = here.start(), source = await child.ready();
+  await until(() => relay.has(Buffer.from(main.address, "base64url")), "The source did not join the relay");
+  await readyToMove(source, id, member);
+  const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+  assert.equal(begun.status, 202, begun.text);
+  await moveRetired(here, begun.json.move.id, () => child.log());
+  const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+  assert.deepEqual(receipt.json, { state: "failed",
+    message: `${member.name} needs a newer Kuvo Code before things can move to or from it. It updates by itself: try again once it has.` });
+  assert.ok(hasAgentSession(here, id));
+  assert.deepEqual(readJSON(note).notes, notes.notes);
+});
+
+test("an offer from a computer too old for this setup's moves is refused, and says it updates by itself", {
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
+}, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("older-offer-target");
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  const ask = await moveMail(t, relay, main);
+  await here.start().ready();
+  const answer = await ask({ id: "mov_olderOffer01", op: "offer", from: member.key, kind: "chat",
+    thing: "ses_olderOffer", name: "Trip plans", generation: 1,
+    hash: Buffer.alloc(32, 7).toString("base64url"), size: 10, safeSwitch: true });
+  assert.equal(answer.op, "refused");
+  assert.equal(answer.message, "The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has.");
+  assert.deepEqual(agentSessionIds(here), []);
+});
+
 test("a computer still starting its move worker asks to try again, not update", {
   timeout: 35000,
 }, async t => {
@@ -3316,7 +3363,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
       "The refused move did not release its reservation");
   }
   const place = member.name;
-  await refuses(`“Account chat” talks with Grok, which isn’t installed on ${place}. Install it in Settings › Accounts there, then move “Account chat”.`);
+  await refuses(`“Account chat” talks with Grok, which isn’t installed on ${place}. Install it in Computers › ${place} › Accounts, then move “Account chat”.`);
   await targetProcess.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The first destination did not disconnect");
   fs.renameSync(executable + ".off", executable);
@@ -3326,7 +3373,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
   await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
-  await refuses(`“Account chat” talks with Grok, which isn’t signed in on ${place}. Sign in to it in Settings › Accounts there, then move “Account chat”.`);
+  await refuses(`“Account chat” talks with Grok, which isn’t signed in on ${place}. Sign in to it in Computers › ${place} › Accounts, then move “Account chat”.`);
   await signedOut.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not disconnect");
   write(auth, credentials);

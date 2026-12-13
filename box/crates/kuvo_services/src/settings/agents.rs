@@ -50,10 +50,16 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
     config["agents"] = Value::Object(agents);
     let models = ctx.settings.engine.settings_models().await;
     let models = models.map(|models| {
-        models.into_iter().map(|model|json!({
-        "id":format!("{}/{}",model.provider,model.id),"title":model.name,"line":model.provider,
-        "model":{"providerID":model.provider,"id":model.id}
-    })).collect()
+        models.into_iter().map(|model| {
+            let mut choice = json!({
+                "id":format!("{}/{}",model.provider,model.id),"title":model.name,"line":model.provider,
+                "model":{"providerID":model.provider,"id":model.id}
+            });
+            if let Some(provider) = model.picker_provider {
+                choice["modelProvider"] = provider;
+            }
+            choice
+        }).collect()
     });
     let title = computer_title(ctx).await;
     let where_ = super::pages::in_words(&title);

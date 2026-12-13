@@ -257,6 +257,13 @@ impl SettingsView {
         }).collect()
     }
 
+    pub(crate) fn reveal_account(&mut self, account: &str, cx: &mut Context<Self>) {
+        self.leave_search(cx);
+        self.reveal = Some((self.place(), described::key(account)));
+        self.reveal_found();
+        cx.notify();
+    }
+
     /// A result picked: the search goes, and its page opens at its row once it's drawn.
     pub(super) fn open_found(&mut self, place: String, row: Option<String>, cx: &mut Context<Self>) {
         self.reveal = row.map(|row| (place.clone(), row));

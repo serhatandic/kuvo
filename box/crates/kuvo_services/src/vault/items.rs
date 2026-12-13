@@ -57,7 +57,20 @@ pub struct Item {
     pub local_original: Option<bool>,
 }
 
+/// The exact contents an approval covered, including the main computer's
+/// revision for shared items. Local edits advance changed even in the same ms.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct ItemVersion {
+    pub id: String,
+    pub changed: u64,
+    pub revision: Option<String>,
+}
+
 impl Item {
+    pub(super) fn version(&self) -> ItemVersion {
+        ItemVersion { id: self.id.clone(), changed: self.changed, revision: self.revision.clone() }
+    }
+
     pub(super) fn new(given: &Map<String, Value>, existing: &[Self], now: u64) -> Result<Self> {
         let kind = given
             .get("kind")

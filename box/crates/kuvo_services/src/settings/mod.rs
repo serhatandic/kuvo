@@ -170,7 +170,7 @@ impl Settings {
             Section::Advanced | Section::Accounts => vec![],
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Usage => vec![],
-            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
+            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec![
@@ -851,6 +851,7 @@ pub fn register(
                 loop {
                     ctx.settings.watch_files(section, &mut files);
                     let page = ctx.read(section).await;
+                    let words = words_change_in(&page, kuvo_store::now_ms());
                     if previous.as_ref() != Some(&page) {
                         let line = serde_json::from_value(page.clone()).map_err(io::Error::other).and_then(JsonLine::new);
                         previous = Some(page);
@@ -860,7 +861,7 @@ pub fn register(
                     let due = peer.as_ref().and_then(|peers| {
                         let now = peers.now();
                         peers.view().next_shown_change(now).map(|at| Duration::from_millis(at.saturating_sub(now).max(1) as u64))
-                    });
+                    }).into_iter().chain(words).min();
                     tokio::select! {
                         () = async { match due {
                             Some(due) => kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::SettingsFollow, due).await,

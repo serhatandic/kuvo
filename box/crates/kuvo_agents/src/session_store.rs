@@ -26,7 +26,9 @@ mod handover;
 mod line;
 mod listed;
 mod metadata;
+mod native_earlier;
 mod native_delete;
+mod native_owned;
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;
@@ -711,6 +713,8 @@ impl SessionStore {
         self.mutate_existing(id, move |folder| {
             let header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
             let mut agent = read_agent(folder)?;
+            slots(folder, &header, &mut agent)?;
+            let before = native_earlier::held(&agent);
             let threads = slots(folder, &header, &mut agent)?;
             let slot = threads
                 .entry(provider)
@@ -729,6 +733,7 @@ impl SessionStore {
             {
                 slot.insert("seen".into(), last.into());
             }
+            native_earlier::keep(&mut agent, before);
             files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
         .await
@@ -1054,6 +1059,21 @@ impl SessionStore {
                     kuvo_store::home::forget_native_opencode_session(home, native)?;
                 }
             }
+            // Those it had before are let go only with the conversation's own deletion (a move
+            // leaves them as they are), and never keep it from being deleted.
+            if !moved && let Err(error) = self.release_earlier_opencode(home, id).await {
+                eprintln!("Could not let go of earlier OpenCode conversations of {id}: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn release_earlier_opencode(&self, home: &Path, id: &str) -> io::Result<()> {
+        if kuvo_store::home::read_native_opencode(home)?.is_none() {
+            return Ok(());
+        }
+        for native in self.earlier_opencode(id).await? {
+            kuvo_store::home::forget_native_opencode_session(home, &native)?;
         }
         Ok(())
     }
@@ -1374,6 +1394,8 @@ fn cut_threads(
         .first()
         .and_then(|row| row["id"].as_str())
         .ok_or(ErrorKind::NotFound)?;
+    slots(folder, header, agent)?;
+    let before = native_earlier::held(agent);
     let threads = slots(folder, header, agent)?;
     // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)
     if threads.values().any(|slot| !slot.is_object()) {
@@ -1451,6 +1473,8 @@ fn cut_threads(
         slot.insert("state".into(), Value::Object(state));
         true
     });
+    // (A slot that goes leaves its native conversation behind.)
+    native_earlier::keep(agent, before);
     Ok(())
 }
 

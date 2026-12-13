@@ -15,12 +15,11 @@ mod page;
 use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Subscription, Task, px};
-use kuvo_box::BoxClient;
+use kuvo_box::{BoxClient, bot_words};
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::areas::DeleteLine;
 use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, NewBot, Outcome, Personality, Refused, Templates, Work, WorkSession, WorkState};
-use kuvo_box::models::effort_title;
 use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
@@ -939,16 +938,16 @@ impl BotsView {
             None => control,
         };
         let locked = self.editor.is_some() || self.change_pending(&bot.id);
-        let model_label = if let Some(model) = &bot.model {
-            let name = self.model_name(model).unwrap_or_else(|| "Model unavailable".into());
-            match model.variant.as_deref() {
-                Some(effort) => format!("{name} · {}", effort_title(effort)),
-                None if self.offered().is_some_and(|catalog| catalog.models.iter().any(|offered| offered.is(model) && !offered.efforts.is_empty())) => format!("{name} · Default"),
-                None => name,
+        // (In its box's words, once that has read its provider's models.)
+        let model_label = bot.model_words.clone().unwrap_or_else(|| match &bot.model {
+            // COMPAT(2027-03-11): a box from before `modelWords` leaves it out. Goes with the app's other old-box fallbacks.
+            Some(model) => {
+                let has_efforts = self.offered().is_some_and(|catalog| catalog.models.iter().any(|offered| offered.is(model) && !offered.efforts.is_empty()));
+                let name = self.model_name(model).unwrap_or_else(|| bot_words::NO_MODEL_THERE.into());
+                bot_words::model(&name, model.variant.as_deref(), has_efforts)
             }
-        } else {
-            "None".into()
-        };
+            None => bot_words::NO_MODEL.into(),
+        });
         // Its model, among those the box offers.
         let model = match (&self.offered, &bot.model) {
             (Reading::NotYet, _) => Control::Busy("Loading…".into()),
@@ -1229,7 +1228,10 @@ impl BotsView {
             Act::SetPersonality(personality) => {
                 self.change("bot-personality", BotChange { personality: Some(personality), ..BotChange::default() }, cx);
             }
-            Act::SetModel(model) => self.change("bot-model", BotChange { model: Some(model), ..BotChange::default() }, cx),
+            Act::SetModel(mut model) => {
+                let effort = model.variant.take().map(Some);
+                self.change("bot-model", BotChange { model: Some(model), effort, ..BotChange::default() }, cx);
+            }
             Act::Delete => self.open_editor(Sheet::Delete, None),
             Act::New => cx.emit(BotsEvent::Select(Some("new".into()))),
             Act::PickTemplate(template) => self.pick_template(template, cx),
@@ -1425,7 +1427,7 @@ impl BotsView {
                 state.text = baseline.to_owned();
                 state.generation += 1;
                 state.queued = None;
-                state.error = Some(FieldError { generation: state.generation, message: "A bot needs a name.".into() });
+                state.error = Some(FieldError { generation: state.generation, message: bot_words::NEEDS_NAME.into() });
             } else {
                 state.queued = Some(FieldSave { text: text.to_owned(), generation: state.generation });
             }
@@ -1685,6 +1687,8 @@ impl BotsView {
                         // (A change answers without what it's doing: that stays as last said.)
                         if now.now == Default::default() {
                             now.now = listed.now.clone();
+                            now.line = listed.line.clone();
+                            now.mark = listed.mark.clone();
                         }
                         *listed = *now;
                     }
@@ -1723,15 +1727,9 @@ fn delete_row() -> Row {
 
 fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
     match error {
-        kuvo_box::Error::Refused(refusal) if matches!(refusal.message.as_str(),
-            "Shorten Job to 200 characters or fewer." | "Shorten Instructions to 8,000 characters or fewer."
-        ) => refusal.message.clone(),
-        kuvo_box::Error::Refused(refusal) if refusal.message == "A bot needs a name." => {
-            format!("{} Enter a name and try again.", refusal.message)
-        }
-        kuvo_box::Error::Refused(refusal) if refusal.message == "It’s moving to another computer. Try again once it’s there." => {
-            refusal.message.clone()
-        }
+        // Its message says what's wrong and what to do.
+        // COMPAT(2027-03-11): a box from before that `reason` is known by its messages. Goes with the app's other old-box fallbacks.
+        kuvo_box::Error::Refused(refusal) if refusal.reason.as_deref() == Some(bot_words::EXPLAINED) || bot_words::explains(&refusal.message) => refusal.message.clone(),
         kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Its computer needs a newer Kuvo Code. It updates by itself: try again once it has."),
         kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => {
             format!("{problem} Check that the computer is online, then try again.")
@@ -1829,6 +1827,19 @@ mod tests {
         assert_eq!(listed(&["name", "look", "job"]), "name, look and job");
         let request = new_request();
         assert!((8..=64).contains(&request.len()) && request.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{request}");
+    }
+
+    /// A refusal that says what to do is shown as the box says it; any other, what went wrong here.
+    #[test]
+    fn a_refusal_that_explains_itself_is_shown_in_the_boxs_words() {
+        let shown = |body: serde_json::Value| {
+            let refusal = kuvo_box::Refusal::from_answer(400, body.to_string().as_bytes());
+            edit_problem(&kuvo_box::Error::Refused(refusal), "Couldn’t save the job.", "Try again.")
+        };
+        assert_eq!(shown(serde_json::json!({ "message": "Shorten it to 300 characters.", "reason": "explained" })), "Shorten it to 300 characters.");
+        assert_eq!(shown(serde_json::json!({ "message": "That isn’t a model." })), "Couldn’t save the job. Try again.");
+        // COMPAT(2027-03-11): an older box's, known by its message.
+        assert_eq!(shown(serde_json::json!({ "message": bot_words::MOVING })), bot_words::MOVING);
     }
 
     /// A session waiting on you colours only "Waiting on you" on its bot's page, never its project

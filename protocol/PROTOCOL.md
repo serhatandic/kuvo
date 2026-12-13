@@ -669,6 +669,14 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
+Only a Vault card with `addApiKey` offers inline entry. With `vault.request-key`, first post
+`{answer:"reserveKey", session, ticket}` to the owner's `kuvo/vault/asks/:id` with a fresh ticket.
+Only on success send the value to this computer's `POST kuvo/vault/items` with `inlineKey:true`,
+`who:[]` and the offered `onlyHere`. Never put the value in a draft or answer. Return only the
+saved item id, changed stamp and revision with `answer:"allowKey"` and the ticket to the owner.
+425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
+the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
+
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
@@ -684,6 +692,11 @@ failure `line`; a computer's `title`, `detail` and `notice`; account and service
 `refusal` and `action`; approval options' `title` and `detail`; update lines; a summary's `title` and `workingTitle`. A client acts on the
 values (`reach`, `working`, `state`), never on the words. A write that sends `was` gets `409` if
 the session changed since it was read.
+
+A bot's row (`kuvo/bots`) is drawn as sent, one on another computer too. `line.waiting` is the part
+of `line.words` drawn as waiting on you; with `line.waking`, a client that can't hear the box shows
+`line.kept` (none: the job). `mark.kind` is open: none is drawn for one a client doesn't know. A
+refused change with `reason: "explained"` says all there is to say in its `message`: shown alone.
 
 A conversation's page says what a client would otherwise word or count (#5615). A turn's end
 (`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
@@ -734,6 +747,9 @@ either from the step's text; from older boxes they show no answer and no time.
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
+A failed step of one of Kuvo's integration tools carries `integration`, the integration's id. It
+doesn't say why the call failed: whether a sign-in is missing is the row of the conversation's
+computer in `GET kuvo/marketplace/apps/:id?computer=` (`signIns`), never the step's error text.
 
 ### An agent's to-do list
 
@@ -765,8 +781,15 @@ words.
 - `since=<at>` resumes a list. A cursor the box can't resume from gets `full: true`. `pending`
   names places not read yet, and their sessions are never reported gone.
 - A client draws project sessions under their project, chats under Chats, and subagents under their
-  parent. It never sorts, slices or counts a project's list itself (`shown`, `total`, `more`).
+  parent. It never sorts, slices or counts a project's list, `chats` or `pinned` itself (`shown`,
+  `total`, `more`): "Show more" asks `kuvo/sessions/page` with the list's `more.cursor` and its
+  project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
+  (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- A client calls a session its `displayTitle` and a project its `displayName`, never words of its
+  own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
+  and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box
+  says none of them, and a newer box says them for an older computer's rows.
 - A session marked `kuvo.branchedFrom`, `kuvo.startedBy` or, on one from before handoffs went,
   `kuvo.handoffFrom` shows under that conversation when both are in the same list, newest first. A subagent is never grouped this way.
 - **Side chats.** A side chat is a session of its own, started with `POST kuvo/sessions {side}` on
@@ -1076,6 +1099,10 @@ handshake; older receivers ignore it.
   (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
   other computers. Clients must never list or count these in the bell, but still post system
   notifications as before. Other notices, including updates and usage warnings, remain bell news.
+- Offer Open only for a session or a supported `data.open` destination. Both the bell and a
+  system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
+  on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
+  different computer. `item:<id>` opens a Work Queue item.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
@@ -1226,7 +1253,9 @@ What a client must know that the routes don't say.
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
-  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`.
+  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with
+  `wordsChangeAt` (Unix ms), when `resetWords` next read otherwise: a followed page or tab comes
+  again then, and a client that doesn't follow reads it again.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
@@ -1341,19 +1370,27 @@ What a client must know that the routes don't say.
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
-  pin or read its receipt at `GET kuvo/data/edits/:operation`. On 409, read the card again.
+  pin; only its receipt, at `GET kuvo/data/edits/:operation`, says one was refused. One still
+  `pending` may yet be accepted, however long it's been. On 409, read the card again.
   An absent or signed-out account's stored pin is ignored.
   `selected` is the box's initial row suggestion. Opening another row has no bearing on the
   saved pin. `card.insights`
   (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
   the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
   expired (a client opens its own Accounts; the tooltip names the computers holding the account);
-  `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
-  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
+  `lines[].resets` is the reset written short, how long from now ("2h 10m", "12d") under a day or
+  from six days, else its day and time ("Sat 08:00"). Every piece that names a moment has it
+  finished, in the user's time zone: draw its `words` ("resets Sat 08:00") in place of its `text`.
+  `data.wordsChangeAt` (Unix ms) is when the first of them reads otherwise: read the limits again
+  then while they're on screen. Each piece's own `wordsChangeAt` says when it does. An older box
+  sends `text`, `at` and `as` alone (`in`, `ago`, `time` or `date`), for the client to write; they
+  stay for older clients. `card.updated` (a shared
   item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
   `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
-  where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
-  when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
+  unless every limit is current. From each `card.freshness[].at`, replace the time with its
+  `header` and show its `current` label beside lines still within their `freshUntil`. Otherwise
+  show the line’s `age` word (short elapsed time since `at`, then `text`). Older clients can
+  still use `asOf` when all readings are stale (`rows[].card.stale: true`). `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). On app wake or focus, send `POST …/limits/attention` with
   `{}` for a passive read without starting coding agents; older computers do not have this
@@ -1488,6 +1525,9 @@ takes in has been taken in.
 - It gives the box its worktree records (`POST kuvo/worktrees/record`). <!-- compat: 0.7 worktrees -->
 - Its kit (`bots/kit.json`, `wakes/timezone`, `KUVO_TZ`), carried into the box's own facts. <!-- compat: 0.7 bot-kit -->
 - Its agents bridge's installs and copied sign-ins in `agents/runtime`, taken away. <!-- compat: 0.7 agents-runtime -->
+- Its app updates with Sparkle (as do the betas before the Mac's updater did it): the versions after it carry
+  Sparkle still and use it where their Mac's updater doesn't update the app, and the updater leaves an app
+  that opened with Sparkle alone (`~/.kuvo-code/app/sparkle`); `appcast.xml` stays. <!-- compat: 0.7 sparkle -->
 - Plan limits from before `rows`: each box's `accounts` keep peer readings' numbers. <!-- compat: 0.7 limits-own-numbers -->
 - Its own group chats (`groups.json`), moved into the coding agents' bridge once. <!-- compat: 0.7 mac-group-chats -->
 - Its Settings › Git, given to each box once (`POST kuvo/git/settings/move`). <!-- compat: 0.7 mac-git-settings -->
@@ -1534,8 +1574,16 @@ Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from 
 and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
 Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
 For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
-`data.conversationCaps.rows`; PUT the same URL with `{window,value,based}` (window
-`session` or `weekly`, a row choice ID, its version). A 409 requires rereading.
+`data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
+`&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and
+`meter` (`used`, 0 to 1; `near` its cap) or, with no current reading, `unread` (why, in words): never
+draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absent where it's off, and
+`stricter` says whose it is where it isn't the row's own or Settings'. Read again on each line of
+`limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
+`{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
+`inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
+answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
-A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection;
+A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
+optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;
 draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.

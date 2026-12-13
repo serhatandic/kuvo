@@ -148,6 +148,7 @@ struct Decor {
     asked: Option<u64>,
     child_ask: bool,
     own_ask: bool,
+    ask_for_bot: bool,
     asking_message: Option<String>,
     /// Its direct ask is still to be told to its starter, before the news has an ID.
     waiting_for_ask_news: bool,
@@ -180,6 +181,7 @@ impl Decor {
         if let Some(at_work) = self.at_work {
             facts.extra.insert("atWork".into(), json!(at_work));
         }
+        facts.ask_for_bot = self.ask_for_bot;
         facts.asking_message.clone_from(&self.asking_message);
         facts.waiting_for_ask_news = self.waiting_for_ask_news;
     }
@@ -239,6 +241,7 @@ impl Derive {
         worktrees: &BTreeMap<String, String>,
         engine: &EngineFacts,
         asks: &crate::asks::Book,
+        bot_starter: &dyn Fn(&str) -> bool,
     ) -> Measured {
         let filed = Filed {
             projects: projects.to_vec(),
@@ -337,7 +340,7 @@ impl Derive {
         }
 
         let kept = self.last.as_ref().map(|last| &last.kept_subagents);
-        let (decor, needs) = decorate(&self.base, &self.related, kept.unwrap_or(&HashSet::new()), home, asks);
+        let (decor, needs) = decorate(&self.base, &self.related, kept.unwrap_or(&HashSet::new()), home, asks, bot_starter);
         // (Those whose decoration came, went or changed.)
         let mut old = self.decor.iter().peekable();
         let mut new = decor.iter().peekable();
@@ -540,6 +543,7 @@ fn decorate(
     kept: &HashSet<String>,
     home: &Path,
     asks: &crate::asks::Book,
+    bot_starter: &dyn Fn(&str) -> bool,
 ) -> (BTreeMap<String, Decor>, Needs) {
     let mut decor = BTreeMap::<String, Decor>::new();
     let parent = |id: &str| -> Option<&str> {
@@ -622,6 +626,7 @@ fn decorate(
 
     let mut asked = BTreeMap::<String, &crate::asks::Pending>::new();
     let mut direct = BTreeMap::<&str, (&str, u64)>::new();
+    let mut external = BTreeSet::new();
     for (key, ask) in asks {
         let entry = direct.entry(&ask.session).or_insert((key, ask.at));
         if (ask.at, key.as_str()) < (entry.1, entry.0) {
@@ -633,6 +638,10 @@ fn decorate(
                 break;
             };
             root = up;
+        }
+        // Vault, sign-in and reset requests always need the user, even beside an agent ask.
+        if !key.starts_with("agents:") {
+            external.insert(root);
         }
         let entry = asked.entry(root.to_owned()).or_insert(ask);
         if ask.at < entry.at {
@@ -657,11 +666,7 @@ fn decorate(
     };
     // Who the work watcher tells of a conversation's asks: its starter, when it wakes for them.
     let news_starter = |id: &str| -> Option<&str> {
-        let notes = base.get(id)?.row.session.notes()?;
-        if !notes.get("wake")?.as_array()?.iter().any(|when| when == "asks") {
-            return None;
-        }
-        notes.get("startedBy")?.as_str().filter(|starter| !starter.is_empty())
+        crate::start_session::ask_starter(base.get(id)?.row.session.notes())
     };
     for (&session, &(key, at)) in &direct {
         if !base.contains_key(session) {
@@ -673,6 +678,10 @@ fn decorate(
         for _ in 0..5 {
             let Some(up) = parent(root) else { break };
             root = up;
+        }
+        if news_starter(root).is_some_and(bot_starter) {
+            decor.entry(session.to_owned()).or_default().ask_for_bot = true;
+            decor.entry(root.to_owned()).or_default().ask_for_bot = true;
         }
         let record = &told["sessions"][root];
         let message = record["askNews"][ask].as_str().map(str::to_owned);
@@ -702,6 +711,9 @@ fn decorate(
             continue;
         }
         let entry = decor.entry(session.clone()).or_default();
+        if external.contains(session.as_str()) {
+            entry.ask_for_bot = false;
+        }
         entry.asked = Some(ask.at);
         entry.child_ask = !direct.contains_key(session.as_str());
         needs.push((session.clone(), ask.at, json!(ask.asks)));

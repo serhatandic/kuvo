@@ -267,7 +267,6 @@ fn a_new_bots_effort_goes_to_the_computer_its_made_on(cx: &mut TestAppContext) {
         click(cx, "new-model-menu");
         click(cx, &format!("model-rail-{provider}"));
         click(cx, &format!("model-row-{provider}/{model}"));
-        click(cx, "new-model-menu");
         click(cx, &format!("model-effort-{effort}"));
     };
     pick(cx, "openai", "gpt-6", "xhigh");

@@ -232,7 +232,7 @@ fn token_form(kept: &Value, local_caller: bool) -> Value {
     if sign_in {
         field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
     } else if kept["here"] != true || !local_caller {
-        field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+        field["line"] = json!(format!("Kept on {computer}, so it can’t be shown here."));
     } else if let Some(item) = kept["item"].as_str() {
         field["shows"] = json!({"route":format!("kuvo/vault/items/{item}/values"),"field":"token","reason":format!("show the token for {title}")});
     } else {
@@ -284,7 +284,7 @@ fn where_shown(form: &mut Value, item: &Item, local_caller: bool, holder: Option
             field["line"] = json!(format!("Kept only on {holder}, so it can’t be shown here."));
         } else if !local_caller && item.only_on_computer.is_some() {
             field.as_object_mut().map(|f| f.remove("shows"));
-            field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+            field["line"] = json!(format!("Kept only on {computer}, so it can’t be shown here."));
         } else if !local_caller {
             field["shows"]["local"] = json!(true);
         }
@@ -971,7 +971,7 @@ fn gives_to_asker(ask: &Value, who: &Value) -> bool {
 }
 /// The sheet that adds one kind of item, its name filled in where a bot asked for it by name.
 fn add_form(known: &Facts, adds: Adds, computer: &str, name: Option<&str>, asker: Option<&str>) -> Value {
-    let only_here = json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":false,"line":"Keep the saved value on this computer instead of sharing it with your other computers."});
+    let only_here = json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":crate::vault::ADD_ONLY_HERE,"line":"Keep the saved value on this computer instead of sharing it with your other computers."});
     let named = |placeholder: &str| json!({"id":"name","title":"Name","kind":"text","value":name.unwrap_or_default(),"placeholder":placeholder});
     let (title, line, mut fields) = match adds {
         Adds::SignIn => {
@@ -1969,7 +1969,7 @@ mod tests {
             assert!(own.get("value").is_none() && own.get("line").is_none());
             for hidden in [field(&kept(computer, true, Some(item)), false), field(&kept(computer, false, None), true), field(&kept(computer, false, None), false)] {
                 assert!(hidden.get("shows").is_none(), "{hidden}");
-                assert_eq!(hidden["line"], format!("Its value is shown only in Kuvo on {computer}."));
+                assert_eq!(hidden["line"], format!("Kept on {computer}, so it can’t be shown here."));
             }
         }
         // Named as another computer's, it's never read here, whatever else the list says.

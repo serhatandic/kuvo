@@ -55,6 +55,9 @@ pub use store::{Grant, How, State, Vault, Who};
 
 use std::{borrow::Cow, fmt, io};
 
+/// Copy default shared by Vault Add and the inline API key request.
+pub(crate) const ADD_ONLY_HERE: bool = false;
+
 pub const LOCKED: &str = "This computer's vault is locked. Its older key is needed once, or the computer's safe store isn't available. The saved items haven't been removed.";
 pub const TAMPERED: &str = "The vault's files were changed outside Kuvo Code, so it uses none of them. Add its items again.";
 

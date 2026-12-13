@@ -218,6 +218,12 @@ impl StandIn {
         let mut page = match id {
             "accounts" => self.accounts_page(),
             "models" => self.models_page(),
+            "new-sessions" => {
+                let mut page = self.inside(Request::get("kuvo/settings/new-sessions"));
+                let offered = self.inside(Request::get("kuvo/models/offered"));
+                page["groups"][0]["note"] = json!(kuvo_protocol::settings_pages::new_sessions::start_note(&offered));
+                page
+            }
             "usage" => self.usage_page(),
             _ => self.inside(Request::get(format!("kuvo/settings/{id}"))),
         };
@@ -270,10 +276,7 @@ impl StandIn {
         let thinking = self.inside(Request::get("kuvo/settings/new-sessions"));
         let thinking = rows(&thinking).find(|row| row["id"] == "thinking").and_then(|row| row["value"].as_str()).filter(|level| *level != kuvo_protocol::settings_pages::new_sessions::AUTOMATIC).map(kuvo_protocol::settings_pages::new_sessions::thinking_title);
         let offered = offered.unwrap_or(Value::Null);
-        let choices: Vec<Value> = offered["models"].as_array().into_iter().flatten().filter_map(|model| {
-            let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);
-            Some(json!({ "id": format!("{provider}/{id}"), "title": model["name"].as_str().unwrap_or(id), "model": { "providerID": provider, "id": id } }))
-        }).collect();
+        let choices = kuvo_protocol::settings_pages::model_choices(&offered);
         let settings: [(&str, &[&str], &str, &str, &str); 3] = [
             ("new-model", &["model"], "Model for new sessions", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
             ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
@@ -313,7 +316,10 @@ impl StandIn {
             None => json!({ "id": id, "title": title, "line": "Couldn’t read this setting.", "kind": "status", "tone": "warning", "revision": "r1" }),
         }).collect();
         let name = self.state().name();
-        json!({ "id": "usage", "title": "Usage", "groups": [{ "id": "notices", "title": "Notices", "note": format!("Sent by {name}, to every app that connects to it."), "rows": rows }] })
+        let mut groups = vec![json!({ "id": "notices", "title": "Notices", "note": format!("Sent by {name}, to every app that connects to it."), "rows": rows })];
+        let more = self.state().settings.usage_groups.clone();
+        groups.extend(more);
+        json!({ "id": "usage", "title": "Usage", "groups": groups })
     }
 }
 

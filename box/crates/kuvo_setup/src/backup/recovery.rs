@@ -814,6 +814,8 @@ pub(super) fn restore(
             }
             agent.shift_remove("lateShells");
             agent.shift_remove("revertNow");
+            // Whose native conversations these were can't be told from a backup: they're left alone.
+            agent.shift_remove("earlierThreads");
             files::write_atomic(&file, &serde_json::to_vec(&agent)?)?;
         }
         if name == "home/box/approval.json" {

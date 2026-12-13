@@ -296,6 +296,10 @@ pub async fn run(
             owners.clone(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
+        .with_bot_starter({
+            let directory = peers.reader();
+            move |starter| directory.view().bot_starter(starter)
+        })
         .with_peer_waiting(waiting_source);
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.
@@ -996,7 +1000,20 @@ pub async fn run(
     work.register(&mut routes);
     let work_watch = work.watch();
     let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
-    kuvo_services::usage::settings::register(&mut routes, usage_settings.clone());
+    kuvo_services::usage::settings::register(&mut routes, usage_settings.clone(), Some({
+        let (engine, reader) = (engine.clone(), peers.reader());
+        kuvo_services::usage::settings::CapFacts {
+            meters: Arc::new(move |session: String| -> kuvo_services::usage::settings::MetersRead {
+                let engine = engine.clone();
+                Box::pin(async move { engine.plan_meters(&session).await })
+            }),
+            main: Arc::new(move || -> Option<String> {
+                let view = reader.view();
+                let main = view.roster.main.as_ref()?;
+                view.roster.members.iter().find(|member| member.key == *main).map(|member| member.name.clone())
+            }),
+        }
+    }));
     stamp("Checking saved plan sign-ins");
     kuvo_keeper::note_startup(home, generation, "Checking saved plan sign-ins");
     usage::verify_sign_ins(

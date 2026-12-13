@@ -1196,6 +1196,26 @@ impl Driver {
         Ok(())
     }
 
+    /// Why the computer `row` goes to can't take what `feature` says it can (none: it can): it's
+    /// still starting, or its Kuvo Code is too old.
+    fn lacking(&self, view: &View, row: &Journal, feature: &str) -> Option<String> {
+        if view
+            .announced
+            .get(&row.peer)
+            .and_then(|entry| entry.features.as_ref())
+            .is_some_and(|features| features.iter().any(|name| name == feature))
+        {
+            return None;
+        }
+        let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
+        let checkpointed = listing::checkpointed(self.run_dir());
+        Some(if listing::starting_moves(view, &row.peer, checkpointed, row.lane) {
+            listing::still_starting(&place)
+        } else {
+            listing::needs_update(&place)
+        })
+    }
+
     async fn pack(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
         if row.kind == Some(Kind::Group) {
             return self.pack_group(view, row).await;
@@ -1298,34 +1318,16 @@ impl Driver {
         };
         let notes = session_notes::pack(self.run_dir(), &row.sessions)?;
         if notes.is_some()
-            && !view
-                .announced
-                .get(&row.peer)
-                .and_then(|entry| entry.features.as_ref())
-                .is_some_and(|features| {
-                    features
-                        .iter()
-                        .any(|feature| feature == "data.session-notes")
-                })
+            && let Some(why) = self.lacking(view, row, "data.session-notes")
         {
-            return Err(io::Error::other(
-                "Update the destination computer before moving these ordinary session notes.",
-            ));
+            return Err(io::Error::other(why));
         }
         let setup = self
             .ownership
             .scope(root_of(row), None)
             .map_err(io::Error::other)?
             .setup;
-        let can_take_evidence = view
-            .announced
-            .get(&row.peer)
-            .and_then(|entry| entry.features.as_ref())
-            .is_some_and(|features| {
-                features
-                    .iter()
-                    .any(|feature| feature == "data.forward-evidence")
-            });
+        let evidence_refused = self.lacking(view, row, "data.forward-evidence");
         let home = self.run_dir().parent().expect("resident has a home");
         let location = if row.kind == Some(Kind::Bot) {
             home.join("bots").join(&row.thing)
@@ -1357,7 +1359,7 @@ impl Driver {
             session_notes: notes,
             extra: Default::default(),
         };
-        self.stage_manifest(row, manifest, carried, wake, setup, can_take_evidence)
+        self.stage_manifest(row, manifest, carried, wake, setup, evidence_refused)
             .await
     }
 
@@ -1390,16 +1392,8 @@ impl Driver {
             extra: Default::default(),
         };
         let setup = self.ownership.setup_id();
-        let can_take_evidence = view
-            .announced
-            .get(&row.peer)
-            .and_then(|entry| entry.features.as_ref())
-            .is_some_and(|features| {
-                features
-                    .iter()
-                    .any(|feature| feature == "data.forward-evidence")
-            });
-        self.stage_manifest(row, manifest, None, None, setup, can_take_evidence)
+        let evidence_refused = self.lacking(view, row, "data.forward-evidence");
+        self.stage_manifest(row, manifest, None, None, setup, evidence_refused)
             .await
     }
 
@@ -1410,7 +1404,7 @@ impl Driver {
         carried: Option<PathBuf>,
         wake: Option<PathBuf>,
         setup: Option<String>,
-        can_take_evidence: bool,
+        evidence_refused: Option<String>,
     ) -> io::Result<()> {
         let directory = self.staged(&row.id);
         let home = self
@@ -1444,10 +1438,8 @@ impl Driver {
                     )?;
                     manifest.forward_evidence =
                         evidence_index.pack(&run, setup.as_deref(), &owners)?;
-                    if manifest.forward_evidence.is_some() && !can_take_evidence {
-                        return Err(io::Error::other(
-                            "Update the destination computer before moving these forwarded decisions.",
-                        ));
+                    if manifest.forward_evidence.is_some() && let Some(why) = evidence_refused {
+                        return Err(io::Error::other(why));
                     }
                     manifest.queues = (!queues.is_empty()).then_some(queues);
                     manifest.session_files = Some(payloads);
@@ -2058,7 +2050,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("Update both computers and wait for their current setup before trying the move again."),
+                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -3060,7 +3052,8 @@ impl Driver {
         if serde_json::from_value::<Kind>(given["kind"].clone()).ok() == Some(Kind::Group) {
             return Ok(None);
         }
-        let place = local_place(self.run_dir(), view);
+        // (By its name: this is read on the computer the conversation is moving from.)
+        let place = listing::place_name(Some(&view.roster.name));
         let deadline = Instant::now() + Duration::from_secs(20);
         let lane = given["lane"] == true;
         let unavailable = || self.not_running(view, lane);
@@ -3117,16 +3110,16 @@ impl Driver {
                 )))
             }
             Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(Some(format!(
-                "{who} talks with {agent}, which isn’t installed on {place}. Install it in Settings › Accounts there, then move {name}."
+                "{who} talks with {agent}, which isn’t installed on {place}. Install it in Computers › {place} › Accounts, then move {name}."
             ))),
             Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(Some(format!(
-                "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Settings › Accounts there, then move {name}."
+                "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Computers › {place} › Accounts, then move {name}."
             ))),
             Ok(Ok(DestinationAccount::NeedsModelSignIn)) if side => Err(Some(format!(
-                "{who} uses a model that needs a sign-in on {place}. Sign in to it in Settings › Accounts there, or choose another model in that side chat, then move {name}."
+                "{who} uses a model that needs a sign-in on {place}. Sign in to it in Computers › {place} › Accounts, or choose another model in that side chat, then move {name}."
             ))),
             Ok(Ok(DestinationAccount::NeedsModelSignIn)) => Err(Some(format!(
-                "{name}’s model needs a sign-in on {place}. Sign in to it in Settings › Accounts there, or choose another model, then move {name}."
+                "{name}’s model needs a sign-in on {place}. Sign in to it in Computers › {place} › Accounts, or choose another model, then move {name}."
             ))),
             // The old engine's sign-in probe has always been advisory.
             _ if !lane => Ok(None),

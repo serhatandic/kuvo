@@ -9,6 +9,8 @@ use std::time::Duration;
 
 mod edit_sent;
 mod queue_removal;
+mod sign_ins;
+pub(crate) use sign_ins::OpenIntegration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
@@ -250,6 +252,8 @@ pub struct ConversationView {
     now: Option<f64>,
     /// The conversation owner's key, distinct from the window's computer for a peer session.
     edit_computer: Option<String>,
+    /// Each integration's latest failed call, for checking its sign-in while shown.
+    failed_integrations: HashMap<String, String>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
@@ -381,6 +385,7 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
             edit_computer: computer.map(str::to_owned),
+            failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
             import_reminder: None,
@@ -1618,6 +1623,16 @@ impl ConversationView {
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
+                self.failed_integrations.clear();
+                for entry in &self.entries {
+                    let Entry::Steps { items, .. } = entry else { continue };
+                    for (step, n) in items {
+                        let content = &step.content[*n];
+                        if let Content::Tool { integration: Some(id), id: call, .. } = content && entries::step_failed(content) {
+                            self.failed_integrations.insert(id.clone(), call.clone());
+                        }
+                    }
+                }
                 self.edit_sent_read(cx);
                 self.keep_asks_open(cx);
                 self.note_printing();
@@ -2753,6 +2768,7 @@ impl Render for ConversationView {
             let ends = Rc::new(entries::reply_ends(&self.entries));
             let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| ends.get(ix).copied().flatten());
             let items = self.chat_references.items();
+            let sign_ins = self.sign_ins(window, cx);
             let list = chat_list(&self.list, move |ix, _window, cx| {
                 let cx: &App = cx;
                 let this = list_view.read(cx);
@@ -2771,6 +2787,7 @@ impl Render for ConversationView {
                 let toggle = move |fold: Fold, cx: &mut App| toggle_view.update(cx, |this, cx| this.toggle(fold, cx));
                 let (bars, group_bars) = (this.bars.clone(), this.bars.clone());
                 let around = entries::Around {
+                    sign_ins: sign_ins.clone(),
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
                     parties: true,

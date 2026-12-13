@@ -72,6 +72,8 @@ test("a bot shows it stopped only where its own conversation did, never while it
     await harness.idles(own, 2);
     const stopped = await becomes(now => now.state === "blocked", "Its own conversation stopped and it didn't say so");
     assert.equal(stopped.blockedBy, "error", JSON.stringify(stopped));
+    const row = (await ask("GET", "kuvo/bots")).json.bots.find(each => each.id === bot.id);
+    assert.deepEqual([row.line?.words, row.mark], ["Stopped on an error", { kind: "blocked", words: "Blocked" }], JSON.stringify(row));
 
     // It runs again: at work while it runs, and stopped no longer once its turn ends well, read or not.
     harness.script("Go on", [...said("On it."), { until: "go-on" }, ...said("Done."), result(["$UUID"])]);
@@ -150,20 +152,22 @@ test("another computer shows a bot as stopped only as its own computer does, and
   const ask = lab.connect(await lab.start().ready());
   const seen = {};
   const here = async () => (seen.here = (await main("GET", "kuvo/bots", undefined, headers)).json?.bots?.find(each => each.id === id)?.now);
-  const there = async () => (seen.there = (await ask("GET", "kuvo/bots", undefined, headers)).json?.elsewhere?.find(each => each.id === id)?.now);
+  const listed = async () => (await ask("GET", "kuvo/bots", undefined, headers)).json?.elsewhere?.find(each => each.id === id);
+  const there = async () => (seen.there = (await listed())?.now);
   const told = why => () => `${why}: ${JSON.stringify(seen)}`;
   await until(there, told("Lab never listed Far"), 90000, 250);
   const said = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   const send = (session, words) => main("POST", `kuvo/sessions/${session}/send`, { id: `msg_${words.replace(/\W/g, "")}`, words, delivery: "steer" }, headers);
 
-  // A session it started fails: its row says so; the bot stays idle, here and there.
+  // A session it started fails: its row says so, and the bot is idle, here and there (a failed
+  // child turn is not news for its bot).
   studio.agents.script("Break the build", [said("Trying."), { error: { code: -32603, message: "Something broke." } }]);
   assert.equal((await send(work, "Break the build")).status, 200);
   await until(async () => (seen.row = (await main("GET", "kuvo/sessions/list", undefined, headers)).json?.sessions?.[work])?.blocked === "error", told("Its row never said it stopped"), 30000, 100);
   if (leadIsThis) {
     const idleAfterFailure = now => now?.state === "idle" && now.finished >= seen.row.updated;
-    await until(async () => idleAfterFailure(await here()), told("Studio didn't show Far idle after the failure"), 30000, 100);
-    await until(async () => idleAfterFailure(await there()), told("Lab didn't show Far idle after the failure"), 60000, 250);
+    await until(async () => idleAfterFailure(await here()), told("Studio didn't show Far idle"), 30000, 100);
+    await until(async () => idleAfterFailure(await there()), told("Lab didn't show Far idle"), 60000, 250);
   }
 
   // Its own conversation at work: at work here and there, whatever Studio's box ranks first.
@@ -173,6 +177,8 @@ test("another computer shows a bot as stopped only as its own computer does, and
   try {
     if (leadIsThis) await until(async () => atWork(await here()), told("Studio didn't show Far at work"), 30000, 100);
     await until(async () => atWork(await there()), told("Lab didn't show Far at work"), 60000, 250);
+    const row = await listed();
+    assert.deepEqual([row.line?.words, row.mark], ["1 at work · Studio", { kind: "atWork", words: "At work" }], JSON.stringify(row));
   } finally {
     studio.agents.go("far-goes-on");
   }

@@ -14,7 +14,8 @@ use std::{
 
 use kuvo_agents::background::{AT_WORK_LIMIT, Background, Helper, now};
 use kuvo_engine::LocalSessions;
-use kuvo_peers::setup_lists::Reader;
+use kuvo_peers::{activity::{Activity, State}, setup_lists::Reader};
+use kuvo_protocol::display_words;
 use kuvo_protocol::routes::{
     get_kuvo_work_background as list, get_kuvo_work_background_events as list_events,
     get_kuvo_work_background_session as one,
@@ -260,9 +261,21 @@ impl Listed {
             })
             .collect();
         let due = due.into_iter().chain(helping_due).min();
+        let activity = worded(activity);
         (json!({ "commands": commands, "activity": activity, "subagents": subagents,
             "atWork": at_work, "finished": finished }), due)
     }
+}
+
+/// `activity` with the words of the heading over its sessions: its subagents are rows of it too, and
+/// counted in their own section.
+fn worded(activity: Activity) -> Value {
+    let sessions = activity.sessions.iter().filter(|row| row.subagent != Some(true));
+    let (asking, working): (Vec<_>, Vec<_>) = sessions.partition(|row| row.state == State::Asking);
+    let words = display_words::at_work(working.len(), asking.len());
+    let mut activity = json!(activity);
+    activity["words"] = json!(words);
+    activity
 }
 
 /// What's shown of a stretch read from `cut` into the output: from its first whole line (with none,
@@ -537,6 +550,7 @@ pub(in crate::serve) fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kuvo_peers::activity::ActivitySession;
 
     #[test]
     fn a_stretch_cut_from_the_output_shows_from_its_first_whole_line() {
@@ -546,6 +560,27 @@ mod tests {
         );
         assert_eq!(end_of("ling\nFinished\n", true), "Finished");
         assert_eq!(end_of("\u{FFFD}half a line", true), "half a line");
+    }
+
+    /// The heading over a conversation's sessions counts them and not its subagents, which have a
+    /// section of their own; with no session at work it says nothing, and says so.
+    #[test]
+    fn the_sessions_heading_counts_its_sessions_and_not_its_subagents() {
+        let row = |state: State, subagent: Option<bool>| ActivitySession {
+            session: "ses_a".into(), title: "Check the forms".into(), state, computer: None, subagent, last_seen: None, asking: None, provider: None,
+        };
+        let words = |sessions: Vec<ActivitySession>| {
+            let count = |state: State| sessions.iter().filter(|row| row.state == state).count();
+            worded(Activity { working: count(State::Working), asking: count(State::Asking), sessions, last_seen_sessions: vec![], pending_computers: vec![] })
+        };
+        assert_eq!(words(vec![])["words"], json!([]));
+        assert_eq!(words(vec![row(State::Working, Some(true)), row(State::Asking, Some(true))])["words"], json!([]), "only subagents");
+        assert_eq!(words(vec![row(State::Working, None), row(State::Working, None)])["words"], json!([{ "text": "2 working" }]));
+        let mixed = words(vec![row(State::Working, None), row(State::Asking, None), row(State::Working, Some(true))]);
+        assert_eq!(mixed["words"], json!([{ "text": "1 waiting for you", "short": "1 waiting", "attention": true }, { "text": " · 1 working" }]));
+        assert_eq!((&mixed["working"], &mixed["asking"], mixed["sessions"].as_array().map(Vec::len)), (&json!(2), &json!(1), Some(3)), "its counts and rows stay");
+        // (As the route's own type takes it: a field it doesn't list is refused.)
+        typed::<one::Status200>(json!({ "commands": [], "subagents": [], "activity": mixed })).map_err(|_| "off the route's shape").unwrap();
     }
 
     /// A conversation's list shows a command once it has run for a second and keeps it a second
