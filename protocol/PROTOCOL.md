@@ -1360,8 +1360,10 @@ What a client must know that the routes don't say.
   10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
   item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
   `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
-  where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
-  when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
+  unless every limit is current. From each `card.freshness[].at`, replace the time with its
+  `header` and show its `current` label beside lines still within their `freshUntil`. Otherwise
+  show the line’s `age` word (short elapsed time since `at`, then `text`). Older clients can
+  still use `asOf` when all readings are stale (`rows[].card.stale: true`). `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). On app wake or focus, send `POST …/limits/attention` with
   `{}` for a passive read without starting coding agents; older computers do not have this

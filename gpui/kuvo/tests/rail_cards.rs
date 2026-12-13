@@ -855,3 +855,58 @@ fn the_rings_arc_is_the_boxs_meter_and_muted_once_its_old(cx: &mut TestAppContex
     assert!(shown(cx, "ring-claude-Max-arc-0-muted") && !shown(cx, "ring-claude-Max-arc-0-level"), "muted once it's old");
     assert!(shown(cx, "ring-codex-arc-0-muted"));
 }
+
+#[gpui::test]
+fn a_partial_refresh_labels_each_limit_beside_its_own_bar(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsMixed);
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ring-card-updated-1 of 4 limits current"));
+    for (window, label, bar) in [
+        ("gemini-5h", "40m old", "muted"),
+        ("gemini-weekly", "52m old", "muted"),
+        ("3p-5h", "40m old", "muted"),
+        ("3p-weekly", "Current", "toned"),
+    ] {
+        let prefix = format!("card-antigravity-line-{window}");
+        let age = bounds(cx, &format!("{prefix}-freshness-{label}")).expect("its own age");
+        let meter = bounds(cx, &format!("{prefix}-{bar}")).expect("its own bar");
+        assert!(age.right() <= meter.left() && (age.center().y - meter.center().y).abs() < px(4.));
+    }
+    cx.executor().advance_clock(std::time::Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(shown(cx, "card-antigravity-line-gemini-5h-freshness-41m old"));
+    for _ in 1..30 {
+        cx.executor().advance_clock(std::time::Duration::from_secs(60));
+        cx.run_until_parked();
+    }
+    assert!(shown(cx, "ring-card-updated-No current readings"));
+    assert!(shown(cx, "card-antigravity-line-3p-weekly-freshness-30m old"));
+    assert!(!shown(cx, "card-antigravity-line-3p-weekly-freshness-Current"));
+}
+
+#[gpui::test]
+fn waking_offline_never_dates_all_four_limits_from_the_last_refresh(cx: &mut TestAppContext) {
+    let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsRead);
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ring-card-updated-Updated just now"));
+    assert!(!shown(cx, "card-antigravity-line-3p-weekly-freshness-Current"));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rings().update(cx, |rings, cx| {
+            rings.set_now(NOW + 40. * 60_000.);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-card-updated-No current readings"));
+    assert!(shown(cx, "card-antigravity-line-3p-weekly-freshness-40m old"));
+    assert!(shown(cx, "card-antigravity-line-gemini-weekly-muted"));
+}
+
+#[gpui::test]
+fn a_plan_before_its_first_reading_has_no_update_time(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsPlans);
+    rest_on(cx, "ring-0");
+    click(cx, "ledger-claude-devbox");
+    assert!(shown(cx, "card-claude-devbox-note"));
+    assert!(!shown(cx, "ring-card-updated"));
+}
