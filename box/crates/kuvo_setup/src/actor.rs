@@ -86,6 +86,14 @@ pub struct SetupHandle {
     pub(crate) views: watch::Receiver<View>,
     pub(crate) ssh_routes: watch::Sender<Option<std::sync::Weak<crate::ssh::Adding>>>,
     rosters: watch::Receiver<Option<Arc<Roster>>>,
+    /// Set while this computer still takes itself for main, but the relay's lease is held by
+    /// another computer whose lease has lapsed: that one took main while this one was away and has
+    /// stopped since. Only it has what it wrote as main, so this one can't take main back until it
+    /// runs again to hand main over.
+    pub(crate) main_lapsed_elsewhere: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// The holder of the relay's lease as last read here, while that lease hadn't lapsed: the
+    /// computer that's main now, on the relay's word rather than this computer's own records.
+    pub(crate) lease_holder: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
     activity: activity::Sender,
     pub(crate) files: Files,
     /// COMPAT(2027-03-11): A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
@@ -338,6 +346,18 @@ impl SetupHandle {
     /// This computer's own secret, where it has one.
     pub fn own_secret(&self) -> Option<[u8; 32]> {
         self.views.borrow().secret
+    }
+
+    /// The computer that took main while this one was away and has stopped since, holding a lapsed
+    /// lease this one can't take over (see `main_lapsed_elsewhere`).
+    pub fn main_lapsed_elsewhere(&self) -> Option<[u8; 32]> {
+        *self.main_lapsed_elsewhere.lock().unwrap()
+    }
+
+    /// The main computer on the relay's word: the holder of its lease, last read while it hadn't
+    /// lapsed (none while it's lapsed or not read yet).
+    pub fn lease_holder(&self) -> Option<[u8; 32]> {
+        *self.lease_holder.lock().unwrap()
     }
 
     /// Whether this computer is the setup's main computer now.

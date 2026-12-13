@@ -194,6 +194,9 @@ impl Guest {
             drained,
             joined: setup.is_some() && setup == state.setup,
             demand_revision: demand.unwrap_or(state.demand_revision),
+            // Whether it's its setup's main computer, on every heartbeat (so an old one replayed
+            // can't stand): its disk isn't erased while it is.
+            is_main: Some(main),
         };
         let Some(broker) = decode_exact(&state.broker) else {
             return None;
@@ -207,9 +210,6 @@ impl Guest {
         }
         let mut body = json!(message);
         body["proof"] = json!(proof);
-        // Whether it's the setup's main computer: its disk isn't erased while it is (outside the
-        // proof, which an older broker checks as it is; an older broker doesn't read it).
-        body["isMain"] = json!(main);
         if let Some(answer) = self.post("heartbeat", &body).await {
             if let Some(revision) = answer["demandRevision"].as_u64() {
                 state.demand_revision = revision;
@@ -247,6 +247,9 @@ fn idle_of(answer: &Value) -> Option<Duration> {
     }
 }
 
+/// How long before a plan that won't renew ends a sandbox that's main hands main back.
+const HAND_BACK_BEFORE: Duration = Duration::from_secs(30 * 60);
+
 fn grant(gate: &Gate, answer: &Value, elapsed: Duration) -> bool {
     let lease = answer["paidUntil"].as_u64().zip(answer["serverAt"].as_u64())
         .and_then(|(until, now)| until.checked_sub(now))
@@ -274,8 +277,14 @@ pub(super) async fn authorize(
     let gate = Gate::new();
     let started = std::time::Instant::now();
     let deadline = state.deadline;
-    let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None, setup.main_here()).await?;
-    if !grant(&gate, &answer, started.elapsed()) || gate.blocked().is_some() || !kuvo_os::rental::activate(gate.clone()) { return None; }
+    let main = setup.main_here();
+    let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None, main).await?;
+    let paid = grant(&gate, &answer, started.elapsed()) && gate.blocked().is_none();
+    // Its plan has ended, but it's still its owner's main computer: its broker started it only for
+    // it to hand main to one of their computers. Its identity was proven by the heartbeat; it runs
+    // fenced (its gate refuses all work) and only hands main over.
+    let handing_over = !paid && main && gate.blocked() == Some(Blocked::Unpaid) && answer["paid"] == false;
+    if !(paid || handing_over) || !kuvo_os::rental::activate(gate.clone()) { return None; }
     Some(Runtime { guest, state, gate })
 }
 
@@ -314,6 +323,8 @@ pub(super) fn start(
         let mut revoked = false;
         let mut last_handover = None;
         let mut said_main = None;
+        // When its plan ends where it won't renew (a scheduled cancel), as its broker last said.
+        let mut ends_at: Option<u64> = None;
         loop {
             let changed = tokio::select! {
                 _ = timer.tick() => false,
@@ -356,7 +367,10 @@ pub(super) fn start(
                 });
                 (view.roster.here == view.roster.main, successor)
             };
-            let ending = gate.blocked() == Some(Blocked::Unpaid);
+            // Its plan has ended, or ends within half an hour without renewing: the provider stops
+            // it the minute after, and it can't be woken then to hand main back.
+            let ending = gate.blocked() == Some(Blocked::Unpaid)
+                || ends_at.is_some_and(|at| at <= (wakes::now() as u64 + HAND_BACK_BEFORE.as_secs()) * 1000);
             let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
             let busy = near || terminals.has_live() || !engine.running_sessions().is_empty()
                 || updates.as_ref().is_some_and(crate::updates::RentalWake::busy)
@@ -369,7 +383,9 @@ pub(super) fn start(
                 last_handover = Some(std::time::Instant::now());
                 let _ = setup.rental_handover(&peers).await;
             }
-            let busy = busy || main && successor;
+            // (And awake until its broker has heard that it's no longer main, once it has handed main
+            // over: a sandbox asleep that last said it's main is kept past its plan.)
+            let busy = busy || main && successor || said_main.is_some_and(|said| said != main);
             #[cfg(debug_assertions)]
             let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else if fixture_broker { gate.drain(busy) } else {
                 gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true))
@@ -408,6 +424,7 @@ pub(super) fn start(
                 last = Some(started);
                 was_drained = drained;
                 said_main = Some(main);
+                ends_at = answer["endsAt"].as_u64();
             }
         }
     })

@@ -3,7 +3,7 @@ use std::time::Duration;
 use kuvo_peers::relay;
 use kuvo_wire::{
     documents::{self, Document, Kind},
-    keys::{Host, encode},
+    keys::{Host, decode_exact, encode},
     mail,
 };
 use serde::Deserialize;
@@ -174,6 +174,22 @@ impl Owner {
 
         self.try_pending_tips().await;
         let setup = self.link.setup()?;
+        // (Still main here, but another took the lease while this one was away and its lease has
+        // lapsed: this one can't claim it, as only that one has what it wrote as main.)
+        let own_key = self.identity.as_ref().map(|own| own.public.as_str());
+        let lapsed = observation
+            .as_ref()
+            .filter(|(seen, _)| {
+                setup.role == Role::Primary
+                    && Some(seen.holder.as_str()) != own_key
+                    && lease::Client::expired(seen)
+            })
+            .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
+        *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
+        if let Some((seen, _)) = observation.as_ref() {
+            *self.handle.lease_holder.lock().unwrap() =
+                (!lease::Client::expired(seen)).then(|| decode_exact::<32>(&seen.holder)).flatten();
+        }
         let in_charge = setup.role == Role::Primary && self.lease.holds(&self.link);
         let changed = self
             .lease

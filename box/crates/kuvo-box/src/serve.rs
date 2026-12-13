@@ -1244,6 +1244,9 @@ pub async fn run(
     }, {
         let setup = setup.handle();
         move || setup.queue_setup().map(|scope| scope.epoch)
+    }, {
+        let setup = setup.handle();
+        move || setup.lease_holder()
     })?;
     account_plans::register(&mut routes, &account_plans);
     account_plans.follow_rental_enrollment(setup_routes.clone());

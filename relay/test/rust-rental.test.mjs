@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { admin, boat, clock, creem, DAY, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
+import { admin, boat, clock, creem, DAY, db, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -387,7 +387,8 @@ function followProvider(pair) {
 
 // The broker as a sandbox reaches it, with the idle time its heartbeat answers give set by the
 // scenario (`idle.seconds`: a number, null, or undefined for none said, as an older broker; left
-// out, as the service says). The last heartbeat it heard is `idle.heard`, and its answer `idle.answer`.
+// out, as the service says). The last heartbeat it heard is `idle.heard`, the last it accepted
+// `idle.accepted`, and its answer `idle.answer`.
 async function brokerSaying(idle) {
   const server=http.createServer(async (request,response)=>{
     const body=[];for await(const part of request) body.push(part);
@@ -395,6 +396,7 @@ async function brokerSaying(idle) {
     let bytes=Buffer.from(await answer.arrayBuffer());
     if(request.url.endsWith('/heartbeat')) idle.heard=JSON.parse(Buffer.concat(body).toString('utf8'));
     if(request.url.endsWith('/heartbeat')&&answer.ok) try{idle.answer=JSON.parse(bytes.toString('utf8'));}catch{}
+    if(request.url.endsWith('/heartbeat')&&answer.ok) idle.accepted=JSON.parse(Buffer.concat(body).toString('utf8'));
     if(request.url.endsWith('/heartbeat')&&answer.ok&&'seconds' in idle){
       const said=JSON.parse(bytes.toString('utf8'));
       if(idle.seconds===undefined) delete said.idleSleepSeconds; else said.idleSleepSeconds=idle.seconds;
@@ -407,7 +409,26 @@ async function brokerSaying(idle) {
   return {url:`http://127.0.0.1:${server.address().port}`,close:()=>new Promise(resolve=>server.close(resolve))};
 }
 
-test('a sandbox becomes main by the usual rules, tells its broker so, and at its plan’s end hands main to the Mac once the Mac answers', {timeout:420000}, async () => {
+// The sandbox becomes main the usual way: the Mac goes away and its lease lapses, and the always-on
+// sandbox takes over, as any computer would. (The relay refuses a request more than 30 seconds off
+// its own clock, so both move on by 29 and the rest is waited out.)
+async function sandboxTakesMain(pair,heartbeats) {
+  const {main,guest,leases,setup,key}=pair;
+  const lease=()=>leases.load(setup);
+  await until(()=>lease()?.roster?.[key],'the relay lease lists the sandbox',30000,100);
+  await until(()=>heartbeats.accepted?.isMain===false,'the sandbox tells its broker it is not main',30000,200);
+  await main.stop();
+  await guest.stop();
+  pair.skew.ms=29000;
+  write(path.join(guest.home,'run','test-setup-clock.json'),JSON.stringify({offset:29000}));
+  write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
+  await guest.start();
+  await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
+  await until(()=>heartbeats.accepted?.isMain===true,'the sandbox tells its broker it is main',30000,200);
+}
+const rentalRow=key=>db().get('SELECT sandbox_id, is_main FROM rentals WHERE guest_key = ?',key);
+
+test('a sandbox becomes main by the usual rules, tells its broker so, and when its plan won’t renew hands main to the Mac once the Mac answers, before the plan ends', {timeout:420000}, async () => {
   const heartbeats={};
   const broker=await brokerSaying(heartbeats);
   // (Heartbeats every few seconds, and it never sleeps meanwhile.)
@@ -415,36 +436,71 @@ test('a sandbox becomes main by the usual rules, tells its broker so, and at its
   const {main,guest,leases,setup,mainKey,key}=pair;
   const lease=()=>leases.load(setup);
   try {
-    await until(()=>lease()?.roster?.[key],'the relay lease lists the sandbox',30000,100);
-    await until(()=>heartbeats.heard?.isMain===false,'the sandbox tells its broker it is not main',30000,200);
+    await sandboxTakesMain(pair,heartbeats);
+    assert.equal(rentalRow(key).is_main,1);
 
-    // The Mac goes away and its lease lapses: the always-on sandbox takes over, as any computer would.
-    // (The relay refuses a request more than 30 seconds off its own clock, so both move on by 29
-    // and the rest is waited out.)
-    await main.stop();
-    await guest.stop();
-    pair.skew.ms=29000;
-    write(path.join(guest.home,'run','test-setup-clock.json'),JSON.stringify({offset:29000}));
-    write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
-    await guest.start();
-    await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
-    await until(()=>heartbeats.heard?.isMain===true,'the sandbox tells its broker it is main',30000,200);
-
-    // Its plan ends while the Mac is away: it stays main, and says so.
-    assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
-    await until(()=>heartbeats.answer?.paid===false,'the broker says the plan ended',90000,200);
-    const after=heartbeats.heard.nonce;
-    await until(()=>heartbeats.heard.nonce>after+1,'heartbeats go on after the end',30000,200);
-    assert.equal(heartbeats.heard.isMain,true);
+    // Its plan is cancelled and ends in twenty minutes, while the Mac is away: it stays main.
+    const endsAt=clock.now()+20*60_000;
+    db().run("UPDATE subscriptions SET status = 'scheduled_cancel', period_end = ? WHERE id = (SELECT subscription_id FROM sandboxes WHERE id = ?)",endsAt,rentalRow(key).sandbox_id);
+    await until(()=>heartbeats.answer?.endsAt===endsAt,'the broker says when the plan ends',30000,200);
+    const after=heartbeats.accepted.nonce;
+    await until(()=>heartbeats.accepted.nonce>after+1,'heartbeats go on',30000,200);
+    assert.equal(heartbeats.accepted.isMain,true);
     assert.equal(await role(guest),'primary');
 
-    // The Mac comes back: the sandbox hands main to it, through the usual handover, and says it's
-    // main no more.
+    // The Mac comes back: the sandbox hands main to it, through the usual handover, while its plan
+    // still runs, and tells its broker it's main no more.
     await main.start();
     await until(async()=>await role(main)==='primary'&&await role(guest)==='member','the Mac is main again',120000,500);
     await until(()=>lease()?.holder===mainKey,'the Mac holds the lease',60000,200);
-    await until(()=>heartbeats.heard?.isMain===false,'the sandbox tells its broker it is main no more',30000,200);
+    await until(()=>heartbeats.accepted?.isMain===false,'the sandbox tells its broker it is main no more',30000,200);
+    assert.equal(rentalRow(key).is_main,0);
+    assert.equal(heartbeats.answer.paid,true);
+    assert.ok(clock.now()<endsAt);
   } finally { await pair.cleanup(); await broker.close(); }
+});
+
+test('a sandbox whose plan ends suddenly while it is main is stopped as main; the Mac, back from away, can’t take main from it, so has it started once to hand main over with what it wrote as main, and then it’s no longer kept for main', {timeout:600000}, async () => {
+  const heartbeats={};
+  const broker=await brokerSaying(heartbeats);
+  const pair=await grantedPair('main-ends-suddenly',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'3600000'});
+  const {main,guest,machine,leases,setup,mainKey,key}=pair;
+  const lease=()=>leases.load(setup);
+  let provider=null;
+  try {
+    await sandboxTakesMain(pair,heartbeats);
+    // While it's main, the Mac is renamed there: only the sandbox has that.
+    const renamed=await guest.ask('PATCH',`kuvo/computers/${mainKey}`,{name:'Studio Mac'});
+    assert.equal(renamed.status,200,renamed.text);
+    const named=async box=>(await box.ask('GET','kuvo/setup')).json?.computers?.find(row=>row.key===mainKey)?.name;
+    await until(async()=>await named(guest)==='Studio Mac','the sandbox has the new name',30000,200);
+
+    // Its plan is revoked while the Mac is away: no time to hand main back. It still says it's
+    // main, and the provider stops it.
+    assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
+    await until(()=>heartbeats.answer?.paid===false,'the broker says the plan ended',90000,200);
+    assert.equal(heartbeats.accepted.isMain,true);
+    assert.equal(rentalRow(key).is_main,1);
+    provider=followProvider(pair);
+    await until(()=>machine.state==='archived'&&!guest.running(),'the sandbox was stopped',90000,300);
+
+    // The Mac comes back still taking itself for main, but the lapsed lease is the sandbox's.
+    // (On the relay's clock, as the sandbox was.) It asks for the sandbox to be started only to
+    // hand main over: it hands main to the Mac, says it's main no more, and is stopped again.
+    write(path.join(main.home,'run','test-setup-clock.json'),JSON.stringify({offset:pair.skew.ms}));
+    write(path.join(main.home,'setup-takeover.json'),'{"alwaysOn":true}');
+    await main.start();
+    let seen;
+    await until(async()=>{seen={holder:lease()?.holder===mainKey?'mac':lease()?.holder===key?'sandbox':lease()?.holder,role:await role(main),machine:machine.state,guest:!!guest.running()};return seen.holder==='mac'&&seen.role==='primary';},()=>`the Mac took main: ${JSON.stringify(seen)}`,300000,500);
+    await until(()=>heartbeats.accepted?.isMain===false,'the sandbox told its broker it is main no more',60000,200);
+    assert.equal(heartbeats.answer.paid,false,'started for the handover only');
+    await until(()=>rentalRow(key).is_main===0,'the service no longer keeps it for main',30000,200);
+    await until(()=>machine.state==='archived'&&!guest.running(),'the sandbox was stopped again',120000,300);
+
+    // What it wrote as main came with it.
+    assert.equal(await named(main),'Studio Mac');
+    assert.equal(db().get('SELECT handover_until FROM rentals WHERE guest_key = ?',key).handover_until,null);
+  } finally { await provider?.stop(); await pair.cleanup(); await broker.close(); }
 });
 
 test('a sandbox that gave main back to the Mac takes it again when a scheduled run wakes it while the Mac is away, and the run’s Work Queue write lands at once', {timeout:600000}, async () => {
