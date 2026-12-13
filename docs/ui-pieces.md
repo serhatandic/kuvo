@@ -9,12 +9,14 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `Theme`, `ActiveTheme` (`cx.theme()`): every colour, the type sizes (`TypeSize`, `TextRole`), `space::*`, `radius::*`, shadows, and the contrast floors (`ensure_minimum_contrast`, `APCA_*`).
 - `scaled`: a size that grows with the text size picked.
+- `Display`, `.text_display(…)`: type past Title, only where a page sells (Plans' headline, a plan's price); a price gets even-width numerals. `.tabular()` gives any figure compared across cards (a plan's specs) even-width numerals; `.semibold()` is for a small value or label that has to stand out.
 
 ## Buttons, fields and choices
 
 - `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
+- `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.
 - `Checkbox`: a choice confirmed later (a form, things to include).
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
 - `Dropdown`: a field that opens a list to pick one value.
@@ -33,7 +35,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
-- `Card`: a card of parts under its header.
+- `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.
 - `Divider`: a 1 px line between two things.
 
 ## Popovers, menus and dialogs

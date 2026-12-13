@@ -83,6 +83,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("Text input: many lines, a unit, and a button inside", more_inputs(fields, cx), cx),
             section("Search: framed (empty, typed with clear, searching), filled, bare (and accented), dense", searches(fields, cx), cx),
             section("Segmented control: default, small, icons, counts, full width, one off, all off", segmented(cx), cx),
+            section("Stepper: in range, at the least, at the most", steppers(cx), cx),
             section("Option cards: a radio, picked, picked and destructive, off with why, checks, compact, and rows in a list", options(cx), cx),
             section("A page’s one big switch (round ends, a mark after its words), and option cards raised on a page of choices", raised(cx), cx),
             section("Picker list: choices with a highlight, a heading, a check and numbers; nothing matching; reading; couldn’t read", pickers(fields, cx), cx),
@@ -209,6 +210,15 @@ fn segmented(cx: &App) -> impl IntoElement {
             ),
             labelled("All off", own(Segmented::new("in-seg-off").disabled(true).segments(words(2))), cx),
         ]))
+}
+
+fn steppers(cx: &App) -> impl IntoElement {
+    row(vec![
+        labelled("In range", own(kuvo_ui::Stepper::new("in-stepper-mid", 3, 1, 10).counted("computers").on_change(|_, _, _| {})), cx),
+        labelled("At the least", own(kuvo_ui::Stepper::new("in-stepper-least", 1, 1, 10).counted("computers").on_change(|_, _, _| {})), cx),
+        labelled("At the most", own(kuvo_ui::Stepper::new("in-stepper-most", 10, 1, 10).counted("computers").at_most("An account has up to 10").on_change(|_, _, _| {})), cx),
+        labelled("Large, beside a large button", own(kuvo_ui::Stepper::new("in-stepper-large", 2, 1, 10).large().counted("computers").on_change(|_, _, _| {})), cx),
+    ])
 }
 
 fn raised(cx: &App) -> impl IntoElement {

@@ -169,6 +169,33 @@ fn cards(cx: &App) -> impl IntoElement {
                 .flush()
                 .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:11 started"))
                 .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:14 gave up")),
+        )
+        .child(
+            Card::new()
+                .header(ListHeader::new("c-featured", "Featured").meta("The one to look at first among cards side by side."))
+                .featured(true)
+                .child(div().text_ui(TypeSize::Body).text_color(c.text).child("Pro"))
+                .child(words("Recommended for daily work.")),
+        )
+        .child(
+            // Two cards side by side, one with more in it: `fills` ends both on one line, and
+            // each one's band says what holds for it alone (solid on the featured one).
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap(space::S3)
+                .child(div().flex().flex_col().child(Card::new().fills().band("Launch price", None).child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$19")).child(words("Fills: as tall as its neighbour."))))
+                .child(
+                    div().flex().flex_col().child(
+                        Card::new()
+                            .fills()
+                            .featured(true)
+                            .band("Launch price", Some("Recommended".into()))
+                            .child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$49"))
+                            .child(words("Band: what holds for this card alone, solid when featured."))
+                            .child(words("One more part.")),
+                    ),
+                ),
         );
     let right = div()
         .flex()
