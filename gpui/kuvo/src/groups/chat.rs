@@ -148,7 +148,10 @@ impl GroupChatView {
             composer.update(cx, |composer, cx| composer.set_members(members, cx));
         }
         let subscription = cx.subscribe(&composer, |this: &mut GroupChatView, _, event: &ComposerEvent, cx| {
-            if matches!(event, ComposerEvent::Wrote) {
+            if matches!(event, ComposerEvent::Submitted) {
+                this.list.jump_to_latest();
+                cx.notify();
+            } else if matches!(event, ComposerEvent::Wrote) {
                 this.act_failed = None;
                 this.refresh(cx);
             }
@@ -427,29 +430,7 @@ impl GroupChatView {
         }
         let old = std::mem::replace(&mut self.rows, rows);
         self.selection.set_rows(self.rows.iter().map(Row::key));
-        let kept = old.iter().filter(|row| matches!(row, Row::Message { .. })).count();
-        let same_start = kept <= self.messages.len() && old.iter().zip(&self.rows).take(kept).all(|(was, now)| was.key() == now.key());
-        if old.is_empty() || !same_start {
-            self.list.reset(self.rows.len());
-            return;
-        }
-        let state = self.list.list_state().clone();
-        // Who's talking goes from the end before what's new is added after the rest.
-        let mut count = old.len();
-        if matches!(old.last(), Some(Row::Talking)) {
-            state.splice(count - 1..count, 0);
-            count -= 1;
-        }
-        for (ix, (was, now)) in old.iter().zip(&self.rows).take(count).enumerate() {
-            if was != now {
-                self.list.changed(ix);
-            }
-        }
-        let added = self.rows.len() - count;
-        if added > 0 {
-            self.list.push(added);
-        }
-        debug_assert_eq!(state.item_count(), self.rows.len());
+        self.list.sync_rows(&old, &self.rows, Row::key, |before, after| old[before] != self.rows[after]);
     }
 
     /// Says it's been read, once for each message come while it's on screen.

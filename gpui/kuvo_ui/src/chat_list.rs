@@ -13,7 +13,7 @@
 //! The list itself is GPUI's `list` (Apache-2.0), which keeps the scroll anchored to an item and
 //! can follow its tail; this block adds the conversation's behaviour and look around it.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Element, ElementId, FollowMode, GlobalElementId, InspectorElementId, LayoutId, InteractiveElement, IntoElement, ListAlignment,
@@ -31,6 +31,8 @@ use crate::{
 pub struct ChatListState {
     list: ListState,
     unseen: Rc<Cell<bool>>,
+    /// A navigation waiting on older rows. Any newer user scroll supersedes it.
+    pending: Rc<RefCell<Option<(String, Pixels)>>>,
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
     inset: Rc<Cell<Pixels>>,
     /// Measures the messages again when the text size changes, while the list is kept.
@@ -46,14 +48,17 @@ impl ChatListState {
         let sized = Rc::new(crate::theme::remeasure_on_text_size(&list, cx));
         let unseen = Rc::new(Cell::new(false));
         let view = cx.entity().downgrade();
+        let pending = Rc::new(RefCell::new(None));
+        let requested = pending.clone();
         let seen = unseen.clone();
         list.set_scroll_handler(move |event, _window, cx| {
+            requested.take();
             if event.is_following_tail {
                 seen.set(false);
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, inset: Rc::new(Cell::new(px(0.))), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -94,16 +99,62 @@ impl ChatListState {
 
     /// Late-arriving decorations changed how rows lay out.
     pub fn remeasure(&self) {
-        self.list.remeasure();
+        self.list.remeasure_items(0..self.item_count());
     }
 
-    /// Everything was replaced (another conversation opened): show its latest.
-    pub fn reset(&self, count: usize) {
-        self.list.reset(count);
-        self.jump_to_latest();
+    /// Keep GPUI's item and pixel anchor through insertions, removals and regrouping.
+    /// Only splice the changed interval. If it spans the reader, edit the two sides
+    /// separately so the anchored item itself never leaves the list.
+    pub fn sync_rows<T>(&self, old: &[T], new: &[T], key: impl Fn(&T) -> &str, changed: impl Fn(usize, usize) -> bool) {
+        debug_assert_eq!(self.item_count(), old.len());
+        let top = self.list.logical_scroll_top().item_ix;
+        let prefix = old.iter().zip(new).take_while(|(a, b)| key(a) == key(b)).count();
+        let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev()).take_while(|(a, b)| key(a) == key(b)).count();
+        let (end, next) = (old.len() - suffix, new.len() - suffix);
+        let refresh = |before, after| {
+            if changed(before, after) {
+                self.changed(after);
+            }
+        };
+        if prefix != end || prefix != next {
+            if (prefix..end).contains(&top)
+                && let Some(at) = (prefix..next).find(|&i| key(&new[i]) == key(&old[top]))
+            {
+                self.list.splice(top + 1..end, next - at - 1);
+                self.list.splice(prefix..top, at - prefix);
+                refresh(top, at);
+            } else {
+                self.list.splice(prefix..end, next - prefix);
+            }
+            if next > prefix && end > top {
+                self.note_arrival();
+            }
+        }
+        for i in 0..prefix {
+            refresh(i, i);
+        }
+        for i in 0..suffix {
+            refresh(end + i, next + i);
+        }
     }
 
-    pub(crate) fn jump_to_latest(&self) {
+    /// Navigate to a message or a saved reading position once it is loaded.
+    pub fn request_reveal(&self, row: String, offset: Pixels) {
+        self.pending.replace(Some((row, offset)));
+    }
+
+    pub fn pending_reveal(&self) -> Option<(String, Pixels)> {
+        self.pending.borrow().clone()
+    }
+
+    pub fn reveal_at(&self, item_ix: usize) {
+        if let Some((_, offset_in_item)) = self.pending.take() {
+            self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item });
+        }
+    }
+
+    pub fn jump_to_latest(&self) {
+        self.pending.take();
         self.unseen.set(false);
         self.list.set_follow_mode(FollowMode::Tail);
     }
@@ -120,6 +171,7 @@ impl ChatListState {
 
     /// Scrolls by a distance (negative goes back in time), as the keyboard does.
     pub fn scroll_by(&self, distance: gpui::Pixels) {
+        self.pending.take();
         let mut distance = distance;
         if self.list.logical_scroll_top().item_ix >= self.list.item_count() {
             if distance >= px(0.) {

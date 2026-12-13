@@ -122,9 +122,6 @@ pub struct ConversationView {
     entries: Vec<Entry>,
     // Transcript receipts include invisible wakes and exclude letters drawn only from the queue.
     received: HashSet<String>,
-    /// The message "Show in conversation" brings into view as soon as its row is here (the Library),
-    /// or the row it was read up to as the window last closed, and how far down it the view starts.
-    reveal: Option<(String, gpui::Pixels)>,
     /// What's to be revealed is read back to through earlier pages (Show in conversation), not only
     /// shown if it's there (a reading place kept from before).
     reveal_reads_back: bool,
@@ -302,7 +299,10 @@ impl ConversationView {
             })
         });
         let outgoing = cx.subscribe(&composer, |this: &mut ConversationView, _, event: &ComposerEvent, cx| {
-            if matches!(event, ComposerEvent::Outgoing) {
+            if matches!(event, ComposerEvent::Submitted) {
+                this.list.jump_to_latest();
+                cx.notify();
+            } else if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
             }
         });
@@ -314,7 +314,6 @@ impl ConversationView {
             models_changed: Some(0),
             entries: Vec::new(),
             received: HashSet::new(),
-            reveal: None,
             reveal_reads_back: false,
             chat_references: Default::default(),
             hovered_row: None,
@@ -1663,7 +1662,7 @@ impl ConversationView {
     /// back to it where it's older than what opens. One that never comes leaves the conversation
     /// where it opens.
     pub fn reveal_message(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.reveal = Some((message.to_owned(), px(0.)));
+        self.list.request_reveal(message.to_owned(), px(0.));
         self.reveal_reads_back = true;
         self.reveal_now();
         cx.notify();
@@ -1672,8 +1671,8 @@ impl ConversationView {
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open
     /// there again; what's still to be brought into view, until it is.
     pub fn read_at(&self) -> Option<crate::yours::ReadAt> {
-        if let Some((row, offset)) = &self.reveal {
-            return Some(crate::yours::ReadAt { row: row.clone(), offset: f32::from(*offset) });
+        if let Some((row, offset)) = self.list.pending_reveal() {
+            return Some(crate::yours::ReadAt { row, offset: f32::from(offset) });
         }
         if self.entries.is_empty() || self.list.is_following() {
             return None;
@@ -1686,14 +1685,14 @@ impl ConversationView {
     /// Scrolled to where it was read up to (`Self::read_at`), once that row is here; one that
     /// never comes (older than what's read) leaves it at its latest.
     pub fn read_from(&mut self, at: &crate::yours::ReadAt, cx: &mut Context<Self>) {
-        self.reveal = Some((at.row.clone(), px(at.offset.max(0.))));
+        self.list.request_reveal(at.row.clone(), px(at.offset.max(0.)));
         self.reveal_reads_back = false;
         self.reveal_now();
         cx.notify();
     }
 
     fn reveal_now(&mut self) {
-        let Some((message, offset)) = self.reveal.clone() else { return };
+        let Some((message, _)) = self.list.pending_reveal() else { return };
         let message = message.as_str();
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == message || match entry {
             Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
@@ -1708,105 +1707,26 @@ impl ConversationView {
             }
             return;
         };
-        self.reveal = None;
-        let list = self.list.list_state();
-        list.pause_following_tail();
-        list.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: offset });
+        self.list.reveal_at(ix);
     }
 
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
         self.selection.set_rows(self.entries.iter().map(Entry::key));
-        let new = &self.entries;
-        if old.is_empty() {
-            self.list.reset(new.len());
-            return;
+        // The paging control belongs to the page it precedes. When that page
+        // changes, leave the reader on the first message under the old control.
+        let page_changed = matches!(old.first(), Some(Entry::Earlier))
+            && (!matches!(self.entries.first(), Some(Entry::Earlier)) || old.get(1).map(Entry::key) != self.entries.get(1).map(Entry::key));
+        if page_changed {
+            self.list.list_state().splice(0..1, 0);
         }
-        let state = self.list.list_state().clone();
-        let is_earlier = |entries: &[Entry]| matches!(entries.first(), Some(Entry::Earlier));
-        // The rows at the end that aren't the box's messages: yours on their way, then the run
-        // under way. They go as one and come again after what's added.
-        let tail = |entries: &[Entry]| entries.iter().rev().take_while(|entry| matches!(entry, Entry::Working { .. } | Entry::Outgoing { .. })).count();
-        let (old_tail, new_tail) = (tail(&old), tail(new));
-        // Each message's row by its key and revision: nothing is compared deeper.
-        fn messages<'a>(entries: &'a [Entry], revisions: &[u64]) -> Vec<(&'a str, u64)> {
-            entries.iter().zip(revisions).filter(|(entry, _)| !matches!(entry, Entry::Earlier)).map(|(entry, revision)| (entry.key(), *revision)).collect()
-        }
-        let (old_messages, new_messages) = (messages(&old[..old.len() - old_tail], &old_revisions), messages(&new[..new.len() - new_tail], &self.revisions));
-        // The first rows shown may have gone into one an earlier page put ahead of them: what the
-        // agent did at the top of what was shown goes on a group the page started. They go, and
-        // that group comes with the page.
-        let gone = old_messages.iter().take_while(|(key, _)| !new_messages.iter().any(|(now, _)| now == key)).count();
-        if gone > 0 && gone == old_messages.len() {
-            self.list.reset(new.len());
-            return;
-        }
-        let old_messages = &old_messages[gone..];
-        // Where what was shown sits among what's shown now.
-        let ahead = match old_messages.first() {
-            None => 0,
-            Some(first) => match new_messages.iter().position(|(key, _)| *key == first.0) {
-                Some(ahead) => ahead,
-                None => {
-                    self.list.reset(new.len());
-                    return;
-                }
-            },
-        };
-        let kept_in_order = new_messages.len() >= ahead + old_messages.len()
-            && old_messages.iter().zip(&new_messages[ahead..]).all(|(was, now)| was.0 == now.0);
-        if !kept_in_order {
-            self.list.reset(new.len());
-            return;
-        }
-        let added = new_messages.len() - ahead - old_messages.len();
-        let mut had_earlier = is_earlier(&old);
-        let same_tail = old_tail == new_tail && old[old.len() - old_tail..].iter().zip(&new[new.len() - new_tail..]).all(|(was, now)| was.key() == now.key());
-        let mut had_tail = old_tail > 0;
-        let mut count = old.len();
-        // An earlier page: the way back goes from where it was and comes again above the page, so
-        // what the reader had under it stays where it was (the anchor moves with it).
-        if had_earlier && (!is_earlier(new) || ahead > 0) {
-            state.splice(0..1, 0);
-            had_earlier = false;
-            count -= 1;
-        }
-        if gone > 0 {
-            let offset = usize::from(had_earlier);
-            state.splice(offset..offset + gone, 0);
-            count -= gone;
-        }
-        if had_tail && (!same_tail || added > 0) {
-            state.splice(count - old_tail..count, 0);
-            had_tail = false;
-        }
-        let offset = usize::from(had_earlier);
-        if ahead > 0 {
-            state.splice(offset..offset, ahead);
-        }
-        for (n, (was, now)) in old_messages.iter().zip(&new_messages[ahead..]).enumerate() {
-            if was.1 != now.1 {
-                self.list.changed(offset + ahead + n);
-            }
-        }
-        if added > 0 {
-            self.list.push(added);
-        }
-        if !had_earlier && is_earlier(new) {
-            state.splice(0..0, 1);
-        }
-        if !had_tail && new_tail > 0 {
-            self.list.push(new_tail);
-        } else if had_tail {
-            let (from_old, from_new) = (old.len() - old_tail, new.len() - new_tail);
-            for n in 0..new_tail {
-                if old[from_old + n] != new[from_new + n] || old_revisions[from_old + n] != self.revisions[from_new + n] {
-                    self.list.changed(from_new + n);
-                }
-            }
-        }
-        debug_assert_eq!(state.item_count(), self.entries.len());
+        let start = usize::from(page_changed);
+        self.list.sync_rows(&old[start..], &self.entries, Entry::key, |before, after| {
+            let before = start + before;
+            old_revisions[before] != self.revisions[after]
+                || matches!(old[before], Entry::Working { .. } | Entry::Outgoing { .. }) && old[before] != self.entries[after]
+        });
     }
 
     /// The pictures a row shows: a message of yours carried, a step brought to show you or wrote
