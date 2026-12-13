@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.
+- After upgrading, personal tabs saved by older versions reopen blank because those versions could save form results as ordinary addresses.
 - Each computer has one Browser tab. Preview, pin and rearrange pages there. Popups open as tabs, and Kuvo remembers your tabs and selection after a restart.
 - Browser tabs follow title changes after loading. When a popup closes, Kuvo returns to the page that opened it.
 - The Browser now streams changes from Chrome at your display’s resolution on the same computer.

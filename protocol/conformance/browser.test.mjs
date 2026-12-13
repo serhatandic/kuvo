@@ -2679,12 +2679,31 @@ test("Storage restores deleted downloads once without replacing newer files",onM
   assert.notEqual((await undo()).status,200);
 });
 
+test("legacy addresses stay unloaded alongside verified tabs on the same computer",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const {write}=await import("./adapter.mjs");
+  write(path.join(box.home,"run","pages.json"),JSON.stringify([
+    site+"/legacy",
+    {session:"ses_browser",url:site+"/task"},
+    {panel:"",panelTab:"old",url:site+"/personal",active:true,pinned:true},
+    {panel:"",panelTab:"new",url:site+"/home",verifiedAddress:true}
+  ]));
+  const tabs=await watchTabs(record);
+  try {
+    const restored=await tabs.told(f=>f.pages.some(p=>p.url===site+"/home"&&!p.loading));
+    assert.deepEqual(restored.pages.map(p=>[p.panelTab,p.url]),[["old","about:blank"],["new",site+"/home"]]);
+    assert.equal(restored.pages[0].pinned,true);
+    assert.equal(restored.active,restored.pages[0].targetId);
+    assert.equal((await chrome.step("calls"))["Page.navigate"],1);
+  } finally {await tabs.close();}
+});
+
 test("a finished bot's tabs stay closed on restart while a personal popup stays independent",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t);
   const {write}=await import("./adapter.mjs");
   write(path.join(box.home,"run","pages.json"),JSON.stringify([
-    {session:"ses_browser",url:site+"/task",task:true,current:true},
-    {panel:"",panelTab:"mine",url:site+"/personal",active:true}
+    {session:"ses_browser",url:site+"/task",verifiedAddress:true,task:true,current:true},
+    {panel:"",panelTab:"mine",url:site+"/personal",verifiedAddress:true,active:true}
   ]));
   const tabs=await watchTabs(record);
   try {
@@ -2785,6 +2804,7 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
   const {once} = await import("node:events");
   const {until,boxBinary} = await import("./adapter.mjs");
   const orders = [];
+  let upgradeConnections = 0;
   const destination = method === "GET" ? "/order?item=42" : "/order";
   const server = http.createServer((req,res)=>{
     res.writeHead(200,{"content-type":"text/html","cache-control":"no-store"});
@@ -2820,6 +2840,11 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
       // Let the released program write its actual tab records, then start the candidate.
       await resident.stop();
       assert.deepEqual(orders,[method]);
+      // No legacy URL is verified. Detect any attempted connection before
+      // HTTP can deliver another request to the submission handler.
+      server.closeAllConnections();
+      server.removeAllListeners("connection");
+      server.on("connection", socket => { upgradeConnections++; socket.destroy(); });
       record = await box.start().ready();
       await box.connect(record)("GET","kuvo/info");
     } else {
@@ -2832,6 +2857,7 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
     assert.deepEqual(orders,[method]);
+    assert.equal(upgradeConnections,0);
   } finally { await tabs.close(); }
 });
 

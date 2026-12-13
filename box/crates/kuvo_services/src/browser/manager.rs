@@ -1404,14 +1404,15 @@ impl Living {
         let mut first_page = true;
         for entry in kept {
             let panel = entry["panel"].as_str().zip(entry["panelTab"].as_str());
-            let Some(url) = entry
+            // Older records include form destinations indistinguishable from
+            // ordinary addresses. Keep personal tab identity without loading them.
+            let Some(url) = entry["url"]
                 .as_str()
-                .or_else(|| entry["url"].as_str())
                 .filter(|url| {
-                    url.starts_with("http:")
-                        || url.starts_with("https:")
-                        || url.starts_with("file:")
-                        || (url.starts_with("about:") && panel.is_some())
+                    entry["verifiedAddress"] == true
+                        && (url.starts_with("http:")
+                            || url.starts_with("https:")
+                            || url.starts_with("file:"))
                 })
                 .or_else(|| panel.map(|_| "about:blank"))
             else {

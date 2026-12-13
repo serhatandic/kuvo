@@ -113,6 +113,9 @@ impl Tabs {
                 }
                 let claim = self.claims.get(id);
                 let mut page = json!({"url":address.unwrap_or("about:blank"),"session":claim.map(|c|&c.session)});
+                if address.is_some() {
+                    page["verifiedAddress"] = json!(true);
+                }
                 if claim.is_some_and(|c| self.tasks.contains(&c.session)) {
                     page["task"] = json!(true);
                 }
