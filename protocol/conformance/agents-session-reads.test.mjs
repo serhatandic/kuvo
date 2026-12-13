@@ -32,15 +32,16 @@ test("which conversations have a run under way: one while its turn runs, not onc
     codex.seed("ses_active");
     codex.seed("ses_resting");
   }, async (codex, ask) => {
-    await codex.prompt("ses_active", "keep working");
+    const turn = "msg_active_turn";
+    await codex.prompt("ses_active", "keep working", { id: turn });
     const busy = await until(async () => {
       const answer = await ask("GET", "kuvo/agents/api/session/active");
       assert.equal(answer.status, 200, answer.text);
       return answer.json.data.ses_active && answer.json;
     }, "Its run was never said to be under way.");
-    assert.deepEqual(busy, { data: { ses_active: { type: "busy" } } });
+    assert.deepEqual(busy, { data: { ses_active: { type: "busy", turn } } });
     const switching = await ask("GET", "kuvo/agents/api/session/active?release-switch=1");
-    assert.deepEqual(switching.json, { data: { ses_active: { type: "busy" } }, engineTurns: [] });
+    assert.deepEqual(switching.json, { data: { ses_active: { type: "busy", turn } }, engineTurns: [] });
     codex.go("turn-go");
     await codex.idles("ses_active");
     await until(async () => {

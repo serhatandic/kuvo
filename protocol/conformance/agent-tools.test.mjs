@@ -229,6 +229,15 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
   lab.agents.go("finish-now");
 });
 
+function seedImportedBuild(lab, directory) {
+  const updated = Date.now(); // Keep both copies in the default list of recent sessions.
+  const metadata = { kuvo: { startedBy: "ses_lead" } };
+  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
+    { ...sessionOf({ id: "ses_build", title: "Build", directory, updated }), metadata });
+  lab.agents.seed("ses_lead", { title: "Lead", directory });
+  lab.agents.seed("ses_build", { title: "Build", directory, metadata, created: updated, updated });
+}
+
 // An imported conversation may still be listed by the old engine during the switch to the
 // resident's agent store. Its address belongs to only one conversation, and its lead sees it once.
 test("list_sessions counts an imported conversation once", { timeout: 60000 }, async t => {
@@ -236,11 +245,7 @@ test("list_sessions counts an imported conversation once", { timeout: 60000 }, a
   const lab = await computer("Imported");
   const directory = path.join(lab.home, "..", "api");
   fs.mkdirSync(directory, { recursive: true });
-  const metadata = { kuvo: { startedBy: "ses_lead" } };
-  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
-    { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
-  lab.agents.seed("ses_lead", { title: "Lead", directory });
-  lab.agents.seed("ses_build", { title: "Build", directory, metadata });
+  seedImportedBuild(lab, directory);
   const ask = lab.connect(await lab.start().ready());
   const response = await until(async () => {
     const read = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
@@ -261,11 +266,7 @@ test("list_sessions names a session in a project kept without a name by the proj
   fs.writeFileSync(path.join(lab.home, "box", "projects.json"), JSON.stringify({
     projects: [{ directory, folders: [], madeBy: { bot: "bot_moved1", name: "Foreman", at: 1760000000000 } }],
   }));
-  const metadata = { kuvo: { startedBy: "ses_lead" } };
-  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
-    { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
-  lab.agents.seed("ses_lead", { title: "Lead", directory });
-  lab.agents.seed("ses_build", { title: "Build", directory, metadata });
+  seedImportedBuild(lab, directory);
   const ask = lab.connect(await lab.start().ready());
   let last;
   const response = await until(async () => {
