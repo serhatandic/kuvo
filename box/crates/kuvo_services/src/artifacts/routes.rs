@@ -319,6 +319,13 @@ where
     reply
 }
 
+/// `id`'s record. A listed picture still waiting to be recorded is recorded first: what's asked
+/// of it (a pin, its history) needs its record.
+async fn recorded_artifact(store: &ArtifactStore, id: &str) -> Result<Artifact, Refusal> {
+    store.take_in(id).await;
+    find_artifact(store, id)
+}
+
 fn find_artifact(store: &ArtifactStore, id: &str) -> Result<Artifact, Refusal> {
     store.get(id).ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That isn't in this computer's record."))
 }
@@ -441,7 +448,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
         async move {
             let store = h.store()?;
             store.settled().await;
-            let artifact = find_artifact(store, &id)?;
+            let artifact = recorded_artifact(store, &id).await?;
             let checked = store.check_gone(&artifact.id).await.unwrap_or(artifact);
             Ok(RouteReply::json_as_kept::<200>(client_artifact(&checked, store)))
         }
@@ -453,7 +460,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
         async move {
             let store = h.store()?;
             store.settled().await;
-            let artifact = find_artifact(store, &id)?;
+            let artifact = recorded_artifact(store, &id).await?;
             let given = parse_json_body(&raw);
             let pinned = given.get("pinned").and_then(Value::as_bool)
                 .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say whether it's pinned (pinned)."))?;
@@ -470,7 +477,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
         async move {
             let store = h.store()?;
             store.settled().await;
-            let artifact = find_artifact(store, &id)?;
+            let artifact = recorded_artifact(store, &id).await?;
             let version = parse_json_body(&raw).get("version").and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && v.fract() == 0.0 && *v >= 0.0)
                 .map(|v| v as u64)
@@ -491,7 +498,11 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
         );
         async move {
             let store = h.store()?;
-            let artifact = find_artifact(store, &id)?;
+            // (A picture still waiting to be recorded is read as it is, at once.)
+            let artifact = match store.waiting(&id) {
+                Some(artifact) => artifact,
+                None => find_artifact(store, &id)?,
+            };
             let (n, version) = find_version(&artifact, &n_raw)?;
             let bytes = if query.get("preview").map(String::as_str) == Some("1")
                 || version.via.iter().any(|via| via == "attachment") {
@@ -515,7 +526,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
         async move {
             let store = h.store()?;
             store.settled().await;
-            let artifact = find_artifact(store, &id)?;
+            let artifact = recorded_artifact(store, &id).await?;
             let (n, version) = find_version(&artifact, &n_raw)?;
             let from = match query.get("from") {
                 Some(raw) => raw.parse::<u64>().ok().and_then(|m| artifact.versions.iter().find(|v| v.n == m)),
@@ -787,7 +798,7 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
         ArtifactHandle::Ready(store) if store.ensure_history().is_ok() => {
             // (Off the runtime's threads: a search reads the whole record.)
             let (store, local) = (store.clone(), ask.clone());
-            if store.reconcile_output_pictures(local.sessions.as_deref()).await.is_err() { None }
+            if store.find_output_pictures(local.sessions.as_deref()).await.is_err() { None }
             else { tokio::task::spawn_blocking(move || outputs_page(&store, &local, OUTPUTS_PAGE)).await.ok().and_then(Result::ok) }
         }
         _ => None,

@@ -171,13 +171,18 @@ impl StoreInner {
     /// One record of each file in the order a page lists them, including records
     /// of a file reached through more than one path.
     pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> io::Result<()> {
+        // Pictures found and not recorded yet take the places they'll have once they are.
+        let mut waiting = self.waiting_outputs(sessions, kind)?;
+        let by_kind = kind.is_some();
+        waiting.sort_by(|a, b| place(a, by_kind).cmp(&place(b, by_kind)));
+        let unrecorded: HashSet<String> = waiting.iter().map(|summary| summary.header.id.clone()).collect();
         let mut files = HashSet::new();
-        self.artifacts.ordered(sessions, words, kind, |summary| {
+        let mut list = |summary: Summary| -> io::Result<()> {
             let header = &summary.header;
             // The conversation owns the actual attachment. When retention removes it,
             // an unpinned reference with no saved copy is no longer a listed picture.
             if !summary.latest.kept && summary.latest.via.iter().any(|via| via == "attachment") {
-                match fs::metadata(&header.path) {
+                match fs::symlink_metadata(&header.path) {
                     Ok(meta) if meta.is_file() => {},
                     Ok(_) => return Ok(()),
                     Err(error) if is_not_found(&error) => return Ok(()),
@@ -192,8 +197,22 @@ impl StoreInner {
             }
             take(summary);
             Ok(())
-        })
+        };
+        self.artifacts.ordered(sessions, words, kind, |summary| {
+            if unrecorded.contains(&summary.header.id) { return Ok(()); }
+            while waiting.last().is_some_and(|next| place(next, by_kind) > place(&summary, by_kind)) {
+                if let Some(next) = waiting.pop() { list(next)?; }
+            }
+            list(summary)
+        })?;
+        while let Some(next) = waiting.pop() { list(next)?; }
+        Ok(())
     }
+}
+
+/// Where an output stands in a page, as the index orders them: the greatest first.
+fn place(summary: &Summary, by_kind: bool) -> (bool, &str, &str) {
+    (!by_kind && summary.header.pinned.is_some(), summary.header.updated.as_str(), summary.header.id.as_str())
 }
 
 impl ArtifactStore {

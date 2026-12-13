@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Outputs opens faster in conversations with hundreds of pasted pictures. Kuvo lists the pictures while it adds them to the Library.
+
 - When OpenCode resumes work after a background command finishes, the conversation shows what it does and any permission requests.
 
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
