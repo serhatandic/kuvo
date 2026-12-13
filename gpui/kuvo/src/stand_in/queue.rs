@@ -388,7 +388,7 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", kuvo_box::work_queue::NOTES_EDIT]
+        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit"]
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {

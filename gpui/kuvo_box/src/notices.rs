@@ -21,7 +21,6 @@ pub struct SetupTold {
     pub origins: Vec<NoticeOrigin>,
     pub notices: Vec<SetupNotice>,
     /// The bell's own rows, newest first, each worded by the box: listed as given.
-    /// COMPAT(2027-03-11): none from a box from before it, whose notices are still read.
     #[serde(default)]
     pub bell: Option<Vec<BellRow>>,
     /// How many rows the bell lists, and how many of them aren't seen (the dot), as the box
@@ -32,7 +31,6 @@ pub struct SetupTold {
     pub unseen_count: Option<usize>,
     /// How many rows Clear All takes away (an ask stays until it's answered, an update still at
     /// work until it ends).
-    /// COMPAT(2027-03-11): a released box that lists the rows may not say it.
     #[serde(default)]
     pub clearable: Option<usize>,
     /// Update All, where two or more of the bell's updates can be started.
@@ -67,7 +65,6 @@ pub struct BellRow {
     #[serde(default)]
     pub detail: String,
     /// When it came, in the box's words ("2m ago").
-    /// COMPAT(2027-03-11): none from a released box that lists the rows without their times.
     #[serde(default, rename = "atWords")]
     pub at_words: Option<String>,
     #[serde(default)]
@@ -223,9 +220,7 @@ impl Notice {
         self.data.get("provider").map(String::as_str).filter(|provider| !provider.is_empty())
     }
 
-    /// An agent's update: `available` (a version is out) or `updated` (it updated itself); none
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from a box from before it said so.
+    /// The update kind where the notice reports one.
     pub fn update_kind(&self) -> Option<&str> {
         self.is_update().then(|| self.data.get("update").map(String::as_str)).flatten()
     }
@@ -339,9 +334,5 @@ mod tests {
         let first = &told.notices[0].notice;
         assert_eq!((first.session(), first.quiet(), first.data.get("n")), (Some("ses_1"), true, None));
         assert!(told.notices[1].notice.is_usage() && told.notices[1].by.as_deref() == Some("agent"));
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // A box from before `telling` says nothing of it: it isn't telling.
-        let older: Told = serde_json::from_str(r#"{"notices":[]}"#).unwrap();
-        assert!(!older.telling);
     }
 }

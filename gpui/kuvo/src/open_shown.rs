@@ -101,8 +101,7 @@ fn materialize_download(
     bytes: &[u8],
     executable: Option<bool>,
 ) -> io::Result<(PathBuf, bool)> {
-    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    // Older boxes do not report source mode. Treat their downloads conservatively.
+    // Treat an unconfirmed source mode as potentially executable.
     Ok((cache::put(root, shown, bytes)?, executable != Some(false)))
 }
 

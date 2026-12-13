@@ -28,8 +28,7 @@ pub struct Section {
     /// What search finds it by besides its title and line.
     #[serde(default)]
     pub keywords: Vec<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The computer's tab it's drawn on, as its box says (an older box says none).
+    /// The computer tab for pages that belong to one.
     #[serde(default)]
     pub tab: Option<String>,
 }
@@ -286,9 +285,7 @@ pub struct Form {
     pub fields: Vec<Field>,
     #[serde(default)]
     pub note: Option<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its own revision, sent back as `was` with its values and checks (a box from before forms had
-    /// theirs: the row's).
+    /// A form-specific revision overrides the revision of its row.
     #[serde(default)]
     pub revision: Option<String>,
     /// A line under its title, on what it's for.
@@ -389,8 +386,7 @@ pub struct Shows {
     pub route: String,
     pub field: String,
     /// What the system's check (Touch ID, Windows Hello) says it's for: "show the password for
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Stripe". An older box's: none.
+    /// Stripe", where supplied.
     #[serde(default)]
     pub reason: Option<String>,
     /// Read from the box on this computer (its copy here), not the box the page came from: a box
@@ -1271,8 +1267,6 @@ mod form_field_tests {
         assert!(!form.fields[0].multi && form.fields[1].multi);
         assert!(form.fields[2].secret && !form.fields[3].secret);
         assert_eq!(form.fields[4].file, Some(FileWords { choose: "Choose…".into(), none: "No file".into(), replace: None, drop: None }));
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // (A box from before these fields: none of them, and the field reads as it did.)
         let name = &form.fields[5];
         assert!(!name.multi && !name.secret && !name.verified && name.shows.is_none() && name.file.is_none());
         let actions: Vec<Action> = serde_json::from_value(json!([{ "id": "grant", "title": "Let It Use…", "verified": true }, { "id": "remove", "title": "Remove" }])).unwrap();

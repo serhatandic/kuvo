@@ -131,8 +131,7 @@ pub enum Message {
     /// A command you ran yourself in the conversation's folder.
     Shell(ShellRun),
     /// The end of a turn, and how it went (`succeeded`, `failed`, `interrupted`), with what its
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// box says of it (`end`: none from a box before #5615).
+    /// box says of it when the page is read.
     Idle { id: String, time: Time, outcome: String, end: Option<TurnEnd> },
     /// Anything else (a switch of mode or model, a summary, a kind from a newer engine): kept by
     /// its id, type and time, with all it said.
@@ -157,9 +156,7 @@ pub struct UserMessage {
     /// on each read: `agents.edit-resend`). False where the box doesn't say.
     #[serde(default, rename = "canEdit")]
     pub can_edit: bool,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The files it carries, as its box says them (#5557); none from a box before.
-    #[serde(default)]
+    /// Files reported on the page. Live events can precede the file details.
     pub attachments: Option<Vec<crate::attachments::Said>>,
 }
 
@@ -196,9 +193,7 @@ impl UserMessage {
     }
 
     /// The wake-up (or watch) it is, as its box marks it on the page (`kuvo.wake` with its `note`):
-    /// its card's summary and the note it opens to. None for any other message, and for one an
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// older box didn't mark (drawn as it was).
+    /// its card's summary and the note it opens to.
     pub fn wake(&self) -> Option<Wake> {
         let wake = self.metadata.as_ref()?.get("kuvo")?.get("wake")?.clone();
         serde_json::from_value(wake).ok()
@@ -241,9 +236,7 @@ pub struct News {
 pub struct TurnEnd {
     pub line: Option<String>,
     pub tone: Option<String>,
-    /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// or from a box before.
+    /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise.
     pub limit: Option<LimitEnd>,
 }
 
@@ -258,8 +251,7 @@ pub struct LimitEnd {
     pub resets_at: Option<u64>,
     #[serde(default)]
     pub again: bool,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its words, as its box says them (none from a box before them, and on a try again): its
+    /// Its words, absent on a retry, including its
     /// title, the account, what it says once it went on (`past`), and whether it's the newest,
     /// which says what its conversation's queue says while it's held (`live`).
     #[serde(default)]
@@ -301,8 +293,7 @@ pub struct StepGroup {
     #[serde(default)]
     pub partial: bool,
     /// Its runs of failed steps of one kind, one after another, each one row (#5631): its key, its
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// counted line, and its parts on this row; none from a box before.
+    /// counted line, and its parts on this row.
     #[serde(default)]
     pub failed: Vec<FailedRun>,
 }
@@ -343,18 +334,12 @@ impl Step {
         serde_json::from_value(posted).ok()
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// How it stopped with an error, as its box words it (`kuvo.stopped`). None from a box before
-    /// #5615.
+    /// How it stopped with an error, as its box words it (`kuvo.stopped`).
     pub fn stopped(&self) -> Option<Stopped> {
         let stopped = self.metadata.as_ref()?.get("kuvo")?.get("stopped")?.clone();
         serde_json::from_value(stopped).ok()
     }
 
-    /// The groups its box put its tool steps in (`kuvo.stepGroups`), where it read them on a page.
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// None from a box that groups nothing, and for a step heard only as it went from a box that doesn't
-    /// mark those.
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
@@ -440,29 +425,12 @@ pub enum Content {
     Reasoning { text: String, done: bool },
     /// A tool call: its name and state as the engine says (`state.status`: `streaming`, `running`,
     /// `completed`, `failed`). `title` and `doing`: what it did and does, in plain words, as its box
-    /// says them for a tool that isn't the engine's own (PROTOCOL.md, "Tool steps"); none from a box
-    /// before it did. `failure`: a failed step's line and whole error, as its box words them
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// (PROTOCOL.md, "Tool steps"); none from a box before it did, or until the step's read again.
-    /// `started`: the session a `start_session` step made, as its box names it (`startedSession`);
-    /// none for any other step, and from a box that names none. `answered`: the session an
-    /// `answer_ask` step answered, as its box names it (`answeredSession`), likewise. `sent`: how a
-    /// `send_message` step went, as its box words it (`sendResult`); none from a box before it did.
-    /// `reply`: the answer an old `send_message` step waited for, as its box names it (`sendReply`).
-    /// `wake_at`: when a wake-up a `schedule_wake_up` step scheduled is due, in milliseconds since
-    /// the epoch, as its box says it (`wakeAt`). Each none for any other step, and from a box
-    /// before it said it.
+    /// says them for a tool that isn't the engine's own. The next page read can add a failed
+    /// step's `failure`, a session it started or answered, a send's result or reply, or the
+    /// scheduled time of a wake-up. See "Tool steps" in PROTOCOL.md.
     Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64> },
     Other { kind: String, raw: Value },
 }
-
-/// On a tool step's `state`, this client's own: it failed as it was heard, and is read again for
-/// what its box says of it (a send's [`SendResult`]); until then a client says nothing of how.
-pub const AWAITS_RESULT: &str = "kuvoAwaitsResult";
-
-/// A box whose conversations' `send_message` steps say how they went (`sendResult`): a send heard
-/// failing there waits for its result; on a box without it, none is coming.
-pub const SEND_RESULT: &str = "agents.send-result";
 
 /// How a message an agent sent (`send_message`) went, as its box says it (PROTOCOL.md, "Tool
 /// steps"): what came of it, who it was for (from the call, even where nothing was sent), and the
@@ -729,10 +697,9 @@ pub struct Opened {
     on: Option<crate::sessions::OnComputer>,
     #[serde(default)]
     parts: Vec<OpenedParts>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// What its row says while a turn runs (#5615): none from a box before it.
-    #[serde(default, rename = "workingTitle")]
-    pub working_title: Option<String>,
+    /// The running turn’s label.
+    #[serde(rename = "workingTitle")]
+    pub working_title: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -812,9 +779,6 @@ pub struct Conversation {
     /// conversation's model) were heard to change: a client reads the conversation's model again
     /// as it goes up (PROTOCOL.md, "A session's model").
     pub models_changed: u64,
-    /// Whether the box of its computer says how a send went (`agents.send-result`): only then is a
-    /// send heard failing kept quiet until it's read again with its result.
-    pub sends_results: bool,
     /// Each message's revision, by id: it goes up as the message changes, so a client redraws only
     /// what did ([`Conversation::revision`]).
     revisions: HashMap<String, u64>,
@@ -897,7 +861,6 @@ impl Conversation {
             wake: None,
             paged: false,
             models_changed: 0,
-            sends_results: false,
             revisions: HashMap::new(),
             revision: 0,
         }
@@ -1067,9 +1030,7 @@ impl Conversation {
             "session.tool.input.started" | "session.tool.input.delta" | "session.tool.input.ended"
             | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed" => self.apply_tool(&step, kind, &data),
             "session.inbox.delivered" => {
-                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                // Newer boxes include the transcript row at handoff. Older boxes and other inbox
-                // item types still arrive through a read.
+                // A handoff without a transcript row requires a read.
                 let Ok(message @ (Message::User(_) | Message::Synthetic(_))) = serde_json::from_value(data["message"].clone()) else { return Applied::ReadAgain };
                 if data["inboxID"].as_str() != Some(message.id()) || self.messages.iter().any(|shown| shown.id() == message.id()) {
                     return Applied::ReadAgain;
@@ -1101,7 +1062,6 @@ impl Conversation {
     }
 
     fn apply_tool(&mut self, step: &str, kind: &str, data: &Value) -> Applied {
-        let sends_results = self.sends_results;
         let Some(id) = data["id"].as_str() else { return Applied::Nothing };
         let Some(step) = self.step(step) else { return Applied::ReadAgain };
         let existing = step.content.iter_mut().find(|content| matches!(content, Content::Tool { id: key, .. } if key == id));
@@ -1151,12 +1111,6 @@ impl Conversation {
                 }
                 if failed {
                     state["error"] = data["error"].clone();
-                    // (How a failed step went is its box's to say, on the step as it's read again
-                    // (a send's `sendResult`): until then, this client's own mark that it waits. A
-                    // box that says none: its failure as it was heard.)
-                    if sends_results {
-                        state[AWAITS_RESULT] = Value::Bool(true);
-                    }
                 }
                 step.take_groups(data);
                 Applied::ChangedAndReadAgain
@@ -1391,30 +1345,20 @@ mod tests {
         assert_eq!(conversation.messages.len(), 1);
     }
 
-    /// A send heard failing (#5347): on a box that says how sends went (`agents.send-result`) it
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// waits, unsaid, for its result on the next read; on a box from before, none is coming, so it
-    /// isn't marked as waiting for one.
+    /// A live failure triggers a read for the box’s delivery result.
     #[test]
-    fn a_send_heard_failing_waits_for_its_result_only_where_its_box_sends_one() {
-        let heard = |sends_results: bool| -> Value {
-            let mut conversation = Conversation::new("ses_1", Where::Engine);
-            conversation.sends_results = sends_results;
-            conversation.catch_up(serde_json::from_value(serde_json::json!([
-                { "type": "assistant", "id": "m2", "time": { "created": 2 }, "content": [
-                    { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "state": { "status": "running", "input": { "to": "Mira", "text": "Hi" } } }
-                ] }
-            ])).unwrap(), None, &[], Some(true));
-            let failed = serde_json::json!({ "type": "session.tool.failed", "data": { "sessionID": "ses_1", "assistantMessageID": "m2", "id": "t1", "error": "Say what to write (text)." } });
-            assert_eq!(conversation.apply(&failed), Applied::ChangedAndReadAgain);
-            let Some(Message::Assistant(step)) = conversation.messages.first() else { panic!("its step") };
-            let Content::Tool { state, .. } = &step.content[0] else { panic!("its tool step") };
-            state.clone()
-        };
-        let newer = heard(true);
-        assert_eq!((newer["status"].as_str(), newer.get(AWAITS_RESULT)), (Some("error"), Some(&Value::Bool(true))), "its result is to come");
-        let older = heard(false);
-        assert_eq!((older["status"].as_str(), older.get(AWAITS_RESULT)), (Some("error"), None), "no result is coming: its failure as heard");
+    fn a_send_heard_failing_requests_its_result() {
+        let mut conversation = Conversation::new("ses_1", Where::Engine);
+        conversation.catch_up(serde_json::from_value(serde_json::json!([
+            { "type": "assistant", "id": "m2", "time": { "created": 2 }, "content": [
+                { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "state": { "status": "running", "input": { "to": "Mira", "text": "Hi" } } }
+            ] }
+        ])).unwrap(), None, &[], Some(true));
+        let failed = serde_json::json!({ "type": "session.tool.failed", "data": { "sessionID": "ses_1", "assistantMessageID": "m2", "id": "t1", "error": "Say what to write (text)." } });
+        assert_eq!(conversation.apply(&failed), Applied::ChangedAndReadAgain);
+        let Some(Message::Assistant(step)) = conversation.messages.first() else { panic!("its step") };
+        let Content::Tool { state, .. } = &step.content[0] else { panic!("its tool step") };
+        assert_eq!(state["status"], "error");
     }
 
     #[test]

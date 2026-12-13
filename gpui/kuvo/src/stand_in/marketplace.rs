@@ -559,7 +559,7 @@ impl Market {
         let mut page = json!({
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
-                area("apps", "Integrations", if self.fleet_on() && !self.fleet_before_rows_on() { "Tools your agents can use across your computers." } else { "Connect services once for all your computers." }, apps, custom),
+                area("apps", "Integrations", if self.fleet_on() { "Tools your agents can use across your computers." } else { "Connect services once for all your computers." }, apps, custom),
                 area("agents", "Bots", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],

@@ -53,7 +53,7 @@ fn tools(chat: &mut Conversation, status: &str) {
 }
 
 fn wake(held: bool) -> Queue {
-    serde_json::from_value(json!({"paused":false,"items":[{"id":"wake","words":"Watch the merges",
+    serde_json::from_value(json!({"paused": false, "bar": { "idle": {}, "running": {} }, "items":[{"id":"wake","words":"Watch the merges",
         "from":"Wake-up","delivery":"steer","on":"engine","shownIn":"composer","held":held}]})).unwrap()
 }
 

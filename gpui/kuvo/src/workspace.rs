@@ -347,9 +347,8 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Projects whose whole list shows (a box before it paged them).
-    showing_all: HashSet<String>,
+    /// COMPAT(2027-03-11): Chats had no page in the first releases.
+    all_chats: bool,
     /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
     /// with the cursor asked with, asked again as the list changes (`kuvo/sessions/page`).
     pages: HashMap<String, ProjectPage>,
@@ -722,7 +721,7 @@ impl Workspace {
             _runs_on_follow: None,
             unsent: HashSet::new(),
             collapsed: HashSet::new(),
-            showing_all: HashSet::new(),
+            all_chats: false,
             pages: HashMap::new(),
             now: None,
             focus: cx.focus_handle(),
@@ -1072,7 +1071,7 @@ impl Workspace {
         let client = self.client.clone();
         // (Not told: told again as it's next reached, or the choice next changes. Told, and the
         // choice changed meanwhile: told that too.)
-        let done = move |this: &mut Self, told: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+        let done = move |this: &mut Self, told: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             this.queue_telling = false;
             if told.is_err() {
                 this.queue_told = None;
@@ -1991,18 +1990,16 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn shows_all(&self, project: &str) -> bool {
-        self.showing_all.contains(project)
+    pub fn shows_all_chats(&self) -> bool {
+        self.all_chats
     }
 
     /// "Show more" under a project's list, or "Show fewer" where it's opened.
     pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
-        if self.pages_list(project) {
+        if project != crate::sidebar::CHATS || self.listing.chats().is_some() {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
-        if !self.showing_all.remove(project) {
-            self.showing_all.insert(project.to_owned());
-        }
+        self.all_chats = !self.all_chats;
         self.prune_session_popover(cx);
         cx.notify();
     }
@@ -2023,18 +2020,7 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_refuses(refuses, cx));
     }
 
-    /// COMPAT(2027-03-11): an older box pages neither, or its projects' alone.
-    /// Whether its box pages a project's list (it says each one's first sessions), or Chats.
-    fn pages_list(&self, key: &str) -> bool {
-        if key == crate::sidebar::CHATS {
-            return self.listing.chats().is_some();
-        }
-        self.listing.projects().values().any(|project| project.shown.is_some())
-    }
-
-    /// A project's list, or Chats by its key, as it shows now, in the box's order: as far as "Show more" opened it, else
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// its first sessions; none from a box before it paged them.
+    /// The current page of a project or Chats. A project row can still be in flight.
     pub fn project_list(&self, project: &str) -> Option<&[String]> {
         if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
             return Some(&page.sessions);
@@ -2042,7 +2028,7 @@ impl Workspace {
         if project == crate::sidebar::CHATS {
             return self.listing.chats().map(|list| list.shown.as_slice());
         }
-        self.listing.projects().get(project).and_then(|listed| listed.shown.as_deref())
+        self.listing.projects().get(project).map(|listed| listed.shown.as_slice())
     }
 
     /// What "Show more" under a project adds next, as its box says; none once all show.
@@ -2054,13 +2040,12 @@ impl Workspace {
         }
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// How many sessions a project's list has in all, as its box says (none from a box before it said).
+    /// The size of the whole list, once its row has arrived.
     pub fn total_of(&self, project: &str) -> Option<u64> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {
             Some(page) => Some(page.total).filter(|total| *total > 0),
             None if project == crate::sidebar::CHATS => self.listing.chats().map(|list| list.total),
-            None => self.listing.projects().get(project).and_then(|listed| listed.total),
+            None => self.listing.projects().get(project).map(|listed| listed.total),
         }
     }
 
@@ -3505,7 +3490,7 @@ impl Workspace {
             }
             // (Chats fold as a project does, from their header.)
             Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
-            Some(Line::More(directory)) if self.pages_list(&directory) => self.show_more(&directory, cx),
+            Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
@@ -3888,7 +3873,7 @@ impl Workspace {
     }
 
     fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(targets) = self.listing.unread_sessions() else { return false };
+        let targets = self.listing.unread_sessions();
         let Some(first) = targets.first().cloned() else { return false };
         if self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
             sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
@@ -5927,7 +5912,7 @@ impl Workspace {
     /// release, so a box that still says another keeps what it said.
     fn help_for_release(&mut self, cx: &mut Context<Self>) {
         let Some(summary) = self.fleet_header() else { return };
-        if crate::fleet::setup_phase(summary) != crate::fleet::SetupPhase::Done {
+        if crate::fleet::setup_phase(summary) != Some(crate::fleet::SetupPhase::Done) {
             return;
         }
         let target = summary.target.clone();

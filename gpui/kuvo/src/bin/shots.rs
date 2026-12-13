@@ -109,7 +109,7 @@ fn market_5571(stand_in: &StandIn, step: &str) {
         _ => Layout::Four,
     };
     stand_in.marketplace_fleet(layout);
-    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight" | "older"));
+    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight"));
     let done = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_sign_in_done(app, computer));
     match step {
         "sheet" | "token-away" => stand_in.marketplace_computer_away("hetzner-key", true),
@@ -125,7 +125,6 @@ fn market_5571(stand_in: &StandIn, step: &str) {
         }
         "alone" => done("linear", &["here-key"]),
         "eight" => done("mcp-cloudflare-com", &["mini-local-key"]),
-        "older" => stand_in.marketplace_fleet_before_rows(),
         _ => {}
     }
 }
@@ -385,7 +384,7 @@ const MSGFIX_SENT: &str = "Check the error copy against the tone guide too";
 const MSGFIX_QUEUED: &str = "Then do the same for the password field: keep it, and say what's wrong with it";
 
 fn msgfix_opened(id: &str, words: &str) -> kuvo_box::queue::Opened {
-    kuvo_box::queue::Opened { id: id.into(), draft: words.into(), files: Vec::new(), attached: None, revision: 0 }
+    kuvo_box::queue::Opened { id: id.into(), draft: words.into(), attached: Vec::new(), revision: 0 }
 }
 
 fn msgfix_edit(workspace: &mut Workspace, id: &str, words: &str, queued: bool, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::composer::Composer> {
@@ -904,8 +903,6 @@ const SCREENS: &[Screen] = &[
     // A project in a long temporary folder (#5450); the same where its folder can't go to the Trash.
     Screen { slug: "remove-project-folder-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
     Screen { slug: "remove-project-long-path", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
-    // The same, on a computer whose box can only say it can't, as one before projects.remove.remote (#5450).
-    Screen { slug: "remove-project-kept-older", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
@@ -5552,16 +5549,13 @@ fn main() -> anyhow::Result<()> {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
                 }
             }
-            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept" | "remove-project-kept-older") {
+            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept") {
                 use kuvo_box::transport::{Request, Transport as _};
                 let route = format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(LONG_FOLDER));
                 stand_in.send(&Request::put(route, serde_json::json!({}))).expect("a project");
             }
-            if matches!(screen.slug, "remove-project-folder-kept" | "remove-project-kept-older") {
+            if screen.slug == "remove-project-folder-kept" {
                 stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer.");
-                if screen.slug == "remove-project-kept-older" {
-                    stand_in.set_lacks(&["projects.remove.remote"]);
-                }
             }
             if screen.slug.starts_with("remove-project-elsewhere") || matches!(screen.slug, "project-menu-elsewhere" | "project-plus-elsewhere") {
                 stand_in.share_setup_lists();
@@ -5779,7 +5773,6 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar5386-unread-hidden" {
                 use kuvo_box::transport::Transport as _;
                 stand_in.share_setup_lists();
-                stand_in.name_unread_targets();
                 for _ in 0..6 {
                     let _ = stand_in.send(&kuvo_box::transport::Request::post("kuvo/sessions", serde_json::json!({ "project": format!("{}/Projects/website", kuvo::stand_in::HOME) })));
                 }
@@ -5811,7 +5804,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("library-") {
                 stand_in.library_sample(screen.slug == "library-empty");
                 if screen.slug.starts_with("library-deleted") {
-                    stand_in.library_deleted(&["lib_04"], false);
+                    stand_in.library_deleted(&["lib_04"]);
                 }
             }
             if screen.slug.starts_with("market-") {

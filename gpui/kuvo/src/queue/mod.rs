@@ -1329,7 +1329,7 @@ impl QueueView {
             Act::LabelColor(color) => self.label_color = color,
             Act::EditNote(note) => self.edit_note(&note, cx),
             Act::DeleteNote(note) => {
-                if let Some(whole) = self.whole().filter(|whole| whole.notes.iter().any(|each| each.id.as_deref() == Some(note.as_str()))) {
+                if let Some(whole) = self.whole().filter(|whole| whole.notes.iter().any(|each| each.id == note)) {
                     let item = whole.item.id.clone();
                     self.open_sheet(Sheet::DeleteNote { item, note }, None);
                 }

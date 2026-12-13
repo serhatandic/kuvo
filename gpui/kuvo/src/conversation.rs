@@ -991,7 +991,7 @@ impl ConversationView {
         }
         Self::omit_arrived(&mut queue, |id| self.received.contains(id));
         // Held at a usage limit: what's said over what waits, in its own view.
-        let go = queue.bar.as_ref().and_then(|bar| bar.idle.go.clone()).filter(|go| go.id == "resume");
+        let go = queue.bar.idle.go.clone().filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
         self.limit_header.update(cx, |header, cx| header.set(said, go, cx));
         // (Only its countdown changed, a minute on: nothing else is drawn again.)
@@ -2410,7 +2410,7 @@ impl ConversationView {
         let c = cx.theme().colors.clone();
         let running = self.running;
         // What's said over the queue now, as its box says it for whether the conversation runs.
-        let bar = self.queue.bar.as_ref().map(|bar| bar.now(running).clone()).unwrap_or_default();
+        let bar = self.queue.bar.now(running).clone();
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();

@@ -137,10 +137,6 @@ pub struct Library {
     pub receiving: Option<String>,
     /// Items whose file was deleted, with no copy kept.
     pub deleted: HashSet<String>,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Answers as a box from before the Library kept its own copies: no `missing`, `originalPath`
-    /// or `stored`, and a deleted file only not `there`.
-    pub older: bool,
     /// Those following it, by their query.
     pub followers: HashMap<u64, (String, Sender<String>)>,
     /// Items said to be handed over in another conversation, at another message, by id.
@@ -183,14 +179,11 @@ fn item(row: &Row, now: f64, library: &Library) -> Value {
         item["session"] = json!(session);
         item["message"] = json!(message);
     }
-    // (A newer box keeps its own copy of each picture, and says where it came from.)
-    if !library.older {
-        item["missing"] = json!(deleted);
-        if kind == "image" && !deleted {
-            item["originalPath"] = item["path"].clone();
-            item["path"] = json!(format!("/Users/sample/.kuvo-code/library/images/{id}.png"));
-            item["stored"] = json!(true);
-        }
+    item["missing"] = json!(deleted);
+    if kind == "image" && !deleted {
+        item["originalPath"] = item["path"].clone();
+        item["path"] = json!(format!("/Users/sample/.kuvo-code/library/images/{id}.png"));
+        item["stored"] = json!(true);
     }
     item
 }

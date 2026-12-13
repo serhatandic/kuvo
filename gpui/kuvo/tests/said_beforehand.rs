@@ -55,7 +55,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 
 /// The queue as its follow would hand it over.
 fn take(view: &Entity<ConversationView>, items: Vec<Value>, cx: &mut VisualTestContext) {
-    let queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": items })).unwrap();
+    let queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": items })).unwrap();
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
 }

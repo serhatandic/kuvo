@@ -1674,7 +1674,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     // Its box holds it for the agent's next step: it stays where it is, saying so, never moved to
     // the queue over the composer.
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(working.clone()), cx));
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     assert!(bounds(cx, "at-next-step").is_some());
     assert!(bounds(cx, &format!("queued-{id}")).is_none(), "not in the queue too");
@@ -1682,7 +1682,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     assert_eq!(view.read_with(cx, |view, _| view.entries().iter().position(|entry| entry.key() == id)), Some(at_once), "where it was");
     // Handed to the agent: the box's queue no longer lists it, and the conversation doesn't have
     // it yet. It stays, as it was, until its copy comes.
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [] })).unwrap(), cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.entries().iter().position(|entry| entry.key() == id)), Some(at_once), "never gone between the queue and the conversation");
     assert!(bounds(cx, "at-next-step").is_none(), "nothing to take back now");
@@ -1692,7 +1692,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let other = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap()["id"].as_str().unwrap().to_owned();
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": other, "words": "And the timer", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [{ "id": other, "words": "And the timer", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     let remove = bounds(cx, &format!("remove-waiting-{other}")).expect("Remove");
     cx.simulate_click(remove.center(), Modifiers::default());

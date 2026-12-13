@@ -75,9 +75,6 @@ pub(super) struct Fleet {
     /// Each page handed out: attempt → (app, computer).
     attempts: HashMap<String, (String, String)>,
     flow: Option<Flow>,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// A box from before #5571: its rows say the count in words alone, with no dots or picks.
-    before_rows: bool,
     /// Computers that refuse a token sent to them, and why (computer → words).
     token_fails: HashMap<String, String>,
     /// Each token a computer was sent from the sheet, in order (only the stand-in's tests read it).
@@ -224,21 +221,16 @@ impl Market {
         let token = app["auth"] == json!("token");
         let mut rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.sign_in_row(app, pc)).collect();
         let count = rows.iter().filter(|row| row["state"] == json!("signed-in")).count();
-        // (A newer box leaves out a computer the integration was removed from.)
-        let of = if fleet.before_rows { rows.len() } else { rows.iter().filter(|row| row["removedHere"] != json!(true)).count() };
+        let of = rows.iter().filter(|row| row["removedHere"] != json!(true)).count();
         let missing_row = |row: &Value| matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true);
         let can = |row: &Value| missing_row(row) && row["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != json!(false)));
         let offered = rows.iter().filter(|row| missing_row(row)).count();
         let refused = rows.iter().any(|row| row["state"] == json!("refused"));
-        let words = if fleet.before_rows {
-            if count == of { "Signed in everywhere".to_owned() } else { format!("Signed in on {count} of {of} computers") }
-        } else {
-            match (of, count) {
-                (1, 1) => "Signed in".to_owned(),
-                (1, _) => "Not signed in".to_owned(),
-                (_, count) if count == of => "Signed in".to_owned(),
-                _ => format!("Signed in on {count} of {of} computers"),
-            }
+        let words = match (of, count) {
+            (1, 1) => "Signed in".to_owned(),
+            (1, _) => "Not signed in".to_owned(),
+            (_, count) if count == of => "Signed in".to_owned(),
+            _ => format!("Signed in on {count} of {of} computers"),
         };
         card["signedIn"] = json!({ "count": count, "of": of, "words": words });
         card["status"] = json!({ "words": words, "tone": if count == of { "good" } else if refused { "warning" } else { "quiet" } });
@@ -249,75 +241,71 @@ impl Market {
         if offered > 0 {
             actions.push(json!({ "id": "sign-in-all", "title": if offered == 1 { "Sign In on 1 Computer".to_owned() } else { format!("Sign In on All {offered}") }, "count": offered }));
         }
-        if !fleet.before_rows {
-            let dot = |row: &Value| -> (&'static str, String) {
-                let name = row["name"].as_str().unwrap_or_default();
-                let removed = row["removedHere"] == json!(true);
-                let (state, words) = match row["state"].as_str().unwrap_or_default() {
-                    _ if removed => ("away", "Removed there".to_owned()),
-                    "signed-in" => ("signed-in", "Signed in".to_owned()),
-                    "not-signed-in" => ("not-yet", "Not signed in yet".to_owned()),
-                    "signing-in" => ("not-yet", "Signing in".to_owned()),
-                    "refused" => ("refused", "Refused".to_owned()),
-                    "away" => ("away", "Away".to_owned()),
-                    _ => ("problem", row["words"].as_str().unwrap_or_default().to_owned()),
-                };
-                (state, format!("{name} · {words}"))
+        let dot = |row: &Value| -> (&'static str, String) {
+            let name = row["name"].as_str().unwrap_or_default();
+            let removed = row["removedHere"] == json!(true);
+            let (state, words) = match row["state"].as_str().unwrap_or_default() {
+                _ if removed => ("away", "Removed there".to_owned()),
+                "signed-in" => ("signed-in", "Signed in".to_owned()),
+                "not-signed-in" => ("not-yet", "Not signed in yet".to_owned()),
+                "signing-in" => ("not-yet", "Signing in".to_owned()),
+                "refused" => ("refused", "Refused".to_owned()),
+                "away" => ("away", "Away".to_owned()),
+                _ => ("problem", row["words"].as_str().unwrap_or_default().to_owned()),
             };
-            if of > 1 && count < of {
-                if of <= 5 {
-                    card["signedIn"]["dots"] = json!(rows.iter().filter(|row| row["removedHere"] != json!(true)).map(|row| {
-                        let (state, label) = dot(row);
-                        json!({ "computer": row["computer"], "name": row["name"], "state": state, "label": label })
-                    }).collect::<Vec<_>>());
-                } else {
-                    card["signedIn"]["short"] = json!(format!("{count} of {of} computers"));
-                }
+            (state, format!("{name} · {words}"))
+        };
+        if of > 1 && count < of {
+            if of <= 5 {
+                card["signedIn"]["dots"] = json!(rows.iter().filter(|row| row["removedHere"] != json!(true)).map(|row| {
+                    let (state, label) = dot(row);
+                    json!({ "computer": row["computer"], "name": row["name"], "state": state, "label": label })
+                }).collect::<Vec<_>>());
+            } else {
+                card["signedIn"]["short"] = json!(format!("{count} of {of} computers"));
             }
-            if offered > 0 {
-                card["signedIn"]["missing"] = json!(offered);
+        }
+        if offered > 0 {
+            card["signedIn"]["missing"] = json!(offered);
+        }
+        let offer: Vec<&Value> = rows.iter().filter(|row| can(row)).collect();
+        let names: Vec<&str> = offer.iter().map(|row| row["name"].as_str().unwrap_or_default()).collect();
+        let refused_offer = offer.iter().any(|row| row["state"] == json!("refused"));
+        if !offer.is_empty() {
+            let verb = if refused_offer { "Reconnect" } else { "Sign In" };
+            let title = match names.as_slice() {
+                _ if of == 1 => verb.to_owned(),
+                [one] => format!("{verb} on {one}"),
+                several if refused_offer => format!("Reconnect {}", several.len()),
+                several if count == 0 => format!("Sign In on {} Computers", several.len()),
+                several => format!("Sign In on {} More", several.len()),
+            };
+            card["signedIn"]["action"] = json!({ "id": "sign-in-all", "title": title, "count": offer.len() });
+        }
+        if of > 1 && offered > 0 {
+            let mut pick = json!({});
+            if token && !offer.is_empty() {
+                pick["line"] = json!("Paste the token once. It’s saved on each computer you pick, in that computer’s own vault.");
+                pick["field"] = json!({ "id": "token", "title": "Personal access token", "kind": "password" });
+                pick["go"] = json!("Save on {count} Computers");
+                pick["goOne"] = json!("Save on {name}");
+                pick["saving"] = json!("Saving…");
+                pick["checking"] = json!("Checking the token…");
+                pick["savingMany"] = json!("Saving on {count} Computers…");
+                pick["savingOne"] = json!("Saving on {name}…");
+            } else if !offer.is_empty() {
+                pick["line"] = json!("Your browser opens here for each computer you pick, one at a time.");
+                pick["go"] = json!(if refused_offer { "Reconnect {count} Computers" } else { "Sign In on {count} Computers" });
+                pick["goOne"] = json!(if refused_offer { "Reconnect on {name}" } else { "Sign In on {name}" });
             }
-            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-            // (Only what can be started from here: not an older computer's, nor another's token.)
-            let offer: Vec<&Value> = rows.iter().filter(|row| can(row)).collect();
-            let names: Vec<&str> = offer.iter().map(|row| row["name"].as_str().unwrap_or_default()).collect();
-            let refused_offer = offer.iter().any(|row| row["state"] == json!("refused"));
-            if !offer.is_empty() {
-                let verb = if refused_offer { "Reconnect" } else { "Sign In" };
-                let title = match names.as_slice() {
-                    _ if of == 1 => verb.to_owned(),
-                    [one] => format!("{verb} on {one}"),
-                    several if refused_offer => format!("Reconnect {}", several.len()),
-                    several if count == 0 => format!("Sign In on {} Computers", several.len()),
-                    several => format!("Sign In on {} More", several.len()),
-                };
-                card["signedIn"]["action"] = json!({ "id": "sign-in-all", "title": title, "count": offer.len() });
+            let away: Vec<&str> = rows.iter().filter(|row| row["state"] == json!("away") && row["removedHere"] != json!(true)).map(|row| row["name"].as_str().unwrap_or_default()).collect();
+            if !away.is_empty() {
+                pick["later"] = json!(format!("{} more when {} {} back", away.len(), list(&away), if away.len() == 1 { "is" } else { "are" }));
             }
-            if of > 1 && offered > 0 {
-                let mut pick = json!({});
-                if token && !offer.is_empty() {
-                    pick["line"] = json!("Paste the token once. It’s saved on each computer you pick, in that computer’s own vault.");
-                    pick["field"] = json!({ "id": "token", "title": "Personal access token", "kind": "password" });
-                    pick["go"] = json!("Save on {count} Computers");
-                    pick["goOne"] = json!("Save on {name}");
-                    pick["saving"] = json!("Saving…");
-                    pick["checking"] = json!("Checking the token…");
-                    pick["savingMany"] = json!("Saving on {count} Computers…");
-                    pick["savingOne"] = json!("Saving on {name}…");
-                } else if !offer.is_empty() {
-                    pick["line"] = json!("Your browser opens here for each computer you pick, one at a time.");
-                    pick["go"] = json!(if refused_offer { "Reconnect {count} Computers" } else { "Sign In on {count} Computers" });
-                    pick["goOne"] = json!(if refused_offer { "Reconnect on {name}" } else { "Sign In on {name}" });
-                }
-                let away: Vec<&str> = rows.iter().filter(|row| row["state"] == json!("away") && row["removedHere"] != json!(true)).map(|row| row["name"].as_str().unwrap_or_default()).collect();
-                if !away.is_empty() {
-                    pick["later"] = json!(format!("{} more when {} {} back", away.len(), list(&away), if away.len() == 1 { "is" } else { "are" }));
-                }
-                card["pick"] = pick;
-                for row in rows.iter_mut() {
-                    let can = can(row);
-                    row["pick"] = json!({ "ticked": row["state"] == json!("signed-in") || can, "enabled": can });
-                }
+            card["pick"] = pick;
+            for row in rows.iter_mut() {
+                let can = can(row);
+                row["pick"] = json!({ "ticked": row["state"] == json!("signed-in") || can, "enabled": can });
             }
         }
         card["checklistActions"] = json!(actions);
@@ -399,18 +387,6 @@ impl Market {
         if let Some(fleet) = self.fleet.as_mut() {
             fleet.script = Some(script);
         }
-    }
-
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// The box is one from before #5571: rows say the count in words alone.
-    pub fn fleet_before_rows(&mut self) {
-        if let Some(fleet) = self.fleet.as_mut() {
-            fleet.before_rows = true;
-        }
-    }
-
-    pub(super) fn fleet_before_rows_on(&self) -> bool {
-        self.fleet.as_ref().is_some_and(|fleet| fleet.before_rows)
     }
 
     /// Whether the card's row offers something to sign in (the Not Signed In filter).

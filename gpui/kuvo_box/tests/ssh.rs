@@ -118,7 +118,7 @@ fn machine_info(features: Value) -> Value {
 }
 
 fn list() -> Value {
-    json!({ "archivedGroups": [], "at": "4", "full": true, "sessions": { "ses_m": { "kind": "project", "project": "/home/me/site", "directory": "/home/me/site", "created": 1, "updated": 2, "title": "On the machine" } }, "projects": { "/home/me/site": { "updated": 2 } } })
+    json!({ "archivedGroups": [], "unreadSessions": [], "at": "4", "full": true, "sessions": { "ses_m": { "kind": "project", "project": "/home/me/site", "directory": "/home/me/site", "created": 1, "updated": 2, "title": "On the machine" } }, "projects": { "/home/me/site": { "updated": 2, "shown": ["ses_m"], "total": 1 } } })
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_machines_list_is_followed_on_its_line_asked_again() {
     assert_eq!(listing.at(), Some("4"));
 
     // A session made there: the next time its line is asked, the list has it.
-    let made = json!({ "archivedGroups": [], "at": "5", "sessions": { "ses_n": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 3, "updated": 4 } }, "projects": { "/home/me/site": { "updated": 2 } } });
+    let made = json!({ "archivedGroups": [], "unreadSessions": [], "at": "5", "sessions": { "ses_n": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 3, "updated": 4 } }, "projects": { "/home/me/site": { "updated": 2, "shown": ["ses_m"], "total": 1 } } });
     machine.line(&[made]);
     let listing = loop {
         if let ListUpdate::Listing(listing) = follow.next_blocking().unwrap()

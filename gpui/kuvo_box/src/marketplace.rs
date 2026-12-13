@@ -81,9 +81,7 @@ pub struct MarketComputer {
     pub here: bool,
     #[serde(default)]
     pub available: bool,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Whether a local integration can be added there (an older box can't).
-    #[serde(default)]
+    /// Whether a local integration can be added there.
     pub integrations: bool,
 }
 
@@ -167,8 +165,7 @@ pub struct SignInRow {
     #[serde(default, rename = "removedHere")]
     pub removed_here: bool,
     /// Its checkbox on the sheet, where something's missing (#5571): ticked to start with, and
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// whether it can be changed. A box from before says none.
+    /// whether it can be changed.
     #[serde(default)]
     pub pick: Option<Tick>,
     /// The sheet was opened for this computer's sign-in (its row in the Vault, #5638).

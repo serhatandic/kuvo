@@ -40,7 +40,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<ConversationView>, &mut VisualTestCo
 /// The conversation's queue with one message of yours handed to the agent's next step, as its box
 /// lists it.
 fn handed(item: serde_json::Value, view: &Entity<ConversationView>, cx: &mut VisualTestContext) {
-    let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [item] })).unwrap();
+    let queue: Queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": [item] })).unwrap();
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
 }

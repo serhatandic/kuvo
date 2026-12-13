@@ -330,10 +330,6 @@ impl BoxClient {
         self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).gate.clone()
     }
 
-    pub(crate) fn has_fleet_updates(&self) -> bool {
-        self.advertised("update.fleet")
-    }
-
     fn set_gate(&self, gate: Gate, server: u64, features: Vec<String>, beforehand: Beforehand) {
         *self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Capabilities { known: gate.clone(), gate, server, features, beforehand };
     }

@@ -51,16 +51,14 @@ pub struct Ready {
     /// and a client asks again.
     #[serde(default)]
     pub pending: Vec<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The welcome's coding agents, as the box words them (#5629); none from an older box, or
+    /// The welcome's coding agents, as the box words them (#5629); absent
     /// where the agents couldn't be read.
     #[serde(default)]
     pub welcome: Option<Welcome>,
 }
 
 /// The first run's coding agents (`kuvo/setup/ready`'s `welcome`): one row per agent, ready first,
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// every ready one shown (a box before #5653 may fold them: that's not read), the install fold's words, and the card's title, line and way on. A client draws them as sent.
+/// every ready one shown, the install fold's words, and the card's title, line and way on. A client draws them as sent.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Welcome {
     pub title: String,

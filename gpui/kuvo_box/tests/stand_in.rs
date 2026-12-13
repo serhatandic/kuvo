@@ -36,10 +36,10 @@ fn this_macs_box_is_found_by_its_record_and_lists_its_sessions() {
         // (Held a moment first, as a box holds a request: the interim answer is skipped.)
         "kuvo/info" => Answer::Whole { status: 200, body: mac_info(current_features()), interim: true },
         "kuvo/sessions/list" => Answer::json(200, json!({
-            "archivedGroups": [], "needsYou": [], "at": "7",
+            "archivedGroups": [], "unreadSessions": [], "needsYou": [], "at": "7",
             "full": true,
             "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/api", 20.0), "ses_sub": { "kind": "subagent", "directory": "/home/me/web", "created": 1, "updated": 30, "parent": "ses_a" } },
-            "projects": { "/home/me/web": { "name": "Website", "updated": 10, "asking": 0, "working": 0 }, "/home/me/api": { "updated": 20, "asking": 0, "working": 0 } }
+            "projects": { "/home/me/web": { "shown": ["ses_a"], "total": 1, "name": "Website", "updated": 10, "asking": 0, "working": 0 }, "/home/me/api": { "shown": ["ses_b"], "total": 1, "updated": 20, "asking": 0, "working": 0 } }
         })),
         _ => Answer::json(404, json!({"message": "Not found."})),
     });
@@ -149,22 +149,23 @@ fn the_session_list_follows_the_box_and_resumes_where_it_was() {
     let (_home, _serve, client) = this_mac(&stand_in);
     let follow = client.follow_sessions(at_once());
 
-    let projects = json!({ "/home/me/web": { "updated": 20, "asking": 0, "working": 0 } });
-    first.send(json!({ "archivedGroups": [], "needsYou": [], "at": "1", "full": true, "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/web", 20.0) }, "projects": projects }).to_string()).unwrap();
+    let projects = json!({ "/home/me/web": { "shown": ["ses_b", "ses_a"], "total": 2, "updated": 20, "asking": 0, "working": 0 } });
+    first.send(json!({ "archivedGroups": [], "unreadSessions": [], "needsYou": [], "at": "1", "full": true, "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/web", 20.0) }, "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the list") };
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_b", "ses_a"]);
 
     // A change: one renamed and moved to the top, one deleted.
     let mut renamed = session("project", "/home/me/web", 30.0);
     renamed["title"] = json!("Renamed");
-    first.send(json!({ "archivedGroups": [], "needsYou": [], "at": "2", "sessions": { "ses_a": renamed }, "gone": ["ses_b"], "projects": projects }).to_string()).unwrap();
+    let projects = json!({ "/home/me/web": { "shown": ["ses_a"], "total": 1, "updated": 30, "asking": 0, "working": 0 } });
+    first.send(json!({ "archivedGroups": [], "unreadSessions": [], "needsYou": [], "at": "2", "sessions": { "ses_a": renamed }, "gone": ["ses_b"], "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the change") };
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_a"]);
     assert_eq!(listing.facts("ses_a").unwrap().title.as_deref(), Some("Renamed"));
 
     // The list's own stream ends: the box opens it again, and the line goes on.
     drop(first);
-    second.send(json!({ "archivedGroups": [], "needsYou": [], "at": "3", "sessions": { "ses_c": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 1, "updated": 40 } }, "projects": projects }).to_string()).unwrap();
+    second.send(json!({ "archivedGroups": [], "unreadSessions": [], "needsYou": [], "at": "3", "sessions": { "ses_c": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 1, "updated": 40 } }, "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the list again") };
     assert_eq!(listing.sidebar().chats, vec!["ses_c"]);
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_a"]);
@@ -289,7 +290,7 @@ fn a_conversation_on_another_computer_opens_in_one_trip() {
                 assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&computer={computer}"));
                 Answer::json(200, json!({
                     "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] },
-                    "place": "agents", "running": true, "cursor": {},
+                    "workingTitle": "Working…", "place": "agents", "running": true, "cursor": {},
                     "data": [assistant("msg_remote", "From the Mini.", 2.0), user("msg_phone", PHONED, 1.0)],
                     "parts": [{ "id": "msg_phone", "text": PHONED, "parts": { "words": "Hello", "phone": true } }],
                 }))
@@ -335,6 +336,7 @@ fn a_conversation_on_a_computer_thats_away_opens_at_its_last_copy() {
         "kuvo/sessions/ses_codex/open" => {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Answer::json(200, json!({
+                "workingTitle": "Working…",
                 "on": { "id": computer, "name": "Mini", "away": true, "actions": [] },
                 "data": [assistant("msg_kept", "Kept from before.", 2.0)],
                 "away": { "computer": { "id": computer, "name": "Mini" }, "lastSeen": 1.0 },
@@ -545,7 +547,7 @@ fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
     use std::sync::{Arc, Mutex};
 
     for place in [Where::Agents, Where::Engine] {
-        let queued = |first: usize| json!({ "paused": false, "held": [], "items": (first..=3).map(|n| json!({
+        let queued = |first: usize| json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": (first..=3).map(|n| json!({
             "id": format!("msg_user_{n}"), "words": format!("message {n}"), "on": "engine", "delivery": "steer", "held": false, "files": [], "from": null,
         })).collect::<Vec<_>>() });
         let session = "ses_live";
@@ -834,7 +836,7 @@ fn a_box_whose_server_started_again_is_found_at_its_new_place_and_read_again() {
     // It starts again (an update, say): a new process, port and password, and it's an older one.
     let again = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, held(mac_info(json!(["sessions.list"])), &["messages.send"])),
-        _ => Answer::json(200, json!({ "archivedGroups": [], "needsYou": [], "at": "1", "sessions": {}, "projects": {} })),
+        _ => Answer::json(200, json!({ "archivedGroups": [], "unreadSessions": [], "needsYou": [], "at": "1", "sessions": {}, "projects": {} })),
     });
     let second_serve = ServeProcess::start();
     write_record(&app_box(home.path()), second_serve.pid(), again.port, &again.password);
@@ -1264,6 +1266,7 @@ fn a_late_missing_answer_cannot_end_a_new_remote_conversation() {
                 let n = reads.fetch_add(1, Ordering::SeqCst);
                 if matches!(n, 0 | 2) { return gone(); }
                 Answer::json(200, json!({
+                    "workingTitle": "Working…",
                     "on": { "id": owner, "name": "Mini", "away": false, "actions": ["open"] },
                     "place": "agents", "running": n == 1, "parts": [],
                     "data": if n == 1 { vec![] } else { vec![assistant("msg_reply", "Hello from B.", 2.0)] }

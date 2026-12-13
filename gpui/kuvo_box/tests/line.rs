@@ -185,7 +185,7 @@ impl Transport for StandIn {
                     "on": { "id": "peer", "name": "Another Mac", "away": false, "actions": ["open"] } });
             }
             let _ = live.send(format!("{}\n", json!({ "t": name, "d": {
-                "at": state.line, "full": true, "archivedGroups": [], "sessions": sessions,
+                "at": state.line, "full": true, "archivedGroups": [], "unreadSessions": [], "sessions": sessions,
             } })).into_bytes());
         }
         for (route, name) in &state.names {
@@ -202,7 +202,7 @@ impl Transport for StandIn {
             let merged = route == "kuvo/setup/outputs/events?session=ses_root";
             if merged || route == "kuvo/artifacts/events?session=ses_root" {
                 let artifacts = if merged { json!([{
-                    "id": "art_peer", "name": "report.md", "path": "/reports/report.md", "kind": "document",
+                    "id": "art_peer", "name": "report.md", "path": "/reports/report.md", "kind": "document", "shelf": "docs",
                     "type": "text/markdown", "latest": {"n": 1}, "computer": {"id": "mini", "name": "Mac mini"}
                 }]) } else { json!([]) };
                 let _ = live.send(format!("{}\n", json!({ "t": name, "d": { "artifacts": artifacts } })).into_bytes());
@@ -293,7 +293,7 @@ fn the_merged_list_takes_only_the_sessions_changed_where_its_box_says_only_those
     assert!(box_.state().names.contains_key(route), "{:?}", box_.state().names);
 
     // One renamed: only it comes, and the other stays as it was.
-    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "sessions": {
+    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "unreadSessions": [], "sessions": {
         "ses_here": { "kind": "chat", "directory": "/chats", "created": 1, "updated": 3, "title": "Renamed" },
     } }));
     let ListUpdate::Listing(renamed) = follow.next_blocking().unwrap() else { panic!("the list renamed") };
@@ -302,7 +302,7 @@ fn the_merged_list_takes_only_the_sessions_changed_where_its_box_says_only_those
     assert_eq!(renamed.computer_of("ses_peer").unwrap().name, "Another Mac");
 
     // One gone: only it goes.
-    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "gone": ["ses_peer"] }));
+    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "unreadSessions": [], "gone": ["ses_peer"] }));
     let ListUpdate::Listing(left) = follow.next_blocking().unwrap() else { panic!("the list without it") };
     assert_eq!(left.sidebar().chats, ["ses_here"]);
     assert_eq!(left.facts("ses_here").unwrap().title.as_deref(), Some("Renamed"));
@@ -324,7 +324,7 @@ fn the_merged_list_from_a_box_before_row_changes_is_taken_whole_on_every_line() 
     assert!(box_.state().names.contains_key(route), "{:?}", box_.state().names);
 
     // The whole list again, without the other computer's: it's gone, not kept from before.
-    box_.push(route, json!({ "at": "line-0", "full": true, "archivedGroups": [], "sessions": {
+    box_.push(route, json!({ "at": "line-0", "full": true, "archivedGroups": [], "unreadSessions": [], "sessions": {
         "ses_here": { "kind": "chat", "directory": "/chats", "created": 1, "updated": 3, "title": "Renamed" },
     } }));
     let ListUpdate::Listing(whole) = follow.next_blocking().unwrap() else { panic!("the whole list") };

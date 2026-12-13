@@ -214,7 +214,7 @@ fn a_brought_back_picture_comes_back_where_it_still_exists(cx: &mut TestAppConte
 fn yours_waiting_in_the_queue_come_first_newest_first(cx: &mut TestAppContext) {
     let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[yours("msg_a", 10.0, "Make the second one spicier.")]);
     let item = |id: &str, words: &str, from: Option<&str>| json!({ "id": id, "words": words, "files": [], "from": from, "on": "engine", "delivery": "queue", "shownIn": "composer", "held": false });
-    let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [
+    let queue: Queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": [
         item("msg_q1", "Then a dessert.", None),
         item("msg_q2", "Then a drink to go with it.", None),
         item("msg_letter", "A note from another agent.", Some("ses_other")),
@@ -324,7 +324,7 @@ fn a_queued_message_comes_back_with_its_file_and_is_listed_once(cx: &mut TestApp
     let mut message = yours("msg_q", 10.0, "[notes.md] follow these");
     message["attachments"] = json!([{ "name": "notes.md", "kind": "markdown", "path": notes, "uri": uri, "written": { "start": 0, "end": 10 } }]);
     let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
-    let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [
+    let queue: Queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": [
         { "id": "msg_q", "words": "[notes.md] follow these", "files": ["notes.md"], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "attached": [{ "uri": uri, "name": "notes.md" }] },
     ] }))
     .unwrap();
