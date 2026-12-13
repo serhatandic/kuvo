@@ -13,7 +13,6 @@ const SESSION: &str = "ses_releases";
 fn remote() -> (BoxClient, Conversation) {
     let here = StandIn::at(Replies::Never, NOW);
     here.share_setup_lists();
-    here.enable_delivery();
     here.move_bot("bot_release", "devbox");
     here.set_elsewhere_session("bot_release", SESSION);
     let there = here.peer_box("key_devbox").unwrap();

@@ -456,12 +456,6 @@ pub struct Workspace {
     waiting_unconfirmed: bool,
     queue_badge_open_pending: bool,
     queue_waiting: Option<usize>,
-    queue_badge_loaded: bool,
-    queue_badge_items: Vec<kuvo_box::work_queue::Item>,
-    /// Every Needs you item's last change, as the box counted them (not only the listed ones).
-    queue_badge_needs_you: Option<Vec<i64>>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The rail's count as the box keeps it (`counts.badge`, #5622); none from a box from before it.
     queue_badge_said: Option<usize>,
     /// How many times the box is being told the Work Queue was opened: no count until it's read
     /// again after the last.
@@ -597,15 +591,6 @@ impl Workspace {
                 bots.update(cx, |bots, cx| bots.refresh_after_move(cx));
             }
         }));
-        for (_, view) in &areas {
-            area_subscriptions.push(cx.subscribe(view, |this: &mut Workspace, _, said: &areas::QueueDelivered, cx| {
-                match &said.0 {
-                    Some(said) => this.take_queue_badge(said.clone(), false, cx),
-                    None if this.queue_seen_telling == 0 => { this.queue_badge_open_pending = false; cx.notify(); }
-                    None => {}
-                }
-            }));
-        }
         if let Some(view) = areas.iter().find(|(area, _)| *area == Area::Queue).map(|(_, view)| view) {
             area_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
         }
@@ -801,9 +786,6 @@ impl Workspace {
             waiting_unconfirmed: false,
             queue_badge_open_pending: false,
             queue_waiting: None,
-            queue_badge_loaded: false,
-            queue_badge_items: Vec::new(),
-            queue_badge_needs_you: None,
             queue_badge_said: None,
             queue_seen_telling: 0,
             queue_badge_task: None,
@@ -997,7 +979,7 @@ impl Workspace {
                 Err(error) => kuvo_box::ConversationUpdate::Failed(error),
             };
             let asks = client.asks(session).unwrap_or_default();
-            let queue = view.read(cx).composer().read(cx).delivery_box().map_or_else(|| client.queue(session), |delivery| delivery.queue(session)).unwrap_or_default();
+            let queue = view.read(cx).composer().read(cx).delivery_box().queue(session).unwrap_or_default();
             view.update(cx, |view, cx| {
                 view.take(update, cx);
                 view.take_asks(asks, cx);
@@ -2949,9 +2931,7 @@ impl Workspace {
 
     fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ComposerEvent::Started { session, project, written, files, sent, first, computer, .. } => {
-                // What the box said of what was written (or why it didn't go) goes to the new
-                // conversation's own composer; the landing one is left empty.
+            ComposerEvent::Started { session, project, files, first, computer, .. } => {
                 self.started.insert(session.clone(), project.clone());
                 if let Some(computer) = computer {
                     self.started_on.insert(session.clone(), computer.clone());
@@ -2959,11 +2939,7 @@ impl Workspace {
                 let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
                 let composer = self.composer_on(session, client, computer.clone(), window, cx);
                 composer.update(cx, |composer, cx| {
-                    if let Some(sent) = sent {
-                        composer.take_sent(written, files.clone(), sent.clone(), cx);
-                    } else {
-                        composer.queue_first(session, first.clone(), files.clone(), cx);
-                    }
+                    composer.queue_first(session, first.clone(), files.clone(), cx);
                 });
                 // Opened, unless you've gone to another conversation meanwhile, or started
                 // writing the next one.
@@ -3649,24 +3625,8 @@ impl Workspace {
         &self.sidebar_toggle_focus
     }
 
-    /// Opens `area`, its sidebar shown; Sessions comes back to the conversation (or landing view)
-    /// it showed.
-    fn queue_computer(&self) -> String {
-        if self.client.here() { return "nearest".into(); }
-        self.switching.as_ref().and_then(|switching| switching.shown.clone()).unwrap_or_else(|| "nearest".into())
-    }
-
-    fn queue_needs_you_count(&self) -> usize {
-        if self.queue_badge_loaded { crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), None) }
-        else { self.queue_waiting.unwrap_or(0) }
-    }
-
-    /// The Work Queue opened: the box that keeps its count is told (#5622), and its count is read
-    /// again once it's been told. False where the box doesn't keep it.
-    fn queue_seen(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.client.advertises("work-queue.badge") {
-            return false;
-        }
+    /// Tell the box the queue opened, then read its count again.
+    fn queue_opened(&mut self, cx: &mut Context<Self>) {
         self.queue_badge_open_pending = true;
         self.queue_seen_telling += 1;
         let client = self.client.clone();
@@ -3674,7 +3634,7 @@ impl Workspace {
             client.work_queue_seen().ok();
             self.queue_seen_telling -= 1;
             self.read_queue_badge(cx);
-            return true;
+            return;
         }
         cx.spawn(async move |this, cx| {
             let told = client.clone();
@@ -3686,54 +3646,21 @@ impl Workspace {
             .ok();
         })
         .detach();
-        true
     }
 
-    fn queue_opened(&mut self, cx: &mut Context<Self>) {
-        if self.queue_seen(cx) {
-            return;
-        }
-        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't keep the rail's count: this app keeps when the Work
-        // Queue was opened, and counts. Goes once every box says `work-queue.badge`.
-        let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-        crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
-        self.queue_badge_open_pending = true;
-    }
-
-    /// A view of the queue, read by the rail (`own`: the latest of its own reads, which takes the
-    /// place of any before it) or by the Work Queue's list.
-    fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, own: bool, cx: &mut Context<Self>) {
+    fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, cx: &mut Context<Self>) {
         // The box's count, from the rail's own reads alone: a list read from before the box was told
         // the Work Queue was opened would bring back what it no longer counts.
-        if said.counts.badge.is_some() {
-            if own && self.queue_seen_telling == 0 {
-                self.queue_badge_said = said.counts.badge;
-                self.queue_badge_open_pending = false;
-                cx.notify();
-            }
-            return;
-        }
-        self.queue_badge_said = None;
-        self.queue_badge_loaded = true;
-        self.queue_badge_items = said.items;
-        self.queue_badge_needs_you = said.counts.needs_you_at;
-        if self.queue_badge_open_pending {
+        if self.queue_seen_telling == 0 {
+            self.queue_badge_said = said.counts.badge;
             self.queue_badge_open_pending = false;
-            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-            crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
-    pub fn queue_badge(&self, cx: &App) -> usize {
+    pub fn queue_badge(&self) -> usize {
         if self.queue_badge_open_pending { return 0; }
-        if let Some(badge) = self.queue_badge_said { return badge; }
-        let yours = crate::yours::now(cx);
-        if !self.queue_badge_loaded {
-            return crate::yours::queue_count_badge(self.queue_waiting.unwrap_or(0), yours.queue_opened_count.get(&self.queue_computer()).copied());
-        }
-        let opened = yours.queue_last_opened.get(&self.queue_computer()).copied();
-        crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), opened)
+        self.queue_badge_said.unwrap_or_default()
     }
 
     pub(crate) fn open_queue_reference(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3956,10 +3883,7 @@ impl Workspace {
             self.show_area(area, window, cx);
             return;
         }
-        if area == Area::Queue && !self.queue_seen(cx) {
-            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-            crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
-        }
+        if area == Area::Queue { self.queue_opened(cx); }
         self.toggle_sidebar(window, cx);
     }
 
@@ -4118,7 +4042,7 @@ impl Workspace {
         let client = self.client.clone();
         if !self.live {
             match client.work_queue_view() {
-                Ok(said) => self.take_queue_badge(said, true, cx),
+                Ok(said) => self.take_queue_badge(said, cx),
                 Err(_) => self.queue_badge_open_pending = false,
             }
         } else {
@@ -4126,7 +4050,7 @@ impl Workspace {
                 let read = cx.background_executor().spawn(async move { client.work_queue_view() }).await;
                 this.update(cx, |this, cx| {
                     match read {
-                        Ok(said) => this.take_queue_badge(said, true, cx),
+                        Ok(said) => this.take_queue_badge(said, cx),
                         Err(_) => this.queue_badge_open_pending = false,
                     }
                 }).ok();
@@ -4153,12 +4077,8 @@ impl Workspace {
             cx.notify();
         }
         if let Ok(waiting) = &read {
-            // Waiting has counts, not item stamps. The first delivery is a baseline;
-            // only a changed queue count warrants an off-screen read for new items.
             let previous = self.queue_waiting.replace(waiting.queue);
-            // (Where the box keeps the rail's count, it's read at once too; and again once the box
-            // answers after it couldn't, as what it kept may have changed meanwhile.)
-            if previous.is_some_and(|count| count != waiting.queue) || ((previous.is_none() || recovered) && self.client.advertises("work-queue.badge")) {
+            if previous != Some(waiting.queue) || recovered {
                 self.read_queue_badge(cx);
             }
         }

@@ -273,23 +273,6 @@ impl Navigation {
                 })
                 .expect("Help sign-in button moved or disappeared");
         nav.parent_labels.insert("Sign In".into(), sign_in);
-        // The current box advertises marketplace.integrations. That client branch
-        // uses section_label's literal; the enum's "Apps" is the legacy label.
-        let market = parse(root, &format!("{APP}/marketplace.rs"));
-        for item in &market.items {
-            if let Item::Impl(i) = item {
-                for method in &i.items {
-                    if let syn::ImplItem::Fn(f) = method
-                        && f.sig.ident == "section_label"
-                        && let Some(syn::Stmt::Expr(Expr::If(branch), _)) = f.block.stmts.last()
-                        && let Some(syn::Stmt::Expr(e, _)) = branch.then_branch.stmts.last()
-                        && let Some(label) = lit(e)
-                    {
-                        nav.market.insert("Apps".into(), label);
-                    }
-                }
-            }
-        }
         for (key, value) in &nav.market {
             nav.parent_labels.insert(key.clone(), value.clone());
         }
@@ -411,9 +394,7 @@ impl Navigation {
             return self.settings(&id, false);
         }
         if let Some(file) = source.strip_prefix(&format!("{SETTINGS}/")) {
-            // A section the app draws elsewhere (`ELSEWHERE`) isn't drawn from the box's words with a
-            // current box: its servers' page (and its sign-in) shows only for an older one, which
-            // has no one Integrations list; skills and archived sessions are drawn by the app.
+            // Servers, skills and archived sessions are drawn elsewhere in the app.
             let own = file.trim_end_matches(".rs").replace('_', "-");
             if self
                 .elsewhere
@@ -527,8 +508,6 @@ impl Navigation {
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
             ("settings/sign_in.rs", _) => &["{account}", "Sign In"],
             ("marketplace.rs", "app_sheet") => &["Apps", "{app}"],
-            // (Add Integration's own words, where the box doesn't give them.)
-            ("marketplace.rs", "default") => &["Apps"],
             ("marketplace.rs", "agent_sheet") => &["Agents", "{agent}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Skills", "{skill}"],
             _ => &[],
@@ -602,12 +581,13 @@ impl Scanner<'_> {
 
     fn emit(&mut self, label: String, kind: &str, span: Span) {
         let mut platforms = self.platforms.clone();
-        let mut keywords =
-            if self.source.ends_with("/marketplace.rs") && self.function == "section_label" {
-                vec!["apps".into(), "connected apps".into()]
-            } else {
-                Vec::new()
-            };
+        let mut keywords = Vec::new();
+        if self.source.ends_with("/marketplace.rs")
+            && self.function == "label"
+            && self.nav.market.get("Apps") == Some(&label)
+        {
+            keywords.extend([String::from("apps"), String::from("connected apps")]);
+        }
         // Marketplace used to call its ready-made bots Agents. Keep that search
         // local to this page so coding agents elsewhere retain their own paths.
         if self.source.ends_with("/marketplace.rs")
@@ -854,40 +834,6 @@ fn automatic(condition: &Expr) -> Option<bool> {
         _ => None,
     }
 }
-/// Which of an `if`'s branches a current box can show in Marketplace (then, else), where its
-/// condition is whether the box lists integrations as one (`chips`, `integrations()`) or has Your
-/// Servers open (`servers_open()`, only for an older one). Another part joined by `&&` leaves the
-/// else branch for the rest.
-fn current_box(condition: &Expr) -> Option<(bool, bool)> {
-    fn newer(e: &Expr) -> Option<bool> {
-        match e {
-            Expr::Unary(not) if matches!(not.op, syn::UnOp::Not(_)) => newer(&not.expr).map(|b| !b),
-            Expr::Paren(p) => newer(&p.expr),
-            Expr::Let(l) => newer(&l.expr),
-            Expr::Path(p) if p.path.is_ident("chips") => Some(true),
-            Expr::MethodCall(m) => match m.method.to_string().as_str() {
-                "integrations" => Some(true),
-                "servers_open" => Some(false),
-                _ => m
-                    .args
-                    .iter()
-                    .find_map(|arg| match arg {
-                        Expr::Closure(c) => newer(&c.body),
-                        other => newer(other),
-                    })
-                    .or_else(|| newer(&m.receiver)),
-            },
-            _ => None,
-        }
-    }
-    match condition {
-        Expr::Binary(both) if matches!(both.op, syn::BinOp::And(_)) => {
-            newer(&both.left).or_else(|| newer(&both.right)).map(|then| (then, true))
-        }
-        other => newer(other).map(|then| (then, !then)),
-    }
-}
-
 fn cfg_condition(e: &Expr) -> Option<Meta> {
     let Expr::Macro(m) = e else { return None };
     if !m.mac.path.is_ident("cfg") {
@@ -999,26 +945,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
             return;
         }
-        if self.source.ends_with("/marketplace.rs")
-            && self.function == "section_label"
-            && let Some(syn::Stmt::Expr(e, _)) = node.then_branch.stmts.last()
-            && let Some(label) = lit(e)
-        {
-            self.emit(label, "section", e.span());
-        }
-        // Marketplace drawn for an older box (no one Integrations list: Your Servers, its own
-        // header) is out of the map: every computer runs its own current Kuvo.
-        if self.source.ends_with("/marketplace.rs")
-            && let Some((then, otherwise)) = current_box(&node.cond)
-        {
-            if then {
-                self.visit_block(&node.then_branch);
-            }
-            if otherwise && let Some((_, other)) = &node.else_branch {
-                self.visit_expr(other);
-            }
-            return;
-        }
         if let Some(cfg) = cfg_condition(&node.cond) {
             let old = self.platforms.clone();
             self.platforms.retain(|s| permitted(&cfg, s) != Some(false));
@@ -1054,9 +980,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
             if by_area || by_market || by_panel {
                 if let Some(label) = lit(&arm.body) {
-                    if !(by_market && name_of(&arm.pat).as_deref() == Some("Apps")) {
-                        self.emit(label, "page", arm.body.span());
-                    }
+                    self.emit(label, "page", arm.body.span());
                 }
             }
             self.with_attrs(&arm.attrs, |this| this.visit_expr(&arm.body));

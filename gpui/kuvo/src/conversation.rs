@@ -407,7 +407,7 @@ impl ConversationView {
             let updates = asks.updates().clone();
             view._asks_follow = Some(asks);
             // What waits its turn, now and as it changes.
-            let queue = view.composer.read(cx).delivery_box().map_or_else(|| client.follow_queue(&session), |delivery| delivery.follow_queue(&session));
+            let queue = view.composer.read(cx).delivery_box().follow_queue(&session);
             let queued = queue.updates().clone();
             view._queue_follow = Some(queue);
             view.tasks.push(cx.spawn(async move |this, cx| {
@@ -1030,44 +1030,18 @@ impl ConversationView {
     /// What the queue over the composer draws of its box's: every message waiting but those
     /// handed to the agent for its next step (the conversation draws those).
     fn queue_items(&self) -> Vec<&Item> {
-        self.queued().iter().filter(|item| !self.for_next_step(item)).collect()
+        self.queued().iter().filter(|item| item.shown_in.as_deref() == Some("composer")).collect()
     }
 
-    /// Its box edits a waiting message in place (`queue.edit`): one sent while the agent works is
-    /// drawn in the conversation until the agent has it, wherever it waits, and Edit changes it there.
-    fn edits_in_place(&self) -> bool {
-        self.client.advertises(kuvo_box::queue::EDIT_FEATURE)
-    }
-
-    /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// (A box from before draws only those in the agent's own line there.)
-    fn for_next_step(&self, item: &Item) -> bool {
-        match item.shown_in.as_deref() {
-            Some(shown) => shown == "conversation",
-            // COMPAT(2027-03-11): a box before `shownIn` (as the app's stand-in plays it) doesn't say where a waiting message is drawn.
-            None if self.edits_in_place() => !item.is_queued() && !item.held,
-            None => item.is_for_next_step(),
-        }
-    }
-
-    /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// files in the composer, to save back in its place. A box from before takes it out to send
-    /// again, as Edit did.
+    /// Edit a waiting message without taking it out of its queue.
     pub fn edit_waiting(&mut self, item: String, queued: bool, cx: &mut Context<Self>) {
-        if !self.edits_in_place() {
-            return self.unqueue(item, true, cx);
-        }
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned().filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE));
+        let delivery = self.composer.read(cx).delivery_box().clone();
         let id = item.clone();
         let open = move || {
-            if let Some(delivery) = delivery {
-                match delivery.open(&session, &id) {
-                    Err(not) if not.elsewhere() => {}
-                    opened => return opened,
-                }
+            match delivery.open(&session, &id) {
+                Err(not) if not.elsewhere() => {}
+                opened => return opened,
             }
             client.open_queued(&session, &id)
         };
@@ -1099,12 +1073,11 @@ impl ConversationView {
         let offer = self.client.sending_offer();
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
-            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && outgoing.interruption().is_none() && !listed.contains(outgoing.id.as_str()))
+            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !listed.contains(outgoing.id.as_str()))
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
-                // (None from a box before it said so: `old_offered`.)
                 actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
@@ -1144,15 +1117,15 @@ impl ConversationView {
         let mut drawn: Vec<(Entry, u64)> = mine.iter()
             .filter(|outgoing| !outgoing.arrived && !present.contains(outgoing.id.as_str()))
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
-                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
+                Some(item) if item.shown_in.as_deref() == Some("conversation") => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
                 Some(_) => None,
                 // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
-                None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
+                None if outgoing.is_queued() && outgoing.failed.is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
-        let elsewhere = |item: &&Item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
+        let elsewhere = |item: &&Item| item.shown_in.as_deref() == Some("conversation") && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
         // Another agent's, for its next step: drawn as every message from another agent is, from
         // it (#5631), never as if you wrote it.
         drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
@@ -1170,38 +1143,25 @@ impl ConversationView {
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
-                let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
-                let files = match &item.attachments {
-                    // (As its box says them: each with its kind and size, its pictures as pictures.)
-                    Some(said) => {
-                        let mut left: Vec<&kuvo_box::pictures::Picture> = pictures.iter().collect();
-                        let mut files: Vec<Carried> = said.iter()
-                            .map(|each| {
-                                let picture = (each.kind == kuvo_box::attachments::TileKind::Picture)
-                                    .then(|| left.iter().position(|picture| picture.name.as_deref() == Some(each.name.as_str())))
-                                    .flatten()
-                                    .map(|at| left.remove(at));
-                                let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
-                                Carried { name: each.name.clone(), how, said: each.tile(), uri: each.uri.clone().flatten() }
-                            })
-                            .collect();
-                        // (A picture its box keeps that it didn't name: still shown.)
-                        files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
-                        files
-                    }
-                    // COMPAT(2027-03-11): a box before #5557 (as the app's stand-in plays it) says only their names. Goes once every box says
-                    // `attachments`.
-                    None => pictures
-                        .iter()
-                        .map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone())))
-                        .chain(item.files.iter().filter(|name| !shown.contains(name.as_str())).map(|name| Carried::new(name.clone(), How::Bare { size: None })))
-                        .collect(),
-                };
+                let said = item.attachments.as_deref().unwrap_or_default();
+                let mut left: Vec<&kuvo_box::pictures::Picture> = pictures.iter().collect();
+                let mut files: Vec<Carried> = said.iter()
+                    .map(|each| {
+                        let picture = (each.kind == kuvo_box::attachments::TileKind::Picture)
+                            .then(|| left.iter().position(|picture| picture.name.as_deref() == Some(each.name.as_str())))
+                            .flatten()
+                            .map(|at| left.remove(at));
+                        let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
+                        Carried { name: each.name.clone(), how, said: each.tile(), uri: each.uri.clone().flatten() }
+                    })
+                    .collect();
+                // (A picture its box keeps that it didn't name: still shown.)
+                files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
-                failed: None, interruption: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
+                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
         if let Some(editing) = self.composer.read(cx).editing_id() {
@@ -1296,20 +1256,18 @@ impl ConversationView {
         let arriving = self.pending_queued(cx).iter().any(|outgoing| outgoing.id == item);
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
-        let delivery = composer.read(cx).delivery_box().cloned();
+        let delivery = composer.read(cx).delivery_box().clone();
         // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
         // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
         // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
-        let heard = delivery.as_ref().map_or(&client, |delivery| &delivery.client).clone();
+        let heard = delivery.client.clone();
         cx.spawn(async move |this, cx| {
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
                 let delivery = delivery.clone();
                 let result = cx.background_executor().spawn(async move {
-                    if let Some(delivery) = delivery {
-                        let outcome = delivery.remove(&session_id, &item_id, receipt.as_deref());
-                        if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-                    }
+                    let outcome = delivery.remove(&session_id, &item_id, receipt.as_deref());
+                    if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
                     reader.remove_queued_with_receipt(&session_id, &item_id, receipt.as_deref(), arriving)
                 }).await;
                 let Err(error) = &result else { break result };
@@ -1334,10 +1292,8 @@ impl ConversationView {
                         let (ack, session, item_id, token) = (client.clone(), session.clone(), item.clone(), receipt.clone());
                         let delivery = delivery.clone();
                         let acked = cx.background_executor().spawn(async move {
-                            if let Some(delivery) = delivery {
-                                let outcome = delivery.acknowledge_removal(&session, &item_id, &token);
-                                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-                            }
+                            let outcome = delivery.acknowledge_removal(&session, &item_id, &token);
+                            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
                             ack.acknowledge_queued_removal(&session, &item_id, &token)
                         }).await;
                         match acked {
@@ -1366,7 +1322,7 @@ impl ConversationView {
                 }
                 // (Read again at once where nothing follows it: tests and shots.)
                 if !this.live
-                    && let Ok(queue) = this.composer.read(cx).delivery_box().map_or_else(|| this.client.queue(&this.session), |delivery| delivery.queue(&this.session))
+                    && let Ok(queue) = this.composer.read(cx).delivery_box().queue(&this.session)
                 {
                     this.take_queue(queue, cx);
                 }
@@ -1379,12 +1335,10 @@ impl ConversationView {
     /// Steer: a queued message to the agent at its next step, its run going on.
     pub fn steer_queued(&mut self, item: String, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned();
+        let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            if let Some(delivery) = delivery {
-                let outcome = delivery.change(&session, &item, false);
-                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            }
+            let outcome = delivery.change(&session, &item, false);
+            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
             client.steer_queued(&session, &item)
         }, "It couldn’t be steered in", cx);
     }
@@ -1392,12 +1346,10 @@ impl ConversationView {
     /// Send Now: a waiting message to the agent right away, the step under way stopped for it.
     pub fn send_queued_now(&mut self, item: String, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned();
+        let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            if let Some(delivery) = delivery {
-                let outcome = delivery.change(&session, &item, true);
-                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            }
+            let outcome = delivery.change(&session, &item, true);
+            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
             client.send_queued_now(&session, &item)
         }, "It couldn’t be sent now", cx);
     }
@@ -1486,7 +1438,7 @@ impl ConversationView {
             this.update(cx, |this, cx| {
                 // (Read again at once where nothing follows it: tests and shots.)
                 if !this.live
-                    && let Ok(queue) = this.composer.read(cx).delivery_box().map_or_else(|| this.client.queue(&this.session), |delivery| delivery.queue(&this.session))
+                    && let Ok(queue) = this.composer.read(cx).delivery_box().queue(&this.session)
                 {
                     this.take_queue(queue, cx);
                 }
@@ -2458,17 +2410,7 @@ impl ConversationView {
         let c = cx.theme().colors.clone();
         let running = self.running;
         // What's said over the queue now, as its box says it for whether the conversation runs.
-        let bar = match &self.queue.bar {
-            Some(bar) => bar.now(running).clone(),
-            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't word a paused queue: held after Stop, it says so
-            // and offers Resume while nothing runs. Goes once every box says `bar`.
-            None if self.queue.paused && !running => kuvo_box::queue::Offered {
-                line: self.queue.line.is_none().then(|| "Queue paused".to_owned()),
-                go: Some(kuvo_box::queue::Action { id: "resume".into(), title: "Resume".into(), tooltip: Some("Send the waiting messages, one after another".into()) }),
-                menu: Vec::new(),
-            },
-            None => kuvo_box::queue::Offered::default(),
-        };
+        let bar = self.queue.bar.as_ref().map(|bar| bar.now(running).clone()).unwrap_or_default();
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();
@@ -2512,10 +2454,7 @@ impl ConversationView {
             };
             // What's offered on it now, as its box says for whether the conversation runs: its
             // way on, a line, and the rest in its menu.
-            let offered = match &item.actions {
-                Some(actions) => actions.now(running).clone(),
-                None => old_offered(item, running),
-            };
+            let offered = item.actions.as_ref().map(|actions| actions.now(running).clone()).unwrap_or_default();
             // (None where the box offers no main action.)
             let go_steers = offered.go.as_ref().is_some_and(|go| go.id == "steer");
             let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
@@ -2689,37 +2628,13 @@ impl ConversationView {
     }
 }
 
-/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before `actions` (as the app's stand-in plays it),
-/// or one before `sendingOffer`, for a message of yours on its way. Steer while the run
-/// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
-/// held on the box goes as Send Now sends it.
-fn old_offered(item: &Item, running: bool) -> kuvo_box::queue::Offered {
-    use kuvo_box::queue::{Action, Offered};
-    let action = |id: &str, title: &str, tooltip: Option<&str>| Action { id: id.into(), title: title.into(), tooltip: tooltip.map(str::to_owned) };
-    let steered = !item.is_queued() && !item.is_on_box();
-    let steers = running && item.is_queued() && !item.is_on_box();
-    let go = match (running, steers) {
-        (true, true) => action("steer", "Steer", Some("Steer: the agent takes this at its next step, without waiting for the run to end")),
-        (true, false) => action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this")),
-        (false, _) => action("now", "Send", Some("Send it now")),
-    };
-    let mut menu = Vec::new();
-    if steers {
-        menu.push(action("steer", "Steer", None));
-    }
-    menu.push(action("now", "Send Now", None));
-    if item.is_yours() {
-        menu.push(action("edit", "Edit", None));
-    }
-    menu.push(action("remove", "Remove", None));
-    Offered { line: (running && steered).then(|| "At its next step".to_owned()), go: Some(go), menu }
-}
-
 /// `session`'s conversation as its box has it now, read at once (no follow): for shots and tests,
 /// handed to [`ConversationView::take`] as a follow would hand it.
 #[cfg(feature = "stand-in")]
 pub fn read_now(client: &BoxClient, session: &str) -> kuvo_box::Result<kuvo_box::Conversation> {
-    kuvo_box::follow::read_at_once(client, session)
+    let mut conversation = kuvo_box::follow::read_at_once(client, session)?;
+    conversation.working_title = Some("Working…".into());
+    Ok(conversation)
 }
 
 impl Render for ConversationView {

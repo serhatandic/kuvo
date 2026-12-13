@@ -14,7 +14,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::accounts::said;
-use kuvo_box::work_queue::{Event, Item, ItemChange, Note, Whole, Who};
+use kuvo_box::work_queue::{Item, ItemChange, Note, Whole, Who};
 use kuvo_ui::{
     ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, NavRow, StyledType, TypeSize,
     button::{Button, ButtonSize, ButtonStyle},
@@ -89,15 +89,6 @@ pub enum Entry {
     Comment { ix: usize, note: Note, replies: Vec<Note> },
 }
 
-impl Entry {
-    fn at(&self) -> f64 {
-        match self {
-            Entry::Happened { at, .. } => *at,
-            Entry::Comment { note, .. } => note.at,
-        }
-    }
-}
-
 fn who(by: &Who) -> String {
     if by.user { "You".into() } else { by.name.clone().unwrap_or_else(|| "Someone".into()) }
 }
@@ -126,101 +117,20 @@ impl QueueView {
     pub fn activity(&self) -> Vec<Entry> {
         let Some(whole) = self.whole() else { return Vec::new() };
         // As the box says it, in its order (#5622).
-        if let Some(said) = &whole.activity {
-            // (A comment by its id: one deleted here meanwhile isn't drawn.)
-            let note = |id: &str| whole.notes.iter().position(|note| note.id.as_deref() == Some(id));
-            return said
-                .iter()
-                .filter_map(|entry| match (&entry.words, &entry.note) {
-                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone(), when: entry.at_words.clone() }),
-                    (None, Some(id)) => {
-                        let ix = note(id)?;
-                        let replies = entry.replies.iter().filter_map(|reply| note(reply)).map(|at| whole.notes[at].clone()).collect();
-                        Some(Entry::Comment { ix, note: whole.notes[ix].clone(), replies })
-                    }
-                    (None, None) => None,
-                })
-                .collect();
-        }
-        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) sends an item's events, not their words: this app words them
-        // and puts its comments among them. Goes once every box says `activity`.
-        let mut entries = Vec::new();
-        if whole.item.created.at > 0. {
-            entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)), when: whole.item.created.at_words.clone() });
-        }
-        entries.extend(whole.events.iter().filter_map(|event| Some(Entry::Happened { at: event.at, words: self.event_words(event, whole)?, when: event.at_words.clone() })));
-        let answered = |note: &Note| note.reply_to.is_some_and(|at| whole.notes.iter().any(|each| each.at == at && each.reply_to.is_none()));
-        for (ix, note) in whole.notes.iter().enumerate().filter(|(_, note)| !answered(note)) {
-            let replies = whole.notes.iter().filter(|reply| reply.reply_to == Some(note.at) && note.reply_to.is_none()).cloned().collect();
-            entries.push(Entry::Comment { ix, note: note.clone(), replies });
-        }
-        entries.sort_by(|a, b| a.at().total_cmp(&b.at()));
-        entries
-    }
-
-    fn item_words(&self, id: &str, whole: &Whole) -> String {
-        let named = |number: Option<u64>, title: &str| number.map_or_else(|| title.to_owned(), |number| format!("#{number}"));
-        whole.relations.iter().find(|relation| relation.id == id).map(|relation| named(relation.number, &relation.title))
-            .or_else(|| self.queue().and_then(|said| said.items.iter().find(|item| item.id == id)).map(|item| named(item.number, &item.title)))
-            .unwrap_or_else(|| "an item".into())
-    }
-
-    /// An event in words, as the box names what it changed; none for one that says nothing.
-    fn event_words(&self, event: &Event, whole: &Whole) -> Option<String> {
-        let by = who(&event.by);
-        let status = |id: &Option<String>| id.as_deref().map(|id| self.status_name(id).unwrap_or_else(|| id.to_owned())).unwrap_or_default();
-        let said = match event.kind.as_str() {
-            "moved" if event.from == event.to => return None,
-            "moved" => format!("moved it from {} to {}", status(&event.from), status(&event.to)),
-            "done" => "marked it Done".into(),
-            "edited" => {
-                let parts: Vec<String> = event.fields.iter().filter_map(|field| self.edit_words(field, event)).collect();
-                if parts.is_empty() { return None; }
-                parts.join(", ")
-            }
-            "related" => {
-                let other = self.item_words(event.item.as_deref()?, whole);
-                match event.relation.as_deref() {
-                    Some("parent-of") => format!("added {other} as a sub-item"),
-                    Some("sub-of") => format!("made it a sub-item of {other}"),
-                    Some(kind) => format!("linked {other} ({})", relation_words(kind).to_lowercase()),
-                    None => format!("linked {other}"),
+        // (A comment by its id: one deleted here meanwhile isn't drawn.)
+        let note = |id: &str| whole.notes.iter().position(|note| note.id.as_deref() == Some(id));
+        whole.activity
+            .iter()
+            .filter_map(|entry| match (&entry.words, &entry.note) {
+                (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone(), when: entry.at_words.clone() }),
+                (None, Some(id)) => {
+                    let ix = note(id)?;
+                    let replies = entry.replies.iter().filter_map(|reply| note(reply)).map(|at| whole.notes[at].clone()).collect();
+                    Some(Entry::Comment { ix, note: whole.notes[ix].clone(), replies })
                 }
-            }
-            "unrelated" => format!("took the link to {} off", self.item_words(event.item.as_deref()?, whole)),
-            "started" => "started working on it".into(),
-            "stopped" => "stopped working on it".into(),
-            "linked" => "linked a session to it".into(),
-            "handed" => "handed it on".into(),
-            "deleted" => "deleted it".into(),
-            "note-edited" => "edited a comment".into(),
-            "note-deleted" => "deleted a comment".into(),
-            "restored" => "brought it back".into(),
-            other => other.replace('-', " "),
-        };
-        Some(format!("{by} {said}"))
-    }
-
-    fn edit_words(&self, field: &str, event: &Event) -> Option<String> {
-        let value = event.values.get(field);
-        let unset = value.is_none_or(serde_json::Value::is_null);
-        Some(match field {
-            "title" => "renamed it".into(),
-            "body" => "changed the description".into(),
-            "priority" if unset => "took its priority off".into(),
-            "priority" => format!("set priority to {}", value?.as_str().map(|id| self.priority_name(id).unwrap_or_else(|| id.to_owned()))?),
-            "labels" if unset => "took its labels off".into(),
-            "labels" => {
-                let names: Vec<String> = value?.as_array()?.iter().filter_map(|id| id.as_str()).map(|id| self.label(id).map_or_else(|| id.to_owned(), |label| label.name.clone())).collect();
-                format!("set labels to {}", names.join(", "))
-            }
-            "assignee" if unset => "unassigned it".into(),
-            "assignee" => format!("assigned it to {}", value?["name"].as_str().filter(|name| !name.is_empty()).or(value?["id"].as_str())?),
-            "due" if unset => "took its due day off".into(),
-            "due" => format!("set the due day to {}", crate::time::due_words(value?.as_str()?, &self.today(0))),
-            "sessions" | "progress" => return None,
-            other => format!("changed its {other}"),
-        })
+                (None, None) => None,
+            })
+            .collect()
     }
 
     /// The items the page walks: the list it was opened from, else the item's status group, in
@@ -765,13 +675,7 @@ impl QueueView {
             None
         };
         // The box's main button (Mark Done), as it says it (#5622); the rest are in the menu.
-        let said = self.whole().filter(|whole| whole.activity.is_some()).map(|whole| whole.finish.clone().map(|finish| (finish.status, finish.title)));
-        let finish = said.unwrap_or_else(|| {
-            // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't say it: the first closed status, as this app
-            // words it. Goes once every box says `finish`.
-            let mut closing = if item.can.close { self.closing("") } else { Vec::new() };
-            (!closing.is_empty()).then(|| closing.remove(0)).filter(|(id, _)| *id != item.status).map(|(id, name)| (id, format!("Mark {name}")))
-        });
+        let finish = self.whole().and_then(|whole| whole.finish.clone()).map(|finish| (finish.status, finish.title));
         let status = |id: &str| Act::Set { item: item.id.clone(), change: Box::new(ItemChange { status: Some(id.to_owned()), ..ItemChange::default() }) };
         div()
             .debug_selector(|| "item-head".into())

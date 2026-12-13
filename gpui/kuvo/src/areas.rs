@@ -214,10 +214,6 @@ struct FollowedDuringRead {
     newer_than_read: bool,
 }
 
-
-
-pub struct QueueDelivered(pub Option<QueueSaid>);
-impl EventEmitter<QueueDelivered> for AreaView {}
 impl EventEmitter<Picked> for AreaView {}
 impl EventEmitter<Go> for AreaView {}
 
@@ -813,7 +809,6 @@ impl AreaView {
             }
             Read::Queue(queue) => {
                 self.reachability = Reachability::of(&queue);
-                cx.emit(QueueDelivered(queue.as_ref().as_ref().ok().cloned()));
                 // Its computer can't say it now (as while it starts): loading, what was read before
                 // not shown as now (nor its counts), and read again in a moment; else what was
                 // read, or kept.

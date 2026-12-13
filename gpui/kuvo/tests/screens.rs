@@ -8,7 +8,7 @@
 //! a clock or another thread.
 
 use gpui::{AppContext as _, Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
-use kuvo::composer::{Composer, Models};
+use kuvo::composer::Composer;
 use kuvo::conversation::read_now;
 use kuvo::entries::Entry;
 use kuvo::stand_in::{Replies, StandIn};
@@ -160,17 +160,15 @@ fn a_model_that_cant_run_keeps_the_message_saying_why(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let composer = open_session(&workspace, "ses_limits", cx);
-    let state: ModelState = serde_json::from_value(json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "signIn", "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model.", "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Anthropic" } })).unwrap();
-    composer.update(cx, |composer, cx| composer.take_models(Models { state: Some(state), ..Models::default() }, cx));
-
+    stand_in.set_model_state("ses_limits", json!({ "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "name": "Claude Opus 5.5", "runs": false, "missing": "signIn", "account": { "id": "anthropic", "name": "Anthropic" }, "refusal": "Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model.", "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Anthropic" } }));
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
     cx.simulate_input("Use Redis");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").is_empty());
-    let (text, error) = typed(&composer, cx);
-    assert_eq!(text, "Use Redis");
-    // In its box's words, as they are.
-    assert_eq!(error.as_deref(), Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."))));
 }
 
 #[gpui::test]
@@ -317,7 +315,14 @@ fn an_earlier_page_that_starts_a_group_keeps_the_readers_place(cx: &mut TestAppC
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     open_session(&workspace, "ses_signup", cx);
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
-    let step = |id: &str, at: f64, content: serde_json::Value| json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 1.0 }, "content": content });
+    let step = |id: &str, at: f64, content: serde_json::Value| {
+        let mut row = json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 1.0 }, "content": content });
+        if id != "c" {
+            let parts = if id == "a" { vec![1] } else { vec![0, 1] };
+            row["metadata"]["kuvo"]["stepGroups"] = json!([{ "key": "a#1", "parts": parts, "line": "Read 3 files" }]);
+        }
+        row
+    };
     let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": file } } });
     let words: String = (0..40).map(|n| format!("Line {n} of what it found.\n\n")).collect();
     let messages = |list: serde_json::Value| -> Vec<Message> {
@@ -354,8 +359,11 @@ fn a_running_step_is_the_only_sign_of_work(cx: &mut TestAppContext) {
     let shell = |id: &str, status: &str| json!({ "type": "tool", "id": id, "name": "bash", "state": { "status": status, "input": { "command": "npm test" } } });
     let show = |content: serde_json::Value, cx: &mut VisualTestContext| {
         let step = json!({ "type": "assistant", "id": "s1", "time": { "created": 10.0 }, "content": content });
-        let messages: Vec<Message> = serde_json::from_value(json!([step])).unwrap();
+        let mut page = json!({ "data": [step] });
+        kuvo_box::queue::word_turns(&mut page);
+        let messages: Vec<Message> = serde_json::from_value(page["data"].take()).unwrap();
         let mut conversation = kuvo_box::Conversation::new("ses_signup", Where::Engine);
+        conversation.working_title = Some("Working…".into());
         conversation.catch_up(messages, None, &[], Some(true));
         view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
         cx.run_until_parked();
@@ -479,7 +487,7 @@ fn a_draft_stays_with_its_conversation(cx: &mut TestAppContext) {
 fn a_new_session_whose_message_didnt_go_opens_with_it_and_why(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    stand_in.fail_sends();
+    stand_in.refuse_sends("The engine refused this message.");
     let field = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Add a health check route");
@@ -488,7 +496,8 @@ fn a_new_session_whose_message_didnt_go_opens_with_it_and_why(cx: &mut TestAppCo
     let opened = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the new session opens");
     assert!(opened.starts_with("ses_new"));
     let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
-    assert_eq!(typed(&composer, cx), ("Add a health check route".to_owned(), Some("The engine isn't answering. Try again in a moment.".to_owned())));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Add a health check route" && message.failed.as_deref() == Some("The engine refused this message."))));
 }
 
 #[gpui::test]
@@ -561,7 +570,8 @@ fn a_model_that_changed_elsewhere_is_read_again(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").is_empty());
-    assert_eq!(typed(&composer, cx).1.as_deref(), Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Use Redis" && message.failed.as_deref() == Some("Claude Opus 5.5 needs a sign-in to Anthropic: sign in, or choose another model."))));
 }
 
 #[gpui::test]
@@ -740,7 +750,8 @@ fn a_key_meant_for_an_ask_answered_elsewhere_doesnt_answer_the_one_that_takes_it
 
     // The first is answered on the phone: the second takes its place, and a Return meant for the
     // first, pressed as it does, answers nothing.
-    let asks: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": [second] })).unwrap();
+    stand_in.set_asks("ses_limits", vec![second]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
     view.update(cx, |view, cx| view.take_asks(asks, cx));
     assert!(!card.read_with(cx, |card, cx| card.takes_keys(cx)));
     cx.simulate_keystrokes("enter");
@@ -1289,6 +1300,7 @@ fn a_vault_this_app_cant_answer_says_where_to_and_leaves_the_composer(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut vault = kuvo::stand_in::vault_ask();
     vault["choices"] = json!([]);
+    vault["keys"] = json!({});
     vault["note"] = json!("Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.");
     stand_in.set_asks("ses_limits", vec![vault]);
     let (workspace, cx) = open(cx, stand_in.clone());
@@ -1421,10 +1433,10 @@ fn a_conversations_model_waits_to_be_changed_until_its_known_where_it_runs(cx: &
 }
 
 #[gpui::test]
-fn a_new_session_whose_message_didnt_go_while_you_were_elsewhere_is_marked(cx: &mut TestAppContext) {
+fn a_new_session_keeps_its_refused_message_while_you_are_elsewhere(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    stand_in.fail_sends();
+    stand_in.refuse_sends("The engine refused this message.");
     let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
     let field = landing.read_with(cx, |composer, _| composer.field().clone());
     field.update(cx, |field, cx| field.set_text("Add a health check route", cx));
@@ -1435,11 +1447,10 @@ fn a_new_session_whose_message_didnt_go_while_you_were_elsewhere_is_marked(cx: &
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_recipes".to_owned()), "you stay where you went");
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
     let started = client.session_list(None).unwrap().sessions.into_keys().find(|id| id.starts_with("ses_new")).expect("it was started");
-    assert!(workspace.read_with(cx, |workspace, _| workspace.is_unsent(&started)));
-    // Opened, what didn't go is there, with why; the mark goes.
+    // Opened, what didn't go is there, with why.
     let composer = open_session(&workspace, &started, cx);
-    assert!(!workspace.read_with(cx, |workspace, _| workspace.is_unsent(&started)));
-    assert_eq!(typed(&composer, cx), ("Add a health check route".to_owned(), Some("The engine isn't answering. Try again in a moment.".to_owned())));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Add a health check route" && message.failed.as_deref() == Some("The engine refused this message."))));
 }
 
 #[gpui::test]
@@ -1663,7 +1674,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     // Its box holds it for the agent's next step: it stays where it is, saying so, never moved to
     // the queue over the composer.
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(working.clone()), cx));
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     assert!(bounds(cx, "at-next-step").is_some());
     assert!(bounds(cx, &format!("queued-{id}")).is_none(), "not in the queue too");
@@ -1681,7 +1692,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let other = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap()["id"].as_str().unwrap().to_owned();
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": other, "words": "And the timer", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": other, "words": "And the timer", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     let remove = bounds(cx, &format!("remove-waiting-{other}")).expect("Remove");
     cx.simulate_click(remove.center(), Modifiers::default());
@@ -2161,16 +2172,18 @@ fn the_queue_shows_what_waits_and_a_message_taken_back_comes_to_the_composer(cx:
     assert!(bounds(cx, "queue").is_some());
     assert!(bounds(cx, "queued-msg_q1").is_some() && bounds(cx, "queued-msg_q2").is_some());
 
-    // Edit: taken out of the queue, its words back in the composer to change.
+    // Edit keeps the message in place while its words are in the composer.
     click(cx, "queue-more-msg_q2");
     assert!(bounds(cx, "menu-item-Edit").is_none(), "another agent's letter can't be edited");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     click(cx, "queue-more-msg_q1");
     click(cx, "menu-item-Edit");
-    assert_eq!(stand_in.seen_at("DELETE", "kuvo/sessions/ses_signup/queue/msg_q1").len(), 1);
+    assert!(bounds(cx, "editing-msg_q1").is_some());
     assert_eq!(typed(&composer, cx).0, "Then do the same for the password field: keep it, and say what's wrong with it");
-    assert!(bounds(cx, "queued-msg_q1").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "remove-msg_q1");
 
     // Remove: gone, and the queue with it once nothing waits.
     let remove = bounds(cx, "remove-msg_q2").expect("Remove");
@@ -2312,32 +2325,6 @@ fn whats_offered_is_read_in_the_conversations_folder(cx: &mut TestAppContext) {
     assert_eq!(folders(&stand_in), vec![Some("/Users/sam/Projects/website".to_owned()), None], "a chat: the box's own lists");
 }
 
-/// A model gone: what's written comes back to the composer, whatever it starts with ("!" and "/"
-/// included: they're words for the agent like any other), and a warning row (the Notice) says why
-/// in its box's words. Nothing is sent.
-#[gpui::test]
-fn with_its_model_gone_what_you_write_comes_back_with_a_notice_saying_why(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let composer = open_session(&workspace, "ses_limits", cx);
-    let gone: ModelState = serde_json::from_value(json!({ "model": { "providerID": "openai", "id": "gpt-4" }, "runs": false, "missing": "gone", "refusal": "gpt-4 is no longer available: choose another model.", "choose": true, "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } })).unwrap();
-    composer.update(cx, |composer, cx| composer.take_models(Models { state: Some(gone), ..Models::default() }, cx));
-
-    for text in ["Use Redis", "!ls", "/goal ship it"] {
-        cx.simulate_keystrokes("cmd-a backspace");
-        cx.simulate_input(text);
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(typed(&composer, cx).0, text, "kept");
-        // Said under the composer, or on the field, in its box's words, as a Notice row.
-        let said = composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string())).or_else(|| typed(&composer, cx).1);
-        assert_eq!(said.as_deref(), Some("gpt-4 is no longer available: choose another model."), "{text}");
-        assert!(bounds(cx, "field-error").or_else(|| bounds(cx, "composer-note")).is_some(), "drawn as a Notice: {text}");
-        assert!(bounds(cx, "field-error-icon").or_else(|| bounds(cx, "composer-note-icon")).is_some(), "with its warning mark: {text}");
-    }
-    assert!(stand_in.seen().iter().all(|seen| !(seen.method == "POST" && (seen.path.ends_with("/send") || seen.path.contains("/typed") || seen.path.ends_with("/shell")))));
-}
-
 /// A conversation's composer follows its folder as the box's list has it: what's offered is read
 /// there (a conversation moved, or one opened before the list knew it).
 #[gpui::test]
@@ -2407,8 +2394,8 @@ fn attachments_go_with_a_send_and_stay_when_a_new_session_send_fails(cx: &mut Te
     let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
     let landing_field = landing.read_with(cx, |composer, _| composer.field().clone());
 
-    // Target::New: failed plain send after start_session restores both text and files.
-    stand_in.fail_sends();
+    // A refused first draft keeps its words and files together for Edit.
+    stand_in.refuse_sends("The engine refused this message.");
     workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.focus(&landing_field.focus_handle(cx), cx));
@@ -2417,8 +2404,8 @@ fn attachments_go_with_a_send_and_stay_when_a_new_session_send_fails(cx: &mut Te
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let failed_composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
-    assert_eq!(typed(&failed_composer, cx), ("Check this file".to_owned(), Some("The engine isn't answering. Try again in a moment.".to_owned())));
-    assert_eq!(failed_composer.read_with(cx, |composer, _| composer.attached().to_vec()), std::slice::from_ref(&note), "failed send on Target::New restores files");
+    assert!(failed_composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Check this file" && message.failed.is_some() && message.files == [note.clone()])));
 
     std::fs::remove_dir_all(&folder).ok();
 }
@@ -2522,20 +2509,16 @@ fn pictures_shown_after_a_command_open_in_the_viewer(cx: &mut TestAppContext) {
 
 /// A subagent's line under its conversation spins only while its box says it's at work (#5606):
 /// one only holding a command it left running is `running` and not at work, so it neither spins
-/// nor is listed under its conversation unless that's open (where it shows still). A box from
-/// before `atWork` is drawn as it was, by `running`.
+/// nor is listed under its conversation unless that's open (where it shows still).
 #[gpui::test]
 fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_facts("ses_signup", |facts| facts["subagents"] = json!(["ses_sub"]));
-    let at_work = |at_work: Option<bool>| move |facts: &mut serde_json::Value| {
+    let at_work = |at_work: bool| move |facts: &mut serde_json::Value| {
         facts["running"] = json!(true);
-        match at_work {
-            Some(at_work) => facts["atWork"] = json!(at_work),
-            None => { facts.as_object_mut().unwrap().remove("atWork"); }
-        }
+        facts["atWork"] = json!(at_work);
     };
-    stand_in.set_facts("ses_sub", at_work(Some(true)));
+    stand_in.set_facts("ses_sub", at_work(true));
     let (workspace, cx) = open(cx, stand_in.clone());
     let again = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
         workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
@@ -2544,7 +2527,7 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     assert!(bounds(cx, "spin-subagent-ses_sub").is_some(), "at work: it spins under its conversation");
 
     // Only holding a command it left running: not at work, so not listed.
-    stand_in.set_facts("ses_sub", at_work(Some(false)));
+    stand_in.set_facts("ses_sub", at_work(false));
     again(&workspace, cx);
     assert!(bounds(cx, "session-subagent-ses_sub").is_none(), "not at work: not listed under a closed conversation");
     // Its conversation open: listed with the others, and still.
@@ -2552,11 +2535,6 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(bounds(cx, "session-subagent-ses_sub").is_some());
     assert!(bounds(cx, "spin-subagent-ses_sub").is_none(), "it doesn't spin for a command it only left running");
-
-    // A box from before `atWork`: as it was drawn, by `running`.
-    stand_in.set_facts("ses_sub", at_work(None));
-    again(&workspace, cx);
-    assert!(bounds(cx, "spin-subagent-ses_sub").is_some());
 }
 
 #[gpui::test]

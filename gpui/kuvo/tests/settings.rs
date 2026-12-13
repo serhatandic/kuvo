@@ -2379,7 +2379,7 @@ fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
     assert_eq!(stand_in.with_vault(|vault| vault.shown.len()), 1);
 }
 
-/// A token shown while the page under it is read again, with its tab or by itself: it stays as long
+/// A token shown while its tab is read again stays as long
 /// as its row keeps the same token, and its sheet goes once the row is signed out elsewhere or keeps
 /// another. A sheet with nothing to show goes with its row too.
 #[gpui::test]
@@ -2391,52 +2391,48 @@ fn a_shown_token_goes_once_the_page_read_again_no_longer_keeps_it(cx: &mut TestA
         kuvo::bind_keys(cx);
     });
     const KEPT: &str = "integration-github-here-key";
-    for whole in [true, false] {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.show_vault();
-        stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
-        let client = BoxClient::new(stand_in.clone());
-        let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
-            settings: cx.new(|cx| if whole { SettingsView::new(client, false, cx) } else { SettingsView::one_section(client, false, "vault", cx) }),
-        });
-        cx.simulate_resize(size(px(1280.), px(4000.)));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        let read_again = |cx: &mut VisualTestContext| {
-            view.update(cx, |view, cx| view.shown(cx));
-            park(cx);
-        };
-        let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
-        let show = |cx: &mut VisualTestContext| {
-            click(cx, &format!("row-{KEPT}"));
-            click(cx, "settings-form-token-show");
-        };
-        if whole {
-            view.update(cx, |view, cx| view.set_place("box//vault", cx));
-        }
-        read_again(cx);
-        show(cx);
-        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
-        // Another computer's signed out: this one's row is as it was.
-        stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
-        read_again(cx);
-        assert!(!shown(cx, "row-integration-sentry-lokum-key"), "whole: {whole}");
-        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
-        // Kept as another now.
-        stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
-        read_again(cx);
-        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
-        show(cx);
-        assert_eq!(token(cx), Some(json!("stand-in-token-another000")), "whole: {whole}");
-        // Signed out elsewhere.
-        stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
-        read_again(cx);
-        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
-        click(cx, "row-integration-github-hetzner-key");
-        assert!(shown(cx, "settings-form"));
-        stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
-        read_again(cx);
-        assert!(!shown(cx, "settings-form"), "whole: {whole}");
-    }
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let client = BoxClient::new(stand_in.clone());
+    let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
+        settings: cx.new(|cx| SettingsView::new(client, false, cx)),
+    });
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = host.read_with(cx, |host, _| host.settings.clone());
+    let read_again = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.shown(cx));
+        park(cx);
+    };
+    let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
+    let show = |cx: &mut VisualTestContext| {
+        click(cx, &format!("row-{KEPT}"));
+        click(cx, "settings-form-token-show");
+    };
+    view.update(cx, |view, cx| view.set_place("box//vault", cx));
+    read_again(cx);
+    show(cx);
+    assert_eq!(token(cx), Some(json!("stand-in-token-github0000")));
+    // Another computer's signed out: this one's row is as it was.
+    stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
+    read_again(cx);
+    assert!(!shown(cx, "row-integration-sentry-lokum-key"));
+    assert_eq!(token(cx), Some(json!("stand-in-token-github0000")));
+    // Kept as another now.
+    stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
+    read_again(cx);
+    assert!(token(cx).is_none() && !shown(cx, "settings-form"));
+    show(cx);
+    assert_eq!(token(cx), Some(json!("stand-in-token-another000")));
+    // Signed out elsewhere.
+    stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
+    read_again(cx);
+    assert!(token(cx).is_none() && !shown(cx, "settings-form"));
+    click(cx, "row-integration-github-hetzner-key");
+    assert!(shown(cx, "settings-form"));
+    stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
+    read_again(cx);
+    assert!(!shown(cx, "settings-form"));
 }
 
 /// Touch ID (or the computer's password) asked for and not given: the token isn't read.

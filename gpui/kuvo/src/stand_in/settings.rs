@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 
 pub mod agents;
-pub mod mcp;
 mod pages;
 pub mod tabs;
 pub use pages::DIAGNOSTICS;
@@ -101,8 +100,6 @@ pub struct Settings {
     pub pages_down: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
-    /// Its MCP servers (`kuvo/settings/mcp`), listed once it's on.
-    pub mcp: mcp::Mcp,
     /// Its Agents section (`kuvo/settings/agents`), listed once it's on.
     pub agent_settings: agents::Agents,
     /// Its Vault (`kuvo/settings/vault`), listed once it's on.
@@ -356,7 +353,6 @@ impl Default for Settings {
             analytics_before_note: false,
             pages_down: false,
             computer: Computer::default(),
-            mcp: mcp::Mcp::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),
         }
