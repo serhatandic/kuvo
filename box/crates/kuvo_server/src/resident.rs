@@ -9,6 +9,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use kuvo_os::process::ProcessIdentity;
 use kuvo_protocol::version::SERVE_RECORD_VERSION;
 use kuvo_store::{files, locks::OwnedLock};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,11 @@ pub struct ServeRecord {
     pub kept: bool,
     pub started_at: u64,
     pub generation: uuid::Uuid,
+    /// When the process that published this started, as `ProcessIdentity` says it: with `pid`, that
+    /// very process and never one given its number later. None from a release before it, or where
+    /// the system didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_identity: Option<String>,
 }
 
 pub struct Resident {
@@ -78,6 +84,13 @@ impl Resident {
         if stopped(&run).await? {
             return Ok(None);
         }
+        // (A resident that can't be told by it still serves; it's only never taken up unrecorded.)
+        let start_identity = ProcessIdentity::read(std::process::id())
+            .unwrap_or_else(|error| {
+                eprintln!("Reading when this box started: {error}");
+                None
+            })
+            .map(|identity| identity.start_identity);
         let record = ServeRecord {
             format_version: SERVE_RECORD_VERSION,
             pid: std::process::id(),
@@ -89,6 +102,7 @@ impl Resident {
             kept: false,
             started_at,
             generation: uuid::Uuid::new_v4(),
+            start_identity,
         };
         let resident = Self {
             record,

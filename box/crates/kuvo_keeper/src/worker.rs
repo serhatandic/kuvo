@@ -56,6 +56,66 @@ impl Worker {
         }))
     }
 
+    /// The resident that holds this home without a record, as one is whose keeper died while starting
+    /// it: the process is there before its record can be. It runs in a session of its own and keeps
+    /// the home's lock, so no other can start beside it. It's kept, and recorded, only where this
+    /// home's discovery record names that very process, by its number and its start (a number alone
+    /// may be another home's box by now), it's the one named in the resident lock, and it serves
+    /// this home from its own release. A record without a start, from an earlier release, names no process
+    /// for certain: nothing is kept by it. (On Windows a resident ends with its keeper's job.)
+    #[cfg(unix)]
+    pub fn adopt_unrecorded(home: &Path, record: &Path) -> io::Result<Option<Self>> {
+        let run = home.join("run");
+        let Some((pid, start)) =
+            files::read_state::<kuvo_server::ServeRecord>(&run.join("serve.json"))?
+                .and_then(|serve| Some((serve.pid, serve.start_identity?)))
+        else {
+            return Ok(None);
+        };
+        let holder = format!("owner-{pid}-");
+        let holds = match fs::read_dir(run.join(".client-owner")) {
+            Ok(mut entries) => entries.any(|entry| {
+                entry.is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with(&holder))
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if !holds {
+            return Ok(None);
+        }
+        let root = home.canonicalize()?;
+        let mut release = None;
+        let adopted = AdoptedProcess::open(
+            pid,
+            Some(&start),
+            |program| {
+                release = program
+                    .canonicalize()
+                    .ok()
+                    .and_then(|program| release_of(&root, &program));
+                release.is_some()
+            },
+            None,
+        )?;
+        let (Some(process), Some(release)) = (adopted, release) else {
+            return Ok(None);
+        };
+        let serves = process
+            .identity()
+            .command_line()?
+            .is_some_and(|line| line.args().get(1).is_some_and(|verb| verb == "serve"));
+        // Another home can run this same release. Even the PID and start match if its
+        // discovery record and lock were copied together.
+        if !serves || !process.identity().launched_for(home)? {
+            return Ok(None);
+        }
+        write_record(record, &release, process.identity(), job_name())?;
+        Ok(Some(Self {
+            release,
+            process: Process::Adopted(process),
+        }))
+    }
+
     pub fn start(
         home: &Path,
         record: &Path,
@@ -95,14 +155,9 @@ impl Worker {
             .open(home.join("run/serve.log"))?;
         launch.stdout = Stdio::File(log.try_clone()?);
         launch.stderr = Stdio::File(log);
-        let job = format!("kuvo-resident-{}", uuid::Uuid::new_v4());
+        let job = job_name();
         let mut child = launch.spawn_resident(&job)?;
-        let bytes = serde_json::to_vec(&Record {
-            release: release.to_string(),
-            identity: child.identity().clone(),
-            job,
-        })?;
-        files::write_secret(record, &bytes)?;
+        write_record(record, &release, child.identity(), job)?;
         if cfg!(unix) {
             child.leave_running_on_drop();
         }
@@ -185,6 +240,37 @@ impl Worker {
         .map_err(io::Error::other)?;
         result.and_then(|()| files::remove_file_synced(&request))
     }
+}
+
+fn job_name() -> String {
+    format!("kuvo-resident-{}", uuid::Uuid::new_v4())
+}
+
+fn write_record(
+    record: &Path,
+    release: &Release,
+    identity: &ProcessIdentity,
+    job: String,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(&Record {
+        release: release.to_string(),
+        identity: identity.clone(),
+        job,
+    })?;
+    files::write_secret(record, &bytes)
+}
+
+/// The release of the home at `root` whose box `program` is (both with their links resolved).
+#[cfg(unix)]
+fn release_of(root: &Path, program: &Path) -> Option<Release> {
+    let release: Release = program
+        .strip_prefix(root)
+        .ok()?
+        .parent()?
+        .to_str()?
+        .parse()
+        .ok()?;
+    (release.executable(root) == program).then_some(release)
 }
 
 /// How long a resident has to stop by itself before it's killed. A healthy one stops within a few

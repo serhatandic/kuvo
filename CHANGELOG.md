@@ -55,6 +55,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A long run of steps in a conversation keeps one row with the right count while new steps come in and as you scroll up to earlier ones.
 - A project from a Windows computer that has no name of its own shows its folder's name in the sidebar, not its whole path.
 - Deleting a conversation also removes the agent's own earlier copies of it, left from when it started fresh. One another conversation uses stays.
+- An update interrupted just as the new version starts is finished when Kuvo starts again. Before, it could be undone while the new version went on running.
 
 - A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
 
@@ -73,6 +74,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer can’t be shown here, and says which one keeps it. If the integration is signed out while its token is open, it closes.
 - When Kuvo takes several minutes to start on a computer, agents at work there still get their Kuvo tools once it’s ready.
+- A computer whose copy of the Work Queue had fallen out of step catches up as soon as your main computer restarts, and isn't counted as having a change it doesn't have.
 - When a connected service can't list its tools for a moment, agents get them back once it answers, without you changing anything.
 - New Folder… is now also there when you add another computer’s folder in Create Project, and when you choose a folder as you set up Kuvo. The folder is made on that computer and opens, ready to use.
 - The Work Queue's Owner filter lists you, your bots and coding agents once each, not every session. Choosing a bot also finds the items its sessions worked on.

@@ -111,6 +111,20 @@ async fn one_resident_owns_both_listeners_and_replaces_only_its_discovery_record
     let first = Running::start(home.path(), Registry::new().build(LineTiming::default())).await;
     assert_eq!(first.record.format_version, 1);
     assert_eq!(first.record.pid, std::process::id());
+    let this = kuvo_os::process::ProcessIdentity::read(std::process::id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.record.start_identity, Some(this.start_identity));
+    // One from a release before it said so is still read.
+    let mut earlier = json!(first.record);
+    earlier
+        .as_object_mut()
+        .unwrap()
+        .remove("startIdentity")
+        .unwrap();
+    let earlier: ServeRecord = serde_json::from_value(earlier).unwrap();
+    assert_eq!(earlier.start_identity, None);
+    assert_eq!(earlier.generation, first.record.generation);
     assert!(!first.record.kept);
     assert!(first.record.started_at > 0);
     assert_eq!(first.record.password.len(), 48);
