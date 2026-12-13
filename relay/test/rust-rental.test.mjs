@@ -598,9 +598,6 @@ test('a session started, a message sent and a bot moved to a sleeping sandbox ea
     for(const [file,value] of [['directory',workspace],['session',lead],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
   });
   const {main,guest,machine,setup,key,row}=pair;
-  // Its agent's models known there, as on a sandbox that has run before (read when it wakes), so
-  // the session runs on the lead's model and takes the message that follows.
-  write(path.join(guest.home,'run','agents','grok','catalogs','grok-cli.json'),fs.readFileSync(path.join(main.home,'run','agents','grok','catalogs','grok-cli.json'),'utf8'));
   const tool=(name,args,timeout=150000)=>main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},timeout);
   let shown;
   const asleep=()=>until(async()=>machine.state==='archived'&&!guest.running()&&(shown=await row())?.reach==='away',()=>`the sandbox went to sleep: ${JSON.stringify({state:machine.state,running:!!guest.running(),row:{reach:shown?.reach,title:shown?.title,sandbox:shown?.sandbox,away:shown?.away}})}`,90000,300);
@@ -633,8 +630,13 @@ test('a session started, a message sent and a bot moved to a sleeping sandbox ea
     const heard=()=>guest.agents.prompts().filter(text=>text.includes('A message while it sleeps')).length;
     await until(()=>heard()>=1,'the held message reached the sandbox agent',120000,200);
 
-    // The bot moved there while it sleeps: offered, woken, moved once.
+    // The sender knows it arrived: asleep again, the main's own receipt says it's in.
     await asleep();
+    const outcome=await main.ask('GET',`kuvo/sessions/${made[0].id}/submissions/${encodeURIComponent([setup,key,message].join('.'))}`);
+    assert.equal(outcome.status,200,outcome.text);
+    assert.deepEqual(outcome.json.outcomes.map(row=>[row.submission,row.status]),[[[setup,key,message].join('.'),'committed']],outcome.text);
+
+    // The bot moved there while it sleeps: offered, woken, moved once.
     const places=await main.ask('GET',`kuvo/moves/places?kind=bot&id=${bot}`);
     assert.equal(places.status,200,places.text);
     assert.equal(places.json.places.find(place=>place.key===key)?.ok,true,places.text);

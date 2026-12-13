@@ -142,6 +142,10 @@ impl ModelAccount {
     }
 }
 
+/// The model id of a coding agent's conversation where none is chosen for it, and its agent picks
+/// its own: what one starts on before its agent has listed its models on that computer.
+const AGENT_PICKS: &str = "default";
+
 pub struct AgentModel {
     pub provider: String,
     pub id: String,
@@ -198,6 +202,9 @@ impl AgentCatalog {
         let account = self
             .account(&wanted.provider)
             .filter(|account| account.runs())?;
+        if wanted.id == AGENT_PICKS {
+            return Some(wanted);
+        }
         let models = || {
             self.models
                 .iter()
@@ -235,7 +242,9 @@ impl AgentCatalog {
             Some(account) if account.removed => (name, Some(Missing::Removed(account))),
             Some(account) if !account.installed => (name, Some(Missing::Install(account))),
             Some(account) if !account.signed_in => (name, Some(Missing::SignIn(account))),
-            Some(_) if listed.is_some() => (name, None),
+            // (Or on the model its agent picks itself, as one started before its agent had listed
+            // its models here: never gone once they're listed.)
+            Some(_) if listed.is_some() || model.id == AGENT_PICKS => (name, None),
             // Signed in with none listed, or only its agent's usual ones, or from an agent
             // that can't say its list is all it runs: one missing may still run.
             Some(account) if self.unavailable.contains(&model.provider) || !self.complete(account) => return None,
@@ -441,5 +450,27 @@ mod tests {
         assert_eq!(said["account"], json!({ "id": "grok-cli", "name": "Grok", "shortName": "Grok" }));
         assert_eq!(said["refusal"], "Grok was removed from this computer: add it back to use Grok 5, or choose another model.");
         assert_eq!(said["action"], json!({ "do": "add", "label": "Add Back", "help": "Add Grok back" }));
+    }
+
+    /// A conversation started on the model its agent picks itself, before the agent had listed its
+    /// models on that computer (one just woken for it), still runs once they're listed, its next
+    /// message taken rather than refused as on a model that's gone.
+    #[test]
+    fn the_model_an_agent_picks_itself_runs_once_its_models_are_listed() {
+        let account = ModelAccount {
+            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
+            label: None, signed_in_as: None, plan: None, installed: true, signed_in: true, complete: true, removed: false,
+        };
+        let listed = AgentModel {
+            provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],
+            default_effort: None, speeds: vec![], hidden: false, retiring: false, provisional: false,
+        };
+        let catalog = AgentCatalog { accounts: vec![account], models: vec![listed], unavailable: vec![], generations: BTreeMap::new() };
+        let picks = ModelRef { provider: "grok-cli".into(), id: "default".into(), variant: None };
+        assert_eq!(catalog.readiness(&picks, None).unwrap()["runs"], true);
+        assert_eq!(catalog.starting(picks.clone()).map(|model| model.id), Some("default".into()));
+        // One that really is gone still says so.
+        let gone = ModelRef { provider: "grok-cli".into(), id: "grok-3".into(), variant: None };
+        assert_eq!(catalog.readiness(&gone, None).unwrap()["missing"], "gone");
     }
 }

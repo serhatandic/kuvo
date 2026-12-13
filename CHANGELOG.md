@@ -11,6 +11,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
+- A session started on a sleeping sandbox, or a chat or bot moved there, wakes it and goes once it's ready, instead of failing as away or waiting a minute to try again. A message to a conversation started on a computer that had just woken is no longer refused as if its model were gone.
 - A paused or ended sandbox shows as away in the sidebar, instead of as ready to wake.
 - A sandbox waits as long idle before it sleeps as its plan says; before, it was always fifteen minutes.
 - A sandbox from Kuvo can be your main computer, so the Work Queue and your account keep working while your other computers sleep. When its plan ends, it hands the main role to one of your own computers as soon as one is on; a plan you cancelled hands it over in the last half hour, while the sandbox still runs, and if a plan ends suddenly, the sandbox is started once, only to hand it over, when one of your computers comes back.

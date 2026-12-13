@@ -313,6 +313,8 @@ enum Answers {
     LegacyMove,
     /// Another conflict whose words happen to be the old move refusal's words.
     OtherConflict,
+    /// It answered, refusing the message and giving it back (as a computer whose model is gone).
+    Refuses,
 }
 
 /// The conversation's computer, answering each try as it's told (the last answer from then on),
@@ -430,6 +432,10 @@ impl crate::SessionOwnership for Answering {
                     body: json!({ "message": "This record is held while its owner changes." }),
                 }),
                 Answers::Custody => Err(crate::Unanswered::Custody),
+                Answers::Refuses => Ok(crate::OwnedReply {
+                    status: 200,
+                    body: json!({ "answer": { "error": "Not taken.", "restore": { "text": "Back" } } }),
+                }),
                 Answers::Never => std::future::pending().await,
                 Answers::Takes => {
                     self.took.fetch_add(1, Ordering::SeqCst);
@@ -868,6 +874,26 @@ async fn a_sleeping_computers_held_messages_all_reach_custody_in_order() {
         let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
         assert_eq!(receipt["status"], "pending");
     }
+}
+
+/// A message held in custody for a sleeping computer, which refused it once awake: the refusal
+/// reaches this computer's receipt (asked again, the computer gives its kept answer), never left
+/// as still on its way.
+#[tokio::test]
+async fn a_refusal_after_custody_reaches_the_sender() {
+    let other = Answering::new(&[Answers::Custody, Answers::Refuses]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let operation = hold(&dispatcher, "msg_custodyNo", "Refused later").await;
+    until_asked(&other, 1).await;
+    let receipt = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+            if receipt["status"] != "pending" { return receipt }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("the refusal reached the sender");
+    assert_eq!(receipt["status"], "interrupted", "{receipt}");
+    assert_eq!(other.asked(), ["msg_custodyNo", "msg_custodyNo"]);
 }
 
 /// What a client following the queue of a conversation on `other_key()` sees, read once.
