@@ -4735,6 +4735,19 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
     write(&home, "run/work-queue/queues/usr_you.json", json!({"owner":owner,"items":items,"formatVersion":1}));
     let (_process, record) = start(&home).await;
+    // The listener can answer before the queue has loaded its linked items.
+    let first = "wqi_00000000000000000000";
+    time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (code, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/{first}"), None, true).await;
+            if code == 200 {
+                assert_eq!(reply["item"]["id"], first);
+                break;
+            }
+            assert_eq!(code, 503, "{reply}");
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the first linked item to load");
     for (i, (name, original)) in cases.into_iter().enumerate() {
         let session = format!("ses_queue{}", name.replace('_', ""));
         let route = format!("kuvo/agents/api/session/{session}");
