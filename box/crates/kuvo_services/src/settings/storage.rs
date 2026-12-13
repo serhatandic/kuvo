@@ -275,11 +275,16 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         ctx.settings.measurement.read(&ctx.settings.home, true);
         return Ok(());
     }
-    if at["id"] == "browser-downloads" && action["id"] == "delete" {
+    let undo = at["id"] == "deleted-downloads" && action["id"] == "undo";
+    if undo || (at["id"] == "browser-downloads" && action["id"] == "delete") {
         let home = ctx.settings.home.clone();
         let revision = at["value"].clone();
         tokio::task::spawn_blocking(move || {
             let failed = |e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t clean up downloads. {e}"));
+            if undo {
+                return crate::browser::downloads::recovery::undo(&home, revision.as_str().unwrap_or_default())
+                    .map_err(|e| refused(StatusCode::CONFLICT, format!("Kuvo couldn’t restore downloads. {e}")));
+            }
             let files = Inventory::read(&home).map_err(failed)?;
             if revision != files.summary().revision {
                 return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));

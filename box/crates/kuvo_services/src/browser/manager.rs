@@ -1627,6 +1627,7 @@ async fn manager(
         .max(Duration::from_secs(1));
     let tab_interval = (tab_idle / 2).min(Duration::from_secs(300));
     let mut tidy_at = Instant::now() + tab_interval;
+    let mut expiry = tokio::time::interval(Duration::from_secs(3600));
     let mut current: Option<Arc<Living>> = None;
     let mut generation = 0u64;
     let mut users = 0usize;
@@ -1634,6 +1635,14 @@ async fn manager(
     loop {
         tokio::select! {
             ()=stop.cancelled()=>break,
+            _=expiry.tick()=>{
+                let home=home.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error)=downloads::recovery::expire(&home,kuvo_store::now_ms()){
+                        eprintln!("Could not check deleted downloads: {error}");
+                    }
+                });
+            },
             command=inbox.recv()=>match command {
                 Some(Command::Acquire(reply))=>{
                     if reply.is_closed(){continue;}

@@ -1451,7 +1451,7 @@ async function downloadFixture(t){
     return storage.ready();
   };
   const storage=downloadStorage(ask,until);
-  return {...storage,browser,file,fs,write,launch,navigate};
+  return {...storage,ask,browser,file,fs,write,launch,navigate};
 }
 
 test("Browser downloads survive launch past seven days and manual cleanup leaves older files alone",onMac,async t=>{
@@ -2330,4 +2330,22 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
   assert.doesNotMatch(resident.log(),new RegExp(secret+"|"+manual));
+});
+
+test("Storage restores deleted downloads once without replacing newer files",onMac,async t=>{
+  const {ask,launch,remove,write,file,fs}=await downloadFixture(t);
+  const deleted=async()=>(await ask("GET","kuvo/settings/storage")).json.groups.flatMap(g=>g.rows).find(r=>r.id==="deleted-downloads");
+  const before=await launch();
+  assert.equal((await remove(before.revision)).status,200);
+  assert.ok(!fs.existsSync(file("complete.txt")));
+  const kept=await deleted();
+  assert.ok(kept?.actions.some(a=>a.id==="undo"));
+  write(file("complete.txt"),"new");
+  const undo=()=>ask("POST","kuvo/settings/storage/deleted-downloads/undo",{was:kept.revision});
+  assert.equal((await undo()).status,200);
+  assert.equal(fs.readFileSync(file("complete.txt"),"utf8"),"new");
+  assert.equal(fs.readFileSync(file("second.txt"),"utf8"),"data");
+  assert.equal(fs.readFileSync(file("complete (1).txt"),"utf8"),"data");
+  assert.equal(await deleted(),undefined);
+  assert.notEqual((await undo()).status,200);
 });

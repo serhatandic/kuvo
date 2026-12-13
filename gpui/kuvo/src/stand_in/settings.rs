@@ -195,7 +195,13 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         trees: Some(Ok(storage::Trees { trees, ready: true })),
         archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
         logs: 47_000_000,
-        downloads: Some(Ok(storage::Downloads { bytes: 42_000_000, count: 2, revision: "verified".into(), other: Some(12_000_000) })),
+        downloads: Some(Ok(storage::Downloads {
+            bytes: 42_000_000,
+            count: 2,
+            revision: "verified".into(),
+            deleted: None,
+            other: Some(12_000_000),
+        })),
         library_limit: 5 * 1024 * 1024 * 1024,
     });
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
