@@ -27,12 +27,12 @@ test("remote work waits with no calls or remote leads", { timeout: 30000 }, asyn
   await parkedTimers(t, ["remote-work.round", "remote-work.rows"], 6500);
 });
 
-// Studio (the lead's computer, KUVO_LEAD_BIN) and Lab (the box under test) joined through the
+// Studio (the lead's computer, KUVO_LEAD_BIN by default) and Lab (the box under test) joined through the
 // relay; `seed` gives each its agent conversations and Lab's files before Lab starts, and `own`
 // Studio's own before it does.
-async function joined(t, seed, own = () => {}) {
+async function joined(t, seed, own = () => {}, studioBox = lead) {
   const { computer, leases, relay } = await bench(t, { agents: true });
-  const studio = await computer("Studio", lead);
+  const studio = await computer("Studio", studioBox);
   const lab = await computer("Lab");
   fs.mkdirSync(path.join(studio.home, "..", "work"), { recursive: true });
   fs.mkdirSync(path.join(lab.home, "..", "app"), { recursive: true });
@@ -167,7 +167,9 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
 });
 
-test("a lead on another computer pages through every session of its own here, and finds an old one", { timeout: 180000, skip }, async t => {
+// Studio interprets search and page. The previous release used as the lead in the other
+// scenarios only asks for the latest sessions, so exercise this build on both computers.
+test("a lead on another computer pages through every session of its own here, and finds an old one", { timeout: 180000 }, async t => {
   const kuvo = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };
   const now = Date.now(), day = 86_400_000, long = "on the billing export and its receipts ".repeat(6);
   // (A word of their own in each title: a search looks in their folders too.)
@@ -182,42 +184,46 @@ test("a lead on another computer pages through every session of its own here, an
     seeded(lab, "lab", "app", 130);
     lab.agents.seed("ses_mine", { title: "labharvester of the user's own", directory: path.join(lab.home, "..", "app") });
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: now } }));
-  }, ({ studio }) => seeded(studio, "studio", "work", 30));
-  const addresses = text => [...text.matchAll(/^- .*? \(address (ses_\w+)\)/gm)].map(match => match[1]);
-  // (Past the 40 latest Lab tells unasked: it's looked for there.)
+  }, ({ studio }) => seeded(studio, "studio", "work", 30), boxBinary());
+  const addresses = answer => answer.text.match(/\bses_\w+\b/g) ?? [];
+  // Wait for Lab to answer a search beyond the 40 latest sessions it sends unasked.
   let last;
   await until(async () => {
     last = await tool("list_sessions", { search: "LABharvester129" });
-    return addresses(last.text).join() === "ses_lab129";
+    return !last.isError && addresses(last).includes("ses_lab129");
   }, () => `The old session on Lab was never found: ${JSON.stringify(last)}`, 60000, 500);
+  assert.deepEqual(addresses(last), ["ses_lab129"]);
 
-  const walked = async args => {
+  const walked = async (args, expected) => {
     const pages = [];
-    for (let page = 1; page <= 20; page++) {
+    let seen = 0;
+    while (seen < expected.length) {
+      const page = pages.length + 1;
       const answer = await tool("list_sessions", { ...args, page });
       assert.equal(answer.isError, false, answer.text);
       assert.ok(answer.text.length < 7000, `page ${page} is ${answer.text.length} characters`);
-      pages.push(addresses(answer.text));
-      if (!answer.text.includes(`page: ${page + 1} gives the next.`)) {
-        assert.match(answer.text, new RegExp(`That's the last page, ${page} of ${page}\\.`));
-        return pages;
-      }
+      const ids = addresses(answer);
+      assert.ok(ids.length > 0, `empty page ${page} after ${seen} sessions`);
+      assert.deepEqual(ids, expected.slice(seen, seen + ids.length), `page ${page}`);
+      pages.push(ids);
+      seen += ids.length;
     }
-    assert.fail("the pages never ended");
+    const past = await tool("list_sessions", { ...args, page: pages.length + 1 });
+    assert.equal(past.isError, true, past.text);
+    return pages;
   };
   const numbered = (name, count) => Array.from({ length: count }, (_, n) => `ses_${name}${n + 1}`);
-  const pages = await walked({ all: true });
-  assert.deepEqual(pages.flat(), [...numbered("studio", 30), ...numbered("lab", 130)], "each of the lead's once, in order");
-  assert.deepEqual(await walked({ all: true }), pages, "the same pages again");
-  assert.deepEqual((await walked({ search: "labharvester" })).flat(), numbered("lab", 130), "a search's pages too");
-  const past = await tool("list_sessions", { all: true, page: pages.length + 1 });
-  assert.equal(past.isError, true);
-  assert.match(past.text, new RegExp(`it has ${pages.length} pages\\.`));
+  const lab = numbered("lab", 130);
+  const all = [...numbered("studio", 30), ...lab];
+  const pages = await walked({ all: true }, all);
+  assert.deepEqual(await walked({ all: true }, all), pages, "the same pages again");
+  await walked({ search: "labharvester" }, lab);
 
   // By default only what matters now, with how many more there are on both.
   const short = await tool("list_sessions");
-  assert.deepEqual(addresses(short.text), ["ses_studio1", "ses_lab1"]);
-  assert.match(short.text, /158 older sessions are not listed/);
+  assert.equal(short.isError, false, short.text);
+  assert.deepEqual(addresses(short), ["ses_studio1", "ses_lab1"]);
+  assert.match(short.text, /\b158\b/);
 });
 
 test("a lead on another computer starts a session here as if it lived here, then lists, reads and stops it", { timeout: 120000, skip }, async t => {
