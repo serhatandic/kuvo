@@ -9,7 +9,7 @@ use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
-use kuvo_ui::{Appearance, Theme};
+use kuvo_ui::{Appearance, TextSize, Theme, row::COLUMN_ROW, theme::scaled};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -47,13 +47,32 @@ fn rest_on(cx: &mut VisualTestContext, ring: &str) {
     cx.simulate_mouse_move(at, None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
     cx.run_until_parked();
+    settle(cx);
+    assert!(shown(cx, "ring-card"), "{ring}'s card opens");
+}
+
+/// Draws the frames a card takes to move in.
+fn settle(cx: &mut VisualTestContext) {
     for _ in 0..12 {
         cx.executor().advance_clock(std::time::Duration::from_micros(16_667));
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     }
-    assert!(shown(cx, "ring-card"), "{ring}'s card opens");
+}
+
+/// Opens a ring's card in a window `height` tall at a text size, wherever the ring is: on the rail,
+/// or behind "+N" where the rail is too short for it.
+fn open_card(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, ring: usize, height: f32, text: TextSize) {
+    cx.update(|_, cx| TextSize::set(text, cx));
+    cx.simulate_resize(size(px(1200.), px(height)));
+    cx.run_until_parked();
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    rings.update(cx, |rings, cx| {
+        rings.show_more(cx);
+        rings.show_card(ring, cx);
+    });
+    cx.run_until_parked();
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
@@ -169,6 +188,81 @@ fn a_card_moved_to_a_low_ring_stays_where_it_opened(cx: &mut TestAppContext) {
     let now = bounds(cx, "ring-card").expect("the card stays open under the pointer");
     assert_eq!((now.top(), now.bottom()), (opened.top(), opened.bottom()), "it didn't move when the pointer reached it");
     assert!(now.top() >= px(0.) && now.bottom() <= px(700.), "inside the window: {now:?}");
+}
+
+/// In a window too short for the whole card, at any text size, its list of plans gives way and
+/// scrolls: the card stays inside the window with its details whole, the tallest plan's too, and
+/// switching plans or asking to use a reset never moves it. With room, the list has its six lines.
+#[gpui::test]
+fn a_card_in_a_short_window_keeps_its_foot_on_screen(cx: &mut TestAppContext) {
+    for text in [TextSize::Default, TextSize::Larger] {
+        // (480: the shortest the window gets.)
+        for height in [480., 560., 900.] {
+            let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsTall);
+            open_card(&workspace, cx, 2, height, text);
+            let at = format!("{text:?} at {height}");
+            let card = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card, {at}"));
+            let list = bounds(cx, "ledger-rows").unwrap();
+            let line = scaled(COLUMN_ROW);
+            assert!(card.top() >= px(8.) && card.bottom() <= px(height - 8.), "inside the window, {at}: {card:?}");
+            assert!(list.size.height >= line, "a line at least, {at}: {list:?}");
+            if height == 900. {
+                assert_eq!(list.size.height, line * 6., "six lines with room, {at}");
+            } else if height == 480. {
+                assert!(list.size.height < line * 6., "the list gave way, {at}: {list:?}");
+            }
+            settle(cx);
+            let same = |cx: &mut VisualTestContext, after: &str| {
+                assert_eq!(bounds(cx, "ring-card").map(|now| (now.top(), now.bottom())), Some((card.top(), card.bottom())), "{after}, {at}: same height, same place");
+                assert_eq!(bounds(cx, "ledger-rows").map(|now| (now.top(), now.bottom())), Some((list.top(), list.bottom())), "{after}, {at}: the list too");
+                let details = bounds(cx, "ledger-details").unwrap();
+                assert!(details.top() >= list.bottom() && details.bottom() <= card.bottom(), "{after}, {at}: the details whole: {details:?} in {card:?}");
+            };
+            same(cx, "moved in");
+            // (Its place once it's moved in from the side.)
+            let list = bounds(cx, "ledger-rows").unwrap();
+            for plan in ["Lab 07", "Lab 12", "Research"] {
+                let row = bounds(cx, &format!("ledger-antigravity-{plan}")).unwrap();
+                assert!(list.contains(&row.center()), "{plan} in the list, {at}: {row:?} in {list:?}");
+                click(cx, &format!("ledger-antigravity-{plan}"));
+                assert!(shown(cx, &format!("ledger-antigravity-{plan}-selected")), "{plan} selected, {at}");
+                same(cx, plan);
+            }
+            click(cx, "ring-card-use-reset");
+            let question = bounds(cx, "ring-card-confirm-use").expect("its question");
+            assert!(question.bottom() <= card.bottom(), "the question whole, {at}");
+            same(cx, "asking to use a reset");
+        }
+    }
+}
+
+/// The ring's plan is in view as its card opens, however few lines the window leaves the list.
+#[gpui::test]
+fn the_rings_plan_is_in_view_in_a_short_window(cx: &mut TestAppContext) {
+    for (text, height) in [(TextSize::Default, 480.), (TextSize::Larger, 480.), (TextSize::Larger, 900.)] {
+        let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsRingLow);
+        open_card(&workspace, cx, 2, height, text);
+        let line = bounds(cx, "ledger-antigravity-Lab 30-selected").expect("Lab 30, the ring's, selected");
+        let list = bounds(cx, "ledger-rows").unwrap();
+        assert!(line.top() >= list.top() - px(0.5) && line.bottom() <= list.bottom() + px(0.5), "in view, {text:?} at {height}: {line:?} in {list:?}");
+    }
+}
+
+/// A window made shorter while the card is open takes the card with it: it's never held at the
+/// height it had before.
+#[gpui::test]
+fn a_window_made_shorter_shrinks_an_open_card(cx: &mut TestAppContext) {
+    let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsTall);
+    open_card(&workspace, cx, 2, 900., TextSize::Larger);
+    settle(cx);
+    let tall = bounds(cx, "ring-card").unwrap().size.height;
+    cx.simulate_resize(size(px(1200.), px(480.)));
+    // (Its ring is behind "+N" in a window that short: out, with its card.)
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    rings.update(cx, |rings, cx| rings.show_more(cx));
+    cx.run_until_parked();
+    let short = bounds(cx, "ring-card").expect("still open");
+    assert!(short.size.height < tall && short.top() >= px(8.) && short.bottom() <= px(472.), "inside the window: {short:?}");
 }
 
 /// An agent's plans past six scroll: its card opens with the ring's plan in view, wherever it is
@@ -843,6 +937,91 @@ fn the_rings_arc_is_the_boxs_meter_and_muted_once_its_old(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(shown(cx, "ring-claude-Max-arc-0-muted") && !shown(cx, "ring-claude-Max-arc-0-level"), "muted once it's old");
     assert!(shown(cx, "ring-codex-arc-0-muted"));
+}
+
+/// A window's reset is the box's words as they are, whatever this app would write; once the box
+/// said they've changed, it counts on from the moment by the same rule until it's read again.
+#[gpui::test]
+fn a_reset_is_the_boxs_words_until_they_change(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::CardsSaid);
+    stand_in.set_usage_words("2h 31m", NOW + 60_000.);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    rest_on(cx, "ring-0");
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 31m"), "the box's words");
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(NOW + 60_000., cx));
+    rings.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 29m"), "never left at words known to be old");
+}
+
+mod live {
+    use super::*;
+    use gpui::{AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+    use kuvo::rail::Rings;
+    use std::time::{Duration, Instant};
+
+    struct Host {
+        rings: Entity<Rings>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.rings.clone())
+        }
+    }
+
+    /// The limits are read again when the first of the cards' words changes, as the box says, and
+    /// only while a card is open to show them.
+    #[gpui::test]
+    fn an_open_card_is_read_again_when_its_words_change(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            kuvo::bind_keys(cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_usage_sample(UsageSample::CardsSaid);
+        stand_in.set_usage_words("2h 31m", NOW + 20_000.);
+        let client = BoxClient::new(stand_in.clone());
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            rings: cx.new(|cx| {
+                let mut rings = Rings::new(client, true, cx);
+                rings.set_now(NOW);
+                rings
+            }),
+        });
+        let rings = host.read_with(cx, |host, _| host.rings.clone());
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        let reads = || stand_in.seen_at("GET", "kuvo/agents/api/kuvo/limits").len();
+        // As it starts, and again as the box's changes are first followed.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reads() < 2 {
+            assert!(Instant::now() < deadline, "the limits are read and followed");
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        cx.run_until_parked();
+        let pass = |cx: &mut VisualTestContext, seconds: u64| {
+            cx.executor().advance_clock(Duration::from_secs(seconds));
+            cx.run_until_parked();
+        };
+        pass(cx, 30);
+        assert_eq!(reads(), 2, "no card open, nothing to read for");
+
+        rings.update(cx, |rings, cx| rings.show_card(0, cx));
+        cx.run_until_parked();
+        pass(cx, 19);
+        assert_eq!(reads(), 2, "nothing has changed yet");
+        stand_in.set_usage_words("2h 29m", NOW + 3_600_000.);
+        pass(cx, 1);
+        assert_eq!(reads(), 3, "read again as they change");
+        assert!(shown(cx, "ring-card"));
+        pass(cx, 60);
+        assert_eq!(reads(), 3, "not again before the next change");
+    }
 }
 
 #[gpui::test]

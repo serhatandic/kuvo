@@ -232,7 +232,7 @@ fn token_form(kept: &Value, local_caller: bool) -> Value {
     if sign_in {
         field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
     } else if kept["here"] != true || !local_caller {
-        field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+        field["line"] = json!(format!("Kept on {computer}, so it can’t be shown here."));
     } else if let Some(item) = kept["item"].as_str() {
         field["shows"] = json!({"route":format!("kuvo/vault/items/{item}/values"),"field":"token","reason":format!("show the token for {title}")});
     } else {
@@ -284,7 +284,7 @@ fn where_shown(form: &mut Value, item: &Item, local_caller: bool, holder: Option
             field["line"] = json!(format!("Kept only on {holder}, so it can’t be shown here."));
         } else if !local_caller && item.only_on_computer.is_some() {
             field.as_object_mut().map(|f| f.remove("shows"));
-            field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+            field["line"] = json!(format!("Kept only on {computer}, so it can’t be shown here."));
         } else if !local_caller {
             field["shows"]["local"] = json!(true);
         }
@@ -1969,7 +1969,7 @@ mod tests {
             assert!(own.get("value").is_none() && own.get("line").is_none());
             for hidden in [field(&kept(computer, true, Some(item)), false), field(&kept(computer, false, None), true), field(&kept(computer, false, None), false)] {
                 assert!(hidden.get("shows").is_none(), "{hidden}");
-                assert_eq!(hidden["line"], format!("Its value is shown only in Kuvo on {computer}."));
+                assert_eq!(hidden["line"], format!("Kept on {computer}, so it can’t be shown here."));
             }
         }
         // Named as another computer's, it's never read here, whatever else the list says.

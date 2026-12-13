@@ -120,15 +120,15 @@ export const draw = {
     actions: (row.actions ?? []).map(action => action.label),
   }),
   /**
-   * A usage card: its title, and each window's words as the box gives them. A reset is a time the
-   * box doesn't write out (`at`, `as`): drawn as that time, not in words of the client's (#5624).
+   * A usage card: its title, and each window's words as the box gives them: a piece that names a
+   * moment whole (`words`), the rest their `text`; and its reset as a row's last column says it.
    */
   usageCard: card => ({
     title: card.title, name: card.name, note: card.note,
     lines: card.lines.map(each => ({
       title: each.title,
-      words: each.words.map(piece => piece.text).join(""),
-      times: each.words.filter(piece => piece.at !== undefined).map(piece => ({ at: piece.at, as: piece.as })),
+      words: each.words.map(piece => piece.words ?? piece.text).join(""),
+      resets: each.resets?.words,
     })),
   }),
   /**
@@ -149,7 +149,8 @@ export const draw = {
   /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */
   workQueue: list => ({ empty: list.empty, badge: list.counts?.badge }),
   computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
-  bot: bot => ({ name: bot.name, state: bot.now?.state }),
+  /** A bot's row (what it's doing, else its job; its mark) and its model, as its box words them. */
+  bot: bot => ({ name: bot.name, state: bot.now?.state, line: bot.line?.words ?? bot.job, mark: bot.mark?.words, model: bot.modelWords }),
   /**
    * A conversation's Activity, from its one feed as the box sends it (#5196): the dot on its button
    * (`atWork`, the box's one rule: never a bot's other sessions, #5606), each session at work under
@@ -170,6 +171,16 @@ export const draw = {
     const said = (pieces ?? []).map(piece => ({ words: narrow ? piece.short ?? piece.text : piece.text, attention: piece.attention === true }));
     return { line: said.map(piece => piece.words).join(""), attention: said.filter(piece => piece.attention).map(piece => piece.words) };
   },
+  /** A conversation's row in a list, and a project's: called what the box calls it. */
+  row: facts => ({ title: facts.displayTitle }),
+  project: project => ({ name: project.displayName }),
+  /**
+   * A list as the box cuts it (a project's, Chats, Pinned): its rows in the box's order, and how
+   * many more "Show more" adds of how many in all.
+   */
+  list: (list, sessions) => ({
+    rows: list.shown.map(id => draw.row(sessions[id]).title), total: list.total, more: list.more?.count,
+  }),
   /** The Subagents tab: those at work and those done, in the box's order. */
   subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
   /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */
@@ -257,6 +268,13 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     answer: (session, ask, body) => call("POST", `kuvo/sessions/${segment(session)}/asks/${segment(ask)}`, body),
     /** The models the box offers for a new session or a bot. */
     offeredModels: () => get("kuvo/models/offered?refresh=1"),
+
+    /** "Show more" under a list: as far as the cursor the box gave it goes. */
+    showMore: (list, cursor) => get(`kuvo/sessions/page?project=${segment(list)}&cursor=${segment(cursor)}`),
+    /** Pins a conversation, or archives it, as its menu does. */
+    pin: (session, pinned) => call("POST", `kuvo/sessions/${segment(session)}/pin`, { pinned }),
+    archive: (session, archived) => call("POST", `kuvo/sessions/${segment(session)}/archive`, { archived }),
+    rename: (session, title) => call("POST", `kuvo/sessions/${segment(session)}/rename`, { title }),
 
     // The sidebar's lists (the rest come on the line: sessions, waiting counts, Runs On, the bell).
     waitingCounts: () => get("kuvo/setup/waiting/counts"),

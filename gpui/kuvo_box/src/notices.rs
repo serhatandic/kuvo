@@ -20,9 +20,8 @@ pub struct SetupTold {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub origins: Vec<NoticeOrigin>,
     pub notices: Vec<SetupNotice>,
-    /// The bell's own rows, newest first, each worded by the box (#5619): listed as given. None
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from a box from before it.
+    /// The bell's own rows, newest first, each worded by the box: listed as given.
+    /// COMPAT(2027-03-11): none from a box from before it, whose notices are still read.
     #[serde(default)]
     pub bell: Option<Vec<BellRow>>,
     /// How many rows the bell lists, and how many of them aren't seen (the dot), as the box
@@ -32,8 +31,8 @@ pub struct SetupTold {
     #[serde(default, rename = "unseenCount")]
     pub unseen_count: Option<usize>,
     /// How many rows Clear All takes away (an ask stays until it's answered, an update still at
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// work until it ends). None from a box from before it said so.
+    /// work until it ends).
+    /// COMPAT(2027-03-11): a released box that lists the rows may not say it.
     #[serde(default)]
     pub clearable: Option<usize>,
     /// Update All, where two or more of the bell's updates can be started.
@@ -67,8 +66,8 @@ pub struct BellRow {
     pub title: String,
     #[serde(default)]
     pub detail: String,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
+    /// When it came, in the box's words ("2m ago").
+    /// COMPAT(2027-03-11): none from a released box that lists the rows without their times.
     #[serde(default, rename = "atWords")]
     pub at_words: Option<String>,
     #[serde(default)]
@@ -224,40 +223,11 @@ impl Notice {
         self.data.get("provider").map(String::as_str).filter(|provider| !provider.is_empty())
     }
 
-    /// Its mark, by the plan limits' service ids (`claude`, `codex`…), as the box names it.
-    pub fn service(&self) -> Option<&str> {
-        self.data.get("service").map(String::as_str).filter(|service| !service.is_empty())
-    }
-
     /// An agent's update: `available` (a version is out) or `updated` (it updated itself); none
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from a box from before it said so.
     pub fn update_kind(&self) -> Option<&str> {
         self.is_update().then(|| self.data.get("update").map(String::as_str)).flatten()
-    }
-
-    /// Where an agent's update has got to, as its computer says it (`updateState`): `available`,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// `updating`, `updated` or `failed`; none from a box from before it said so. It's the row's
-    /// state, whichever client started the update.
-    pub fn update_state(&self) -> Option<&str> {
-        self.is_update().then(|| self.data.get("updateState").map(String::as_str)).flatten().filter(|state| !state.is_empty())
-    }
-
-    /// Why an agent's update didn't go through, in its computer's words (`updateError`).
-    pub fn update_error(&self) -> Option<&str> {
-        self.data.get("updateError").map(String::as_str).filter(|error| !error.is_empty())
-    }
-
-    /// The words of an agent's update's button or progress, as its computer says them
-    /// (`updateLabel`: "Update", "Updating…", "Updated", "Try Again").
-    pub fn update_label(&self) -> Option<&str> {
-        self.data.get("updateLabel").map(String::as_str).filter(|label| !label.is_empty())
-    }
-
-    /// Why its computer can't be reached now (`awayReason`), as the setup says it.
-    pub fn away_reason(&self) -> Option<&str> {
-        self.data.get("awayReason").map(String::as_str).filter(|reason| !reason.is_empty())
     }
 
     /// An agent's update a client may start (`action: "update"`), with the agent it updates.
@@ -277,24 +247,14 @@ impl Notice {
     }
 
     /// An agent's update its computer keeps until it's seen (`pending: "1"`): shown even on a
-    /// first read, then acknowledged ([`BoxClient::acknowledge_update`]).
+    /// first read.
     pub fn pending(&self) -> bool {
         self.is_update() && self.data.get("pending").is_some_and(|pending| pending == "1")
-    }
-
-    /// The update notice's own id on its computer (`notice`), to acknowledge it by.
-    pub fn update_notice(&self) -> Option<&str> {
-        self.data.get("notice").map(String::as_str).filter(|notice| !notice.is_empty())
     }
 
     /// The computer it's about, by name, as its box says it (`computerName`, or its `subtitle`).
     pub fn computer_name(&self) -> Option<&str> {
         self.data.get("computerName").or(self.subtitle.as_ref()).map(String::as_str).filter(|name| !name.is_empty())
-    }
-
-    /// Seen already, as the setup keeps it ([`RETAINED`]): listed, but no longer new.
-    pub fn seen(&self) -> bool {
-        self.data.get("seen").is_some_and(|seen| seen == "1")
     }
 
     /// The session it opens, where it's one's.
@@ -346,13 +306,6 @@ impl BoxClient {
         self.done(&crate::transport::Request::post("kuvo/setup/notices/clear", serde_json::json!({})))
     }
 
-    /// An agent's update notice seen ([`Notice::pending`]), told to the computer it's about by its
-    /// id there ([`Notice::update_notice`]): it isn't listed again.
-    pub fn acknowledge_update(&self, notice: &str) -> crate::Result<()> {
-        let _: serde_json::Value = self.value(&crate::transport::Request::delete(format!("kuvo/agents/api/kuvo/updates/notices/{}", crate::paths::segment(notice))))?;
-        Ok(())
-    }
-
     /// What the box told lately, as it is now.
     pub fn notices(&self) -> crate::Result<Told> {
         self.get("kuvo/notices")
@@ -373,7 +326,7 @@ mod tests {
     fn an_agents_update_names_its_agent_and_where_it_goes() {
         let told: Told = serde_json::from_str(r#"{"telling":true,"notices":[{"id":"ntc_1","at":1,"notice":{"title":"Codex 2.0.0 is available","category":"update","data":{"notice":"codex-available-2.0.0","service":"codex","provider":"codex-cli","update":"available","action":"update"}}},{"id":"ntc_2","at":2,"notice":{"title":"Codex updated to 2.0.0","category":"update","data":{"service":"codex","provider":"codex-cli","update":"updated","system":"0"}}},{"id":"ntc_3","at":3,"notice":{"category":"permission","data":{"action":"update","provider":"x"}}}]}"#).unwrap();
         let [out, itself, asks] = [&told.notices[0].notice, &told.notices[1].notice, &told.notices[2].notice];
-        assert_eq!((out.service(), out.offers_update(), out.posts(), out.in_bell()), (Some("codex"), Some("codex-cli"), true, true));
+        assert_eq!((out.provider(), out.offers_update(), out.posts(), out.in_bell()), (Some("codex-cli"), Some("codex-cli"), true, true));
         assert_eq!((itself.offers_update(), itself.posts(), itself.in_bell()), (None, false, true));
         // Only an update offers Update.
         assert_eq!(asks.offers_update(), None);

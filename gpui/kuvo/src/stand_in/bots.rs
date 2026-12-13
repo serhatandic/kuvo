@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
 
 use super::{HOME, HOUR};
@@ -337,7 +338,7 @@ impl Bots {
         }
         let name = body["name"].as_str().unwrap_or_default().trim().to_owned();
         if name.is_empty() {
-            return (400, json!({ "message": "A bot needs a name." }));
+            return (400, explained(bot_words::NEEDS_NAME));
         }
         let all = templates(projects, market);
         let template = match body["template"].as_str() {
@@ -420,7 +421,7 @@ impl Bots {
             return (400, json!({ "message": "Say what to change." }));
         };
         if body.get("name").is_some_and(|name| name.as_str().is_none_or(|name| name.trim().is_empty())) {
-            return (400, json!({ "message": "A bot needs a name." }));
+            return (400, explained(bot_words::NEEDS_NAME));
         }
         if let Some(refusal) = unknown(body, &[]) {
             return refusal;
@@ -429,10 +430,10 @@ impl Bots {
             return (400, json!({ "message": "That isn’t an effort." }));
         }
         if body["jobLine"].as_str().is_some_and(|line| line.chars().count() > 200) {
-            return (400, json!({ "message": "Shorten Job to 200 characters or fewer." }));
+            return (400, explained(bot_words::SHORTEN_JOB));
         }
         if body["jobDetails"].as_str().is_some_and(|details| details.chars().count() > 8000) {
-            return (400, json!({ "message": "Shorten Instructions to 8,000 characters or fewer." }));
+            return (400, explained(bot_words::SHORTEN_INSTRUCTIONS));
         }
         // One that lives on another computer: held for it, a later change on top.
         if let Some(computer) = self.there(id).map(|there| there["computer"].as_str().unwrap_or_default().to_owned()) {
@@ -452,6 +453,10 @@ impl Bots {
                 Err(refused) => return refused,
             }
         }
+        // (Its old model's words go with it.)
+        if change.contains_key("model") || change.contains_key("effort") {
+            bot.as_object_mut().map(|bot| bot.remove("modelWords"));
+        }
         for (field, value) in change {
             match field.as_str() {
                 // (Done above: it's its model's variant.)
@@ -469,7 +474,10 @@ impl Bots {
             }
         }
         let mut answered = said(bot);
-        answered.as_object_mut().map(|bot| bot.remove("now"));
+        // (Only the list says what it's doing, and its model in words.)
+        for field in ["now", "modelWords"] {
+            answered.as_object_mut().map(|bot| bot.remove(field));
+        }
         (200, json!({ "bot": answered }))
     }
 
@@ -545,6 +553,11 @@ fn said(bot: &Value) -> Value {
     let mut bot = bot.clone();
     bot["deletes"] = deletes("this Mac", true, Some(bot["watching"].as_u64().unwrap_or(0)));
     bot
+}
+
+/// A refusal whose message says what's wrong and what to do, as the box marks one.
+fn explained(message: &str) -> Value {
+    json!({ "message": message, "reason": bot_words::EXPLAINED })
 }
 
 /// What deleting a bot takes with it, in a box's words (PROTOCOL.md, `bots.deletes`): on

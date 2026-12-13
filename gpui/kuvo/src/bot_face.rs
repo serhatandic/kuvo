@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
+use kuvo_box::bot_words::{Mark, MarkKind, Row};
+use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
@@ -49,47 +51,34 @@ pub fn state_of(now: &BotNow) -> State {
 
 /// The status mark shared by the full Bots sidebar (trailing column) and its compact avatar strip
 /// (dedicated gutter under the face). Nothing is ever drawn over a bot's face.
+///
+/// Which mark, and its words, are the box's (`mark` in `kuvo/bots`). One from before it said them
+/// is marked by the same rule from the row's facts; Offline here is the app's own to say.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SidebarMark {
-    NeedsYou,
-    Unread,
-    AtWork,
-    Wake { short: String, tooltip: String },
-    Blocked,
-    Offline,
-    ChangeWaiting(String),
-    ChangeRefused(String),
-}
+pub(crate) struct SidebarMark(Mark);
 
 impl SidebarMark {
+    /// A bot of this box, `reached` or not.
     pub(crate) fn of(bot: &Bot, reached: bool) -> Option<Self> {
         if !reached {
-            return Some(Self::Offline);
+            return Some(Self(Mark { kind: MarkKind::Offline, words: "Offline".into(), short: None }));
         }
-        Self::of_activity(&bot.now, bot.paused, bot.wakes_short.as_deref().zip(bot.wakes_words.as_deref()))
+        Self::said(bot.mark.as_ref(), bot.row())
     }
 
-    /// `wake`: its next wake as the box words it, short and whole.
-    pub(crate) fn of_activity(activity: &BotNow, paused: bool, wake: Option<(&str, &str)>) -> Option<Self> {
-        if activity.asking > 0 || activity.state == BotState::NeedsYou {
-            return Some(Self::NeedsYou);
-        }
-        if activity.state == BotState::Blocked {
-            return Some(Self::Blocked);
-        }
-        if activity.working > 0 || matches!(activity.state, BotState::Working | BotState::Thinking) {
-            return Some(Self::AtWork);
-        }
-        // It finished something you haven't opened yet, as its box says.
-        if activity.state == BotState::Done {
-            return Some(Self::Unread);
-        }
-        if activity.waking || paused {
-            return None;
-        }
-        // (Once due, its box says so and it's no longer ahead.)
-        let (short, words) = wake.filter(|(_, words)| *words != "due now")?;
-        Some(Self::Wake { short: short.to_owned(), tooltip: format!("Wakes {words}") })
+    /// One on another of your computers.
+    pub(crate) fn elsewhere(listed: &Elsewhere) -> Option<Self> {
+        Self::said(listed.mark.as_ref(), listed.row())
+    }
+
+    /// Something in the Bots area that waits on you.
+    pub(crate) fn needs_you() -> Self {
+        Self(Mark { kind: MarkKind::NeedsYou, words: "Waiting on you".into(), short: None })
+    }
+
+    // COMPAT(2027-03-11): a box from before `mark` leaves it out. Goes with the app's other old-box fallbacks.
+    fn said(mark: Option<&Mark>, row: Row<'_>) -> Option<Self> {
+        mark.cloned().or_else(|| row.mark()).filter(|mark| mark.kind != MarkKind::Other).map(Self)
     }
 
     pub(crate) fn tooltip(&self, name: &str) -> String {
@@ -98,21 +87,13 @@ impl SidebarMark {
 
     /// What it means, in a few words: what its mark says on hover beside the bot's name.
     pub(crate) fn words(&self) -> &str {
-        match self {
-            Self::NeedsYou => "Waiting on you",
-            Self::Unread => "New reply",
-            Self::AtWork => "At work",
-            Self::Wake { tooltip, .. } => tooltip.as_str(),
-            Self::Blocked => "Blocked",
-            Self::Offline => "Offline",
-            Self::ChangeWaiting(words) | Self::ChangeRefused(words) => words.as_str(),
-        }
+        &self.0.words
     }
 
     pub(crate) fn detail_color(&self, colors: &Colors) -> Hsla {
-        match self {
-            Self::Blocked | Self::ChangeRefused(_) => colors.warning,
-            Self::Offline => colors.text_faint,
+        match self.0.kind {
+            MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning,
+            MarkKind::Offline => colors.text_faint,
             _ => colors.text_muted,
         }
     }
@@ -134,8 +115,8 @@ impl SidebarMark {
             Some(bg) => ensure_minimum_contrast(fg, bg, min),
             None => fg,
         };
-        match self {
-            Self::NeedsYou => div()
+        match self.0.kind {
+            MarkKind::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
                 .flex_none()
                 .flex()
@@ -144,7 +125,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)))
                 .into_any_element(),
-            Self::Unread => div()
+            MarkKind::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
                 .flex_none()
                 .flex()
@@ -153,7 +134,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)))
                 .into_any_element(),
-            Self::AtWork => div()
+            MarkKind::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
                 .flex_none()
                 .flex()
@@ -162,7 +143,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(StatusDot::new(on_row(colors.success, APCA_MARK)).halo())
                 .into_any_element(),
-            Self::Wake { short, .. } => div()
+            MarkKind::Wake => div()
                 .debug_selector(|| "bot-avatar-wake".into())
                 .flex_none()
                 .flex()
@@ -171,9 +152,9 @@ impl SidebarMark {
                 .text_role(TextRole::Meta)
                 .text_color(on_row(colors.text_faint, APCA_FAINT))
                 .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(on_row(colors.icon, APCA_FAINT)))
-                .child(short.clone())
+                .children(self.0.short.clone())
                 .into_any_element(),
-            Self::Blocked => div()
+            MarkKind::Blocked => div()
                 .debug_selector(|| "bot-avatar-blocked".into())
                 .flex_none()
                 .flex()
@@ -182,7 +163,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
                 .into_any_element(),
-            Self::Offline => div()
+            MarkKind::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
                 .flex_none()
                 .flex()
@@ -191,7 +172,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(StatusDot::new(on_row(colors.text_faint, APCA_MARK)).size(DotSize::Large).hollow())
                 .into_any_element(),
-            Self::ChangeWaiting(_) => div()
+            MarkKind::ChangeWaiting => div()
                 .debug_selector(|| "bot-avatar-change-waiting".into())
                 .flex_none()
                 .flex()
@@ -200,7 +181,7 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(on_row(colors.icon, APCA_FAINT)))
                 .into_any_element(),
-            Self::ChangeRefused(_) => div()
+            MarkKind::ChangeRefused => div()
                 .debug_selector(|| "bot-avatar-change-refused".into())
                 .flex_none()
                 .flex()
@@ -209,28 +190,30 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
                 .into_any_element(),
+            // (Never kept: `said` leaves out a mark this app doesn't know.)
+            MarkKind::Other => div().into_any_element(),
         }
     }
 
     /// Small status mark in the dedicated gutter strictly below the face in the compact strip.
     pub(crate) fn gutter(&self, colors: &Colors, cx: &App) -> AnyElement {
-        match self {
-            Self::NeedsYou => div()
+        match self.0.kind {
+            MarkKind::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
                 .flex_none()
                 .child(Dot::NeedsYou.row(cx))
                 .into_any_element(),
-            Self::Unread => div()
+            MarkKind::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
                 .flex_none()
                 .child(Dot::New.row(cx))
                 .into_any_element(),
-            Self::AtWork => div()
+            MarkKind::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
                 .flex_none()
                 .child(StatusDot::new(colors.success).size(DotSize::XSmall).halo())
                 .into_any_element(),
-            Self::Wake { .. } => div()
+            MarkKind::Wake => div()
                 .debug_selector(|| "bot-avatar-wake".into())
                 .flex_none()
                 .flex()
@@ -238,7 +221,7 @@ impl SidebarMark {
                 .justify_center()
                 .child(Icon::new(IconName::Clock).size(IconSize::Indicator).color(colors.icon))
                 .into_any_element(),
-            Self::Blocked => div()
+            MarkKind::Blocked => div()
                 .debug_selector(|| "bot-avatar-blocked".into())
                 .flex_none()
                 .flex()
@@ -246,12 +229,12 @@ impl SidebarMark {
                 .justify_center()
                 .child(Icon::new(IconName::Warning).size(IconSize::Indicator).color(colors.warning))
                 .into_any_element(),
-            Self::Offline => div()
+            MarkKind::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
                 .flex_none()
                 .child(StatusDot::new(colors.text_faint).size(DotSize::Small).hollow())
                 .into_any_element(),
-            Self::ChangeWaiting(_) => div()
+            MarkKind::ChangeWaiting => div()
                 .debug_selector(|| "bot-avatar-change-waiting".into())
                 .flex_none()
                 .flex()
@@ -259,7 +242,7 @@ impl SidebarMark {
                 .justify_center()
                 .child(Icon::new(IconName::Clock).size(IconSize::Indicator).color(colors.icon))
                 .into_any_element(),
-            Self::ChangeRefused(_) => div()
+            MarkKind::ChangeRefused => div()
                 .debug_selector(|| "bot-avatar-change-refused".into())
                 .flex_none()
                 .flex()
@@ -267,6 +250,8 @@ impl SidebarMark {
                 .justify_center()
                 .child(Icon::new(IconName::Warning).size(IconSize::Indicator).color(colors.warning))
                 .into_any_element(),
+            // (Never kept: `said` leaves out a mark this app doesn't know.)
+            MarkKind::Other => div().into_any_element(),
         }
     }
 }
@@ -573,32 +558,37 @@ mod tests {
         assert_eq!(state_of(&now(r#"{"working":2,"asking":0}"#)), State::Idle, "no state said: idle");
     }
 
-    #[test]
-    fn wake_badge_uses_next_time_only_when_the_bot_is_available() {
-        let mut bot: Bot = serde_json::from_value(serde_json::json!({
+    fn mira(more: serde_json::Value) -> Bot {
+        let mut row = serde_json::json!({
             "id": "bot_mira", "session": "ses_mira", "name": "Mira",
             "look": {"color":"sky","shape":"round","face":"calm"}, "wakes": 180, "wakesShort": "3m", "wakesWords": "in 3m",
-        })).unwrap();
-        let wake = SidebarMark::of(&bot, true).unwrap();
-        assert_eq!(wake, SidebarMark::Wake { short: "3m".into(), tooltip: "Wakes in 3m".into() });
-        assert_eq!(wake.tooltip(&bot.name), "Mira · Wakes in 3m");
-        assert_eq!(SidebarMark::of(&bot, false), Some(SidebarMark::Offline));
-        bot.wakes_words = Some("due now".into());
-        assert_eq!(SidebarMark::of(&bot, true), None);
-        bot.wakes_words = Some("in 3m".into());
-        bot.paused = true;
-        assert_eq!(SidebarMark::of(&bot, true), None);
-        bot.paused = false;
-        bot.now.state = kuvo_box::areas::BotState::Blocked;
-        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::Blocked));
-        bot.now.state = kuvo_box::areas::BotState::Idle;
-        bot.now.waking = true;
-        bot.now.working = 1;
-        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::AtWork));
-        bot.now.asking = 1;
-        assert_eq!(SidebarMark::of(&bot, true), Some(SidebarMark::NeedsYou));
-        bot.now.working = 0;
-        bot.now.asking = 0;
-        assert_eq!(SidebarMark::of(&bot, true), None);
+        });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// The mark is the box's, whatever the row's facts would say; Offline is the app's own.
+    #[test]
+    fn a_bots_mark_is_the_one_its_box_sends() {
+        let said = mira(serde_json::json!({
+            "now": {"working": 1, "asking": 0, "state": "working"}, "mark": {"kind": "blocked", "words": "Needs a hand"},
+        }));
+        assert_eq!(SidebarMark::of(&said, true).unwrap().tooltip(&said.name), "Mira · Needs a hand");
+        assert_eq!(SidebarMark::of(&said, false).unwrap().words(), "Offline");
+        // One a newer box names that this app can't draw: none, not a guess.
+        assert_eq!(SidebarMark::of(&mira(serde_json::json!({"mark": {"kind": "dreaming", "words": "Dreaming"}})), true), None);
+    }
+
+    /// COMPAT(2027-03-11): a box from before `mark`.
+    #[test]
+    fn an_older_boxs_bot_is_marked_from_its_facts() {
+        let mark = |more| SidebarMark::of(&mira(more), true).map(|mark| mark.words().to_owned());
+        assert_eq!(mark(serde_json::json!({})).as_deref(), Some("Wakes in 3m"));
+        assert_eq!(mark(serde_json::json!({"paused": true})), None);
+        assert_eq!(mark(serde_json::json!({"wakesWords": "due now"})), None);
+        assert_eq!(mark(serde_json::json!({"now": {"working": 0, "asking": 0, "state": "blocked"}})).as_deref(), Some("Blocked"));
+        assert_eq!(mark(serde_json::json!({"now": {"working": 1, "asking": 0, "state": "working", "waking": true}})).as_deref(), Some("At work"));
+        assert_eq!(mark(serde_json::json!({"now": {"working": 1, "asking": 1, "state": "needsYou"}})).as_deref(), Some("Waiting on you"));
+        assert_eq!(mark(serde_json::json!({"now": {"working": 0, "asking": 0, "state": "done"}})).as_deref(), Some("New reply"));
     }
 }

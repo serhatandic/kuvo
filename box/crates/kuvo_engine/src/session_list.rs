@@ -1412,6 +1412,9 @@ struct Sessions {
     unread: Rows<String, ()>,
     /// The rows that ask, or under which something asks (`asked` or `ownAsk`).
     asking: Rows<String, ()>,
+    /// The rows Chats lists, and those Pinned lists (`CutList`).
+    chats: Rows<String, ()>,
+    pinned: Rows<String, ()>,
 }
 
 impl Sessions {
@@ -1437,6 +1440,8 @@ impl Sessions {
             (&mut self.marked, facts.carries_moments()),
             (&mut self.unread, facts.extra.contains_key("unread")),
             (&mut self.asking, facts.extra.contains_key("asked") || facts.flag("ownAsk")),
+            (&mut self.chats, CutList::Chats.holds(facts)),
+            (&mut self.pinned, CutList::Pinned.holds(facts)),
         ] {
             if !on {
                 set.remove(id);
@@ -1463,6 +1468,8 @@ impl Sessions {
         self.marked.remove(id);
         self.unread.remove(id);
         self.asking.remove(id);
+        self.chats.remove(id);
+        self.pinned.remove(id);
         Some(row)
     }
 
@@ -1488,6 +1495,17 @@ impl Sessions {
         self.marked.clear();
         self.unread.clear();
         self.asking.clear();
+        self.chats.clear();
+        self.pinned.clear();
+    }
+
+    /// The rows `list` has, as they're looked up by its own ids (never every row).
+    fn cut(&self, list: CutList) -> impl Iterator<Item = (&str, &Facts)> {
+        let ids = match list {
+            CutList::Chats => &self.chats,
+            CutList::Pinned => &self.pinned,
+        };
+        ids.keys().filter_map(|id| Some((id.as_str(), &self.get(id)?.facts)))
     }
 
     /// The rows changed after revision `since`, oldest change first.
@@ -2013,8 +2031,8 @@ impl Snapshot {
             .and_then(|(_, seq)| seq.parse::<u64>().ok())
             .filter(|seq| (self.floor..=self.seq).contains(seq));
         let sessions = match since {
-            Some(since) => self.sessions.since(since).map(|(id, row)| (id, &row.facts)).collect::<BTreeMap<_, _>>(),
-            None => self.sessions.iter().map(|(id, row)| (id, &row.facts)).collect(),
+            Some(since) => self.sessions.since(since).map(|(id, row)| (id, ShownRow::of(&row.facts))).collect::<BTreeMap<_, _>>(),
+            None => self.sessions.iter().map(|(id, row)| (id, ShownRow::of(&row.facts))).collect(),
         };
         let mut projects = self.projects.iter().collect::<Vec<_>>();
         projects.sort_by(|(left_id, left), (right_id, right)| {
@@ -2033,7 +2051,15 @@ impl Snapshot {
             |id| self.sessions.get(id).map(|row| row.facts.unread_row()),
             reachable,
         );
-        let mut answer = json!({ "unreadSessions": unread, "at": self.cursor(), "sessions": sessions, "projects": self.projects,
+        // (Each project with the name to show for it, beside the one it was given.)
+        let named = self.projects.iter().map(|(directory, row)| {
+            let mut shown = row.clone();
+            shown["displayName"] = json!(project_name(directory, row));
+            (directory, shown)
+        }).collect::<BTreeMap<_, _>>();
+        let cut = |list| cut_list(self.sessions.cut(list), FIRST_SHOWN);
+        let mut answer = json!({ "unreadSessions": unread, "at": self.cursor(), "sessions": sessions, "projects": named,
+            "chats": cut(CutList::Chats), "pinned": cut(CutList::Pinned),
             "projectOrder": order, "startProject": order.first(), "archivedGroups": self.archived,
             "needsYou": self.needs_you.as_deref().unwrap_or_default() });
         if let Some(since) = since {
@@ -2056,6 +2082,23 @@ impl Snapshot {
             answer["pending"] = json!(self.pending);
         }
         answer
+    }
+}
+
+/// A session's row as a list answers it: its facts, and the words to show for it, whether or not
+/// it has a title of its own.
+#[derive(Serialize)]
+struct ShownRow<'a> {
+    #[serde(flatten)]
+    facts: &'a Facts,
+    #[serde(rename = "displayTitle")]
+    title: &'a str,
+}
+
+impl<'a> ShownRow<'a> {
+    fn of(facts: &'a Facts) -> Self {
+        let title = facts.extra.get("title").and_then(Value::as_str);
+        Self { facts, title: kuvo_protocol::display_words::session_title(title) }
     }
 }
 
@@ -2637,6 +2680,67 @@ fn project_rows<'a>(
     ProjectRows { rows, total, asking, working, updated }
 }
 
+/// How many sessions a list shows before "Show more".
+const FIRST_SHOWN: usize = 6;
+/// The most a list shows however often it's opened.
+const MOST_SHOWN: usize = 5000;
+
+/// A list that isn't a project's: the conversations of no project, and the pinned ones of both.
+#[derive(Clone, Copy)]
+enum CutList {
+    Chats,
+    Pinned,
+}
+
+impl CutList {
+    /// The list `kuvo/sessions/page` names by `key` (a project's key is a whole path).
+    fn named(key: &str) -> Option<Self> {
+        match key {
+            "chats" => Some(Self::Chats),
+            "pinned" => Some(Self::Pinned),
+            _ => None,
+        }
+    }
+
+    fn holds(self, facts: &Facts) -> bool {
+        !facts.flag("archived")
+            && match self {
+                Self::Chats => facts.kind == Kind::Chat,
+                Self::Pinned => matches!(facts.kind, Kind::Project | Kind::Chat) && facts.flag("pinned"),
+            }
+    }
+}
+
+/// A list's rows as it shows them, pinned first, then the newest, cut at `shown`, with how many it
+/// has and when the newest changed. "Show more" adds all the rest at once.
+fn cut_list<'a>(rows: impl Iterator<Item = (&'a str, &'a Facts)>, shown: usize) -> Value {
+    let mut rows = rows.collect::<Vec<_>>();
+    let total = rows.len();
+    let updated = rows.iter().map(|(_, facts)| facts.updated).max();
+    let order = |(a, one): &(&str, &Facts), (b, other): &(&str, &Facts)| {
+        other
+            .flag("pinned")
+            .cmp(&one.flag("pinned"))
+            .then_with(|| other.updated.cmp(&one.updated))
+            .then_with(|| a.cmp(b))
+    };
+    if shown < total {
+        rows.select_nth_unstable_by(shown, order);
+        rows.truncate(shown);
+    }
+    rows.sort_by(order);
+    let ids = rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let mut list = json!({ "shown": ids, "total": total });
+    if let Some(updated) = updated {
+        list["updated"] = json!(updated);
+    }
+    let count = total.min(MOST_SHOWN).saturating_sub(shown);
+    if count > 0 {
+        list["more"] = json!({ "cursor": format!("s{MOST_SHOWN}.0"), "count": count });
+    }
+    list
+}
+
 fn project_page<'a>(
     rows: &[(&'a str, &Facts)],
     shown: usize,
@@ -2799,9 +2903,12 @@ pub(crate) fn register(
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::BAD_REQUEST, "Name the project: project=<its key>.")
                 })?;
-            let (shown, step) = crate::query(&call.request.path, "cursor")
-                .filter(|value| !value.is_empty())
-                .map_or(Some((6, 0)), |cursor| parse_cursor(&cursor))
+            let cut = CutList::named(&project);
+            let cursor = crate::query(&call.request.path, "cursor").filter(|value| !value.is_empty());
+            // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so.)
+            let setup = cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m'));
+            let (shown, step) = cursor
+                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if setup { 'm' } else { 's' }))
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::BAD_REQUEST, "That cursor isn't one this box gave. Read the list again.")
                 })?;
@@ -2820,7 +2927,7 @@ pub(crate) fn register(
                 ));
             }
             // Page keys only select facts from the local or merged inventory.
-            if peer_project.is_some() {
+            if peer_project.is_some() || setup {
                 return merged_page(&project, shown, step)
                     .map(RouteReply::json::<200>)
                     .ok_or_else(|| {
@@ -2828,6 +2935,12 @@ pub(crate) fn register(
                     });
             }
             let snapshot = local.current(&call.cancel).await?;
+            if let Some(cut) = cut {
+                let list = cut_list(snapshot.sessions.cut(cut), shown);
+                return Ok(RouteReply::json::<200>(typed(json!({
+                    "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"],
+                }))?));
+            }
             let rows = project_rows(
                 snapshot.sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
                 &project,
@@ -2839,8 +2952,8 @@ pub(crate) fn register(
     });
 }
 
-fn parse_cursor(cursor: &str) -> Option<(usize, u32)> {
-    let (shown, step) = cursor.strip_prefix('s')?.split_once('.')?;
+fn parse_cursor(cursor: &str, list: char) -> Option<(usize, u32)> {
+    let (shown, step) = cursor.strip_prefix(list)?.split_once('.')?;
     if !(1..=5).contains(&shown.len())
         || !(1..=2).contains(&step.len())
         || !shown

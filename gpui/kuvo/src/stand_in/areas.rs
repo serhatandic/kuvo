@@ -26,6 +26,9 @@ pub struct Areas {
     /// What Insights answers, where a test or shot chose.
     pub insights: Option<super::insights::Sample>,
     pub usage_refresh_failed: bool,
+    /// The time every moment on its cards is said with, and when that changes (`words`,
+    /// `wordsChangeAt`); none: it plays an older box, which sends the moments alone.
+    pub usage_words: Option<(String, f64)>,
     /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
     pub resets_used: u32,
     /// The accounts pinned to their agents' rings (`limits/ring-pin`), by agent, and how many
@@ -258,7 +261,10 @@ pub enum UsageSample {
     /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
     CardsPlans,
     CardsUnread,
-    /// The Cards sample with Lab 30, far down Antigravity's list, pinned to its ring.
+    /// The Cards sample where one of Antigravity's plans, Research, has far more to show than the
+    /// rest: four limits, and a reset to use.
+    CardsTall,
+    /// The CardsTall sample with Lab 30, far down Antigravity's list, pinned to its ring.
     CardsRingLow,
 }
 
@@ -344,7 +350,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -359,6 +365,10 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             if let Some(rail) = rail {
                 data["rail"] = rail;
                 data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
+            }
+            if let Some((time, changes_at)) = &areas.usage_words {
+                say_moments(&mut data, time, *changes_at);
+                data["wordsChangeAt"] = json!(changes_at);
             }
             json!({ "data": data })
         }
@@ -974,7 +984,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1115,6 +1125,21 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
             Some((202, row.clone()))
         }
         _ => Some((409, json!({ "message": "This computer has no update to retry." }))),
+    }
+}
+
+/// Says every moment on the cards whole, as `time`.
+fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
+    if let Some(text) = drawn["text"].as_str().filter(|_| drawn["at"].is_number() && drawn["as"].is_string()) {
+        let words = format!("{text}{time}");
+        drawn["words"] = json!(words);
+        drawn["wordsChangeAt"] = json!(changes_at);
+        return;
+    }
+    match drawn {
+        Value::Array(each) => each.iter_mut().for_each(|each| say_moments(each, time, changes_at)),
+        Value::Object(fields) => fields.values_mut().for_each(|each| say_moments(each, time, changes_at)),
+        _ => {}
     }
 }
 
@@ -1538,6 +1563,14 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             for name in ["Lab 08", "Lab 13", "Lab 17"] {
                 labs.push(lab(name, 0.0, 0.0, None, false, true));
+            }
+            if matches!(sample, UsageSample::CardsTall | UsageSample::CardsRingLow) {
+                labs[2] = row("antigravity#research", "antigravity", "Antigravity · Research", "Research", "Pro", vec![
+                    window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, true),
+                    window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, true),
+                    window("gemini-5h", "Gemini · 5-hour", 0.69, 3.0 * HOUR, 300, None, true),
+                    window("gemini-weekly", "Gemini · Weekly", 0.5, 5.0 * DAY, 10080, None, true),
+                ], json!({ "title": "Antigravity · Research", "name": "Research", "inUse": false, "resets": codex["card"]["resets"] }));
             }
             let (mut max, mut twenty) = (max, twenty);
             if sample == UsageSample::CardsSaid {

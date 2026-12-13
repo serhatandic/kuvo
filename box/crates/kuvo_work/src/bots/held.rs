@@ -697,7 +697,7 @@ impl Bots {
         if change.contains_key("name") {
             let name = plain_name_of(change.get("name"));
             if name.is_empty() {
-                return Err("A bot needs a name.");
+                return Err(kuvo_protocol::bot_words::NEEDS_NAME);
             }
             change.insert("name".into(), json!(name));
         }

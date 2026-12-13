@@ -8,6 +8,9 @@ import { bench, setEngineCredentials } from './bench.mjs';
 import './usage-codex-regressions.test.mjs';
 
 const route = 'kuvo/agents/api/kuvo/usage/settings';
+/** Cards without what goes by the clock (a piece's finished `words`, `wordsChangeAt`): each piece as an older client reads it. */
+const unsaid = value => Array.isArray(value) ? value.map(unsaid) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.entries(value).filter(([key, each]) => key !== 'wordsChangeAt' && !(key === 'words' && typeof each === 'string')).map(([key, each]) => [key, unsaid(each)])) : value;
 const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
 // Antigravity's plan limits are off in Kuvo (Google's terms); these cases turn the switch on to keep its reader proven.
 const antigravityOn = folder => ({ ...isolated(folder), KUVO_TEST_ANTIGRAVITY_LIMITS: '1' });
@@ -581,7 +584,7 @@ test('a Codex reset is offered without spending, journaled before the maker, and
   };
   const read=await refresh();
   const row=read.id;
-  assert.deepEqual(read.card.resets.words,[{text:'2 resets left',tone:'muted'},{text:' · ',tone:'faint'},{text:'next expires ',at:(reset+3600)*1000,as:'date',tone:'muted'}]);
+  assert.deepEqual(unsaid(read.card.resets.words),[{text:'2 resets left',tone:'muted'},{text:' · ',tone:'faint'},{text:'next expires ',at:(reset+3600)*1000,as:'date',tone:'muted'}]);
   assert.equal(read.card.resets.action,'Use a reset');
   assert.equal(read.card.resets.confirm.message,'Codex’s usage limits start over now.');
   const post=body=>request(listener,'POST',base+'/reset',body);
@@ -2537,12 +2540,12 @@ test('accepted pace and available accounts determine cards and rail, even after 
     const data=response.json.data;const [fast,slow,empty]=['codex-cli','codex-cli@a1','codex-cli@a2'].map(id=>data.rows.find(r=>r.provider===id));
     assert.ok(fast&&slow&&empty);
     assert.equal(fast.card.dot,'warning');assert.equal(fast.card.title,'Codex · Fast · Terminal account');
-    assert.deepEqual(fast.card.lines[0].words,[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
+    assert.deepEqual(unsaid(fast.card.lines[0].words),[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
-    assert.equal(empty.card.dot,'danger');assert.deepEqual(empty.card.lines[0].words,[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
+    assert.equal(empty.card.dot,'danger');assert.deepEqual(unsaid(empty.card.lines[0].words),[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
     const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,fast.id);assert.deepEqual(rail.meter,{window:"primary",left:0.4,tone:"warning",freshUntil:latest+30*60000});assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
     const meter=fast.usage.meters[0];assert.equal(meter.title,'5-hour');assert.equal(meter.readAt,latest);assert.equal(meter.share,0.6);assert.equal(meter.value,'60%');assert.equal(meter.resetsAt,reset);assert.ok(meter.freshForMs>0);
-    return {cards:[fast.card,slow.card,empty.card],rail};
+    return unsaid({cards:[fast.card,slow.card,empty.card],rail});
   };
   const before=await sample();await codex.stop();listener=await codex.start();assert.deepEqual(await sample(),before);assert.equal(codex.sent('initialize').length,0);
   // The legacy cache cannot establish whether a Turn reading came from a
@@ -3945,7 +3948,7 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);
-  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(workAfter.card.lines.map(({stale,...line})=>line),workBefore.card.lines);assert.ok(workAfter.card.lines.every(line=>line.stale===true));assert.equal(workAfter.rings.short.state,'stale');
+  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(unsaid(workAfter.card.lines.map(({stale,...line})=>line)),unsaid(workBefore.card.lines));assert.ok(workAfter.card.lines.every(line=>line.stale===true));assert.equal(workAfter.rings.short.state,'stale');
   const readTimes=r=>r.usage.meters.map(m=>m.readAt);
   assert.deepEqual(readTimes(workAfter),readTimes(workBefore));
   assert.equal(workAfter.usage.meters.find(m=>m.title==='Extra Usage').freshForMs,0);

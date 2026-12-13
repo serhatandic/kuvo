@@ -310,7 +310,7 @@ impl Bots {
         if given.contains_key("name") {
             let name = plain_name_of(given.get("name"));
             if name.is_empty() {
-                return no(400, "A bot needs a name.");
+                return no(400, kuvo_protocol::bot_words::NEEDS_NAME);
             }
             changed.insert("name".into(), json!(name));
         }

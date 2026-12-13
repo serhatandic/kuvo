@@ -120,7 +120,7 @@ impl BotHere {
 }
 
 /// What's said of a bot on its way to another computer.
-pub const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
+pub const MOVING: &str = kuvo_protocol::bot_words::MOVING;
 
 /// A value as text, as JavaScript's `String` writes it.
 pub(crate) fn js_string(value: &Value) -> String {

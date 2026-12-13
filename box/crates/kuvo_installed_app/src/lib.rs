@@ -13,6 +13,9 @@
 //!
 //! A version is whole or not there: it's put there under another name and renamed. Switching is one
 //! rename, of `current`. Nothing the system knows names a version, so a switch changes nothing there.
+//!
+//! A Mac's app (`mac`) keeps the same folder in Kuvo's home, and its bundle where the person put it: the
+//! version that's chosen is swapped in there while the app is closed.
 
 use std::{
     fs, io,
@@ -35,6 +38,8 @@ pub mod entry;
 pub mod linux;
 #[cfg(windows)]
 mod known;
+#[cfg(target_os = "macos")]
+pub mod mac;
 #[cfg(windows)]
 mod lock;
 #[cfg(windows)]
@@ -69,12 +74,21 @@ const PREVIOUS: &str = "previous";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
     folder: PathBuf,
+    /// A Mac's: its versions are put where its bundle is (`mac`).
+    mac: bool,
+    #[cfg(target_os = "macos")]
+    simulated_admin: bool,
 }
 
 impl App {
     /// The app in `folder` (there or not).
     pub fn at(folder: impl Into<PathBuf>) -> Self {
-        Self { folder: folder.into() }
+        Self {
+            folder: folder.into(),
+            mac: false,
+            #[cfg(target_os = "macos")]
+            simulated_admin: false,
+        }
     }
 
     /// The app in an account's local app data (`%LOCALAPPDATA%\Programs\Kuvo`).
@@ -104,6 +118,11 @@ impl App {
         (versions.file_name()?.eq_ignore_ascii_case(VERSIONS) && app.launcher().is_file()).then_some(app)
     }
 
+    /// Whether it's a Mac's: one bundle where the person put it (`mac`).
+    pub fn is_mac(&self) -> bool {
+        self.mac
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -123,6 +142,10 @@ impl App {
 
     /// A version's program, where it's there.
     pub fn program(&self, version: &str) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        if self.mac {
+            return self.mac_program(version);
+        }
         Some(self.version_folder(version).join(PROGRAM)).filter(|program| program.is_file())
     }
 

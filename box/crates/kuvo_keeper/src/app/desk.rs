@@ -58,6 +58,9 @@ pub struct Desk {
     caught_up: bool,
     /// Why nothing could be done just now, for a person.
     trouble: Option<String>,
+    /// A Mac's: the version that couldn't be put where the app is (macOS didn't let this), which the app's
+    /// own program puts there at Restart instead.
+    blocked: Option<String>,
 }
 
 /// One opening of the version that's proving itself.
@@ -84,7 +87,7 @@ enum Verdict {
 impl Desk {
     pub fn new(place: Arc<Place>, timing: Timing) -> Self {
         let journal = Journal::read(&Journal::path(&place.app));
-        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
+        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None, blocked: None }
     }
 
     fn app(&self) -> &App {
@@ -144,6 +147,12 @@ impl Desk {
     pub fn round(&mut self, now: bool, preparing: bool) -> Round {
         // (A clock that was put right since: what opens now is later all the same.)
         self.began = self.began.min(now_ms());
+        #[cfg(target_os = "macos")]
+        if self.app().is_mac()
+            && let Some(round) = self.mac_first()
+        {
+            return round;
+        }
         let Some(current) = self.app().current().filter(|_| self.app().installed()) else {
             // (Gone with the app, and what was downloaded for it. Where it's there and can't be read just
             // now, nothing is forgotten.)
@@ -188,9 +197,83 @@ impl Desk {
             say_version(self.app());
         }
         let next = if self.untidy && !decides { self.tidy(&current, preparing).map_or(next, |held| Some(next.map_or(held, |next| next.min(held)))) } else { next };
+        #[cfg(target_os = "macos")]
+        let next = if self.app().is_mac() { self.mac_last(next) } else { next };
         self.looked = Instant::now();
         let view = self.view(preparing || prepare.is_some());
         Round { next, prepare, view }
+    }
+
+    /// A Mac's, first: the version where the app is, as what opens where another put it there; and whether
+    /// this updates the app where it is. Some: that's all for now.
+    #[cfg(target_os = "macos")]
+    fn mac_first(&mut self) -> Option<Round> {
+        // COMPAT(0.7 sparkle): an app that carries Sparkle updates with it where this doesn't update it, and
+        // is left to it until it opens with this updater. Goes on the user's word, once no 0.7 Mac is
+        // expected to update.
+        use kuvo_installed_app::mac::{Says, Spot};
+        let alone = |view: View| Some(Round { next: None, prepare: None, view });
+        match self.app().adopt() {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = self.app().say(&Says { updates: false, administrator: false, process: std::process::id() });
+                return alone(View::default());
+            }
+            Err(error) => {
+                eprintln!("Kuvo’s app on this Mac: {error}");
+                return Some(Round { next: Some(SOON), prepare: None, view: self.view(false) });
+            }
+        }
+        let spot = self.app().spot();
+        let says = Says { updates: !matches!(spot, Spot::Not(_)), administrator: spot == Spot::Administrator, process: std::process::id() };
+        if let Err(error) = self.app().say(&says) {
+            eprintln!("Saying to Kuvo’s app how it’s updated: {error}");
+        }
+        let installed = self.app().bundle_info().map(|info| info.version);
+        match spot {
+            Spot::Not(why) => alone(View { installed, said: Some(why), ..View::default() }),
+            // (The app that opened last updates with Sparkle: nothing is put where it is, so the two never
+            // meet. It's this updater's again once the app opens with it.)
+            _ if self.app().sparkle() => alone(View { installed, ..View::default() }),
+            _ => None,
+        }
+    }
+
+    /// A Mac's, last: the version that's chosen put where the app is, as soon as the app isn't open. When
+    /// to look again.
+    #[cfg(target_os = "macos")]
+    fn mac_last(&mut self, next: Option<Duration>) -> Option<Duration> {
+        let (Some(want), Some(at)) = (self.app().current(), self.app().bundle_info().map(|info| info.version)) else { return next };
+        if want == at || self.app().spot() != kuvo_installed_app::mac::Spot::Writable || self.blocked.as_ref() == Some(&want) {
+            return next;
+        }
+        // (The app's own program is bringing it back, and puts it in place itself.)
+        if self.app().restarting() {
+            return Some(next.map_or(SOON, |next| next.min(SOON)));
+        }
+        if !self.app().running().is_empty() {
+            // (Its notes say when it closes; this looks again where it went without a word.)
+            return Some(next.map_or(HELD / 2, |next| next.min(HELD / 2)));
+        }
+        self.place.cut("before it's put in place");
+        match self.app().put_in_place() {
+            Ok(true) => {
+                self.place.cut("after it's put in place");
+                eprintln!("Kuvo’s app {want} is where the app is now ({at} before).");
+                self.untidy = true;
+                next
+            }
+            Ok(false) => Some(next.map_or(SOON, |next| next.min(SOON))),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1) => {
+                eprintln!("macOS didn’t let Kuvo’s updater put {want} where the app is ({error}): it’s put there at Restart.");
+                self.blocked = Some(want);
+                next
+            }
+            Err(error) => {
+                eprintln!("Putting Kuvo’s app {want} in place: {error}");
+                Some(next.map_or(self.timing.retries, |next| next.min(self.timing.retries)))
+            }
+        }
     }
 
     /// Takes away the versions nobody needs; one that's open or held still is asked for again later. Some:
@@ -233,7 +316,9 @@ impl Desk {
                 if trial.proved || self.app().previous().is_none() {
                     return self.confirm(&trial);
                 }
-                self.journal.seen = Some(current.to_owned());
+                if !self.app().is_mac() {
+                    self.journal.seen = Some(current.to_owned());
+                }
                 return match self.judge(&trial) {
                     Verdict::Broken => self.go_back(&trial),
                     // (A newer release may come meanwhile: it's made ready, and may take its place.)
@@ -300,9 +385,10 @@ impl Desk {
                 Note::Restarts { at } if *at >= began && !notes[ix + 1..].iter().any(|later| matches!(later, Note::Began { .. })) => ((0, *at), None),
                 _ => continue,
             };
-            // (The one before opened: the launcher couldn't start this one.)
+            // (The one before opened: the launcher couldn't start this one. A Mac has no launcher: there the one
+            // before opens only where this one wasn't put in place yet.)
             if version.is_some_and(|version| *version == trial.from) {
-                failed += 1;
+                failed += u32::from(!self.app().is_mac());
                 continue;
             }
             if version.is_some_and(|version| *version != trial.version) {
@@ -359,6 +445,15 @@ impl Desk {
     /// The version before it opens again, and this one isn't taken any more.
     fn go_back(&mut self, trial: &Trial) -> io::Result<Option<Option<Duration>>> {
         if self.app().program(&trial.from).is_none() {
+            if self.app().is_mac() {
+                // Never turn a failed opening into proof because the backup went missing.
+                // Persist the decision so an updater restart still retries the rollback.
+                if !trial.back {
+                    self.journal.trial = Some(Trial { back: true, ..trial.clone() });
+                    self.keep()?;
+                }
+                return Err(io::Error::other(format!("Kuvo {} didn’t open and couldn’t restore {}. Install Kuvo again from kuvo.run/download", trial.version, trial.from)));
+            }
             // (There's nothing to go back to: this one stays, as it's all there is.)
             return self.confirm(trial);
         }
@@ -499,24 +594,29 @@ impl Desk {
         self.place.cut("before the switch");
         self.app().select(&target.version, Some(&from))?;
         self.place.cut("after the switch");
-        self.journal.seen = Some(target.version.clone());
-        self.keep()?;
-        say_version(self.app());
+        if self.app().is_mac() {
+            eprintln!("Kuvo’s app {} is ready to try ({from} before).", target.version);
+        } else {
+            self.journal.seen = Some(target.version.clone());
+            self.keep()?;
+            say_version(self.app());
+            eprintln!("Kuvo’s app opens as {} from now on ({from} before).", target.version);
+        }
         self.untidy = true;
-        eprintln!("Kuvo’s app opens as {} from now on ({from} before).", target.version);
         Ok(None)
     }
 
     // MARK: What's said of it
 
     fn view(&self, preparing: bool) -> View {
-        let installed = self.app().current();
+        let selected = self.app().current();
+        let installed = selected.as_deref().and_then(|version| super::installed_version(self.app(), version));
         let open = self.journal.open.as_ref().filter(|open| open.process.state() == ProcessState::Live);
-        let waiting = installed.as_ref().zip(open).filter(|(installed, open)| order(&open.version, installed) == Some(Ordering::Less)).map(|(installed, _)| Waiting {
-            version: installed.clone(),
+        let waiting = selected.zip(open).filter(|(selected, open)| order(&open.version, selected) == Some(Ordering::Less)).map(|(version, _)| Waiting {
+            version,
             since: self.journal.trial.as_ref().map_or(self.began, |trial| trial.at),
         });
-        let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand);
+        let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand && installed.as_ref() == Some(&refused.from));
         let back = held.map(|refused| Back { from: refused.version.clone(), to: refused.from.clone() });
         let said = back.as_ref().map(Back::words);
         View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), back, preparing }

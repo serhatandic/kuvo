@@ -65,13 +65,14 @@ test("the projects list: as kept, other folders and worktrees filed under their 
       return reply.status === 200 && reply.json.worktrees[path.join(tried, "web")];
     }, () => `linked worktrees found: ${JSON.stringify(reply?.json)}`, 20000, 200);
     assert.deepEqual(reply.json.projects, [
-      { directory: app, name: "App", folders: [path.join(app, "web"), "/shared"], run: "make" },
-      { directory: path.join(app, "web"), folders: [] },
-      { directory: "/gone", folders: ["/gone-web"], removed: true },
-      { directory: "/made", folders: [], addedByBox: true, madeBy: { bot: "b1", name: "Bot", at: 5 } },
-      { directory: "/zero", folders: ["/zero-web"] },
-      { directory: "/yes", folders: ["/yes-web"], removed: true },
-      { directory: "/extra", folders: [], color: "blue", note: { pinned: [1, null] }, name: 5 },
+      { directory: app, name: "App", displayName: "App", folders: [path.join(app, "web"), "/shared"], run: "make" },
+      // (One without a name of its own is called as its folder is, and still has none.)
+      { directory: path.join(app, "web"), displayName: "web", folders: [] },
+      { directory: "/gone", displayName: "gone", folders: ["/gone-web"], removed: true },
+      { directory: "/made", displayName: "made", folders: [], addedByBox: true, madeBy: { bot: "b1", name: "Bot", at: 5 } },
+      { directory: "/zero", displayName: "zero", folders: ["/zero-web"] },
+      { directory: "/yes", displayName: "yes", folders: ["/yes-web"], removed: true },
+      { directory: "/extra", displayName: "extra", folders: [], color: "blue", note: { pinned: [1, null] }, name: 5 },
     ]);
     assert.deepEqual(reply.json.worktrees, {
       "/shared": app,
@@ -118,7 +119,7 @@ test("a project is kept by its given folder, edited and brought back", async t =
   const updated = await ask("PUT", route, { name: "Not there", run: "" });
   assert.deepEqual([updated.status, updated.json], [200, { project: { directory: folder, folders: [other] } }]);
   const listed = await ask("GET", "kuvo/projects");
-  assert.deepEqual(listed.json, { projects: [{ directory: folder, folders: [other] }], worktrees: { [other]: folder } });
+  assert.deepEqual(listed.json, { projects: [{ directory: folder, displayName: "Not there", folders: [other] }], worktrees: { [other]: folder } });
   const added = await ask("PUT", "kuvo/projects?directory=" + encodeURIComponent(other), {});
   assert.deepEqual([added.status, added.json], [200, { project: { directory: other, folders: [] } }]);
 });

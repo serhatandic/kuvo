@@ -63,7 +63,7 @@ fn print(listing: &Listing) {
     let sidebar = listing.sidebar();
     let row = |id: &str| {
         let facts = listing.facts(id);
-        let title = facts.and_then(|facts| facts.title.clone()).unwrap_or_else(|| "New Session".into());
+        let title = facts.map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title());
         let running = if facts.is_some_and(|facts| facts.is_running()) { "  · working" } else { "" };
         let asked = if facts.is_some_and(|facts| facts.asked.is_some()) { "  · waiting on you" } else { "" };
         format!("    {title}{running}{asked}")

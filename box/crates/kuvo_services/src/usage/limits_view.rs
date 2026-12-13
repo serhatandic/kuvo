@@ -1427,6 +1427,38 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
     }
     items
 }
+/// Finishes the words of every piece that names a moment (`at`, `as`) in what's drawn (the rows'
+/// cards and the rail), in your time zone, as the answer is made: `words`, the piece whole
+/// ("resets Sat 08:00", "2h 10m"), and `wordsChangeAt` (Unix ms), when it next reads otherwise.
+/// The pieces themselves stay as they were, for older clients. Returns the first of those changes.
+pub(super) fn word(drawn: &mut Value, now: u64, zone: &jiff::tz::TimeZone) -> Option<i64> {
+    use kuvo_protocol::display_words::{age, countdown};
+    let fields = match drawn {
+        Value::Array(each) => return each.iter_mut().filter_map(|each| word(each, now, zone)).min(),
+        Value::Object(fields) => fields,
+        _ => return None,
+    };
+    let (Some(text), Some(at), Some(format)) = (
+        fields.get("text").and_then(Value::as_str),
+        fields.get("at").and_then(Value::as_u64),
+        fields.get("as").and_then(Value::as_str),
+    ) else {
+        return fields.values_mut().filter_map(|each| word(each, now, zone)).min();
+    };
+    let (time, changes_at) = match format {
+        "in" => countdown(at as f64, now as f64).map(|time| (time.short, time.changes_at)),
+        "ago" => age(at as f64, now as f64).map(|time| (time.words, time.changes_at)),
+        "date" => kuvo_store::time_labels::card_date(at, now, zone).map(|time| (time.short, time.changes_at)),
+        "time" => kuvo_store::time_labels::card_moment(at, now, zone).map(|time| (time.short, time.changes_at)),
+        _ => None,
+    }?;
+    let words = format!("{text}{time}");
+    fields.insert("words".into(), json!(words));
+    if let Some(at) = changes_at {
+        fields.insert("wordsChangeAt".into(), json!(at));
+    }
+    changes_at
+}
 pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Facts {
     use crate::usage::plan_facts::Facts;
     let go_entitlement = members

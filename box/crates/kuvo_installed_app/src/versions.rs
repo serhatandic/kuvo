@@ -17,6 +17,9 @@ pub const PICTURE: &str = "kuvo.png";
 /// The box's release, as a version carries it.
 pub const RELEASE: &str = "box-release";
 
+/// In a version's folder, the sum of the pack an update made it from: what says it's whole and which it is.
+pub const MADE_FROM: &str = "made-from";
+
 /// One that's being put there by a setup or an install command.
 pub const NEW: &str = ".new";
 /// One set aside while the same version is put in its place.

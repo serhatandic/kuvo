@@ -159,7 +159,7 @@ fn a_subagent_sits_under_its_session_and_says_what_it_runs_with(cx: &mut TestApp
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".to_owned()));
 }
 
-/// What shows under Chats: its chats, then "more" where it shows.
+/// What shows under Chats: its chats, then "more" and "fewer" where they show.
 fn chat_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     let lines = workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx));
     let Some(at) = lines.iter().position(|line| *line == Line::Header("Chats")) else { return Vec::new() };
@@ -169,6 +169,7 @@ fn chat_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<S
         .map(|line| match line {
             Line::Session { id, .. } => id.clone(),
             Line::More(_) => "more".into(),
+            Line::Fewer(_) => "fewer".into(),
             other => format!("{other:?}"),
         })
         .collect()
@@ -189,11 +190,22 @@ fn a_long_chats_list_shows_its_first_few_and_folds_under_its_header(cx: &mut Tes
     assert_eq!(rows.last().map(String::as_str), Some("more"));
     assert!(bounds(cx, "more-chats").is_some());
 
+    assert!(bounds(cx, "more-words-Show all 12").is_some(), "it says how many there are");
     click(cx, "more-chats");
     let rows = chat_rows(&workspace, cx);
     assert_eq!(sessions(&rows), 12, "all of them: {rows:?}");
-    click(cx, "more-chats");
-    assert_eq!(sessions(&chat_rows(&workspace, cx)), kuvo::sidebar::SHOWN, "fewer again");
+    assert_eq!(rows.last().map(String::as_str), Some("fewer"), "nothing more to show");
+    // Asked of the box, and again as Chats change: the oldest, pinned, comes first there too.
+    assert_eq!(stand_in.seen_at("GET", "kuvo/sessions/page").len(), 1);
+    let oldest = rows[11].clone();
+    stand_in.set_facts(&oldest, |facts| facts["pinned"] = json!(true));
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((sessions(&rows), &rows[0]), (12, &oldest), "{rows:?}");
+    click(cx, "fewer-chats");
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((sessions(&rows), &rows[0]), (kuvo::sidebar::SHOWN, &oldest), "fewer again: {rows:?}");
 
     click(cx, "header-Chats");
     assert!(chat_rows(&workspace, cx).is_empty(), "folded under its header");
@@ -220,4 +232,68 @@ fn a_long_chats_list_shows_its_first_few_and_folds_under_its_header(cx: &mut Tes
     workspace.update_in(cx, |workspace, window, cx| workspace.open_walked(window, cx));
     cx.run_until_parked();
     assert!(chat_rows(&workspace, cx).is_empty(), "folded from the keyboard");
+}
+
+/// Just as many chats as show first leave nothing more to show; one more does.
+#[gpui::test]
+fn chats_offer_more_only_past_the_first_few(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // The stand-in's two chats, and four more.
+    for _ in 0..4 {
+        stand_in.send(&Request::post("kuvo/sessions", json!({}))).unwrap();
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((rows.len(), sessions(&rows)), (6, 6), "{rows:?}");
+    stand_in.send(&Request::post("kuvo/sessions", json!({}))).unwrap();
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((rows.len(), sessions(&rows)), (7, 6), "{rows:?}");
+    assert!(bounds(cx, "more-words-Show all 7").is_some());
+}
+
+/// A box from before it cut Chats and named every row: the app does both as it did, and "Show all"
+/// folds again where it was pressed.
+#[gpui::test]
+fn an_older_boxs_chats_and_rows_show_as_they_did(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.lists_as_before();
+    for _ in 0..10 {
+        stand_in.send(&Request::post("kuvo/sessions", json!({}))).unwrap();
+    }
+    stand_in.set_facts("ses_recipes", |facts| facts["pinned"] = json!(true));
+    stand_in.set_facts("ses_signup", |facts| {
+        facts.as_object_mut().unwrap().remove("title");
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((sessions(&rows), rows[0].as_str(), rows.last().map(String::as_str)), (6, "ses_recipes", Some("more")), "{rows:?}");
+    click(cx, "more-chats");
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!((sessions(&rows), rows.last().map(String::as_str)), (12, Some("more")), "{rows:?}");
+    click(cx, "more-chats");
+    assert_eq!(sessions(&chat_rows(&workspace, cx)), 6);
+    assert!(stand_in.seen_at("GET", "kuvo/sessions/page").is_empty(), "never asked of a box that can't say");
+    assert_eq!(shown_title(&workspace, cx, "ses_signup"), "New Session");
+}
+
+fn shown_title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, session: &str) -> String {
+    workspace.read_with(cx, |workspace, _| workspace.listing().facts(session).expect("listed").shown_title().to_owned())
+}
+
+/// A row is called what its box calls it, untitled or not, and the title to edit stays its own: none.
+#[gpui::test]
+fn an_untitled_session_is_called_what_its_box_says_and_still_has_no_title(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_signup", |facts| {
+        facts.as_object_mut().unwrap().remove("title");
+        facts["displayTitle"] = json!("Unnamed there");
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    assert_eq!(shown_title(&workspace, cx, "ses_signup"), "Unnamed there");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_signup").unwrap().title.clone()), None);
+    click(cx, "session-project-ses_signup");
+    let title = workspace.read_with(cx, |workspace, cx| workspace.title(cx).0);
+    assert_eq!(title.as_deref(), Some("Unnamed there"));
 }
