@@ -3,8 +3,9 @@
 //! carries is offered to it as the app opens (`launch.rs`), and its version and updates are its
 //! own, under Settings › This Mac.
 //!
-//! On Windows and Linux the app's versions are its computer's own Kuvo's to put there
-//! (`installed.rs`), and Restart opens one at once (`crate::reopen`); else it opens the next time.
+//! The app's versions are its computer's own Kuvo's to put there (`installed.rs`), and Restart opens one at
+//! once (`crate::reopen`); else it opens the next time. On a Mac whose Kuvo doesn't update the app yet,
+//! Sparkle still does (until each Mac's own updater does it).
 //!
 //! An [`Updater`] says how this build updates itself; [`Updates`] holds it for the app, with the
 //! facts Settings › Updates and the app's menu are drawn from. On macOS that's Sparkle, in the
@@ -247,14 +248,34 @@ pub fn app_check_due<'a>(said: Option<&'a str>, checked: Option<&str>) -> Option
     said.filter(|version| checked != Some(*version))
 }
 
-/// Starts the app's updater: Sparkle where this build carries it and names a feed; otherwise
-/// one that says this build doesn't update itself.
+/// Starts the app's updater: its computer's Kuvo's, where that updates it; on a Mac where it doesn't yet,
+/// Sparkle, where this build carries it and names a feed; otherwise one that says this build doesn't update
+/// itself.
 pub fn start(cx: &mut App) -> Entity<Updates> {
     #[cfg(target_os = "macos")]
     {
         let (tell, changes) = async_channel::unbounded();
+        // COMPAT(0.7 sparkle): Sparkle where its Mac's updater doesn't update the app. Goes on the user's word,
+        // once no 0.7 Mac is expected to update.
+        // Its computer's Kuvo updates it, as on Windows and Linux, where that Kuvo's updater runs and says it
+        // does it where the app is. Where it doesn't (it isn't running, is from before this, or can't put a
+        // version there), Sparkle still does, and the updater leaves the app to it until it opens again.
+        let app = crate::reopen::mac_app().map(|(app, _)| app);
+        if let Some(app) = app.as_ref().filter(|app| app.says().is_some_and(|says| says.updates)) {
+            if let Err(error) = app.note_sparkle(false) {
+                eprintln!("kuvo: updates: {error}");
+            }
+            return Updates::install(Rc::new(installed::Installed::new(tell)), Some(changes), cx);
+        }
         match sparkle::Sparkle::start(tell) {
-            Ok(sparkle) => return Updates::install(Rc::new(sparkle), Some(changes), cx),
+            Ok(sparkle) => {
+                if let Some(app) = app
+                    && let Err(error) = app.note_sparkle(true)
+                {
+                    eprintln!("kuvo: updates: {error}");
+                }
+                return Updates::install(Rc::new(sparkle), Some(changes), cx);
+            }
             Err(why) => return Updates::install(Rc::new(Without { why }), None, cx),
         }
     }

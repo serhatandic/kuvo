@@ -141,13 +141,15 @@ pub fn is_open() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
         std::thread::spawn(|| {
-            let Some((app, version)) = std::env::current_exe().ok().and_then(|own| {
+            #[cfg(target_os = "macos")]
+            let found = mac_app().map(|(app, _)| (app, crate::updates::version().to_owned()));
+            #[cfg(not(target_os = "macos"))]
+            let found = std::env::current_exe().ok().and_then(|own| {
                 let app = InstalledApp::around(&own)?;
                 let version = app.version_of(&own)?;
                 Some((app, version))
-            }) else {
-                return;
-            };
+            });
+            let Some((app, version)) = found else { return };
             while let Err(error) = app.note_open(&version, std::process::id()) {
                 eprintln!("Kuvo couldn’t say that it’s open: {error}");
                 std::thread::sleep(Duration::from_secs(5));
@@ -181,6 +183,63 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
+/// This Mac's app, as its computer's Kuvo updates it: the app's folder in Kuvo's home (`~/.kuvo-code/app`),
+/// and the bundle this program runs from. None for a build that doesn't update itself (one that names no
+/// feed: a `cargo run`, a copy built to try), or isn't in a bundle.
+#[cfg(target_os = "macos")]
+pub fn mac_app() -> Option<(InstalledApp, PathBuf)> {
+    use kuvo_installed_app::mac;
+    let own = std::env::current_exe().ok()?;
+    let contents = own.parent().filter(|folder| folder.ends_with("Contents/MacOS"))?.parent()?;
+    let bundle = contents.parent()?.to_owned();
+    if !mac::valid_bundle(&bundle.to_string_lossy()) || !mac::updates_itself(&bundle) {
+        return None;
+    }
+    let home = kuvo_box::place::home_folder()?;
+    let names = kuvo_box::install::names_for(&own, std::env::var("KUVO_DEMO_MACHINE_ROOT").ok().as_deref(), &home)?;
+    Some((InstalledApp::mac(home.join(&names.root).join("app")), bundle))
+}
+
+/// A Mac's app begins: it says where it is and that it began, before anything that could fail.
+#[cfg(target_os = "macos")]
+pub fn mac_begins() -> Option<InstalledApp> {
+    let (app, bundle) = mac_app()?;
+    if let Err(error) = app.note_bundle(&bundle).and_then(|()| app.note_began(crate::updates::version())) {
+        eprintln!("Kuvo couldn’t note that it opens: {error}");
+    }
+    Some(app)
+}
+
+/// Whether this app goes to come back ([`Restarts`]): as it quits, nothing else is started then.
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A Mac's app quits with a newer version waiting: its own program puts that in place once it's gone, as
+/// macOS lets the app's own program change the app. (Its computer's Kuvo does the same where it may.)
+#[cfg(target_os = "macos")]
+pub fn mac_quits(app: &InstalledApp, waits: bool) {
+    came_back();
+    let _ = app.note_ended();
+    if waits && !RESTARTING.load(std::sync::atomic::Ordering::SeqCst)
+        && let Ok(own) = std::env::current_exe()
+    {
+        let mut command = Command::new(own);
+        command.arg(PUTS_IN_PLACE).arg(std::process::id().to_string());
+        let _ = detached(&mut command).spawn();
+    }
+}
+
+/// What the app's program is asked to put the version that waits in place once it's gone, on a Mac.
+pub const PUTS_IN_PLACE: &str = "--put-in-place-after";
+
+/// What [`BRINGS_BACK`] and [`PUTS_IN_PLACE`] run on a Mac (`kuvo_installed_app::mac::bring_back`); an
+/// administrator is asked for their password where one is needed, as macOS asks.
+#[cfg(target_os = "macos")]
+pub fn mac_brings_back(goes: u32, reopen: bool) -> i32 {
+    use kuvo_installed_app::mac;
+    let (Some((app, _)), Ok(own)) = (mac_app(), std::env::current_exe()) else { return 1 };
+    mac::bring_back(&app, goes, reopen, &|arguments: &[String]| mac::ask_for_admin(&mac::as_admin_command(&own, arguments)))
+}
+
 /// This app as it's installed: how it restarts.
 #[derive(Clone)]
 pub struct Restarts {
@@ -195,12 +254,24 @@ impl Restarts {
     /// that isn't installed.
     pub fn of(program: PathBuf, folder: PathBuf) -> Option<Self> {
         InstalledApp::around(&program)?;
+        Some(Self::going(program, folder))
+    }
+
+    /// A Mac's, where its computer's Kuvo updates it.
+    #[cfg(target_os = "macos")]
+    pub fn of_mac(program: PathBuf, folder: PathBuf) -> Option<Self> {
+        mac_app()?;
+        Some(Self::going(program, folder))
+    }
+
+    fn going(program: PathBuf, folder: PathBuf) -> Self {
         let go = move |noted: &Reopened, cx: &mut App| {
             noted.note(&folder).and_then(|()| begin(&program)).map_err(|error| format!("Kuvo couldn’t restart: {error}. Close it and open it again."))?;
+            RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
             cx.quit();
             Ok(())
         };
-        Some(Self { go: Rc::new(go) })
+        Self { go: Rc::new(go) }
     }
 }
 

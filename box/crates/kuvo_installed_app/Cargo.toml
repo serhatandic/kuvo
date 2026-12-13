@@ -1,6 +1,6 @@
 [package]
 name = "kuvo_installed_app"
-description = "Kuvo's app as it's installed on Windows and Linux: its folder, the version it opens, what the system knows of it, and taking all of it away"
+description = "Kuvo's app as it's installed on Windows and Linux (its folder, the version it opens, what the system knows of it, and taking all of it away) and on a Mac (its bundle, swapped in place)"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true

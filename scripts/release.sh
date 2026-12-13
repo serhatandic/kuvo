@@ -285,7 +285,7 @@ assemble() {
     mkdir "$dir"
     for name in KuvoCode.dmg appcast.xml; do copy "$R/signed/mac/$name" "$dir/$name"; done
     for name in KuvoSetup-x64.exe KuvoSetup-arm64.exe Kuvo-linux-x86_64.tar.gz Kuvo-linux-aarch64.tar.gz install.sh; do copy "$R/pc/$name" "$dir/$name"; done
-    for name in "$R"/pc/app-"$VERSION"-*.tar.gz; do copy "$name" "$dir/$(basename "$name")"; done
+    for name in "$R"/pc/app-"$VERSION"-*.tar.gz "$R/signed/mac/app-$VERSION-aarch64-apple-darwin.zip"; do copy "$name" "$dir/$(basename "$name")"; done
     copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
     copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
@@ -507,6 +507,11 @@ sign_apps() {
         xcrun stapler staple "$app" >/dev/null
         say "  stapled Kuvo.app"
     fi
+    # The Mac app as its computer's Kuvo updates it: the bundle, signed and stapled, as ditto packs it.
+    local mac_pack="$R/signed/mac/app-$VERSION-aarch64-apple-darwin.zip"
+    ditto -c -k --keepParent "$app" "$mac_pack"
+    printf '%s\n' "$COMMIT" > "$mac_pack.built-from"
+    say "  packed Kuvo.app for updates"
     local dmg_identity=""
     [[ "$id" == - ]] || dmg_identity=$id
     APP="$app" DMG="$R/signed/mac/KuvoCode.dmg" SIGN_IDENTITY="$dmg_identity" ./scripts/build-dmg.sh
@@ -528,9 +533,9 @@ sign_apps() {
     # The release computers read: the carried one, naming the four apps.
     KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --apps "$R/signed/carried/boxes.json" "$ADDRESS/download/v$VERSION" \
         "$R/pc/app-$VERSION-x86_64-pc-windows-gnullvm.tar.gz" "$R/pc/app-$VERSION-aarch64-pc-windows-gnullvm.tar.gz" \
-        "$R/pc/app-$VERSION-x86_64-unknown-linux-musl.tar.gz" "$R/pc/app-$VERSION-aarch64-unknown-linux-musl.tar.gz" > "$work/boxes.json"
+        "$R/pc/app-$VERSION-x86_64-unknown-linux-musl.tar.gz" "$R/pc/app-$VERSION-aarch64-unknown-linux-musl.tar.gz" "$mac_pack" > "$work/boxes.json"
     mv "$work/boxes.json" "$R/signed/boxes.json"
-    say "  signed boxes.json, naming the apps of Windows and Linux"
+    say "  signed boxes.json, naming the apps of the Mac, Windows and Linux"
 }
 
 # --- Test keys and a test release's site ---------------------------------------------------------

@@ -20,6 +20,14 @@ use kuvo_box::transport::Transport;
 use kuvo_ui::{Appearance, Assets, Theme};
 
 fn main() {
+    // A Mac: what an administrator runs where only they may change the app (Restart to Update asked for
+    // their password): the version that's chosen put in place, and nothing else of the app's.
+    #[cfg(target_os = "macos")]
+    if let [first, rest @ ..] = &std::env::args().skip(1).collect::<Vec<_>>()[..]
+        && first == kuvo_installed_app::mac::AS_ADMIN
+    {
+        std::process::exit(kuvo_installed_app::mac::put_in_place_as_admin(rest));
+    }
     // Asked for the made-up box in a build without it: said plainly, never this Mac's real box instead.
     if arguments().into_iter().any(|argument| argument == "--stand-in") && !cfg!(feature = "stand-in") {
         eprintln!("This build has no stand-in box. Run it with: cargo run -p kuvo --features stand-in -- --stand-in");
@@ -50,9 +58,13 @@ fn main() {
         std::process::exit(i32::from(writeln!(std::io::stdout(), "{}", kuvo::updates::version()).is_err()));
     }
     // Windows and Linux: what brings the app back once it's gone, as the version that opens now.
+    // (A Mac: the same, and what puts the version that waits in place as the app quits.)
     if let [brings_back, goes] = &arguments()[..]
-        && brings_back == kuvo::reopen::BRINGS_BACK
+        && (brings_back == kuvo::reopen::BRINGS_BACK || cfg!(target_os = "macos") && brings_back == kuvo::reopen::PUTS_IN_PLACE)
     {
+        #[cfg(target_os = "macos")]
+        std::process::exit(goes.parse().map_or(1, |goes| kuvo::reopen::mac_brings_back(goes, brings_back == kuvo::reopen::BRINGS_BACK)));
+        #[cfg(not(target_os = "macos"))]
         std::process::exit(std::env::current_exe().ok().zip(goes.parse().ok()).map_or(1, |(own, goes)| kuvo::reopen::bring_back(&own, goes)));
     }
     // Windows: this app registered as what opens `kuvo-code://` links for your account, or taken
@@ -81,8 +93,9 @@ fn main() {
     // fail; and one that restarted comes back as it was.
     #[cfg(not(target_os = "macos"))]
     let (installed, reopened) = if stand_in() { (None, None) } else { (Opening::begin(), your_settings().and_then(|settings| kuvo::reopen::Reopened::read(settings.parent()?))) };
+    // (A Mac's app that its computer's Kuvo updates notes the same, in Kuvo's own folder.)
     #[cfg(target_os = "macos")]
-    let reopened: Option<kuvo::reopen::Reopened> = None;
+    let (mac_opening, reopened) = if stand_in() { (None, None) } else { (kuvo::reopen::mac_begins(), your_settings().and_then(|settings| kuvo::reopen::Reopened::read(settings.parent()?))) };
     // (Only the app that stays prunes its downloads: never a launch that hands over and ends.)
     if !stand_in() {
         std::thread::spawn(kuvo::open_shown::prune_download_cache);
@@ -122,7 +135,20 @@ fn main() {
             })
             .detach();
         }
-        if let Some(restarts) = std::env::current_exe().ok().zip(your_settings()).filter(|_| cfg!(not(target_os = "macos")) && !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of(own, settings.parent()?.to_owned())) {
+        #[cfg(target_os = "macos")]
+        if let Some(app) = mac_opening {
+            cx.on_app_quit(move |cx| {
+                let waits = Updates::get(cx).is_some_and(|updates| updates.read(cx).facts().ready.is_some());
+                kuvo::reopen::mac_quits(&app, waits);
+                async {}
+            })
+            .detach();
+        }
+        #[cfg(target_os = "macos")]
+        let restarts = std::env::current_exe().ok().zip(your_settings()).filter(|_| !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of_mac(own, settings.parent()?.to_owned()));
+        #[cfg(not(target_os = "macos"))]
+        let restarts = std::env::current_exe().ok().zip(your_settings()).filter(|_| !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of(own, settings.parent()?.to_owned()));
+        if let Some(restarts) = restarts {
             cx.set_global(restarts);
         }
         bind_keys(cx);
@@ -142,8 +168,8 @@ fn main() {
         }
         // Who its notifications are from (macOS takes it from the bundle; Linux from this).
         cx.set_app_identity("run.kuvo.code", "Kuvo");
-        // Its updates: Sparkle, where the bundle carries it and names a feed (`updates`). The
-        // stand-in's app has a made-up updater, so Settings › Updates shows as it would.
+        // Its updates: its computer's Kuvo's; on a Mac whose Kuvo doesn't update it yet, Sparkle, where the
+        // bundle carries it and names a feed (`updates`). The stand-in's app has a made-up updater, so Settings › Updates shows as it would.
         if stand_in() {
             stand_in_updates(cx);
         } else {

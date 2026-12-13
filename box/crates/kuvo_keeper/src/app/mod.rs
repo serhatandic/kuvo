@@ -90,15 +90,32 @@ pub fn says_in(home: &Home) -> Vec<PathBuf> {
     std::iter::once(view_file(home)).chain(app.map(|app| app.open_file())).collect()
 }
 
+/// On a Mac, selection precedes both the exchange and the first successful opening.
+/// Keep reporting the last proven version during a trial. In between selecting a
+/// rollback and restoring its bundle we can't yet say the old version is back.
+fn installed_version(app: &App, selected: &str) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    #[cfg(target_os = "macos")]
+    if app.is_mac() {
+        let at = app.bundle_info()?.version;
+        if let Some(previous) = app.previous() {
+            return (at == previous || at == selected).then_some(previous);
+        }
+        return (at == selected).then_some(at);
+    }
+    Some(selected.to_owned())
+}
+
 /// How the app installed here stands, as the updater said last; none where there's no such app.
 pub fn view(home: &Home) -> Option<View> {
     let app = app_of(home).ok()??;
-    let installed = app.current().filter(|_| app.installed())?;
+    let selected = app.current().filter(|_| app.installed())?;
     let mut view: View = files::read_state(&view_file(home)).ok().flatten().unwrap_or_default();
     // (What the app's own files say is newer.)
     let open = app.open();
-    view.waiting = view.waiting.filter(|waiting| waiting.version == installed && open.is_none_or(|(version, _)| version != installed));
-    view.installed = Some(installed);
+    view.waiting = view.waiting.filter(|waiting| waiting.version == selected && open.is_none_or(|(version, _)| version != selected));
+    view.installed = Some(installed_version(&app, &selected)?);
     Some(view)
 }
 
@@ -145,8 +162,8 @@ impl Timing {
     }
 }
 
-/// The app this home's Kuvo updates, there or not; none on a computer that has none of its own: a Mac,
-/// whose app updates itself, and a Linux inside Windows.
+/// The app this home's Kuvo updates, there or not; none on a computer that has none of its own: a Linux
+/// inside Windows. A Mac's is where it last said it opened from (`kuvo_installed_app::mac`).
 pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     let account = home.root().parent().ok_or_else(|| io::Error::other("Kuvo’s home has no folder"))?;
     if is_scratch(home)? {
@@ -156,9 +173,13 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
         if real(account) == real(&kuvo_os::platform::Account::current()?.home) {
             return Ok(None);
         }
-        let given = std::env::var_os("KUVO_TEST_APP_FOLDER").map(std::path::PathBuf::from);
+        let given = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
         let inside = |folder: &std::path::PathBuf| folder.starts_with(account) && folder.components().all(|part| part != std::path::Component::ParentDir);
-        if let Some(folder) = given.filter(inside) {
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = given("KUVO_TEST_MAC_APP_FOLDER").filter(inside) {
+            return Ok(Some(if std::env::var_os("KUVO_TEST_MAC_SIMULATE_ADMIN").is_some() { App::mac_fixture(folder) } else { App::mac(folder) }));
+        }
+        if let Some(folder) = given("KUVO_TEST_APP_FOLDER").filter(inside) {
             return Ok(Some(App::at(folder)));
         }
         #[cfg(target_os = "linux")]
@@ -171,8 +192,11 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     #[cfg(target_os = "linux")]
     return Ok((Platform::current() == Platform::Linux && crate::fleet::checked_home(home, account)).then(|| App::in_home(account)));
     #[cfg(target_os = "macos")]
-    Ok(None)
+    Ok(crate::fleet::checked_home(home, account).then(|| App::mac(home.root().join(MAC_FOLDER))))
 }
+
+/// The app's folder of a Mac, in Kuvo's home (`kuvo_installed_app::mac`).
+pub const MAC_FOLDER: &str = "app";
 
 /// Keeps this home's app up to date for as long as it's polled; `checks`: a person asked to look now. It
 /// never ends by itself, and where there's no such app it does nothing.
@@ -192,6 +216,8 @@ async fn follow(place: Arc<Place>, timing: Timing, checks: &Notify) {
     let mut files = watch::FileSet::new(watch::WatchHub::default());
     let (home, app) = (&place.home, &place.app);
     files.set_files(vec![
+        app.folder().join("where"),
+        app.folder().join("sparkle"),
         app.folder().join("current"),
         app.open_file(),
         app.openings_file(),
