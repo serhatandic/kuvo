@@ -58,7 +58,7 @@ impl Fields {
             }),
             unit: field(cx, "", "30", |_, _| {}),
             key: cx.new(|cx| {
-                let mut f = TextField::new(cx).in_frame().mono().masked().placeholder("Paste the key");
+                let mut f = TextField::new(cx).in_frame().mono().masked().without_history().placeholder("Paste the key");
                 f.set_text("sk-live-1234567890", cx);
                 f
             }),

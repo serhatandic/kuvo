@@ -84,6 +84,8 @@ impl Catalogue {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Proposal {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline_key: bool,
     pub setup: String,
     pub sender: String,
     pub id: String,
@@ -128,14 +130,25 @@ fn serialize_optional_values<S: serde::Serializer>(
 }
 
 impl Proposal {
-    fn accepted(&self, catalogue: &Catalogue) -> bool {
+    // An inline save is never re-proposed. Only the main needs an encrypted
+    // journal for the interval between publishing and installing. Requiring
+    // the *new* revision as its predecessor makes even older readers discard
+    // an uncommitted record. An accepted record is settled first as usual.
+    pub(super) fn for_publication(mut self) -> Self {
+        if self.inline_key {
+            self.before = Some(self.revision.clone());
+        }
+        self
+    }
+
+    pub(super) fn accepted(&self, catalogue: &Catalogue) -> bool {
         let kept = catalogue.item(&self.id);
         match &self.item {
             Some(_) => kept.is_some_and(|item| item.revision.as_deref() == Some(&self.revision)),
             None => kept.is_none(),
         }
     }
-    fn fits(&self, catalogue: &Catalogue) -> bool {
+    pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
         catalogue
             .item(&self.id)
             .and_then(|item| item.revision.as_deref())
@@ -928,7 +941,7 @@ impl Fleet {
             .as_ref()
             .is_none_or(|item| item.only_on_computer.is_none() || from == here);
         let proposal = if stage {
-            lend(resident, proposal, |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0
+            lend(resident, proposal.for_publication(), |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0
         } else {
             proposal
         };
@@ -1137,6 +1150,13 @@ impl Fleet {
     async fn edit_item(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        let inline_key = matches!(&edit, Edit::Add(given, _) if given.get("inlineKey") == Some(&Value::Bool(true)));
+        if inline_key && !setup.main_here {
+            let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
+            if !self.peers.view().advertises(&main, "vault.request-key") {
+                return Err(Error::refused(409, "Try again after the main computer updates."));
+            }
+        }
         // (Said first, before waiting on the main for anything.)
         if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
             return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
@@ -1171,7 +1191,7 @@ impl Fleet {
             let revision = proposal.revision.clone();
             let id = proposal.id.clone();
             self.decide(resident, &here, proposal).await?;
-            return self.result(&setup.id, &id, &revision);
+            return self.result(&setup.id, &id, &revision, inline_key);
         }
         proposal = lend(resident, proposal, |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0;
         if let Err(error) = self.ask(&setup, &proposal).await {
@@ -1192,10 +1212,10 @@ impl Fleet {
         resident.vault_changed();
         let id = proposal.id.clone();
         let revision = std::mem::take(&mut proposal.revision);
-        self.result(&setup.id, &id, &revision)
+        self.result(&setup.id, &id, &revision, inline_key)
     }
 
-    fn result(&self, setup: &str, id: &str, revision: &str) -> Result<Value> {
+    fn result(&self, setup: &str, id: &str, revision: &str, inline_key: bool) -> Result<Value> {
         let current = self
             .setup
             .vault_setup()
@@ -1206,7 +1226,9 @@ impl Fleet {
             Some(item) if item.revision.as_deref() == Some(revision) => {
                 let mut item = item.public();
                 item["availableHere"] = json!(true);
-                Ok(json!({"item":item}))
+                let mut result = json!({"item":item});
+                if inline_key { result["revision"] = json!(revision); }
+                Ok(result)
             }
             None => Ok(json!({})),
             _ => Err(conflict()),

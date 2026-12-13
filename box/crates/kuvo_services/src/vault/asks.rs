@@ -102,6 +102,7 @@ pub(super) struct Answer {
     pub item: Option<String>,
     pub by: Option<String>,
     pub receipt: Option<Receipt>,
+    pub saved: Option<super::items::ItemVersion>,
 }
 
 /// Only the open request and the informational result of an answer go on disk. In
@@ -198,6 +199,8 @@ struct Open {
     sender: Option<oneshot::Sender<Answer>>,
     answering: bool,
     live_receipt: bool,
+    /// The user chose Save. A competing answer or withdrawal cannot win too.
+    saving: Option<String>,
     told: Option<String>,
 }
 
@@ -350,6 +353,7 @@ impl Book {
                         sender: None,
                         answering: false,
                         live_receipt: false,
+                        saving: None,
                         told: kept.told,
                     },
                 );
@@ -382,7 +386,9 @@ impl Book {
                 caller_session: entry.question.caller_session.clone(),
                 asking_names: entry.question.asking_names.clone(),
                 words: entry.question.words.clone(),
-                told: entry.told.clone(),
+                // Across restart an interrupted save is informational only.
+                // Never restore a ticket as permission, or reopen a possibly committed save.
+                told: entry.told.clone().or_else(|| entry.saving.as_ref().map(|_| interrupted_key())),
                 context: entry.question.context.clone(),
                 group_name: entry.question.group_name.clone(),
             })
@@ -471,6 +477,7 @@ impl Book {
                         sender: Some(sender),
                         answering: false,
                         live_receipt: false,
+                        saving: None,
                         told: None,
                     },
                 );
@@ -507,11 +514,71 @@ impl Book {
         }
     }
 
+    /// Serialize the user's choice against both reply paths, withdrawal and a
+    /// second resident. The client must receive success before it can send a key.
+    pub fn reserve_key(self: &Arc<Self>, id: &str, ticket: String, runtime: tokio::runtime::Handle) -> Result<()> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        let entry = open.get_mut(id).filter(|e| !e.answering && e.told.is_none()).ok_or_else(gone)?;
+        entry.answering = true;
+        entry.saving = Some(ticket.clone());
+        if let Err(error) = self.save(&open) {
+            if let Some(entry) = open.get_mut(id) {
+                entry.answering = false;
+                entry.saving = None;
+            }
+            return Err(error);
+        }
+        // A lost acknowledgement must not leave a live card blocked forever.
+        let (book, id) = (Arc::downgrade(self), id.to_owned());
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            if let Some(book) = book.upgrade() {
+                book.expire_key(&id, &ticket);
+            }
+        });
+        Ok(())
+    }
+
+    fn expire_key(&self, id: &str, ticket: &str) {
+        let Ok(mut open) = self.open.lock() else { return };
+        let Some(entry) = open.get_mut(id).filter(|e| e.saving.as_deref() == Some(ticket)) else { return };
+        entry.saving = None;
+        entry.told = Some(interrupted_key());
+        entry.sender.take();
+        if !entry.question.durable() {
+            open.remove(id);
+        }
+        self.publish(&open);
+    }
+
+    pub fn release_key(&self, id: &str, ticket: &str) -> Result<()> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        let entry = open.get_mut(id).filter(|e| e.saving.as_deref() == Some(ticket)).ok_or_else(gone)?;
+        let saving = entry.saving.take();
+        if let Err(error) = self.save(&open) {
+            if let Some(entry) = open.get_mut(id) { entry.saving = saving; }
+            return Err(error);
+        }
+        open.get_mut(id).ok_or_else(gone)?.answering = false;
+        self.publish(&open);
+        Ok(())
+    }
+
     pub fn reply(
         self: &Arc<Self>,
         id: &str,
         session: Option<&str>,
         answer: Answer,
+    ) -> Result<Reply> {
+        self.reply_with_ticket(id, session, answer, None)
+    }
+
+    pub fn reply_with_ticket(
+        self: &Arc<Self>,
+        id: &str,
+        session: Option<&str>,
+        answer: Answer,
+        ticket: Option<&str>,
     ) -> Result<Reply> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let claim = || Claim {
@@ -521,12 +588,14 @@ impl Book {
         let entry = open
             .get_mut(id)
             .filter(|entry| {
-                !entry.answering
+                entry.answering == ticket.is_some()
+                    && entry.saving.as_deref() == ticket
                     && entry.told.is_none()
                     && session
                         .is_none_or(|session| entry.question.session.as_deref() == Some(session))
             })
             .ok_or_else(gone)?;
+        entry.saving = None;
         if let Some(sender) = entry.sender.take() {
             entry.answering = true;
             entry.live_receipt = true;
@@ -606,6 +675,9 @@ impl Book {
     /// an uncertain directory reading (a bot may also be moving between computers).
     pub fn withdraw_bot(&self, bot: &str) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
+        if open.values().any(|entry| entry.question.bot.as_deref() == Some(bot) && entry.saving.is_some()) {
+            return Err(Error::refused(409, "A Vault save is in progress. Try again in a moment."));
+        }
         let ids: Vec<_> = open
             .iter()
             .filter(|(_, entry)| entry.question.bot.as_deref() == Some(bot))
@@ -635,7 +707,7 @@ impl Book {
     pub fn remove(&self, id: &str, session: Option<&str>) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         if !open.get(id).is_some_and(|entry| {
-            session.is_none_or(|session| {
+            entry.saving.is_none() && session.is_none_or(|session| {
                 entry.question.session.as_deref() == Some(session)
                     && !entry.answering
                     && entry.told.is_none()
@@ -720,6 +792,10 @@ pub(super) fn mark(key: &crypto::Key, words: &str) -> String {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn interrupted_key() -> String {
+    "Kuvo couldn't confirm the Vault save. No access was given. Ask again if you still need the key.".into()
 }
 
 fn stopped() -> Error {

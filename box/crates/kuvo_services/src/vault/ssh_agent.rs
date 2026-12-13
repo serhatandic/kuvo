@@ -606,7 +606,7 @@ impl Source {
                             continue;
                         }
                         if grant.is_none()
-                            && !resident.broker.has_once(caller, &item.id, false)
+                            && !resident.broker.has_once(caller, &item, false)
                         {
                             continue;
                         }
@@ -667,7 +667,7 @@ impl Source {
                 let grant = caller.grant(item, &grants, false);
                 let rank = if local.vault.item_paused(&item.id)?.is_some() { 0 }
                     else if grant == Some(How::Own) { 3 }
-                    else if !caller.ambiguous && resident.broker.has_once(caller, &item.id, false) { 2 }
+                    else if !caller.ambiguous && resident.broker.has_once(caller, item, false) { 2 }
                     else if !caller.ambiguous && grant == Some(How::Ask) { 1 }
                     else { 0 };
                 if best.is_none_or(|(_, kept)| rank > kept) { best = Some((index, rank)); }

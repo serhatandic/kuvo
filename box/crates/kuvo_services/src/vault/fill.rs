@@ -316,7 +316,7 @@ impl Resident {
             let grants = local.vault.grants()?;
             let mut items = local.vault.items()?.into_iter().filter(|item| {
                 item.kind == Kind::Login && item.usable_on(site)
-                    && (caller.grant(item, &grants, true).is_some() || resident.broker.has_once(caller, &item.id, false))
+                    && (caller.grant(item, &grants, true).is_some() || resident.broker.has_once(caller, item, false))
             });
             let item = items.next().ok_or_else(|| Error::refused(404, "No sign-in in the vault is yours to use on this site."))?;
             if items.next().is_some() { return Err(Error::refused(404, "More than one sign-in fits this site.")); }

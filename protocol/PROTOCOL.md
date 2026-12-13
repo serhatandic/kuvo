@@ -669,6 +669,14 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
+Only a Vault card with `addApiKey` offers inline entry. With `vault.request-key`, first post
+`{answer:"reserveKey", session, ticket}` to the owner's `kuvo/vault/asks/:id` with a fresh ticket.
+Only on success send the value to this computer's `POST kuvo/vault/items` with `inlineKey:true`,
+`who:[]` and the offered `onlyHere`. Never put the value in a draft or answer. Return only the
+saved item id, changed stamp and revision with `answer:"allowKey"` and the ticket to the owner.
+425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
+the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
+
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,

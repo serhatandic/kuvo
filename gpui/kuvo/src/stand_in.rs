@@ -2925,10 +2925,20 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
         (json!("There’s no API key in this computer’s Vault to give it yet. To add one, open Settings › Vault and choose Give… under Waiting for You: it’s saved, then given to Scout."), Vec::new())
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
-    json!({
+    let mut card = json!({
         "id": "q_openai", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
-    })
+    });
+    if !has_key {
+        card["addApiKey"] = json!({
+            "name": "OPENAI_API_KEY", "title": "Let Scout use an OpenAI API key once?",
+            "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
+            "onlyHere": false, "storage": "Kuvo will keep the key on all your computers.",
+            "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+            "answerFailed": "The key is saved. Check the request in Vault."
+        });
+    }
+    card
 }
 
 /// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
@@ -4353,6 +4363,7 @@ impl StandIn {
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
+                features.push(kuvo_box::vault::REQUEST_KEY);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -5007,6 +5018,19 @@ impl StandIn {
             }
             ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
+            ("POST", ["kuvo", "vault", "asks", ask]) => {
+                let body = request.body.as_ref().unwrap();
+                let session = body["session"].as_str().unwrap();
+                let Some(asks) = state.asks.get_mut(session) else { return answer(404, json!({})) };
+                let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({})) };
+                if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() {
+                    return answer(409, json!({"message":"No longer missing."}));
+                }
+                if body["answer"] == "allowKey" {
+                    asks.remove(at);
+                }
+                answer(200, json!({}))
+            }
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };

@@ -2582,3 +2582,117 @@ fn a_passkey_request_uses_the_conversations_card_and_only_its_offered_answers(cx
     assert!(bounds(cx, "ask-card").is_none());
     assert!(bounds(cx, "composer-card").is_some());
 }
+
+#[gpui::test]
+fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(false)]);
+    let history = stand_in.messages_of("ses_limits");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let add = || stand_in.seen_at("POST", "kuvo/vault/items");
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai");
+    click(cx, "ask-key-save");
+    assert!(add().is_empty());
+    click(cx, "ask-key-rename");
+    cx.simulate_keystrokes("cmd-a backspace");
+    click(cx, "ask-key-value");
+    cx.simulate_input("test");
+    cx.run_until_parked();
+    click(cx, "ask-key-save");
+    assert!(add().is_empty(), "a name is required too");
+    click(cx, "ask-key-name");
+    cx.simulate_input("Staging API");
+    click(cx, "ask-key-done");
+    click(cx, "ask-key-value");
+    cx.simulate_keystrokes("cmd-a");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("synthetic-secret".into()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+    for file in std::fs::read_dir(folder.path()).unwrap() {
+        assert!(!std::fs::read_to_string(file.unwrap().path()).unwrap().contains("synthetic-secret"));
+    }
+    stand_in.vault_refuses(Some("Locked"));
+    click(cx, "ask-key-save");
+    assert_eq!(add().len(), 1);
+    assert!(replies().is_empty());
+    assert!(bounds(cx, "ask-failed").is_some());
+    stand_in.vault_refuses(None);
+    click(cx, "ask-key-save");
+    assert_eq!(add().len(), 1, "failed save cleared the key");
+    let owner = || stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").into_iter().map(|r| r.body.unwrap()).collect::<Vec<_>>();
+    assert_eq!(owner()[1]["answer"], "releaseKey");
+    click(cx, "ask-key-value");
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    click(cx, "ask-key-save");
+    assert_eq!(add().len(), 2);
+    assert_eq!(add()[1].body, Some(json!({"kind":"key","name":"Staging API","values":{"value":"synthetic-secret"},"onlyHere":false,"who":[],"inlineKey":true})));
+    assert!(replies().is_empty());
+    let receipts = owner();
+    assert_eq!(receipts.len(), 4);
+    assert_eq!(receipts[2]["answer"], "reserveKey");
+    assert_eq!(receipts[3], json!({"answer":"allowKey","item":"v_stagingapi","changed":NOW as u64,
+        "session":"ses_limits","ticket":receipts[2]["ticket"],"revision":null}));
+    assert!(stand_in.seen().iter().all(|r| r.path == "kuvo/vault/items" || !format!("{:?}", r.body).contains("synthetic-secret")));
+    assert_eq!(stand_in.messages_of("ses_limits"), history);
+    assert!(typed(&composer, cx).0.is_empty());
+    assert!(bounds(cx, "ask-card").is_none());
+}
+
+#[gpui::test]
+fn missing_api_key_can_be_declined_after_pasting(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(false)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("fixture-value");
+    cx.simulate_keystrokes("cmd-a backspace cmd-z");
+    cx.run_until_parked();
+    click(cx, "ask-key-save");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty(), "no undo history");
+    click(cx, "ask-key-value");
+    cx.simulate_input("fixture-value");
+    click(cx, "ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai")[0].body, Some(json!({"answer":"reject"})));
+    assert!(bounds(cx, "ask-card").is_none());
+}
+
+#[gpui::test]
+fn missing_api_key_needs_a_current_offer_and_the_local_vault(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut old = kuvo::stand_in::vault_ask_for_key(false);
+    old.as_object_mut().unwrap().remove("addApiKey");
+    stand_in.set_asks("ses_limits", vec![old]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    assert!(bounds(cx, "ask-note").is_some());
+    assert!(bounds(cx, "ask-key-value").is_none(), "an old note alone is not an offer");
+    let client = BoxClient::new(stand_in.clone());
+    let refresh = |cx: &mut VisualTestContext| {
+        let asks = client.asks("ses_limits").unwrap();
+        view.update(cx, |view, cx| view.take_asks(asks, cx));
+        cx.run_until_parked();
+    };
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(false)]);
+    refresh(cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("old-value");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(true)]);
+    click(cx, "ask-key-save");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+    refresh(cx);
+    assert!(bounds(cx, "ask-key-value").is_none());
+    assert!(bounds(cx, "ask-choice-once-itm_openai").is_some());
+    stand_in.set_elsewhere(true);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(false)]);
+    refresh(cx);
+    assert!(bounds(cx, "ask-note").is_some());
+    assert!(bounds(cx, "ask-key-value").is_none());
+}

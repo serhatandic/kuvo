@@ -336,6 +336,7 @@ pub struct TextField {
     error: Option<SharedString>,
     /// Drawn as dots and never copied (a key).
     masked: bool,
+    without_history: bool,
     /// Pasted files and pictures go to its owner (`Pasted`).
     takes_files: bool,
     layout: Option<Layout>,
@@ -425,6 +426,7 @@ impl TextField {
             read_only: false,
             error: None,
             masked: false,
+            without_history: false,
             takes_files: false,
             layout: None,
             goal_x: None,
@@ -629,6 +631,12 @@ impl TextField {
         self
     }
 
+    /// For short-lived secret input. Never retain edits or pasted values for undo.
+    pub fn without_history(mut self) -> Self {
+        self.without_history = true;
+        self
+    }
+
     /// Hides what's typed as dots (and never copies or cuts it), or shows it again.
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         self.masked = masked;
@@ -696,6 +704,13 @@ impl TextField {
     /// The selected range, in bytes.
     pub fn selection(&self) -> Range<usize> {
         self.selection.clone()
+    }
+
+    /// Move a value out without cloning it, clearing the field and its editing state.
+    pub fn take_text(&mut self, cx: &mut Context<Self>) -> String {
+        let text = std::mem::take(&mut self.content);
+        self.set_text("", cx);
+        text
     }
 
     /// Replaces the text and puts the caret at its end.
@@ -1130,6 +1145,9 @@ impl TextField {
     /// text it holds (8 MB), not by a count: a few huge pastes can't grow it without bound,
     /// and many small edits still go back a long way.
     fn push_undo(&mut self) {
+        if self.without_history {
+            return;
+        }
         const MAX_BYTES: usize = 8 * 1024 * 1024;
         self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
         let mut total: usize = self.undo.iter().map(|s| s.content.len()).sum();

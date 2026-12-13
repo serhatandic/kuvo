@@ -54,6 +54,7 @@ How to read the "Rule" column:
 | Time zone | `time-zone.json` | `kuvo:1`; the parser declines an unknown marker. A change count orders accepted changes. |
 | Vault key wrapper | `vault/key.json`, `vault/unlock.key` (32 raw bytes; Linux and Macs without Kuvo Helper) | `v:1`. An unknown version cannot unlock the key. Releases before `unlock.key` do not read it. |
 | Vault integrity records | `vault/{items,grants}.json` | Signed envelope `v:2`; legacy plain JSON is still imported. The generation counts integrity, not schema. |
+| Vault request saves | `run/vault-asks.json`, `box/vault/copy-intents-v1/` | An interrupted save uses the existing informational answer. The optional `inlineKey` flag travels only to a main with `vault.request-key`. Its sealed intent sets `before` to the new revision so even older readers can only settle a published copy. |
 | Vault values, activity and pause | `vault/values/`, `activity.jsonl`, `paused.json` | Activity lines write v1. The signed pause envelope is gated on `v:2` and accepts older ones. Sealed value files have their own encryption contract. |
 | SSH trust and agent sockets | `known_hosts`, local agent sockets | External. OpenSSH owns them. |
 | Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. |

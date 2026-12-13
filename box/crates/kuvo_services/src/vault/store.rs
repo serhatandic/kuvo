@@ -379,10 +379,22 @@ impl Vault {
     }
 
     pub fn values(&mut self, id: &str) -> Result<Values> {
+        self.read_values(id, None)
+    }
+
+    /// Hold the same writer lock for the version check and secret read.
+    pub(super) fn values_for_use(&mut self, expected: &Item) -> Result<Values> {
+        self.read_values(&expected.id, Some(expected))
+    }
+
+    fn read_values(&mut self, id: &str, expected: Option<&Item>) -> Result<Values> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let item = items.iter().find(|item| item.id == id).filter(|item| self.fleet_visible(item)).ok_or_else(missing)?;
+        if expected.is_some_and(|approved| approved.version() != item.version()) {
+            return Err(Error::refused(409, "The item changed. Ask again before using it."));
+        }
         let values = self.backend_values(id)?;
         if item.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
             != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
