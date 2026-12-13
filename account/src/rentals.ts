@@ -60,17 +60,23 @@ function publicKey(value: unknown): string {
 }
 
 /**
- * The account's own computer (the one holding its sign-in, never a rented one) says which computer
- * is its setup's main, in the `Kuvo-Main-Computer` header of any account call. A rental that isn't
- * that computer is no longer main, so an erase held for it goes ahead. It only ever lets a hold go:
- * whether a rental is main is set by its own signed heartbeat. A malformed value is ignored.
+ * `Kuvo-Main-Computer: <setupId> <computerKey>`, on any account call from the owner's own
+ * computers (they hold the account's sign-in; a rented one never does): the computer holding that
+ * setup's main now. It only ends an erase hold that has already started: a rental of that setup,
+ * of this account, held past its export window, that isn't that computer is no longer main, and
+ * the next minute erases it. It never touches a live rental or one still inside its window (its
+ * own signed heartbeat says whether it's main), nor another setup's. A malformed value is ignored.
  */
 export function mainComputerSeen(deps: Deps, accountId: string, header: string | null): void {
-  if (header === null || !/^[A-Za-z0-9_-]{43}$/.test(header)) return;
+  const parts = header?.split(" ");
+  if (!parts || parts.length !== 2) return;
+  const [setupId, computerKey] = parts as [string, string];
+  if (!setupId || setupId.length > 128 || !/^[A-Za-z0-9_-]{43}$/.test(computerKey)) return;
   deps.db.run(
-    `UPDATE rentals SET is_main = 0 WHERE is_main = 1 AND (guest_key IS NULL OR guest_key <> ?2)
-       AND sandbox_id IN (SELECT id FROM sandboxes WHERE account_id = ?1)`,
-    accountId, header,
+    `UPDATE rentals SET is_main = 0
+     WHERE is_main = 1 AND erase_held_at IS NOT NULL AND deleted_at IS NULL AND setup_id = ?2
+       AND (guest_key IS NULL OR guest_key <> ?3) AND sandbox_id IN (SELECT id FROM sandboxes WHERE account_id = ?1)`,
+    accountId, setupId, computerKey,
   );
 }
 
