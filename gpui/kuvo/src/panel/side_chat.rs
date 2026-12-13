@@ -68,8 +68,8 @@ impl SideChatView {
             composer
         });
         let subscription = cx.subscribe(&composer, |this: &mut SideChatView, _, event: &ComposerEvent, cx| {
-            if let ComposerEvent::Started { session, folder, written, files, sent, first, .. } = event {
-                let first = (written.clone(), files.clone(), sent.clone(), first.clone());
+            if let ComposerEvent::Started { session, folder, files, first, .. } = event {
+                let first = (files.clone(), first.clone());
                 this.open(session.clone(), Some((folder.clone(), first)), cx);
                 cx.emit(SideChatEvent::Started(session.clone()));
             }
@@ -110,10 +110,9 @@ impl SideChatView {
         self.on_key.as_deref()
     }
 
-    /// Its session's view, with the first message it was started by (its words, files, what its box
-    /// said of them, and the draft), given to its own composer.
+    /// Hand the first draft and its files to the session's own composer.
     #[allow(clippy::type_complexity)]
-    fn open(&mut self, session: String, started: Option<(Option<String>, (String, Vec<std::path::PathBuf>, Option<Result<kuvo_box::Sent, String>>, kuvo_box::Draft))>, cx: &mut Context<Self>) {
+    fn open(&mut self, session: String, started: Option<(Option<String>, (Vec<std::path::PathBuf>, kuvo_box::Draft))>, cx: &mut Context<Self>) {
         let (client, live) = (self.client.clone(), self.live);
         let started_here = started.is_some();
         let folder = started.as_ref().and_then(|(folder, _)| folder.clone());
@@ -124,11 +123,8 @@ impl SideChatView {
             composer.set_delivery_box(kuvo_box::queue::DeliveryBox::new(self.home.clone(), self.on_key.clone()));
             composer.set_session_on(self.on_key.clone(), self.on.clone(), cx);
             composer.set_shown(self.on_screen, cx);
-            if let Some((_, (written, files, sent, first))) = started {
-                match sent {
-                    Some(sent) => composer.take_sent(&written, files, sent, cx),
-                    None => composer.queue_first(&session, first, files, cx),
-                }
+            if let Some((_, (files, first))) = started {
+                composer.queue_first(&session, first, files, cx);
             }
             composer
         });
@@ -228,7 +224,7 @@ impl SideChatView {
                     Err(error) => kuvo_box::ConversationUpdate::Failed(error),
                 };
                 let asks = client.asks(&session).unwrap_or_default();
-                let queue = view.read(cx).composer().read(cx).delivery_box().map_or_else(|| client.queue(&session), |delivery| delivery.queue(&session)).unwrap_or_default();
+                let queue = view.read(cx).composer().read(cx).delivery_box().queue(&session).unwrap_or_default();
                 view.update(cx, |view, cx| {
                     view.take(update, cx);
                     view.take_asks(asks, cx);

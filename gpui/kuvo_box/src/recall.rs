@@ -7,10 +7,9 @@
 
 use serde_json::Value;
 
-use crate::attachments::How;
 use crate::messages::UserMessage;
 use crate::parts::{File, Pasted};
-use crate::pictures::{file_uri, part_of};
+use crate::pictures::part_of;
 use crate::queue::Item;
 
 /// One of yours, to put back in the composer.
@@ -37,49 +36,15 @@ pub fn of_message(user: &UserMessage) -> Option<Recalled> {
     if parts.widget.is_some() {
         return None;
     }
-    let files: Vec<File> = match &user.attachments {
-        // (Each file its box says it carries, by the address its box says it's opened by. One
-        // known by its name alone can't come back.)
-        Some(said) => said
-            .iter()
-            .filter_map(|each| {
-                let uri = match (&each.uri, each.file, &each.path) {
-                    // (By the address its box gives, where it keeps it (#5597); one carried in the
-                    // message, by its file's own bytes. One its box keeps nowhere has none: it's
-                    // listed still, so bringing it back says it couldn't come, by name, and a send
-                    // waits as for any that can't be read.)
-                    (Some(Some(uri)), _, _) => uri.clone(),
-                    (Some(None), Some(n), _) => user.files.get(n).and_then(uri_of).unwrap_or_default(),
-                    (Some(None), None, _) => String::new(),
-                    // COMPAT(2027-03-11): a box before #5597 says no address: one in the message by its
-                    // place there, one on its box's disk by its path. Goes with that box, as the
-                    // app's stand-in plays it.
-                    (None, Some(n), _) => user.files.get(n).and_then(uri_of)?,
-                    (None, None, Some(path)) => file_uri(path),
-                    (None, None, None) => return None,
-                };
-                Some(File { uri, name: Some(each.name.clone()) })
-            })
-            .collect(),
-        // COMPAT(2027-03-11): a box before #5557 doesn't say a message's files: they're read as the
-        // conversation draws them (`attachments::of_message`). Goes with that reading.
-        None => crate::attachments::of_message(user)
-            .carried
-            .into_iter()
-            .filter_map(|file| {
-                let uri = match &file.how {
-                    How::Picture(id) => match id.strip_prefix(user.id.as_str()) {
-                        Some(rest) if rest.starts_with('#') => rest[1..].parse::<usize>().ok().and_then(|n| user.files.get(n)).and_then(uri_of)?,
-                        Some(rest) if rest.starts_with('@') => file_uri(&rest[1..]),
-                        _ => return None,
-                    },
-                    How::Path(path) => file_uri(path),
-                    How::Here(_) | How::Bare { .. } => return None,
-                };
-                Some(File { uri, name: Some(file.name) })
-            })
-            .collect(),
-    };
+    // An unkept file stays listed by name, so the composer can say why it can't come back.
+    let files: Vec<File> = user.attachments.iter().flatten().map(|each| {
+        let uri = match &each.uri {
+            Some(Some(uri)) => uri.clone(),
+            Some(None) => each.file.and_then(|n| user.files.get(n)).and_then(uri_of).unwrap_or_default(),
+            None => String::new(),
+        };
+        File { uri, name: Some(each.name.clone()) }
+    }).collect();
     if parts.words.trim().is_empty() && files.is_empty() {
         return None;
     }

@@ -73,7 +73,7 @@ pub enum Entry {
     /// `editing`: the composer holds it to change in place (`queue.edit`). `delivery_line`: where it
     /// is while it hasn't left this computer, in its box's words (its queue item's `deliveryLine`).
     /// `pasted`: what was pasted in its words.
-    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<Carried>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String> },
+    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<Carried>, pictures: Vec<Picture>, failed: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String> },
 }
 
 impl Entry {
@@ -140,10 +140,9 @@ impl Entry {
             })
             .collect();
         let waits = waits && outgoing.failed.is_none();
-        let interruption = outgoing.interruption().map(str::to_owned);
-        let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else if interruption.is_some() { u64::MAX - 3 } else { u64::MAX };
+        let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else { u64::MAX };
         let pasted = outgoing.pasted();
-        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), pasted, files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false, delivery_line }, revision)
+        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), pasted, files, pictures: shown, failed: outgoing.failed.clone(), waits, held: outgoing.held && outgoing.failed.is_none(), editing: false, delivery_line }, revision)
     }
 }
 
@@ -193,7 +192,6 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 Some(Entry::Message(Box::new(message)))
             }
             // Its usage limit, in its box's words (a try that ended there again says nothing more).
-            // COMPAT(2027-03-11): a box before #5631 (as the app's stand-in plays it) says none: the turn's end shows as before.
             Message::Idle { id, end: Some(end), .. } if end.limit.as_ref().is_some_and(|limit| limit.again || limit.said.is_some()) => {
                 summarizing = None;
                 let words = limit_words.take();
@@ -201,14 +199,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                     id: id.clone(), title: said.title.clone(), account: said.account.clone(), detail: said.past.clone(), past: said.past.clone(), live: said.live, words,
                 })
             }
-            Message::Idle { id, outcome, end, .. } => {
+            Message::Idle { id, end, .. } => {
                 summarizing = None;
-                match end {
-                    Some(end) => end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, danger: end.tone.as_deref() == Some("danger") }),
-                    // COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a turn's end. Goes once every box
-                    // says `line` on it.
-                    None => old_turn_end(outcome).map(|(line, danger)| Entry::TurnEnd { id: id.clone(), line: line.to_owned(), danger }),
-                }
+                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, danger: end.tone.as_deref() == Some("danger") }))
             }
             _ => None,
         };
@@ -221,13 +214,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     // One sign of work at a time: while the last steps line spins (a tool running, thinking under
     // way), it says what's going on, and "Working…" under it would be a second spinner.
     let steps_busy = matches!(rows.last(), Some(Entry::Steps { items, .. }) if step_under_way(items, last_running_tool(items).is_some()));
-    if conversation.running && !steps_busy {
-        // A summary's words while it runs (its row's `workingTitle`), or the conversation's (the
-        // box's `workingTitle` as it opens it).
-        let title = summarizing.or_else(|| conversation.working_title.clone())
-            // COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a running turn. Goes once every box opens a
-            // conversation with `workingTitle`.
-            .unwrap_or_else(|| "Working…".to_owned());
+    if conversation.running && !steps_busy && let Some(title) = summarizing.or(conversation.working_title) {
         rows.push(Entry::Working { title });
         revisions.push(0);
     }
@@ -292,22 +279,10 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     }
                     continue;
                 }
-                // The steps between two blocks of words are one group, where the box doesn't
-                // say: COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or
-                // one from before it marked steps heard live and groups cut by a page (`partial`).
-                match *group {
-                    Some(ix) => {
-                        if let Some(Entry::Steps { items, .. }) = rows.get_mut(ix) {
-                            items.push((step.clone(), n));
-                        }
-                        revisions[ix] = revisions[ix].max(revision);
-                    }
-                    None => {
-                        *group = Some(rows.len());
-                        rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)], ends_turn: false });
-                        revisions.push(revision);
-                    }
-                }
+                // A live step may arrive before its group. Draw it separately until then.
+                *group = None;
+                rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)], ends_turn: false });
+                revisions.push(revision);
             }
             _ => {}
         }
@@ -448,13 +423,13 @@ pub fn render(
     let actions = actions.map(|actions| (actions_row(entry.key(), matches!(entry, Entry::Message(_)), &actions, cx), actions.shown));
     let body: AnyElement = match entry {
         Entry::Earlier => own,
-        Entry::Outgoing { words, pasted, files, failed, interruption, waits, held, editing, delivery_line, .. } => {
+        Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             // (Its words with the names written for its files, as the composer drew them; its files
             // as tiles, over them.)
             let sent = kuvo_box::attachments::named(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
             let shown = sent_row(ix, &sent.carried, looks, cx);
-            let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref() };
+            let state = Waiting { failed: failed.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref() };
             outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
@@ -471,14 +446,14 @@ pub fn render(
                 // (Opened, its own words as the conversation draws them, pictures and all; how it
                 // failed shows under its line, opened or not.)
                 Some(letter) => {
-                    let body = letter.opens(open, key, 0).then(|| words(step, parts, false, &sel, looks, cx));
+                    let body = letter.opens(open, key, 0).then(|| words(step, parts, false, &sel, looks));
                     let line = from_agents_with(key, &[letter], body, step.time.created, open, toggle, around, &sel, looks, cx);
                     match step.error.as_ref().filter(|_| *error) {
-                        Some(failed) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).child(callout(step, failed, cx)).into_any_element(),
+                        Some(_) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).child(callout(step)).into_any_element(),
                         None => line,
                     }
                 }
-                None => words(step, parts, *error, &sel, looks, cx),
+                None => words(step, parts, *error, &sel, looks),
             }
         }
         Entry::Steps { key, items, .. } => {
@@ -822,7 +797,6 @@ fn content_units(step: &Step, n: usize, at: u32, open: &HashSet<Fold>) -> Vec<Un
 /// step, or here for its computer, or in the composer to change in place.
 struct Waiting<'a> {
     failed: Option<&'a str>,
-    interruption: Option<&'a str>,
     waits: bool,
     held: bool,
     editing: bool,
@@ -837,13 +811,12 @@ struct Waiting<'a> {
 /// (said once: then not "Reaches it after this step").
 #[allow(clippy::too_many_arguments)]
 fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
-    let Waiting { failed, interruption, waits, held, editing, delivery_line } = state;
+    let Waiting { failed, waits, held, editing, delivery_line } = state;
     let c = &cx.theme().colors;
-    let sending = failed.is_none() && interruption.is_none() && !waits && !editing;
-    let status = match (failed, interruption) {
-        (_, Some(why)) => Some(Notice::inline("interrupted", Tone::Warning, SharedString::from(why.to_owned())).into_any_element()),
+    let sending = failed.is_none() && !waits && !editing;
+    let status = match failed {
         // In the composer to change in place: nothing else is done with it meanwhile.
-        (None, None) if editing => Some(div()
+        None if editing => Some(div()
             .debug_selector(|| "editing-waiting".into())
             .flex()
             .justify_end()
@@ -853,7 +826,7 @@ fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: 
             .into_any_element()),
         // Its box has it; the agent reads it after the step under way (one quiet line, gone once it
         // has it), and it can be changed or taken back meanwhile.
-        (None, None) if waits => Some(div()
+        None if waits => Some(div()
             .debug_selector(|| "at-next-step".into())
             .flex()
             .flex_wrap()
@@ -866,13 +839,13 @@ fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: 
             .into_any_element()),
         // Still here, its computer not answering: it goes by itself once it does (the composer's
         // one line says so); Edit and Remove meanwhile, nothing else.
-        (None, None) if held => Some(div().debug_selector(|| "held-here".into()).flex().justify_end().child(actions).into_any_element()),
+        None if held => Some(div().debug_selector(|| "held-here".into()).flex().justify_end().child(actions).into_any_element()),
         // On its way: drawn as yours at once with nothing under it, as Claude Code and Codex draw
         // one (it's the box's to deliver; a failure says so here), so it doesn't move as its copy
         // takes its place.
-        (None, None) => None,
+        None => None,
         // Its box won't take it: the one notice under it, the box's why as its line, Edit at its end.
-        (Some(why), None) => Some(Notice::inline("not-sent", Tone::Error, "Not sent").detail(SharedString::from(why.to_owned())).trailing(actions).into_any_element()),
+        Some(why) => Some(Notice::inline("not-sent", Tone::Error, "Not sent").detail(SharedString::from(why.to_owned())).trailing(actions).into_any_element()),
     };
     div()
         .when(sending, |d| d.debug_selector(|| "sending".into()))
@@ -1278,8 +1251,8 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
         }
     }
     flush_files(&mut pending_files, &mut blocks);
-    if let Some(error) = &step.error {
-        blocks.push(callout(step, error, cx));
+    if step.error.is_some() {
+        blocks.push(callout(step));
     }
     div().w_full().min_w_0().flex().flex_col().gap(GAP).children(blocks).into_any_element()
 }
@@ -1294,7 +1267,7 @@ const GAP: gpui::Pixels = space::S2;
 const UNDER: gpui::Pixels = px(22.);
 
 /// Some of the agent's step: its words, and why it stopped.
-fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> AnyElement {
     let blocks = parts.iter().filter_map(|n| match &step.content[*n] {
         Content::Text(text) => Some(words_block(step, *n, text, sel, looks)),
         _ => None,
@@ -1306,7 +1279,7 @@ fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Sele
         .flex_col()
         .gap(GAP)
         .children(blocks)
-        .when_some(step.error.as_ref().filter(|_| error), |d, error| d.child(callout(step, error, cx)))
+        .when_some(step.error.as_ref().filter(|_| error), |d, _| d.child(callout(step)))
         .into_any_element()
 }
 
@@ -1351,19 +1324,6 @@ fn rendered_shown_file<'a>(step: &Step, n: usize, looks: &'a Looks<'a>) -> Optio
     }
     let id = format!("{}:{n}-shown", step.id);
     looks.files.iter().find(|file| file.id == id)
-}
-
-/// Whether `content` is a completed `kuvo_show_file` call (which renders in the flow
-/// instead of as a step line, matching `kuvo_box::shown_files::of_step`).
-fn is_completed_show_file(content: &Content) -> bool {
-    let Content::Tool { name, state, .. } = content else { return false };
-    kuvo_box::own_tools::is(name, "show_file")
-        && state.get("status").and_then(Value::as_str) == Some("completed")
-        && state
-            .pointer("/input/path")
-            .and_then(Value::as_str)
-            .and_then(|path| path.rsplit('/').next())
-            .is_some_and(|name| !name.is_empty())
 }
 
 /// What tool step `n` of a step made or took of a page to show you: large, in the flow,
@@ -1597,16 +1557,11 @@ fn step_under_way(items: &[(Rc<Step>, usize)], running_tool: bool) -> bool {
 
 /// Whether a group folds to a line: as its box says (its `line`), where it read the whole group.
 fn group_folds(key: &str, items: &[(Rc<Step>, usize)]) -> bool {
-    match told_group(key, items) {
-        Some(told) => told.line.is_some(),
-        None => folds(items),
-    }
+    told_group(key, items).is_some_and(|group| group.line.is_some())
 }
 
 /// The group as its box groups it (#5615), where it read every step in it: whether it folds (its
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// `line`) and the words of that line, as its newest step says them. None from a box before it, and
-/// while a step heard live came without its group.
+/// line) and the words of that line, as its newest step says them.
 fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messages::StepGroup> {
     let mut told = None;
     for (step, n) in items {
@@ -1614,18 +1569,6 @@ fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messag
         told = Some(group);
     }
     told
-}
-
-/// Where the box doesn't say whether a group folds (COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or
-/// one that doesn't mark live steps and groups cut by a page): it folds where it holds more than one tool
-/// step (excluding completed `kuvo_show_file` calls, which render directly in the flow without a
-/// step line).
-fn folds(items: &[(Rc<Step>, usize)]) -> bool {
-    items
-        .iter()
-        .filter(|(step, n)| matches!(step.content[*n], Content::Tool { .. }) && !is_completed_show_file(&step.content[*n]) && refused(&step.content[*n]).is_none())
-        .count()
-        > 1
 }
 
 /// What the agent did between its words, as one group: a line summing it up ("Read 4 files, ran 2
@@ -1639,16 +1582,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     // What it waits on you for: its last step under way.
     let waits_at = waiting.then(|| last_running_tool(items)).flatten();
     let rendered_files: Vec<Option<&crate::shown_files::ViewModel>> = items.iter().map(|(step, n)| rendered_shown_file(step, *n, looks)).collect();
-    let non_shown_tools = items
-        .iter()
-        .enumerate()
-        // (A message refused before anything was sent is one quiet line of its own: never summed up.)
-        .filter(|(at, (step, n))| rendered_files[*at].is_none() && matches!(step.content[*n], Content::Tool { .. }) && refused(&step.content[*n]).is_none())
-        .count();
-    // (Whether it folds to a line, as its box says, where it does.)
-    let told = told_group(key, items);
-    let folded = told.as_ref().map_or_else(|| folds(items), |told| told.line.is_some());
-    if told.as_ref().map_or(non_shown_tools <= 1, |told| told.line.is_none()) {
+    let Some((line, done)) = told_group(key, items).and_then(|group| Some((group.line?, group.done))) else {
         let mut blocks: Vec<AnyElement> = Vec::new();
         let mut pending_files: Vec<crate::shown_files::ViewModel> = Vec::new();
         let flush_files = |pending: &mut Vec<crate::shown_files::ViewModel>, blocks: &mut Vec<AnyElement>| {
@@ -1667,7 +1601,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         }
         flush_files(&mut pending_files, &mut blocks);
         return div().w_full().min_w_0().flex().flex_col().gap(GAP).children(blocks).into_any_element();
-    }
+    };
     let fold = Fold::Group(key.to_owned());
     let opened = open.contains(&fold);
     fn call(content: &Content) -> Option<Call<'_>> {
@@ -1696,24 +1630,9 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     let (label, target, target_mono, rest) = match under_way {
         Some(call) => {
             let pres = call_presentation(call.name, call.title, call.doing, call.state, true, call.told, now);
-            let rest = match &told {
-                // (What it did before, as its box counts it.)
-                Some(told) => told.done.clone(),
-                None => {
-                    let done: Vec<Call> = calls.iter().filter(|each| !call_status(each.state).0).cloned().collect();
-                    (!done.is_empty()).then(|| summary(&done))
-                }
-            };
-            (pres.label, pres.target, pres.target_mono, rest)
+            (pres.label, pres.target, pres.target_mono, done)
         }
-        // Its line, as its box counts it.
-        None if told.as_ref().is_some_and(|told| told.line.is_some()) => {
-            let line = told.as_ref().and_then(|told| told.line.clone());
-            (SharedString::from(line.unwrap_or_default()), None, false, None)
-        }
-        // Where the box doesn't count it, everything: COMPAT(2027-03-11): a box before #5615 (as
-        // the app's stand-in plays it), or one that doesn't mark live steps and groups cut by a page.
-        None => (SharedString::from(summary(&calls)), None, false, None),
+        None => (SharedString::from(line), None, false, None),
     };
     let selector = id.to_string();
     let toggle_group = toggle.clone();
@@ -1765,7 +1684,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
                 }
                 continue;
             }
-            if shown_in_group(folded, key, items, at, open, waiting) {
+            if shown_in_group(true, key, items, at, open, waiting) {
                 needs_you.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
             } else {
                 needs_you.extend(made_pictures(step, *n, looks, cx));
@@ -1828,85 +1747,6 @@ struct Call<'a> {
     doing: Option<&'a str>,
     state: &'a Value,
     told: crate::tool_step::Told<'a>,
-}
-
-/// Where the box doesn't count a group's steps (`kuvo_engine`'s `turn_words` does it the same
-/// way): COMPAT(2027-03-11): a box that groups nothing (as the app's stand-in plays it), or one that
-/// doesn't mark live steps and groups cut by a page.
-/// What a group of tool steps did, in a line: each kind once, in the order it first came, counted
-/// ("Read 4 files, ran 2 commands, searched twice"); files counted once however often they were
-/// read or edited. Past four kinds, how many more steps there were.
-fn summary(calls: &[Call]) -> String {
-    #[derive(PartialEq)]
-    enum Kind<'a> {
-        Read,
-        Edited,
-        Ran,
-        Searched,
-        Fetched,
-        Asked,
-        Planned,
-        Titled(&'a str),
-        Other,
-    }
-    let mut kinds: Vec<(Kind, usize, HashSet<String>)> = Vec::new();
-    for call in calls {
-        let kind = match call.name {
-            "read" => Kind::Read,
-            "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Kind::Edited,
-            "shell" => Kind::Ran,
-            "grep" | "glob" | "list" | "ls" | "websearch" => Kind::Searched,
-            "webfetch" => Kind::Fetched,
-            "task" | "subagent" => Kind::Asked,
-            "todowrite" | "todoread" => Kind::Planned,
-            _ => call.title.map_or(Kind::Other, Kind::Titled),
-        };
-        let (_, _, target) = tool_label(call.name, call.state, false);
-        let at = match kinds.iter().position(|(each, _, _)| *each == kind) {
-            Some(at) => at,
-            None => {
-                kinds.push((kind, 0, HashSet::new()));
-                kinds.len() - 1
-            }
-        };
-        let (_, count, targets) = &mut kinds[at];
-        *count += 1;
-        if let Some(target) = target {
-            targets.insert(target.to_string());
-        }
-    }
-    let plural = |count: usize, one: &str, many: &str| if count == 1 { format!("1 {one}") } else { format!("{count} {many}") };
-    let mut said: Vec<String> = kinds
-        .iter()
-        .take(4)
-        .map(|(kind, count, targets)| {
-            // Files once each, however often they were read or edited.
-            let files = if targets.is_empty() { *count } else { targets.len() };
-            match kind {
-                Kind::Read => format!("read {}", plural(files, "file", "files")),
-                Kind::Edited => format!("edited {}", plural(files, "file", "files")),
-                Kind::Ran => format!("ran {}", plural(*count, "command", "commands")),
-                Kind::Searched => match count {
-                    1 => "searched once".to_owned(),
-                    2 => "searched twice".to_owned(),
-                    n => format!("searched {n} times"),
-                },
-                Kind::Fetched => format!("read {}", plural(*count, "web page", "web pages")),
-                Kind::Asked => format!("asked {}", plural(*count, "subagent", "subagents")),
-                Kind::Planned => "updated its plan".to_owned(),
-                Kind::Titled(title) if *count == 1 => lowered(title),
-                Kind::Titled(title) => format!("{} ×{count}", lowered(title)),
-                Kind::Other => format!("used {}", plural(*count, "tool", "tools")),
-            }
-        })
-        .collect();
-    let more: usize = kinds.iter().skip(4).map(|(_, count, _)| count).sum();
-    if more > 0 {
-        said.push(format!("and {}", plural(more, "more step", "more steps")));
-    }
-    let line = said.join(", ");
-    let mut letters = line.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// Words that go on from others: their first letter small, unless the first word is a name (a
@@ -2528,25 +2368,9 @@ fn first_line(text: &str) -> String {
     if text.trim().lines().count() > 1 { format!("{line} …") } else { line.to_owned() }
 }
 
-/// COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a step's error: the engine's words, or ours. Goes once
-/// every box says `kuvo.stopped`.
-fn error_words(error: &Value) -> String {
-    error
-        .pointer("/data/message")
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| "The model stopped with an error.".into())
-}
-
-/// Why the agent's turn stopped, under it: the one notice, in its box's words (`kuvo.stopped`).
-// BOX-NEEDED: plain words for a turn stopped at a model's limit (which account, when it's back);
-// the engine's raw error is all a conversation's step carries today.
-fn callout(step: &Step, error: &Value, _cx: &App) -> AnyElement {
-    let (title, line) = match step.stopped() {
-        Some(stopped) => (stopped.title, stopped.line),
-        None => ("Stopped".to_owned(), error_words(error)),
-    };
+/// Why the agent stopped, in its computer's words.
+fn callout(step: &Step) -> AnyElement {
+    let Some(kuvo_box::messages::Stopped { title, line }) = step.stopped() else { return div().into_any_element() };
     Notice::inline(SharedString::from(format!("stopped-{}", step.id)), Tone::Error, title).detail(line).into_any_element()
 }
 
@@ -2565,17 +2389,6 @@ fn shell_run(run: &kuvo_box::messages::ShellRun, open: &HashSet<Fold>, toggle: i
         .children(output)
         .when(run.output.as_ref().is_some_and(|output| output.truncated), |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Output cut short")))
         .into_any_element()
-}
-
-/// COMPAT(2027-03-11): a box before #5615 (as the app's stand-in plays it) doesn't word a turn's end: what a turn that ended so said at its
-/// end (one stopped, or one that failed), and whether as a failure. Goes once every box says
-/// `line` on it.
-fn old_turn_end(outcome: &str) -> Option<(&'static str, bool)> {
-    match outcome {
-        "failed" => Some(("The turn didn’t finish", true)),
-        "interrupted" => Some(("Stopped", false)),
-        _ => None,
-    }
 }
 
 /// A turn that ended at its agent's usage limit (#5631), as a step's row: its title, the account
@@ -2656,7 +2469,10 @@ mod tests {
 
     fn conversation(messages: Value, running: bool, earlier: Option<&str>) -> Conversation {
         let mut conversation = Conversation::new("ses_1", Where::Engine);
-        let mut newest_first: Vec<Message> = serde_json::from_value(messages).unwrap();
+        let mut rows = messages.as_array().unwrap().clone();
+        crate::stand_in::word_messages(&mut rows);
+        conversation.working_title = Some("Working…".into());
+        let mut newest_first: Vec<Message> = serde_json::from_value(Value::Array(rows)).unwrap();
         newest_first.reverse();
         conversation.catch_up(newest_first, earlier.map(str::to_owned), &[], Some(running));
         conversation
@@ -2817,6 +2633,7 @@ mod tests {
         more.as_array_mut().unwrap().push(step("b", 3.0, json!([tool_part("c2", "shell", "running", json!({ "command": "npm test" }))])));
         let mut conversation = conversation(first, true, None);
         let (rows, revisions) = entries(conversation.clone());
+        crate::stand_in::word_messages(more.as_array_mut().unwrap());
         let mut newest_first: Vec<Message> = serde_json::from_value(more).unwrap();
         newest_first.reverse();
         conversation.catch_up(newest_first, None, &[], Some(true));
@@ -2828,9 +2645,6 @@ mod tests {
         assert!(matches!(&later[1], Entry::Steps { items, .. } if items.len() == 2));
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// A turn's end and a running turn say what their box says (#5615); an older box's are worded
-    /// as before.
     #[test]
     fn a_turns_end_and_a_running_turn_are_the_boxs_words() {
         let (rows, _) = entries(conversation(json!([
@@ -2846,8 +2660,6 @@ mod tests {
         assert_eq!(ends, [
             &Entry::TurnEnd { id: "i1".into(), line: "Halted by you".into(), danger: false },
             &Entry::TurnEnd { id: "i2".into(), line: "It broke".into(), danger: true },
-            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-            // (Nothing where its box says nothing; an older box's, as it was worded.)
             &Entry::TurnEnd { id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
         ]);
         let mut running = conversation(json!([{ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }]), true, None);
@@ -2855,9 +2667,7 @@ mod tests {
         assert_eq!(entries(running).0.last(), Some(&Entry::Working { title: "Busy".into() }));
     }
 
-    /// The agent's steps are grouped as their box groups them on the page (#5615), each group
-    /// under its key, with the box's line; a step heard since from a box that doesn't say its
-    /// group goes on in the group before it.
+    /// A live step without a group stands on its own until its group arrives.
     #[test]
     fn steps_are_grouped_and_counted_as_their_box_says() {
         let shell = |id: &str| tool_part(id, "shell", "completed", json!({ "command": "ls" }));
@@ -2868,23 +2678,16 @@ mod tests {
         };
         let (rows, _) = entries(conversation(json!([
             { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" },
-            // (Its own rule would make the three one group: the box says two.)
+            // Two groups and a step whose group is still unknown.
             marked("a", 2.0, json!([shell("c1"), shell("c2")]), json!([{ "key": "a", "parts": [0, 1], "line": "Ran two things" }])),
             marked("b", 3.0, json!([shell("c3"), shell("c4")]), json!([{ "key": "b", "parts": [0] }])),
         ]), false, None));
-        assert_eq!(keys(&rows), ["u1", "a", "b"]);
+        assert_eq!(keys(&rows), ["u1", "a", "b", "b#1"]);
         let Entry::Steps { key, items, .. } = &rows[1] else { panic!("a group") };
         assert_eq!(told_group(key, items).and_then(|told| told.line).as_deref(), Some("Ran two things"));
-        // (c4, not in a group its box said: heard since, on in the group before it.)
-        let Entry::Steps { key, items, .. } = &rows[2] else { panic!("a group") };
-        assert_eq!(items.len(), 2);
-        assert_eq!(told_group(key, items), None, "a step not read yet: not the box's count");
-        // COMPAT(2027-03-11): a box that reads only the page says a group it cuts is partial: its key and count aren't taken.
-        let (rows, _) = entries(conversation(json!([
-            marked("a", 2.0, json!([shell("c1"), shell("c2")]), json!([{ "key": "a#1", "parts": [1], "line": "Ran 1 command", "partial": true }])),
-        ]), false, None));
-        let Entry::Steps { key, items, .. } = &rows[0] else { panic!("a group") };
-        assert_eq!((key.as_str(), items.len(), told_group(key, items)), ("a", 2, None));
+        let Entry::Steps { key, items, .. } = &rows[3] else { panic!("live step") };
+        assert_eq!(items.len(), 1);
+        assert_eq!(told_group(key, items), None);
     }
 
     /// A group longer than a page is one row under its box's key and count, on the newest page
@@ -2925,30 +2728,6 @@ mod tests {
         let earlier: Vec<Message> = serde_json::from_value(json!([marked("b", 2.0, 5), marked("a", 1.0, 5), { "type": "user", "id": "u1", "time": { "created": 0 }, "text": "Go" }])).unwrap();
         chat.take_earlier(earlier, None);
         assert_eq!(shown(&chat), [("a".to_owned(), 5, Some("Ran 5 commands".to_owned()))]);
-    }
-
-    fn calls(calls: &[(&str, Option<&str>, Value)]) -> String {
-        let calls: Vec<Call> = calls.iter().map(|(name, title, state)| Call { name, title: *title, doing: None, state, told: crate::tool_step::Told::default() }).collect();
-        summary(&calls)
-    }
-
-    #[test]
-    fn a_group_sums_up_what_it_did_counting_files_once() {
-        let read = |file: &str| ("read", None, json!({ "status": "completed", "input": { "filePath": file } }));
-        let ran = |command: &str| ("shell", None, json!({ "status": "completed", "input": { "command": command } }));
-        let grep = ("grep", None, json!({ "status": "completed", "input": { "pattern": "x" } }));
-        assert_eq!(calls(&[read("/p/a.ts"), read("/p/b.ts"), read("/p/a.ts"), ran("ls"), ran("pwd"), grep.clone()]), "Read 2 files, ran 2 commands, searched once");
-        assert_eq!(calls(&[grep.clone(), grep.clone(), read("/p/a.ts")]), "Searched twice, read 1 file");
-        // Kuvo Code's own and an MCP server's, by their box's titles: never by their ids.
-        let titled = |title: &'static str| ("kuvo-browser_schedule_wake_up", Some(title), json!({ "status": "completed" }));
-        assert_eq!(calls(&[read("/p/a.ts"), titled("Scheduled a wake-up"), titled("Scheduled a wake-up")]), "Read 1 file, scheduled a wake-up ×2");
-        assert_eq!(calls(&[("linear_list_issues", Some("Linear · List issues"), json!({})), read("/p/a.ts")]), "Linear · List issues, read 1 file");
-        assert_eq!(calls(&[("kuvo-browser_plan_limits", None, json!({})), ("other_thing", None, json!({}))]), "Used 2 tools");
-        // Past four kinds, how many more.
-        let web = ("webfetch", None, json!({ "status": "completed", "input": { "url": "https://a" } }));
-        let task = ("task", None, json!({ "status": "completed", "input": {} }));
-        let plan = ("todowrite", None, json!({ "status": "completed", "input": {} }));
-        assert_eq!(calls(&[read("/p/a.ts"), ran("ls"), grep, web, task.clone(), task, plan]), "Read 1 file, ran 1 command, searched once, read 1 web page, and 3 more steps");
     }
 
     #[test]
@@ -3372,7 +3151,7 @@ mod tests {
             None,
         ));
         let Entry::Steps { items, .. } = &rows[0] else { panic!("steps") };
-        assert!(!folds(items), "three completed show_file calls render directly in the flow without a group header");
+        assert!(!group_folds("a", items), "three completed show_file calls render directly in the flow without a group header");
 
         let running = json!({ "status": "running", "input": { "path": "/docs/pricing-hero.png" } });
         let (icon, label, target) = call_label("kuvo-browser_show_file", Some("Showed a file"), Some("Showing a file"), &running, true);

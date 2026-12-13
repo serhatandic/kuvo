@@ -163,12 +163,6 @@ impl Item {
     pub fn is_on_box(&self) -> bool {
         self.on == "box"
     }
-
-    /// Handed to the agent for its next step (steered, in its engine or its coding agent's
-    /// bridge): clients draw it in the conversation, not in the queue over the composer.
-    pub fn is_for_next_step(&self) -> bool {
-        !self.is_queued() && !self.is_on_box() && !self.held
-    }
 }
 
 /// A box that edits a waiting message in its place (`queue.edit`): a message sent while the agent
@@ -371,8 +365,8 @@ pub struct DeliveryBox {
 }
 
 impl DeliveryBox {
-    pub fn new(client: BoxClient, computer: Option<String>) -> Option<Self> {
-        client.advertises(DELIVERY_FEATURE).then_some(Self { client, computer })
+    pub fn new(client: BoxClient, computer: Option<String>) -> Self {
+        Self { client, computer }
     }
 
     fn path(&self, session: &str, suffix: &str) -> String {
@@ -454,4 +448,27 @@ mod tests {
         assert_eq!(NotEdited::read(404, br#"{"message":"Gone."}"#), NotEdited::Gone("Gone.".into(), None));
         assert_eq!(NotEdited::read(409, br#"{"message":"Changed.","revision":2,"note":"Save again."}"#), NotEdited::Stale(2, Some("Save again.".into())));
     }
+}
+
+// Reuse the engine's page wording in the stand-in without linking the resident and its runtime.
+// These are the two inputs it needs from outside the page (the test messages use "usage limit").
+#[cfg(feature = "stand-in")]
+mod limit {
+    pub fn limit_reached(text: &str) -> bool {
+        text.to_ascii_lowercase().contains("usage limit")
+    }
+}
+#[cfg(feature = "stand-in")]
+mod tool_words {
+    pub use crate::own_tools::is as own;
+}
+#[cfg(feature = "stand-in")]
+#[allow(dead_code)]
+#[path = "../../../box/crates/kuvo_engine/src/conversation/turn_words.rs"]
+mod turn_words;
+
+#[cfg(feature = "stand-in")]
+pub fn word_turns(page: &mut serde_json::Value) {
+    // The stand-in has the whole conversation before it takes the requested page.
+    turn_words::fill_within(page, turn_words::Around { before: turn_words::Before::Nothing, ..Default::default() });
 }

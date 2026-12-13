@@ -299,8 +299,10 @@ fn the_queue_has_visible_remove_and_more_actions(cx: &mut TestAppContext) {
     click(cx, "queue-more-msg_q1");
     assert!(bounds(cx, "menu-item-Edit").is_some());
     click(cx, "menu-item-Edit");
-    assert!(bounds(cx, "queued-msg_q1").is_none());
+    assert!(bounds(cx, "editing-msg_q1").is_some());
     assert!(!composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_string()).is_empty());
+    click(cx, "editing-cancel");
+    click(cx, "remove-msg_q1");
     click(cx, "remove-msg_q2");
     assert!(stand_in.queue_of("ses_signup").is_empty());
     assert!(bounds(cx, "queue").is_none());
@@ -350,7 +352,7 @@ fn the_boxs_queue_stays_visible_when_its_inbox_cannot_be_read(cx: &mut TestAppCo
     let items = queue.items.take().unwrap();
     view.update(cx, |view, cx| view.take_queue(queue.clone(), cx));
     cx.run_until_parked();
-    for item in items.iter().filter(|item| !item.is_for_next_step()) {
+    for item in items.iter().filter(|item| item.shown_in.as_deref() == Some("composer")) {
         assert!(bounds(cx, &format!("queued-{}", item.id)).is_some(), "{} stayed visible", item.id);
     }
     assert_eq!(in_conversation(&view, cx), 1, "stayed visible");
@@ -480,8 +482,9 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let sends = stand_in.seen_at("POST", "kuvo/sessions/ses_signup/send");
-    assert_eq!(sends.len(), 2, "sent again");
-    let body = sends.last().and_then(|seen| seen.body.clone()).expect("its body");
+    assert_eq!(sends.len(), 1, "edited in place");
+    let edits = stand_in.seen_at("POST", &format!("kuvo/sessions/ses_signup/queue/{id}/edit"));
+    let body = edits.last().and_then(|seen| seen.body.clone()).expect("its body");
     // (A message from before named its picture "[Image 1]": back to edit, it's named by its file.)
     assert_eq!(body["words"], "[Pasted Image 2026-11-23 at 10.00.00.png] What's wrong here?");
     let files = body["files"].as_array().expect("its files");

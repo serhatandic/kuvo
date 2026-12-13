@@ -108,7 +108,6 @@ fn read_again(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestC
 fn an_away_computers_conversation_shows_its_last_messages_and_a_quiet_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = read_again(&workspace, "ses_releases", cx);

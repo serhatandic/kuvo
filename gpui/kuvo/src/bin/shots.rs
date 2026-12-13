@@ -6035,7 +6035,6 @@ fn main() -> anyhow::Result<()> {
                 ]);
             }
             if screen.slug == "not-sent-yet" {
-                stand_in.set_edits_in_place(true);
                 let line = "Not sent yet · waiting to reach mini-local";
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
@@ -6043,7 +6042,6 @@ fn main() -> anyhow::Result<()> {
                 ]);
             }
             if screen.slug.starts_with("msgfix-") {
-                stand_in.set_edits_in_place(true);
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
@@ -6593,7 +6591,6 @@ fn main() -> anyhow::Result<()> {
             }
             if matches!(screen.slug, "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back") {
                 stand_in.share_setup_lists();
-                stand_in.enable_delivery();
                 stand_in.move_bot("bot_release", "devbox");
                 stand_in.set_elsewhere_session("bot_release", "ses_releases");
                 if screen.slug == "bot-chat-computer-away" {

@@ -164,8 +164,8 @@ fn long_words_with_nothing_pasted_fold_with_show_more_and_a_short_message_is_as_
 fn what_was_pasted_stays_marked_in_a_conversation_on_another_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let there = stand_in.peer_box(THERE).expect("the other computer");
+    there.set_running(ON_DEVBOX, false);
     let (view, cx) = open(cx, stand_in.clone(), ON_DEVBOX);
     let pasted = log(30);
     cx.simulate_input("From the build machine: ");
