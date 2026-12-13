@@ -265,6 +265,12 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       );
       let sandboxes = holdSandboxes();
       if (!sandboxes.length && sub.status === "active") {
+        if (deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND state = 'sold'", checkout.hold_id)) {
+          // Sold, but its sandbox has moved to a later hold (brought back by a resubscribe once this
+          // subscription was cancelled): it bills nothing of ours now. Recorded, never refused.
+          console.warn(`Creem subscription ${sub.id} is ${sub.status}, but its sandbox has moved to another subscription: left alone`);
+          return;
+        }
         // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);

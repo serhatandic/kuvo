@@ -101,3 +101,57 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   assert.equal(boat().machines.size, 0);
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } })).json.error, "not_resumable");
 });
+
+it("a sandbox ended by a failed card can't be resubscribed while its old subscription can still be collected; collected late, it comes back on that one", async () => {
+  await setCapacity(10);
+  const token = await signIn("declined@example.com");
+  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-declined" } })).status, 200);
+  await minuteJob();
+  const machine = [...boat().machines.values()][0];
+  const sandbox = () => db().get<{ state: string; subscription_id: string; hold_id: string }>("SELECT state, subscription_id, hold_id FROM sandboxes WHERE id = ?", sandboxId)!;
+  const holdBefore = sandbox().hold_id;
+
+  for (const status of ["unpaid", "paused"] as const) {
+    // Creem sends no event of its own for a pause: an update carries it.
+    const event = status === "paused" ? (creem().sub(subscriptionId).status = status, creem().updated(subscriptionId)) : creem().setStatus(subscriptionId, status);
+    assert.equal((await deliver(event)).status, 200);
+    await minuteJob();
+    assert.equal(sandbox().state, "ended");
+    const refused = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
+    assert.deepEqual([refused.status, refused.json.error], [409, "not_resumable"], status);
+  }
+  assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM holds WHERE resumes IS NOT NULL")!.n, 0, "no checkout was opened");
+
+  // Creem collects the old subscription after all: the same sandbox comes back, billed by it alone.
+  assert.equal((await deliver(creem().setStatus(subscriptionId, "active"))).status, 200);
+  assert.deepEqual({ ...sandbox() }, { state: "live", subscription_id: subscriptionId, hold_id: holdBefore });
+  assert.deepEqual(db().all<{ id: string }>("SELECT id FROM sandboxes WHERE account_id = (SELECT account_id FROM sandboxes WHERE id = ?)", sandboxId).map((s) => s.id), [sandboxId]);
+  await minuteJob();
+  assert.deepEqual([...boat().machines.keys()], [machine.id]);
+});
+
+it("once its old subscription is cancelled a sandbox can be resubscribed, and that old subscription coming back later bills nothing and is still answered", async () => {
+  await setCapacity(10);
+  const token = await signIn("returning@example.com");
+  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-returning" } })).status, 200);
+  await minuteJob();
+  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await minuteJob();
+
+  const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(held.status, 201, held.text);
+  const again = await paid(token, held.json);
+  assert.equal(again.sandboxId, sandboxId);
+  const sandboxes = () => db().all<{ id: string; state: string; subscription_id: string; hold_id: string }>(
+    "SELECT id, state, subscription_id, hold_id FROM sandboxes WHERE account_id = (SELECT account_id FROM sandboxes WHERE id = ?)", sandboxId).map((s) => ({ ...s }));
+  const after = sandboxes();
+  assert.deepEqual(after, [{ id: sandboxId, state: "live", subscription_id: again.subscriptionId, hold_id: held.json.id }]);
+
+  // Should the old one ever come back, it's answered (no retry loop) and nothing of ours moves.
+  assert.equal((await deliver(creem().setStatus(subscriptionId, "active"))).status, 200);
+  assert.deepEqual(sandboxes(), after);
+  await minuteJob();
+  assert.deepEqual(sandboxes(), after);
+});
