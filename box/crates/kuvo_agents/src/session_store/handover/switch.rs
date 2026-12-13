@@ -3,7 +3,7 @@
 use super::{Provider, SessionStore, TRANSCRIPT, read_agent, sqlite};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
-use std::{io, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 impl SessionStore {
     pub(crate) async fn prefer_fresh(
@@ -23,17 +23,40 @@ impl SessionStore {
                 let Some(seen) = slot["seen"].as_str() else {
                     return Ok(false);
                 };
-                let path = folder.join(TRANSCRIPT);
-                if !path.try_exists()? || slot["beforePrompts"].get(&prompt).is_some() {
+                if slot["beforePrompts"].get(&prompt).is_some() {
                     return Ok(false);
+                }
+                let choose = |db: &Connection| {
+                    estimate(db, &provider, slot, seen, &prompt, window, now)
+                        .map_err(io::Error::other)
+                };
+                let path = folder.join(TRANSCRIPT);
+                if !path.try_exists()? {
+                    return choose(&legacy(folder)?);
                 }
                 let db = sqlite::open_agent_index(&path, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
-                estimate(&db, &provider, slot, seen, &prompt, window, now).map_err(io::Error::other)
+                choose(&db)
             })
             .await?
             .unwrap_or(false))
     }
+}
+
+/// COMPAT(2027-03-11): Older releases kept several agents' slots beside an array transcript. The
+/// choice comes before the turn's first write moves it into the database, so read the array into
+/// memory as that move would. Nothing is written here: the array stays authoritative.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
+fn legacy(folder: &Path) -> io::Result<Connection> {
+    let mut db = Connection::open_in_memory().map_err(io::Error::other)?;
+    db.execute_batch(
+        "CREATE TABLE message(position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL, insight TEXT, artifacts TEXT)",
+    )
+    .map_err(io::Error::other)?;
+    let rows = db.transaction().map_err(io::Error::other)?;
+    super::super::import_legacy(folder, &rows, None)?;
+    rows.commit().map_err(io::Error::other)?;
+    Ok(db)
 }
 
 fn estimate(

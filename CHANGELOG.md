@@ -161,7 +161,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 - Codex usage now follows the reset time set when you start using your plan. Agents report when current usage is unknown instead of quoting an old percentage.
-- Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again.
+- Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again. That includes conversations from older versions that you haven’t opened since updating.
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
