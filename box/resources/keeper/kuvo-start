@@ -385,7 +385,17 @@ keep)
       sh "$(keeper_path)" start-guard "$selected" "$$" >>"$R/update-start.log" 2>&1 </dev/null &
       guard=$!
     fi
-    if [ -f "$R/previous" ] && [ "$(previous)" = "$selected" ]; then rm -f "$R/previous"; fi
+    if [ -f "$R/previous" ] && [ "$(previous)" = "$selected" ]; then
+      # A switch can finish after this round reads bin. Only discard an
+      # interrupted switch's marker while the link still names that release.
+      lock 1 || { sleep 1; continue; }
+      current=$(bin_target)
+      if [ "$current" = "$selected" ] && [ "$(previous)" = "$selected" ]; then
+        rm -f "$R/previous"
+      fi
+      unlock
+      [ "$current" = "$selected" ] || continue
+    fi
     hold
     # The signed Rust pack survives an older Mac's replacement of the
     # ordinary launcher, link and browser files.

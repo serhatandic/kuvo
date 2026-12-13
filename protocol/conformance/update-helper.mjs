@@ -238,8 +238,7 @@ test("the Mac Helper can ask the local resident to pause its keeper", async t =>
   const result = await request(ready, "POST", "kuvo/box/stop", {});
   assert.equal(result.status, 202, result.text);
   assert.deepEqual(result.json, { stopping: true });
-  await until(() => fs.existsSync(asked), "the keeper must receive pause");
-  assert.equal(read(asked), `pause\n${env.HOME}\n`);
+  await until(() => read(asked) === `pause\n${env.HOME}\n`, "the keeper must receive pause and the Mac home");
 });
 
 test("uninstall removes only the stopped Mac's own Helper login job", t => {
