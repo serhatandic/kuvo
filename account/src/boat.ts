@@ -24,8 +24,8 @@ export interface BoatConfig {
   /** The saved snapshot every rental starts from (scripts: account/boat-template/). */
   template: string;
   /**
-   * Whether creates ask boat to take inbound connections only from boat itself. Open outbound
-   * either way (boat blocks port 25 in every mode); a host limit needs a boat plan that has them.
+   * Whether creates ask boat to take inbound connections only from boat itself: yes unless
+   * BOAT_INBOUND=open says otherwise. Open outbound either way (boat blocks port 25 in every mode).
    */
   inboundBoatOnly: boolean;
   /** Hosts snapshot download links may point at; none: exports are refused. */
@@ -121,7 +121,7 @@ export class BoatClient {
    * keys 24 hours; a retry sends the same body). No account secrets (`noEnv`), boat keeps no
    * process lists or output (`monitoring: false`). Outbound is open, like a person's own computer:
    * boat blocks port 25, and the template's own rules (boat-template/firewall.nft) keep Kuvo's
-   * user off private and metadata addresses. Inbound only from boat when BOAT_INBOUND says so.
+   * user off private and metadata addresses. Inbound only from boat, unless BOAT_INBOUND=open.
    * The claim reaches the guest's service through a file boat writes at first start.
    */
   async create(rental: string, size: BoatSize, ttlSeconds: number, claim: string, broker: string, idempotencyKey: string): Promise<Machine> {
@@ -311,16 +311,16 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
   if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
 
   // Outbound is open (boat blocks port 25 in every mode). BOAT_NETWORK_ALLOW, the old allowlist,
-  // is no longer read. Inbound only from boat is a host limit some boat plans don't have.
+  // is no longer read. Inbound stays limited to boat, as it always was, unless BOAT_INBOUND=open.
   const inbound = env.BOAT_INBOUND ?? "";
-  if (inbound !== "" && inbound !== "boat-only") problems.push('BOAT_INBOUND must be "boat-only" or unset');
+  if (inbound !== "" && inbound !== "boat-only" && inbound !== "open") problems.push('BOAT_INBOUND must be "boat-only", "open" or unset');
 
   // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
   const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
   for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
 
   if (problems.length || !base) return { config: null, problem: problems.join("; ") };
-  return { config: { live: !standIn, base, apiKey, template, inboundBoatOnly: inbound === "boat-only", exportHosts }, problem: null };
+  return { config: { live: !standIn, base, apiKey, template, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
 }
 
 export const boatAdapter: ProviderAdapter<BoatConfig> = {

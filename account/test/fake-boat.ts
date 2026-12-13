@@ -16,8 +16,8 @@ export class FakeBoat {
   readonly calls: { method: string; path: string; body: any; headers: Record<string, string | string[] | undefined> }[] = [];
   readonly key = "boat_test_not_a_real_key";
   readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
-  /** What a create must send as its network (none: boat's default, open outbound). */
-  expectNetwork: object | undefined = undefined;
+  /** What a create must send as its network: inbound only from boat unless set otherwise (none: boat's default, open both ways). */
+  expectNetwork: object | undefined = { mode: "open", inbound: "boat-only" };
   exportBadDigest = false;
   exportWrongHost = false;
   exportMissingBase = false;

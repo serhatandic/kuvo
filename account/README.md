@@ -375,7 +375,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 
 | What | Call |
 |---|---|
-| Make | `POST /sandboxes` `{type, ttlSeconds, from, noEnv: true, monitoring: false, labels, name, files}` (plus `network: {mode: "open", inbound: "boat-only"}` with `BOAT_INBOUND=boat-only`) with an `Idempotency-Key` per claim (boat keeps keys 24 hours) → 202 |
+| Make | `POST /sandboxes` `{type, ttlSeconds, from, noEnv: true, monitoring: false, labels, name, files}` (plus `network: {mode: "open", inbound: "boat-only"}`, left out only with `BOAT_INBOUND=open`) with an `Idempotency-Key` per claim (boat keeps keys 24 hours) → 202 |
 | Find a lost create | `GET /sandboxes?label=kuvo-rental=<id>&limit=200`, following `pageInfo.nextCursor` while `hasMore` |
 | State | `GET /sandboxes/:id` → `sandbox.state`: `provisioning`… `ready`/`idle`/`running` (up), `archiving`, `archived` (stopped, disk kept), `error`, `cancelled` (deleted) |
 | Lease (keep-alive) | `PATCH /sandboxes/:id {ttlSeconds}`: boat stops it that long from now unless renewed; the service renews two hours at a time each minute the guest heartbeats, never past the paid period |
@@ -413,8 +413,9 @@ Worth knowing about boat:
   airlines, package sources). boat blocks outbound port 25 in every mode, on the host; each
   sandbox is its own VM. Its outbound modes are only open, deny, allow and environment, with no
   deny-list or port rules, and since December 2026 any host limit (`allow`, `deny` or
-  `inbound: "boat-only"`) needs boat's $500 plan unless the account is older: check
-  `GET /limits?include=features` before setting `BOAT_INBOUND`.
+  `inbound: "boat-only"`) needs boat's $500 plan unless the account is older. Inbound only from
+  boat is the default, so a plan without host limits fails a create loudly rather than opening
+  inbound: check `GET /limits?include=features` before setting `BOAT_INBOUND=open`.
 - **Inside, Kuvo runs as `kuvo`**, a user without sudo, and boat's own `user` (passwordless sudo,
   boat's key, boat's tunnel) is closed to it. Root's rules (`boat-template/firewall.nft`, applied
   by `kuvo-firewall.service` on every boot and again each time Kuvo starts) refuse port 25 for
@@ -438,7 +439,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
 | `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete` and `snapshot.read`: no `exec`, `file.*`, `ssh`, `agent.prompt`, `network.write` or account scopes. Rotate it through this file |
 | `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`) |
-| `BOAT_INBOUND` | Optional. `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`). Unset: no network field, boat's default (open outbound). Set it only if `GET /limits?include=features` shows our plan has host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
+| `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
 
 ### Grants: sandboxes for the owner
@@ -520,7 +521,7 @@ service's admin or other routes, or port 25. What enforces it:
 
 - **boat, on the host**: port 25 blocked in every mode, `noEnv` (no account secrets, and a no-env
   sandbox can't act on the account or other sandboxes), each sandbox its own VM, and `inbound:
-  boat-only` when `BOAT_INBOUND` asks for it. Tested here: the create body (`test/isolation.test.ts`).
+  boat-only` unless `BOAT_INBOUND=open`. Tested here: the create body (`test/isolation.test.ts`).
 - **Root's rules inside** (`boat-template/firewall.nft`): port 25 for everyone; for `kuvo`, the
   user Kuvo and its agents run as (no sudo), private, metadata, link-local, CGNAT, multicast and
   reserved ranges in IPv4 and IPv6. Applied on every boot and each time Kuvo starts; Kuvo doesn't

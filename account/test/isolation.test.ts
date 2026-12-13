@@ -5,7 +5,7 @@
 // - one rental's claim or key does nothing for another rental;
 // - the machine is made with open outbound (boat blocks port 25; the template's rules keep Kuvo's
 //   user off private and metadata addresses), no account secrets and no monitoring, and inbound
-//   only from boat when BOAT_INBOUND asks for it.
+//   only from boat unless BOAT_INBOUND=open says otherwise.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -90,14 +90,14 @@ it("one rental's claim does nothing for another's", async () => {
   assert.equal((await call("POST", `/v1/rentals/${rentalA}/wake`, { token: b })).status, 404);
 });
 
-it("machines get open outbound, no account secrets, no monitoring", async () => {
+it("machines get open outbound, inbound only from boat, no account secrets, no monitoring", async () => {
   await setCapacity(4);
   const token = await signIn("tenant-a@example.com");
   const { sandboxId } = await buy(token, "starter");
   await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-a" } });
   await minuteJob();
   const create = boat().calls.find((c) => c.method === "POST" && c.path === "/sandboxes")!;
-  assert.equal(create.body.network, undefined, "open outbound like a person's computer; the template's rules keep Kuvo off private addresses");
+  assert.deepEqual(create.body.network, { mode: "open", inbound: "boat-only" }, "open outbound like a person's computer; the template's rules keep Kuvo off private addresses");
   assert.equal(create.body.noEnv, true);
   assert.equal(create.body.monitoring, false);
   assert.equal(create.body.hostedPorts, undefined);
@@ -105,14 +105,14 @@ it("machines get open outbound, no account secrets, no monitoring", async () => 
   assert.equal(JSON.stringify(create.body).includes(boat().key), false);
 });
 
-it("a create asks boat for inbound only from boat when BOAT_INBOUND says so, with outbound open", async () => {
+it("inbound is opened only when BOAT_INBOUND=open says so", async () => {
   const fake = new FakeBoat();
   await fake.start();
   try {
-    fake.expectNetwork = { mode: "open", inbound: "boat-only" };
-    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: true, exportHosts: [] });
+    fake.expectNetwork = undefined;
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: false, exportHosts: [] });
     await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
-    assert.deepEqual(fake.calls.at(-1)!.body.network, { mode: "open", inbound: "boat-only" });
+    assert.equal(fake.calls.at(-1)!.body.network, undefined, "no network field: boat's default");
   } finally { await fake.stop(); }
 });
 

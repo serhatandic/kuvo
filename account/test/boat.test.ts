@@ -56,12 +56,13 @@ describe("rental settings", () => {
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://api.kuvo.run" }, ACCOUNT).problem ?? "", /separate guest-only host/);
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run/v1" }, ACCOUNT).problem ?? "", /an origin/);
     assert.match(parseBoat({ ...LIVE, BOAT_RELAY_WAKE_SECRET: LIVE.BOAT_BROKER_SECRET }, ACCOUNT).problem ?? "", /must differ/);
-    // Outbound is open: the old allowlist is ignored, and inbound only from boat is asked for by name.
+    // Outbound is open: the old allowlist is ignored. Inbound only from boat unless BOAT_INBOUND=open.
     assert.equal(parseBoat({ ...LIVE, BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
     assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).boat, null, "the old allowlist alone turns nothing on");
     assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
-    assert.equal(on.boat?.inboundBoatOnly, false);
+    assert.equal(on.boat?.inboundBoatOnly, true, "inbound only from boat unless a setting opens it");
     assert.equal(parseBoat({ ...LIVE, BOAT_INBOUND: "boat-only" }, ACCOUNT).boat?.inboundBoatOnly, true);
+    assert.equal(parseBoat({ ...LIVE, BOAT_INBOUND: "open" }, ACCOUNT).boat?.inboundBoatOnly, false);
     assert.match(parseBoat({ ...LIVE, BOAT_INBOUND: "public" }, ACCOUNT).problem ?? "", /BOAT_INBOUND/);
     // Without BOAT_EXPORT_HOSTS rentals run; exports are refused until it names boat's download host.
     assert.deepEqual(parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: undefined }, ACCOUNT).boat?.exportHosts, []);
@@ -120,7 +121,7 @@ describe("boat client", () => {
   before(async () => {
     await boat.start();
     const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, template: "kuvo-test",
-      inboundBoatOnly: false, exportHosts: ["127.0.0.1"] };
+      inboundBoatOnly: true, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
   after(() => boat.stop());
@@ -132,7 +133,7 @@ describe("boat client", () => {
     assert.equal(create.headers["idempotency-key"], "sbx_one.1");
     assert.equal(create.body.from, "kuvo-test");
     assert.equal(create.body.ttlSeconds, 7200);
-    assert.equal(create.body.network, undefined, "open outbound, boat's default (port 25 blocked by boat)");
+    assert.deepEqual(create.body.network, { mode: "open", inbound: "boat-only" }, "open outbound (port 25 blocked by boat), inbound only from boat");
     assert.equal((await client.get(made.id)).state, "ready");
     await client.lease(made.id, 3600);
     assert.deepEqual(boat.calls.at(-1)!.body, { ttlSeconds: 3600 });
