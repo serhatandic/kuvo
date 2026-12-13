@@ -94,8 +94,8 @@ pub struct Facts {
     pub running: Option<bool>,
     /// Whether it's at work by its box's one rule, the Activity card's and the Subagents tab's
     /// (#5606, #5751): never only for a command it left running.
-    #[serde(default, rename = "atWork", skip_serializing_if = "Option::is_none")]
-    pub at_work: Option<bool>,
+    #[serde(default, rename = "atWork")]
+    pub at_work: bool,
     /// Since when it's waited on you (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<f64>,
@@ -265,10 +265,9 @@ impl Facts {
         self.is_at_work() || self.asked.is_some()
     }
     /// Whether its row shows it at work, by its box's one rule (`atWork`): never only for a command
-    /// it left running. (COMPAT(2027-03-11): a row from a box before `atWork` goes by `running`,
-    /// as the app's stand-in's rows do. Goes once every box and the stand-in say `atWork`.)
+    /// it left running.
     pub fn is_at_work(&self) -> bool {
-        self.at_work.unwrap_or_else(|| self.is_running())
+        self.at_work
     }
     /// What to call it, as its box says.
     pub fn shown_title(&self) -> &str {

@@ -658,27 +658,13 @@ impl AskCard {
         let numbered = matches!(self.shown(), Some(Ask::Permission(_) | Ask::Vault(_)));
         match (self.shown().cloned(), key) {
             // Return and Escape: the answers its box marks them with (#5617), where it marks any.
-            (Some(ask @ (Ask::Permission(_) | Ask::Vault(_))), "enter" | "escape") if ask.keys().is_some() => {
+            (Some(ask @ (Ask::Permission(_) | Ask::Vault(_))), "enter" | "escape") => {
                 let choices = self.choices();
                 // (Return that gives no answer here goes on, as it did; Escape is the card's still.)
                 match ask.keys().and_then(|keys| keys.of(key)).and_then(|answer| choices.iter().position(|choice| choice.answer == answer)) {
                     Some(at) => self.choose(at, window, cx),
                     None if key == "enter" => return,
                     None => {}
-                }
-            }
-            // COMPAT(2027-03-11): a box before #5617 doesn't mark its keys. Goes once every box says `keys`
-            // and the app's stand-in plays that box no longer.
-            // Return: a permission's Allow Once. Never what the box asks itself (an item from the
-            // vault), as the Mac's cards had no default: only its number, or a click, answers it.
-            (Some(Ask::Permission(_)), "enter") => self.choose(0, window, cx),
-            // Escape: a permission's Instead (a second Escape there says no); Don't Allow at once for
-            // what the box asks itself, which has no Instead line to open first. (No, its safe
-            // answer: the agent goes on without it.)
-            (Some(_), "escape") if numbered => {
-                let choices = self.choices();
-                if let Some(at) = choices.iter().position(|choice| choice.answer == "instead").or_else(|| choices.iter().position(|choice| choice.answer == "reject")) {
-                    self.choose(at, window, cx);
                 }
             }
             (Some(_), digit) if numbered && digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() && digit != "0" => {
@@ -700,15 +686,13 @@ impl AskCard {
         let c = cx.theme().colors.clone();
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
-        // Where it is among the asks, as its box says it ("2 of 3"). Its own count where the box
-        // doesn't say (COMPAT(2027-03-11): a box before #5617, as the app's stand-in plays it), and while this card holds another list than
-        // the box's (one answered from here, until the box says again, or one it can't draw left
-        // out), where the box's words would count another list.
-        let pager = match self.shown().and_then(Ask::of) {
-            Some(of) if self.as_told => Some(of.to_owned()),
-            _ => self.place.words(),
-        }
-            .map(|words| {
+        // A locally shortened list (answered or unsupported asks) has its own positions
+        // until the next list arrives.
+        let pager = if self.as_told {
+            self.shown().and_then(Ask::of).map(str::to_owned)
+        } else {
+            self.place.words()
+        }.map(|words| {
             div()
                 .flex()
                 .items_center()
@@ -911,11 +895,7 @@ impl AskCard {
         let mut footer = div().flex().items_center().gap(space::S2);
         if count > 1 {
             // The question icon and heading already give the position its context.
-            // COMPAT(2027-03-11): older boxes and the stand-in omit the position.
-            let position = match &asked.of {
-                Some(of) => of.strip_prefix("Question ").unwrap_or(of).to_owned(),
-                None => format!("{} of {count}", index + 1),
-            };
+            let position = asked.of.as_deref().map(|of| of.strip_prefix("Question ").unwrap_or(of).to_owned());
             footer = footer.child(
                 div()
                     .flex()
@@ -925,7 +905,7 @@ impl AskCard {
                         .size(ButtonSize::Small)
                         .disabled(busy || index == 0)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_question(index.saturating_sub(1), cx))))
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(position))
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).children(position))
                     .child(Button::icon_only("ask-question-forward", IconName::ChevronRight, "Next Question")
                         .size(ButtonSize::Small)
                         .disabled(busy || last)

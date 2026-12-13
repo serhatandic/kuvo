@@ -2868,7 +2868,7 @@ impl StandIn {
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
-        "id": "per_redis", "kind": "permission", "session": "ses_limits", "title": "Allow running this command?",
+        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Allow running this command?",
         "message": null, "command": "npm install ioredis@5 --save", "files": [], "resources": ["npm install ioredis@5 --save"],
         "choices": [
             { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
@@ -2883,7 +2883,7 @@ pub fn redis_permission() -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },
@@ -2909,7 +2909,7 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     let mut card = json!({
-        "id": "q_openai", "kind": "vault", "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
     if !has_key {
@@ -2945,7 +2945,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     }
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     json!({
-        "id": "q_run", "kind": "vault", "session": "ses_limits", "need": "use", "title": title,
+        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "title": title,
         "message": "To seed the staging search index before the load test.", "site": null, "note": null,
         "command": command, "choices": choices
     })
@@ -3192,10 +3192,16 @@ impl State {
                 groups.push(json!({"directory": directory, "title": if kind == "chat" { "Chats" } else { projects.get(directory).and_then(|p| p["name"].as_str()).unwrap_or(directory) }, "kind": kind, "sessions": [id]}));
             }
         }
-        let sessions = serde_json::from_value(json!(self.sessions)).unwrap_or_default();
+        let mut listed_sessions = self.sessions.clone();
+        for facts in listed_sessions.values_mut() {
+            if facts.get("atWork").is_none() {
+                facts["atWork"] = json!(facts["running"] == true);
+            }
+        }
+        let sessions = serde_json::from_value(json!(&listed_sessions)).unwrap_or_default();
         let listed_projects = serde_json::from_value(json!(projects)).unwrap_or_default();
         let order: Vec<String> = kuvo_box::sessions::sidebar(&sessions, &listed_projects).projects.into_iter().map(|group| group.directory).collect();
-        let mut listed_sessions = self.sessions.clone();
+
         for (id, unread) in &self.stale_unread {
             if let Some(facts) = listed_sessions.get_mut(id) {
                 facts["unread"] = unread.clone();
@@ -3366,13 +3372,32 @@ impl State {
         page
     }
 
+    fn ask_list(&self, session: &str) -> Value {
+        let mut asks = self.asks.get(session).cloned().unwrap_or_default();
+        let count = asks.len();
+        for (index, ask) in asks.iter_mut().enumerate() {
+            if count > 1 && ask.get("of").is_none() {
+                ask["of"] = json!(format!("{} of {count}", index + 1));
+            }
+            if let Some(questions) = ask.get_mut("questions").and_then(Value::as_array_mut).filter(|all| all.len() > 1) {
+                let total = questions.len();
+                for (ix, question) in questions.iter_mut().enumerate() {
+                    if question.get("of").is_none() {
+                        question["of"] = json!(format!("Question {} of {total}", ix + 1));
+                    }
+                }
+            }
+        }
+        json!({ "asks": asks })
+    }
+
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
             Followed::Outputs => self.outputs_of(session, false, None),
             Followed::OutputPictures => self.outputs_of(session, true, None),
-            Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
+            Followed::Asks => self.ask_list(session),
             Followed::Queue => self.queue_said(session),
         }
         .to_string()
@@ -5077,7 +5102,7 @@ impl StandIn {
                 state.told(&session, Followed::Queue);
                 answer(200, json!({ "paused": false, "held": [], "removed": { "id": item, "text": words, "words": words, "draft": removed.get("draft").cloned().unwrap_or(words), "files": files, "attached": files, "delivery": removed["delivery"] } }))
             }
-            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
+            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, state.ask_list(session)),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
             ("POST", ["kuvo", "vault", "asks", ask]) => {
                 let body = request.body.as_ref().unwrap();
