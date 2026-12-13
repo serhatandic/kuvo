@@ -101,7 +101,7 @@
   "queue.rs:acknowledge_removal POST format!(\"{path}&receipt={}\", paths::query_value(token))": "kuvo/sessions/:session/delivery/:item/ack",
   "queue.rs:change POST path": "kuvo/sessions/:session/delivery/:item/now kuvo/sessions/:session/delivery/:item/steer",
   "session_actions.rs:move_session POST route(session, \"move\")": "kuvo/sessions/:session/move",
-  "session_actions.rs:project_removal GET &route": "kuvo/projects/remove",
+  "session_actions.rs:project_removal GET &self.removal_route(\"kuvo/projects/remove\", directory, on)?": "kuvo/projects/remove",
   "session_actions.rs:remove_project DELETE route": "kuvo/projects",
   "session_actions.rs:read_all POST route": "kuvo/sessions/read",
   "session_actions.rs:read_session POST route(session, \"read\")": "kuvo/sessions/:session/read",
