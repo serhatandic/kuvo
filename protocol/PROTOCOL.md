@@ -669,6 +669,10 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
+Only a Vault card with `addApiKey` offers inline entry. Send the value only to this computer’s
+`POST kuvo/vault/items` with `who: []` (requires `vault.run`) and the offered `onlyHere`. After
+success, answer the ask with `{"answer":"once","item":<saved id>}`. Never put the value in a
+draft or answer.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,

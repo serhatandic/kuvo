@@ -73,6 +73,15 @@ fn extend_vault_cards(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
         Shape::Compound(Compound::Object(fields)) => {
             if ["need", "choices", "note", "site"].iter().all(|name| fields.0.iter().any(|f| f.name == *name)) && !fields.0.iter().any(|f| f.name == "command") {
                 fields.0.to_mut().push(Field { name: "command".into(), optional: true, shape: serde_json::from_value(serde_json::json!("string"))? });
+                // Present only after the Vault checked for API keys. No field here carries a value.
+                fields.0.to_mut().push(Field {
+                    name: "addApiKey".into(), optional: true,
+                    shape: serde_json::from_value(serde_json::json!({"object": {
+                        "name": "string", "title": "string", "placeholder": "string", "saveAs": "string",
+                        "rename": "string", "done": "string", "storage": "string", "onlyHere": "bool",
+                        "save": "string", "saveFailed": "string", "answerFailed": "string"
+                    }}))?,
+                });
             }
             for f in fields.0.to_mut() { if let Child::Owned(child) = &mut f.shape { extend_vault_cards(child)?; } }
         }

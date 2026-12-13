@@ -185,6 +185,8 @@ pub struct Vault {
     pub message: Option<String>,
     pub site: Option<String>,
     pub note: Option<String>,
+    #[serde(rename = "addApiKey")]
+    pub add_api_key: Option<AddApiKey>,
     pub choices: Vec<Choice>,
     /// The command it would run with them (`vault_run`), whole.
     #[serde(default)]
@@ -196,6 +198,23 @@ pub struct Vault {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+}
+
+/// The box offers this action only after checking the requested kind. Never carries a secret.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddApiKey {
+    pub name: String,
+    pub title: String,
+    pub placeholder: String,
+    pub save_as: String,
+    pub rename: String,
+    pub done: String,
+    pub only_here: bool,
+    pub storage: String,
+    pub save: String,
+    pub save_failed: String,
+    pub answer_failed: String,
 }
 
 /// The agent's questions.
@@ -297,6 +316,33 @@ impl BoxClient {
     /// Follow another computer's asks through this box's line.
     pub fn follow_peer_asks(&self, session: &str, computer: &str) -> Follow<Followed<Asks>> {
         follow_lines(self, crate::messages::peer_route(computer, session, "asks/events"))
+    }
+
+    /// A session can be on a peer. Only the local Vault may take the value, and
+    /// only with support for an explicit empty grant list (never retry without it).
+    pub fn local_vault(&self) -> Option<BoxClient> {
+        let local = self.setup_reader();
+        local.here().then_some(local)
+    }
+
+    /// Recheck the offer in case the card was left open across sleep or a disconnect.
+    /// Only the new item's id goes to the conversation. Don't surface raw add errors.
+    pub fn save_requested_key(&self, session: &str, ask: &str, offer: AddApiKey, name: String, value: String) -> std::result::Result<(), String> {
+        #[derive(Deserialize)]
+        struct Saved { item: Item }
+        #[derive(Deserialize)]
+        struct Item { id: String }
+
+        let current = self.asks(session).ok().is_some_and(|list| list.asks.iter().any(|card|
+            matches!(card, Ask::Vault(v) if v.id == ask && v.add_api_key.as_ref() == Some(&offer))));
+        let Some(local) = self.local_vault().filter(|local| current && local.has_feature(crate::vault::RUN).unwrap_or(false)) else {
+            return Err(offer.save_failed);
+        };
+        let mut body = json!({ "kind": "key", "name": name, "who": [], "onlyHere": offer.only_here, "values": {} });
+        body["values"]["value"] = Value::String(value);
+        let saved: Saved = local.value(&Request::post("kuvo/vault/items", body)).map_err(|_| offer.save_failed)?;
+        let once = Answer::Permission { answer: "once".into(), message: None, item: Some(saved.item.id) };
+        self.answer_ask(session, ask, &once).map_err(|_| offer.answer_failed)
     }
 
     /// Answers `ask` in `session`. A refusal says why (an answer that didn't fit, or one already

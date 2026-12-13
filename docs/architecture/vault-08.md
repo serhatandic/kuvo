@@ -126,8 +126,13 @@ elsewhere.
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.
 - A conversation's card for a `vault_ask` that names a `kind` offers only items of that kind (an API
-  key is a key without an SSH private key); with none, its `note` points to Give… under Waiting for
-  You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
+  key is a key without an SSH private key). When an authenticated client requests the card and
+  the unlocked Vault has no API keys to offer, `addApiKey` supplies the suggested name and the
+  copy setting. The app rechecks the offer before saving. The masked field keeps no undo history
+  or draft. The value goes only to the local Vault add route, with `who: []` and the same
+  setup-wide copy default as Vault Add. The conversation receives only the saved id with
+  `answer: "once"`. A failed save sends no answer. Older clients and other missing kinds keep the
+  `note` pointing to Give… under Waiting for You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
   that stops first is told it stopped (a bot's ask stays waiting), never that nothing was given.
 - The Backup row and the import and restore steps are offered only to the app on the same computer. A
   page from an older box keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which

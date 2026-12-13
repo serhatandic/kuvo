@@ -971,7 +971,7 @@ fn gives_to_asker(ask: &Value, who: &Value) -> bool {
 }
 /// The sheet that adds one kind of item, its name filled in where a bot asked for it by name.
 fn add_form(known: &Facts, adds: Adds, computer: &str, name: Option<&str>, asker: Option<&str>) -> Value {
-    let only_here = json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":false,"line":"Keep the saved value on this computer instead of sharing it with your other computers."});
+    let only_here = json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":crate::vault::ADD_ONLY_HERE,"line":"Keep the saved value on this computer instead of sharing it with your other computers."});
     let named = |placeholder: &str| json!({"id":"name","title":"Name","kind":"text","value":name.unwrap_or_default(),"placeholder":placeholder});
     let (title, line, mut fields) = match adds {
         Adds::SignIn => {

@@ -6,6 +6,8 @@
 //! "2 of 3" pages through them; the one shown stays while others come and go (KuvoClient's
 //! `AskPlace`).
 
+mod key;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -167,6 +169,7 @@ pub struct AskCard {
     /// The line for your own words: a permission's "Tell It What to Do Instead…", or a question's
     /// own answer. Open while it shows.
     words: Entity<TextField>,
+    key: Option<key::KeyFields>,
     instead: bool,
     /// A vault card's command shown whole, by its ask (folded to its first lines otherwise).
     whole_command: Option<String>,
@@ -244,6 +247,7 @@ impl AskCard {
             question: 0,
             drafts: HashMap::new(),
             words,
+            key: None,
             instead: false,
             whole_command: None,
             command_width: Rc::default(),
@@ -265,6 +269,7 @@ impl AskCard {
 
     pub(crate) fn take_for(&mut self, mut asks: Asks, group: Option<&str>, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
+        let old_offer = self.key_offer().cloned();
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
@@ -282,7 +287,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() {
             self.reset(cx);
         }
         cx.notify();
@@ -335,9 +340,19 @@ impl AskCard {
         crate::unsent::keep_question(format!("{prefix}{}", self.question), words, cx);
     }
 
+    fn key_offer(&self) -> Option<&kuvo_box::asks::AddApiKey> {
+        let Ask::Vault(vault) = self.shown()? else { return None };
+        let [choice] = vault.choices.as_slice() else { return None };
+        if choice.answer != "reject" {
+            return None;
+        }
+        vault.add_api_key.as_ref()
+    }
+
     /// Restore only editable text on the same pending question. No choices or actions.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
+        self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
         self.drafts.clear();
@@ -372,6 +387,9 @@ impl AskCard {
         let Some(ask) = self.place.shown().map(str::to_owned) else { return };
         if self.answering.is_some() {
             return;
+        }
+        if let Some(fields) = &self.key {
+            fields.clear(cx);
         }
         self.answering = Some(ask.clone());
         self.failed = None;
@@ -623,7 +641,7 @@ impl AskCard {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
-        if modified || self.words.focus_handle(cx).is_focused(window) {
+        if modified || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
             return;
         }
         let answers = key == "enter" || key == "escape" || (key.len() == 1 && key.as_bytes()[0].is_ascii_digit());
@@ -819,7 +837,9 @@ impl AskCard {
     /// answers (an item it needs, given by name).
     fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        let mut parts = vec![self.header(IconName::Shield, vault.title.clone().into(), false, cx)];
+        let entry = self.key.as_ref().zip(vault.add_api_key.as_ref());
+        let title = entry.map_or(&vault.title, |(_, offer)| &offer.title);
+        let mut parts = vec![self.header(IconName::Shield, title.clone().into(), false, cx)];
         if let Some(message) = vault.message.as_ref().filter(|message| !message.trim().is_empty()) {
             parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message.clone()).into_any_element());
         }
@@ -844,6 +864,10 @@ impl AskCard {
         }
         if let Some(site) = &vault.site {
             parts.push(div().flex().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("For").child(div().text_mono(TypeSize::Caption).child(site.clone())).into_any_element());
+        }
+        if let Some((fields, offer)) = entry {
+            parts.push(fields.draw(offer, &vault.choices[0].title, self.answering.is_some(), cx));
+            return parts;
         }
         if let Some(note) = &vault.note {
             parts.push(div().debug_selector(|| "ask-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());

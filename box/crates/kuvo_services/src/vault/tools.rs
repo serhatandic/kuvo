@@ -760,12 +760,19 @@ mod tests {
         resident.with(|local| local.vault.make().map(drop)).unwrap();
         add(&resident, json!({"kind":"note","name":"Nobody's","values":{"text":"orchard"}}), Some(&[]));
         add(&resident, json!({"kind":"login","name":"Signing in only","sites":["fixture.example.test"],"values":{"password":"quincejam"}}), None);
-        let key = add(&resident, json!({"kind":"key","name":"Fixture key","values":{"value":TOKEN}}), Some(&[]));
-        let give = asks::Answer { decision: Decision::Once, item: Some(key.id), ..asks::Answer::default() };
+        let body = json!({"kind":"key","name":"Fixture key","values":{"value":TOKEN},"who":[],"onlyHere":false});
+        let saved = resident.add_item("fixture".into(), body.as_object().unwrap().clone()).await.unwrap();
+        let id = saved["item"]["id"].as_str().unwrap();
+        assert!(!saved.to_string().contains(TOKEN));
+        let give = asks::Answer { decision: Decision::Once, item: Some(id.into()), ..asks::Answer::default() };
         let (asked, answered) = ask(root.path(), &resident, "vault_ask", given, give).await;
         assert_eq!((asked.need.as_deref(), asked.why.as_deref()), (Some(need), Some(why)));
         assert_eq!(asked.notice.title, format!("Scout needs {need}"));
         assert!(answered.text.starts_with("The user gave you “Fixture key”"), "{}", answered.text);
+        assert!(!answered.text.contains(TOKEN));
+        assert!(resident.broker.has_once(&scout(), id, true));
+        assert!(!resident.broker.has_once(&scout(), id, true));
+        assert!(!resident.with(|local| local.vault.grants()).unwrap().iter().any(|grant| grant.item == id));
     }
 
     /// A vault that can't be read can't say what to hide: the request still reaches the person,
