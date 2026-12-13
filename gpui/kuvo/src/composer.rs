@@ -161,6 +161,8 @@ pub enum ComposerEvent {
     /// Another computer was picked in Runs on (none: this one): where a new one starts is that
     /// computer's to offer.
     RunsOn(Option<String>),
+    /// The user sent a new message here, before any delivery updates.
+    Submitted,
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
     /// The accounts of the computer `session` runs on, where its model's agent is signed in to
@@ -1666,6 +1668,9 @@ impl Composer {
         });
         cx.notify();
         let client = self.client.clone();
+        if matches!(self.target, Target::Session { .. } | Target::Group { .. }) {
+            cx.emit(ComposerEvent::Submitted);
+        }
         match self.target.clone() {
             Target::Group { id } => {
                 self.attached = files;
