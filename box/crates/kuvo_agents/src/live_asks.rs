@@ -71,6 +71,8 @@ enum Command {
         Ask,
         Arc<AtomicBool>,
         Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
+        /// Told once this ask is among those waiting.
+        Option<oneshot::Sender<()>>,
         ResultSender<Reply>,
     ),
     Policy(AskKey, ResultSender<Arc<dyn crate::turn_sink::TurnPolicy>>),
@@ -254,7 +256,7 @@ impl TurnAsks {
     }
 
     pub async fn permission(&self, ask: PermissionAsk) -> io::Result<Decision> {
-        self.permission_with(ask, None).await
+        self.permission_with(ask, None, None).await
     }
     pub(crate) fn child(&self, turn: String) -> Self {
         self.book.for_turn(self.session.clone(), turn)
@@ -269,17 +271,28 @@ impl TurnAsks {
         }
     }
 
+    pub(crate) fn watch_approvals(&self) -> watch::Receiver<Vec<crate::permissions::Allowance>> {
+        self.book.remembered(&self.session).subscribe()
+    }
+
+    /// `waiting` is told once the ask is among those waiting, and dropped if it never is.
     pub(crate) async fn permission_with_policy(
         &self,
         ask: PermissionAsk,
         policy: Arc<dyn crate::turn_sink::TurnPolicy>,
+        waiting: oneshot::Sender<()>,
     ) -> io::Result<Decision> {
-        self.permission_with(ask, Some(policy)).await
+        self.permission_with(ask, Some(policy), Some(waiting)).await
+    }
+    /// Let this turn's waiting ask go ahead once, unless it has its answer already.
+    pub(crate) async fn allow_once(&self, id: &str) -> io::Result<()> {
+        self.book.reply(self.key(id), Reply::Permission(Decision::Once)).await
     }
     async fn permission_with(
         &self,
         ask: PermissionAsk,
         policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
+        waiting: Option<oneshot::Sender<()>>,
     ) -> io::Result<Decision> {
         let key = self.key(&ask.id);
         match self
@@ -290,6 +303,7 @@ impl TurnAsks {
                     Ask::Permission(ask),
                     self.ended.clone(),
                     policy,
+                    waiting,
                     answer,
                 )
             })
@@ -304,7 +318,7 @@ impl TurnAsks {
         let key = self.key(&ask.id);
         match self
             .book
-            .call(|answer| Command::Ask(key, Ask::Question(ask), self.ended.clone(), None, answer))
+            .call(|answer| Command::Ask(key, Ask::Question(ask), self.ended.clone(), None, None, answer))
             .await?
         {
             Reply::Question(answer) => Ok(answer),
@@ -360,6 +374,7 @@ async fn run(
             command => command,
         };
         let mut answered = None;
+        let mut joined = None;
         let reply = match command {
             Command::Replay(key, ask, result) => {
                 let replay = if kept { Err(stopped()) } else { replies::read(sessions.as_deref(), &key, &ask).await };
@@ -378,7 +393,7 @@ async fn run(
                 );
                 continue;
             }
-            Command::Ask(key, ask, retired, policy, answer) => {
+            Command::Ask(key, ask, retired, policy, waiting, answer) => {
                 if answer.is_closed() {
                     continue;
                 }
@@ -433,6 +448,7 @@ async fn run(
                         answer,
                     },
                 );
+                joined = waiting;
                 None
             }
             Command::Answer(key, reply, result) => {
@@ -495,6 +511,9 @@ async fn run(
                 })
                 .collect(),
         ));
+        if let Some(waiting) = joined {
+            let _ = waiting.send(());
+        }
         for (key, ask) in before.iter().filter(|(key, _)| !pending.contains_key(*key)) {
             let reply = answered
                 .as_ref()

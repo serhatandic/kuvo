@@ -1,0 +1,346 @@
+//! A call that was weighed just before an Always answer, and is only then about to wait for its
+//! own: the conversation's real rules, its real ask book and the real answer, with the call held
+//! between the two.
+
+use super::{AskPort, TurnPolicy};
+use crate::{
+    live_asks::{Ask, AskKey, LiveAsks},
+    permissions::{
+        ConfigLocation, Effect, Policy, Rule,
+        turn::{Settings, TurnRules},
+    },
+    resident::ResidentAgents,
+    runtime::{AdapterCall, Runtime},
+    session::{
+        ActiveTurn, AskSink, Decision, PermissionAsk, Preflight, Thread, TurnInput, TurnSink,
+    },
+    session_runs::SessionRuns,
+    session_store::SessionStore,
+};
+use std::{
+    collections::HashMap,
+    io::{self, ErrorKind},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{sync::Semaphore, task::JoinHandle};
+
+const SHOW: &str = "kuvo_queue_show";
+const UPDATE: &str = "kuvo_queue_update";
+
+struct NoThread;
+
+impl Thread for NoThread {
+    fn start(&self, _: TurnInput, _: Arc<dyn TurnSink>) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
+        Box::pin(async { Err(io::Error::other("No turn starts here.")) })
+    }
+}
+
+/// A conversation's rules, stopping a call once it's weighed and before it waits for an answer.
+struct Held {
+    rules: TurnRules,
+    weighed: AtomicUsize,
+    reached: Semaphore,
+    go: Semaphore,
+}
+
+impl TurnPolicy for Held {
+    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
+        self.rules.preflight(ask, native_plan)
+    }
+
+    fn permission(&self, ask: &PermissionAsk) -> AdapterCall<'_, Option<Decision>> {
+        let ask = ask.clone();
+        Box::pin(async move {
+            let decision = TurnPolicy::permission(&self.rules, &ask).await;
+            self.weighed.fetch_add(1, Ordering::SeqCst);
+            decision
+        })
+    }
+
+    fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
+        TurnPolicy::verify_reply(&self.rules, ask)
+    }
+
+    fn remember(&self, ask: &PermissionAsk) {
+        self.rules.remember(ask);
+    }
+
+    fn card(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionAsk> {
+        Box::pin(async move {
+            self.reached.add_permits(1);
+            self.go.acquire().await.unwrap().forget();
+            self.rules.card(ask).await
+        })
+    }
+}
+
+struct Call {
+    key: AskKey,
+    held: Arc<Held>,
+    answer: JoinHandle<io::Result<Decision>>,
+}
+
+impl Call {
+    async fn weighed(&self) {
+        soon(self.held.reached.acquire()).await.unwrap().forget();
+    }
+
+    fn go_on(&self) {
+        self.held.go.add_permits(1);
+    }
+
+    async fn waits(&self, asks: &LiveAsks) {
+        let mut pending = asks.pending();
+        soon(pending.wait_for(|asks| asks.contains_key(&self.key)))
+            .await
+            .unwrap();
+    }
+
+    async fn answered(self) -> Decision {
+        soon(self.answer).await.unwrap().unwrap()
+    }
+}
+
+async fn soon<T>(wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("it came in time")
+}
+
+struct Case {
+    _scratch: tempfile::TempDir,
+    root: PathBuf,
+    store: SessionStore,
+    runs: SessionRuns,
+}
+
+impl Case {
+    async fn new() -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        let store = SessionStore::new(root.join("agents/sessions"));
+        for session in ["ses_one", "ses_two"] {
+            let folder = root.join("agents/sessions").join(session);
+            std::fs::create_dir_all(&folder).unwrap();
+            let asks = |action| Rule::new(action, "*", Effect::Ask);
+            let header = serde_json::json!({
+                "id": session,
+                "location": {"directory": root.join("project")},
+                "permissions": [asks(SHOW), asks(UPDATE), asks("shell")],
+            });
+            std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+        }
+        let home = kuvo_store::home::Home::new(root.clone()).unwrap();
+        let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), HashMap::new())
+            .await
+            .unwrap();
+        let runs = SessionRuns::start(agents, store.clone(), root.clone(), ConfigLocation::Machine);
+        Self {
+            _scratch: scratch,
+            root,
+            store,
+            runs,
+        }
+    }
+
+    fn call(&self, session: &str, turn: &str, id: &str, action: &str, resource: &str) -> Call {
+        let asks = self.runs.asks();
+        let held = Arc::new(Held {
+            rules: TurnRules {
+                settings: Settings {
+                    home: self.root.clone(),
+                    location: ConfigLocation::Machine,
+                },
+                current: Policy::new(self.root.join("project"), None),
+                plan: false,
+                thread: Arc::new(NoThread),
+                remembered: asks.remembered(session),
+                store: self.store.clone(),
+                session: session.into(),
+            },
+            weighed: AtomicUsize::new(0),
+            reached: Semaphore::new(0),
+            go: Semaphore::new(0),
+        });
+        let port = AskPort {
+            asks: asks.for_turn(session.into(), turn.into()),
+            policy: held.clone(),
+        };
+        let ask = PermissionAsk {
+            id: id.into(),
+            tool_call_id: None,
+            action: action.into(),
+            resources: vec![resource.into()],
+            save: Vec::new(),
+            message: None,
+            metadata: Default::default(),
+            already_weighed: false,
+            unclassified: false,
+        };
+        Call {
+            key: AskKey {
+                session: session.into(),
+                turn: turn.into(),
+                id: id.into(),
+            },
+            held,
+            answer: tokio::spawn(async move { port.permission(ask).await }),
+        }
+    }
+
+    /// `first` waits for its answer and `late` is weighed but not waiting yet, as `first` gets
+    /// `decision`.
+    async fn answer_first(&self, first: Call, late: &Call, decision: Decision) {
+        first.go_on();
+        first.waits(self.runs.asks()).await;
+        late.weighed().await;
+        soon(
+            self.runs
+                .reply_permission(first.key.clone(), decision, || false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.answered().await, decision);
+    }
+
+    /// Nothing but the person's own answer settles `late`, which was weighed `weighed` times.
+    async fn still_asks(&self, late: Call, weighed: usize) {
+        late.waits(self.runs.asks()).await;
+        soon(async {
+            while late.held.weighed.load(Ordering::SeqCst) < weighed {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // (Anything it was to be given by itself is ahead of this in the book.)
+        tokio::task::yield_now().await;
+        soon(
+            self.runs
+                .reply_permission(late.key.clone(), Decision::Reject, || false),
+        )
+        .await
+        .expect("it was still waiting");
+        assert_eq!(late.held.weighed.load(Ordering::SeqCst), weighed);
+        assert_eq!(late.answered().await, Decision::Reject);
+    }
+}
+
+#[tokio::test]
+async fn an_always_answer_reaches_a_call_weighed_before_it_and_waiting_after_it() {
+    let case = Case::new().await;
+    // (The second, as a subagent's call in the same conversation.)
+    for (turn, id) in [("turn_1", "late_1"), ("turn_child", "late_2")] {
+        case.runs
+            .asks()
+            .remembered("ses_one")
+            .send_replace(Vec::new());
+        let first = case.call("ses_one", "turn_1", &format!("first_{id}"), SHOW, "*");
+        let late = case.call("ses_one", turn, id, SHOW, "*");
+        case.answer_first(first, &late, Decision::Always).await;
+        late.go_on();
+        assert_eq!(late.answered().await, Decision::Once);
+        assert!(case.runs.asks().pending().borrow().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_always_answer_for_a_folder_reaches_a_late_edit_there() {
+    let case = Case::new().await;
+    let file = |name: &str| {
+        case.root
+            .join("elsewhere")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let first = case.call("ses_one", "turn_1", "first", "edit", &file("one.txt"));
+    let late = case.call("ses_one", "turn_1", "late", "edit", &file("two.txt"));
+    case.answer_first(first, &late, Decision::Always).await;
+    late.go_on();
+    assert_eq!(late.answered().await, Decision::Once);
+    assert!(case.runs.asks().pending().borrow().is_empty());
+}
+
+#[tokio::test]
+async fn an_always_answer_leaves_late_calls_it_doesnt_cover_asking() {
+    let case = Case::new().await;
+    for (id, action, resource, late_action, late_resource) in [
+        ("tool", SHOW, "*", UPDATE, "*"),
+        ("command", "shell", "git status", "shell", "git push"),
+        (
+            "both",
+            "shell",
+            "git status",
+            "shell",
+            "git status && git push",
+        ),
+        ("kind", "shell", "git status", SHOW, "*"),
+    ] {
+        case.runs
+            .asks()
+            .remembered("ses_one")
+            .send_replace(Vec::new());
+        let first = case.call(
+            "ses_one",
+            "turn_1",
+            &format!("first_{id}"),
+            action,
+            resource,
+        );
+        let late = case.call("ses_one", "turn_1", id, late_action, late_resource);
+        case.answer_first(first, &late, Decision::Always).await;
+        late.go_on();
+        case.still_asks(late, 2).await;
+    }
+}
+
+#[tokio::test]
+async fn an_always_answer_stays_in_its_own_conversation() {
+    let case = Case::new().await;
+    let first = case.call("ses_one", "turn_1", "first", SHOW, "*");
+    let late = case.call("ses_two", "turn_1", "late", SHOW, "*");
+    case.answer_first(first, &late, Decision::Always).await;
+    late.go_on();
+    case.still_asks(late, 1).await;
+}
+
+#[tokio::test]
+async fn a_once_or_no_for_one_call_isnt_an_answer_for_a_late_one() {
+    let case = Case::new().await;
+    for (id, decision) in [("once", Decision::Once), ("reject", Decision::Reject)] {
+        let first = case.call("ses_one", "turn_1", &format!("first_{id}"), SHOW, "*");
+        let late = case.call("ses_one", "turn_1", id, SHOW, "*");
+        case.answer_first(first, &late, decision).await;
+        late.go_on();
+        case.still_asks(late, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn a_block_added_meanwhile_holds_over_an_always_answer() {
+    let case = Case::new().await;
+    let first = case.call("ses_one", "turn_1", "first", SHOW, "*");
+    let late = case.call("ses_one", "turn_1", "late", SHOW, "*");
+    case.answer_first(first, &late, Decision::Always).await;
+    let blocks = serde_json::json!({
+        "policies": [{"action": "tool.use", "resource": SHOW, "effect": "deny"}],
+    });
+    std::fs::write(case.root.join("project/opencode.json"), blocks.to_string()).unwrap();
+    late.go_on();
+    late.waits(case.runs.asks()).await;
+    let allowed = soon(
+        case.runs
+            .reply_permission(late.key.clone(), Decision::Once, || false),
+    )
+    .await;
+    assert_eq!(allowed.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    let pending = case.runs.asks().pending();
+    assert!(matches!(&pending.borrow()[&late.key].ask, Ask::Permission(ask) if ask.action == SHOW));
+    case.still_asks(late, 2).await;
+}

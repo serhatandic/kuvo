@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Choosing Always now covers matching tool requests that arrive while you answer.
+
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
 - Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
 
