@@ -137,16 +137,13 @@ impl Wakes {
         };
         let engine = Arc::new(engine);
         let mut roots = self.inner.roots.clone();
-        let local = folder::names(&roots.bots).into_iter()
-            .filter(|id| crate::bots::here::bot_id(id)).collect::<Vec<_>>();
-        if !local.is_empty() {
-            let pending = bots.scheduled_deletes().await;
-            for id in local {
-                if pending.as_ref().is_none_or(|ids| ids.contains(&id)) {
-                    let session = folder::text(&roots.bots.join(&id).join("session"));
+        if folder::names(&roots.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
+            for id in bots.scheduled_deletes().await {
+                let session = folder::text(&roots.bots.join(&id).join("session"));
+                if !session.trim().is_empty() {
                     roots.held.insert(session.trim().to_owned());
-                    roots.held.insert(id);
                 }
+                roots.held.insert(id);
             }
         }
         fire::Round {

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
@@ -118,7 +118,7 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
 });
 
 async function heldPair(t, second = false) {
-  const { computer, leases } = await bench(t, { agents: true });
+  const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   bot(studio, "bot_far1", "Far");
@@ -135,7 +135,7 @@ async function heldPair(t, second = false) {
   const ask = asApp(lab.connect(await labBox.ready()));
   await until(async () => (await listed(ask)).elsewhere?.some(each => each.id === "bot_far1"), "Lab never listed Studio's bot.", 30000);
   await studioBox.stop();
-  return { studio, lab, labBox, ask };
+  return { studio, lab, labBox, ask, relay };
 }
 
 test("a held bot edit waits when its recipient can't read its edit receipts", { timeout: 180000 }, async t => {
@@ -231,4 +231,28 @@ test("a bot with a held delete does not run overdue work on reconnect", { timeou
     wakePending: fs.existsSync(path.join(moved, scheduled)),
     watchRan: fs.existsSync(path.join(moved, watch, "last")),
   }, { deliveredTo: null, wakePending: true, watchRan: false });
+});
+
+for (const offline of [true, false])
+test(`a live bot wakes and checks its watch on the first round with ${offline ? "the relay down" : "a silent peer"}`, { timeout: 60000 }, async t => {
+  const { studio, lab, relay } = await heldPair(t);
+  const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
+  const resume = offline ? relay.disconnect(address(studio)) : relay.pause(address(lab), address(studio));
+  const id = "bot_far1";
+  const folder = path.join(studio.home, "bots", id);
+  const receipt = path.join(folder, ".occurrences", "Wake1");
+  const watch = path.join(folder, "watches", "Watch1");
+  write(path.join(folder, "wakes/1700000000-Wake1"), "Due");
+  write(path.join(watch, "every"), "5m");
+  write(path.join(watch, "check"), "echo 1");
+  write(path.join(watch, "note"), "Notify");
+  try {
+    await studio.start().ready();
+    await until(() => fs.existsSync(receipt) && fs.existsSync(path.join(watch, "last")),
+      "The first round missed the live bot", 4000, 50);
+    assert.equal(relay.has(address(studio)), !offline);
+    assert.equal(readJSON(receipt).delivery_session, session(id));
+  } finally {
+    resume();
+  }
 });
