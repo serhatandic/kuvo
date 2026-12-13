@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
+- A new usage reading from a turn stays current if the next account check fails.
 - A computer with many conversations answers sooner after a restart or update: files left by deleted conversations are cleared after it starts answering, not before.
 - Agents get the Work Queue in shorter pages and can open any item for details.
 
