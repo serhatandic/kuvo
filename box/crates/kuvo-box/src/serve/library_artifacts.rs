@@ -305,7 +305,7 @@ impl ResidentLibraryArtifacts {
         if store.ensure_history().is_err() { return unreadable(); }
         self.news.asked_by(from);
         let store = store.clone();
-        if store.reconcile_output_pictures(ask.sessions.as_deref()).await.is_err() { return unreadable() }
+        if store.find_output_pictures(ask.sessions.as_deref()).await.is_err() { return unreadable() }
         match tokio::task::spawn_blocking(move || outputs_page(&store, &ask, OUTPUTS_PAGE)).await {
             Ok(Ok(page)) => Answer { status: 200, value: json!(page) },
             _ => unreadable(),
@@ -315,6 +315,8 @@ impl ResidentLibraryArtifacts {
     pub(super) async fn stop(self) {
         if let Some(folders) = self.folders { folders.stop(); }
         for task in self.tasks { task.abort(); let _ = task.await; }
+        // (Pictures not recorded yet stay where they are, and are found again by the next start.)
+        if let ArtifactHandle::Ready(store) = &self.artifacts { store.stop_recording_pictures().await; }
     }
 }
 

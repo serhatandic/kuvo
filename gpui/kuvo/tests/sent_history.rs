@@ -319,23 +319,36 @@ fn a_queued_message_comes_back_with_its_file_and_is_listed_once(cx: &mut TestApp
     let folder = tempfile::tempdir().unwrap();
     let notes = folder.path().join("notes.md");
     std::fs::write(&notes, "# notes\n").unwrap();
-    // (Handed to the agent: its conversation has it too, under the same id.)
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (view, composer, cx) = open(cx, stand_in.clone(), &[]);
     let uri = kuvo_box::pictures::file_uri(&notes.to_string_lossy());
-    let mut message = yours("msg_q", 10.0, "[notes.md] follow these");
-    message["attachments"] = json!([{ "name": "notes.md", "kind": "markdown", "path": notes, "uri": uri, "written": { "start": 0, "end": 10 } }]);
-    let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
+    let words = "[notes.md] follow these";
     let queue: Queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": [
-        { "id": "msg_q", "words": "[notes.md] follow these", "files": ["notes.md"], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "attached": [{ "uri": uri, "name": "notes.md" }] },
+        { "id": "msg_q", "words": words, "files": ["notes.md"], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "attached": [{ "uri": uri, "name": "notes.md" }] },
     ] }))
     .unwrap();
-    view.update(cx, |view, cx| view.take_queue(queue, cx));
-    cx.run_until_parked();
+    let recall = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        press(cx, "up");
+        assert_eq!(text(&composer, cx), words);
+        assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [notes.clone()], "with its file");
+        press(cx, "up");
+        assert_eq!(text(&composer, cx), FIRST, "listed once: next, the one before it");
+        press(cx, "escape");
+    };
+    view.update(cx, |view, cx| view.take_queue(queue.clone(), cx));
+    recall(cx);
 
-    press(cx, "up");
-    assert_eq!(text(&composer, cx), "[notes.md] follow these");
-    assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), vec![notes.clone()], "with its file");
-    press(cx, "up");
-    assert_eq!(text(&composer, cx), FIRST, "listed once: next, the one before it");
+    // Once delivered, the conversation carries the file even if the queue is behind.
+    let mut message = yours("msg_q", 10.0, words);
+    message["attachments"] = json!([{ "name": "notes.md", "kind": "markdown", "path": notes, "uri": uri, "written": { "start": 0, "end": 10 } }]);
+    stand_in.add_message("ses_recipes", message);
+    let conversation = kuvo::conversation::read_now(&BoxClient::new(stand_in), "ses_recipes").unwrap();
+    view.update(cx, |view, cx| {
+        view.take(kuvo_box::ConversationUpdate::Conversation(conversation), cx);
+        view.take_queue(queue, cx);
+    });
+    recall(cx);
 }
 
 #[gpui::test]

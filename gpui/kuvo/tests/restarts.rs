@@ -142,7 +142,7 @@ fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
     assert_eq!(app.went(), 0);
 }
 
-/// Restart sits beside Updates only while a version waits.
+/// Restart appears beside the Updates menu only while a version waits.
 #[gpui::test]
 fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();

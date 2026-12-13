@@ -163,12 +163,12 @@ impl Recorder {
         let mut live = live_mutex.lock().await;
         self.handle(source, id, &key, &mut live, &event).await;
         // Inline attachments and retained transcript pictures have no file-writing
-        // tool call. Reconcile after a send or a completed turn so open Outputs
-        // views on other computers hear about them as well.
+        // tool call. Look for them after a send or a completed turn so open Outputs
+        // views on other computers hear about them as well, once they're recorded.
         if matches!(event.event_type.as_str(), "session.inbox.enqueued" |
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") {
-            if let Err(error) = self.store.reconcile_output_pictures(Some(&[id.to_owned()])).await {
-                eprintln!("Could not record conversation pictures: {error}");
+            if let Err(error) = self.store.find_output_pictures(Some(&[id.to_owned()])).await {
+                eprintln!("Could not look for conversation pictures: {error}");
             }
         }
         let idle = live.turn.is_none() && live.calls.is_empty();

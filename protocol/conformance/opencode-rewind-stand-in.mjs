@@ -1,4 +1,5 @@
-// The OpenCode v2.2.6 HTTP boundary, just for native rewind scenarios. It keeps
+// The OpenCode v2.2.6 HTTP boundary, just for native rewind scenarios and the
+// turns OpenCode begins by itself. It keeps
 // native history separately from Kuvo, including data never sent as chat rows.
 import fs from "node:fs";
 import http from "node:http";
@@ -16,6 +17,8 @@ const prior = fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, "utf8")) 
 const sessions = new Map(prior.sessions);
 const streams = new Set();
 const pendingSteers = new Map();
+// Runs it began by itself that wait for an answer, by the permission they asked for.
+const asking = new Map();
 let streamReady;
 const connected = new Promise(resolve => { streamReady = resolve; });
 let sequence = prior.sequence;
@@ -23,6 +26,13 @@ const keep = () => fs.writeFileSync(saved, JSON.stringify({sessions: [...session
 function heard(value) { fs.appendFileSync(file, JSON.stringify(value) + "\n"); }
 function publish(type, data) {
   for (const stream of streams) stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
+}
+function finish(id, data, words) {
+  sessions.get(id).active = false;
+  keep();
+  publish("session.text.ended", {...data, text: words});
+  publish("session.step.ended", data);
+  publish("session.execution.succeeded", {sessionID: id});
 }
 const server = http.createServer(async (req, res) => {
   let bytes = "";
@@ -44,6 +54,7 @@ const server = http.createServer(async (req, res) => {
     "/api/experimental/session/import": {post: {}},
     "/api/experimental/session/{sessionID}/export": {get: {}},
   }});
+  if (at === "/api/session/active" && fs.existsSync(file + ".active-reads")) heard({kind: "active-read"});
   if (at === "/api/session/active") return reply(200, {data: Object.fromEntries(
     [...sessions].filter(([, s]) => s.active).map(([id]) => [id, true]))});
   if (at === "/api/session") {
@@ -80,6 +91,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (op === "interrupt") {
     heard({kind: "interrupt", wasActive: Boolean(sessions.get(id).active)});
+    for (const [ask, run] of asking) if (run.id === id) asking.delete(ask);
     sessions.get(id).active = false;
     keep();
     publish("session.execution.interrupted", {sessionID: id});
@@ -120,6 +132,54 @@ const server = http.createServer(async (req, res) => {
     pendingSteers.get(id).destroy();
     pendingSteers.delete(id);
     return reply(200, {});
+  }
+  if (op === "fixture-busy") {
+    sessions.get(id).active = true;
+    keep();
+    return reply(200, {});
+  }
+  if (op === "fixture-shell-running") {
+    // A command left running prints, with no turn under way.
+    publish("session.tool.progress", {sessionID: id, id: "call_left", metadata: {shellID: "sh_left", status: "running"}});
+    return reply(200, {});
+  }
+  if (op === "fixture-shell-ended") {
+    // A command left running ended: its report begins a run nobody sent anything for.
+    const told = {sessionID: id, inboxID: body.report};
+    const again = messages.findIndex(row => row.id === body.report);
+    const step = again < 0 ? `asst_${++sequence}` : messages[again + 1].id;
+    const data = {sessionID: id, assistantMessageID: step};
+    if (again < 0) {
+      sessions.get(id).active = true;
+      messages.push({id: body.report, type: "synthetic", text: "The command ended.", metadata: {source: "shell"}});
+      messages.push({id: step, type: "assistant"});
+      keep();
+      heard({kind: "own-run", session: id, report: body.report});
+    }
+    publish("session.inbox.enqueued", {...told, item: {type: "synthetic", payload: {metadata: {source: "shell", shellID: "sh_left"}}}});
+    publish("session.execution.started", {sessionID: id});
+    publish("session.inbox.delivered", told);
+    publish("session.step.started", data);
+    // (Told again, it has nothing new to say.)
+    if (again >= 0) publish("session.execution.succeeded", {sessionID: id});
+    else if (body.ask) {
+      asking.set(body.ask, {id, data, words: body.words});
+      publish("session.tool.called", {...data, id: "call_own", name: "shell", input: {command: "touch built.txt"}});
+      publish("permission.asked", {id: body.ask, sessionID: id, action: "shell", resources: ["touch built.txt"], source: {type: "tool", id: "call_own"}});
+    } else if (!body.hold) finish(id, data, body.words);
+    return reply(200, {});
+  }
+  if (op === "permission" || op === "form") return reply(200, {data: []});
+  if (/^permission\/[^/]+\/reply$/.test(op)) {
+    const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);
+    heard({kind: "permission", id: ask, decision: body.decision});
+    if (!run) return reply(404, {message: "No such permission"});
+    asking.delete(ask);
+    reply(204);
+    publish("permission.replied", {sessionID: id, requestID: ask, reply: body.decision});
+    publish("session.tool.success", {...run.data, id: "call_own", content: [{type: "text", text: "Built."}]});
+    finish(id, run.data, run.words);
+    return;
   }
   if (op === "prompt") {
     await connected;
