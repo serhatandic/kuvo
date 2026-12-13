@@ -661,7 +661,7 @@ pub(crate) fn location(
                     computer,
                     standing,
                     here: false,
-                    rental: view.advertises(&peer.key, "rental.guest"),
+                    rental: view.wakes_by_itself(&peer.key),
                 }
                 .remote(&[SessionAction::Open]),
             },

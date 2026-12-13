@@ -313,3 +313,45 @@ fn chats_and_pinned_are_cut_across_computers_with_an_older_ones_rows_named() {
     let all = serde_json::to_value(page(&line.sessions, "chats", 5000, 0)).unwrap();
     assert_eq!(all, json!({"project": "chats", "sessions": ["ses_0", "ses_6", "ses_5", "ses_4", "ses_3", "ses_2", "ses_1"], "total": 7, "more": null}));
 }
+
+/// A rented computer that stopped while idle is on standby, never away, but only while it said
+/// it's rented and its plan is live: a paused one, or one that never said so, is away (#5625).
+#[test]
+fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
+    use crate::directory::Announcement;
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Sandbox".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    // Heard from long ago, and since then not answering.
+    let then = NOW - 24 * 60 * 60_000;
+    view.lists.insert(PEER, Arc::new(ListCopy { at: then, seen: then, value: Lists {
+        sessions: vec![there("ses_sandbox", "On the sandbox", json!({}))],
+        projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, bots: None, pull_reason: None,
+    } }));
+    let away = |view: &View| {
+        let (_, origin) = view.list_origins(NOW).next().unwrap();
+        origin.remote(&[SessionAction::Open]).away
+    };
+    let said = |view: &mut View, features: Vec<String>| {
+        Arc::make_mut(&mut view.announced).insert(kuvo_wire::keys::encode(&PEER), Announcement {
+            at: then, heard: Some(then), features: Some(features), ..Announcement::default()
+        });
+    };
+
+    // It never said it's rented: away like any computer.
+    said(&mut view, vec![]);
+    assert!(away(&view));
+    // It said so, and nobody here holds the account: on standby.
+    said(&mut view, vec![crate::manage::RENTAL_GUEST_FEATURE.into()]);
+    assert!(!away(&view));
+    // Its plan is live: on standby.
+    view.rental_plans = Some(Arc::new([(PEER, true)].into()));
+    assert!(!away(&view));
+    // Its plan is paused or ended: away.
+    view.rental_plans = Some(Arc::new([(PEER, false)].into()));
+    assert!(away(&view));
+}

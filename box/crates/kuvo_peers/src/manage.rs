@@ -72,6 +72,9 @@ pub struct SetupFacts {
     pub boxes: Vec<Candidate>,
 }
 
+/// What a sandbox rented from Kuvo advertises.
+pub const RENTAL_GUEST_FEATURE: &str = "rental.guest";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
     pub key: String,

@@ -61,6 +61,11 @@ pub struct Archives {
     pub groups: Vec<ArchiveGroup>,
 }
 
+/// The rented computers this box's account knows of, by key, and whether each one's plan is live
+/// (ready or running: on standby it wakes by itself), as the account service last said. Known
+/// only on the computer that holds the account; elsewhere a rental is known by what it says.
+pub type RentalPlans = BTreeMap<ComputerKey, bool>;
+
 #[derive(Clone, Debug)]
 pub struct RemoteArchives {
     pub computer: Computer,
@@ -161,6 +166,7 @@ enum Change {
     FollowAsks(kuvo_agents::session_runs::NoticeRequests, oneshot::Sender<()>),
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
+    RentalPlans(Arc<RentalPlans>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
     TransferWorker,
@@ -460,6 +466,11 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::Archives(Arc::new(copy))).await;
     }
 
+    /// The rented computers' plans as this box's account last said them (`RentalPlans`).
+    pub async fn rental_plans(&self, plans: RentalPlans) {
+        let _ = self.changes.send(Change::RentalPlans(Arc::new(plans))).await;
+    }
+
     /// Read the latest durable notices on the resident's own task, so a delayed refresh
     /// cannot overwrite a newer acknowledgement (or ordinary notice).
     pub async fn refresh_notices(&self) {
@@ -592,6 +603,7 @@ impl Resident {
             lists,
             notice_copies,
             local_archives: None,
+            rental_plans: None,
             archive_copies,
             activities,
             announced: Arc::new(read_announced(&run)),
@@ -759,6 +771,14 @@ impl Resident {
                     Some(Change::Archives(archives)) => {
                         if self.view.local_archives.as_deref() != Some(&archives) {
                             self.view.local_archives = Some(archives);
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                        }
+                    },
+                    Some(Change::RentalPlans(plans)) => {
+                        if self.view.rental_plans.as_deref() != Some(&plans) {
+                            self.view.rental_plans = Some(plans);
                             if let Some(publisher) = &mut publisher {
                                 publisher.request(self.view.clone(), clock(), Refresh::None);
                             }
