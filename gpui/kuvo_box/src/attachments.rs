@@ -128,8 +128,7 @@ impl BoxClient {
 }
 
 /// A file a message carries as its box says it (`attachments`, #5557): its box decides which
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// `[name]` in the words is a file, and says its kind and size. A box from before says none.
+/// `[name]` in the words is a file, and says its kind and size.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Said {
@@ -147,9 +146,7 @@ pub struct Said {
     #[serde(default)]
     pub path: Option<String>,
     /// The address its box opens it by (#5597): where its box keeps it on disk. `Some(None)` where
-    /// its box keeps none (one carried in the message: its `file` holds its bytes); `None` from a
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// box before, which doesn't say.
+    /// its box keeps none (one carried in the message).
     #[serde(default, deserialize_with = "said_or_none")]
     pub uri: Option<Option<String>>,
     /// Where its `[name]` stands in the message's words (UTF-8 bytes, brackets included).
@@ -273,54 +270,7 @@ pub fn of_message(user: &UserMessage) -> Sent {
 /// came without it), each that isn't among its own.
 pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
     let parts = user.parts();
-    if let Some(said) = &user.attachments {
-        return of_said(user, parts, said, more);
-    }
-    // COMPAT(2027-03-11): a box before #5557 doesn't say a message's files: which `[name]` is one is
-    // told here, as before. The app's stand-in plays that box (it says no `attachments`); goes
-    // once it says them.
-    let mut carried = Vec::new();
-    let mut own = Vec::new();
-    for (n, file) in user.files.iter().enumerate() {
-        let part = crate::pictures::part_of(file);
-        let path = part.uri.and_then(|uri| uri.strip_prefix("file://")).map(crate::pictures::percent_decoded);
-        // (A name that's a path, as an engine may give one, is named by its file.)
-        let name = part.name.as_deref().map(|name| name.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(name).to_owned()).filter(|name| !name.is_empty()).or_else(|| path.as_deref().and_then(|path| path.rsplit('/').next()).map(str::to_owned)).unwrap_or_else(|| "Attachment".into());
-        if part.is_picture {
-            if part.uri.is_some() || file.get("data").is_some() {
-                carried.push(Carried::new(name, How::Picture(format!("{}#{n}", user.id))));
-            }
-        } else if let Some(path) = &path {
-            carried.push(Carried::new(name, How::Path(path.clone())));
-        } else {
-            let size = part.uri.and_then(|uri| uri.split_once(',')).map(|(_, data)| data.trim_end_matches('=').len() as u64 * 3 / 4);
-            carried.push(Carried::new(name, How::Bare { size }));
-        }
-        own.extend(path);
-    }
-    let mut seen: Vec<&str> = Vec::new();
-    for path in &parts.paths {
-        if own.contains(path) || seen.contains(&path.as_str()) {
-            continue;
-        }
-        seen.push(path);
-        // (Never the folder its box keeps it in: that's where it is, not what it's called.)
-        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned();
-        let how = if crate::pictures::is_picture_path(path) { How::Picture(format!("{}@{path}", user.id)) } else { How::Path(path.clone()) };
-        carried.push(Carried::new(name, how));
-    }
-    for each in more {
-        if !carried.iter().any(|known| known.same(&each)) {
-            carried.push(each);
-        }
-    }
-    named(parts, carried)
-}
-
-/// What a message's box said it carries (`attachments`), each where it is, and where the `[name]`
-/// its box placed for each stands. `more` that its box didn't say (sent from here, its copy came
-/// without them) go after, their names found as before.
-fn of_said(user: &UserMessage, parts: Parts, said: &[Said], more: Vec<Carried>) -> Sent {
+    let said = user.attachments.as_deref().unwrap_or_default();
     let mut carried: Vec<Carried> = said.iter().map(|each| carried_of(&user.id, each)).collect();
     let words = parts.words.as_str();
     // (A place that isn't its `[name]` in these words, as words read apart from the box's, isn't one.)
@@ -355,9 +305,7 @@ pub fn carried_of(id: &str, said: &Said) -> Carried {
 }
 
 /// A sent file's tile, opened as a file its agent showed is: by `uri`, the address its box gave it,
-/// and by its `path` on its box's computer where the app is on that computer. With none, by its
-/// path's address, as before: one its box keeps nowhere (sent by its path, it's where it was), or
-/// COMPAT(2027-03-11): a box before #5597, which says none.
+/// and by its path for one its box keeps nowhere.
 pub fn sent_file(path: &str, uri: Option<&str>) -> crate::shown_files::ShownFile {
     crate::shown_files::ShownFile {
         id: format!("sent:{path}"),
@@ -514,24 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_kept_in_a_folder_is_named_by_its_file_alone_and_its_name_in_the_words_goes() {
-        let sent = of_message(&user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"])));
-        assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
-        assert_eq!(sent.words_alone().words, "read this");
-    }
-
-    #[test]
-    fn files_are_in_the_order_their_names_stand_and_a_name_not_of_a_file_stays() {
-        let picture = serde_json::json!({ "mime": "image/png", "name": "Pasted Image.png", "source": { "type": "uri", "uri": "data:image/png;base64,AQID" } });
-        let sent = of_message(&user(serde_json::json!([picture]), "see [notes.md] and [Pasted Image.png], then [Image 3] and [notes (2).md]", serde_json::json!(["/b/x/notes.md", "/b/y/notes.md"])));
-        let names: Vec<&str> = sent.carried.iter().map(|each| each.name.as_str()).collect();
-        assert_eq!(names, ["notes.md", "Pasted Image.png", "notes.md"]);
-        assert_eq!(sent.carried[1].how, How::Picture("msg_1#0".into()));
-        // (A second "notes.md" is "[notes (2).md]": the first path goes with the first name.)
-        assert_eq!(sent.words_alone().words, "see and, then [Image 3] and");
-    }
-
-    #[test]
     fn a_file_whose_own_name_is_numbered_keeps_it() {
         let carried = vec![Carried::new("notes.md".into(), How::Bare { size: None }), Carried::new("notes (2).md".into(), How::Bare { size: None })];
         let sent = named(Parts::words("[notes (2).md] [notes.md] ok"), carried);
@@ -628,21 +558,9 @@ mod tests {
         assert_eq!(sent.carried[0].how, How::Bare { size: None });
     }
 
+    /// A tile opens on its conversation’s computer. Only unkept paths need a local address.
     #[test]
-    fn a_box_before_attachments_is_read_as_before() {
-        // (No `attachments`: which "[name]" is a file is told here.)
-        let message = user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"]));
-        assert!(message.attachments.is_none());
-        let sent = of_message(&message);
-        assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
-        assert_eq!(sent.words_alone().words, "read this");
-    }
-
-    /// A sent file's tile, opened on the conversation's computer: by the address its box gave it
-    /// (here not the one its path would make), else, from a box before or one it keeps nowhere, by
-    /// its path's, as before.
-    #[test]
-    fn a_sent_files_tile_opens_by_the_address_its_box_gives_and_a_box_before_by_its_path() {
+    fn a_sent_files_tile_opens_by_the_address_its_box_gives() {
         let (path, kept) = ("/home/sam/.kuvo-code/attachments/ses_a/5f1c/report v2.pdf", "file:///srv/kept/ses_a/5f1c/report%20v2.pdf");
         assert_ne!(crate::pictures::file_uri(path), kept, "an address its path wouldn't make");
         let opens = |message: &UserMessage| {
@@ -652,23 +570,16 @@ mod tests {
             let shown = sent_file(at, carried.uri.as_deref()).in_conversation("ses_a", Some("computer-b"));
             (shown.uri, shown.path, shown.computer, shown.session)
         };
-        // (`uri` as its box says it: `None`, not said at all.)
-        let said = |uri: Option<serde_json::Value>| {
-            let mut file = serde_json::json!({ "name": "report v2.pdf", "kind": "pdf", "size": 3, "file": 0, "path": path, "written": { "start": 0, "end": 15 } });
-            if let Some(uri) = uri {
-                file["uri"] = uri;
-            }
+        let said = |uri: serde_json::Value| {
+            let file = serde_json::json!({ "name": "report v2.pdf", "kind": "pdf", "size": 3, "file": 0, "path": path, "uri": uri, "written": { "start": 0, "end": 15 } });
             said_by_box(serde_json::json!([{ "mime": "application/pdf", "name": "report v2.pdf", "source": { "type": "uri", "uri": kept } }]), "[report v2.pdf] read", serde_json::json!([]), serde_json::json!([file]))
         };
         let owner = |uri: &str| (uri.to_owned(), path.to_owned(), Some("computer-b".to_owned()), Some("ses_a".to_owned()));
 
         // Its box says where it's opened by: that, on the conversation's computer.
-        assert_eq!(opens(&said(Some(serde_json::json!(kept)))), owner(kept));
+        assert_eq!(opens(&said(serde_json::json!(kept))), owner(kept));
         // One its box keeps nowhere (null): by its path, as before.
-        assert_eq!(opens(&said(Some(serde_json::Value::Null))), owner(&crate::pictures::file_uri(path)));
-        // A box before #5597 (no `uri`), and one before #5557 (no `attachments`): by its path.
-        assert_eq!(opens(&said(None)), owner(&crate::pictures::file_uri(path)));
-        assert_eq!(opens(&user(serde_json::json!([]), "[report v2.pdf] read", serde_json::json!([path]))), owner(&crate::pictures::file_uri(path)));
+        assert_eq!(opens(&said(serde_json::Value::Null)), owner(&crate::pictures::file_uri(path)));
     }
 
     #[test]

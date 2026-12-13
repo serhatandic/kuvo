@@ -997,7 +997,7 @@ impl Workspace {
                 Err(error) => kuvo_box::ConversationUpdate::Failed(error),
             };
             let asks = client.asks(session).unwrap_or_default();
-            let queue = view.read(cx).composer().read(cx).delivery_box().map_or_else(|| client.queue(session), |delivery| delivery.queue(session)).unwrap_or_default();
+            let queue = view.read(cx).composer().read(cx).delivery_box().queue(session).unwrap_or_default();
             view.update(cx, |view, cx| {
                 view.take(update, cx);
                 view.take_asks(asks, cx);
@@ -2949,9 +2949,7 @@ impl Workspace {
 
     fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ComposerEvent::Started { session, project, written, files, sent, first, computer, .. } => {
-                // What the box said of what was written (or why it didn't go) goes to the new
-                // conversation's own composer; the landing one is left empty.
+            ComposerEvent::Started { session, project, files, first, computer, .. } => {
                 self.started.insert(session.clone(), project.clone());
                 if let Some(computer) = computer {
                     self.started_on.insert(session.clone(), computer.clone());
@@ -2959,11 +2957,7 @@ impl Workspace {
                 let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
                 let composer = self.composer_on(session, client, computer.clone(), window, cx);
                 composer.update(cx, |composer, cx| {
-                    if let Some(sent) = sent {
-                        composer.take_sent(written, files.clone(), sent.clone(), cx);
-                    } else {
-                        composer.queue_first(session, first.clone(), files.clone(), cx);
-                    }
+                    composer.queue_first(session, first.clone(), files.clone(), cx);
                 });
                 // Opened, unless you've gone to another conversation meanwhile, or started
                 // writing the next one.

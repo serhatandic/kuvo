@@ -42,6 +42,9 @@ pub mod terminals;
 pub mod work_bars;
 mod worded;
 
+#[path = "../../../box/crates/kuvo_engine/src/queue/actions.rs"]
+mod waiting;
+
 use kuvo_box::Result;
 use kuvo_box::transport::{Closer, Request, Response, Socket, SocketMessage, SocketOut, Stream, Transport};
 use serde_json::{Value, json};
@@ -110,10 +113,6 @@ struct State {
     names_unread_targets: bool,
     /// Its lists say neither what to call a row nor Chats and Pinned, as a box's before it did.
     older_lists: bool,
-    delivery_enabled: bool,
-    /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
-    /// agent works waits for its next step in the queue, as the box lists it.
-    edits_in_place: bool,
     /// What else its `kuvo/info` says, by name (none: as a box before them).
     info_says: serde_json::Map<String, Value>,
     /// What a refused save says beside the change still held (none: as a box before).
@@ -416,11 +415,6 @@ impl StandIn {
         self.state().older_lists = true;
     }
 
-    /// The local box accepts sends even when their owner isn't reachable.
-    pub fn enable_delivery(&self) {
-        self.state().delivery_enabled = true;
-    }
-
     /// One round of the stand-in box's background delivery, advanced by the test.
     pub fn delivery_round(&self) {
         loop {
@@ -430,9 +424,7 @@ impl StandIn {
                 let Some(peer) = state.peers.get(computer) else { return; };
                 (computer.clone(), session.clone(), draft.clone(), peer.clone())
             };
-            let sent = Transport::send(&peer, &Request::post(format!("kuvo/sessions/{session}/send"), json!({
-                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"], "pasted": draft["message"]["pasted"],
-            })));
+            let sent = Transport::send(&peer, &send_request(&session, &draft));
             if !sent.is_ok_and(|response| response.is_success()) { return; }
             let mut state = self.state();
             state.delivery_done.insert(draft["id"].as_str().unwrap().to_owned());
@@ -2702,14 +2694,6 @@ impl StandIn {
         self.state().queues.get(session).cloned().unwrap_or_default()
     }
 
-    /// `session`'s queue from now on, in the box's order (each as `items` lists it; a `draft` on one
-    /// is what its box puts back for Edit, else its words).
-    /// It edits a waiting message in its place (`queue.edit`), and a message steered in while the
-    /// agent works waits in its queue for the agent's next step.
-    pub fn set_edits_in_place(&self, edits: bool) {
-        self.state().edits_in_place = edits;
-    }
-
     /// The agent took `item` from `session`'s queue: it's in the conversation now, as written.
     pub fn deliver_waiting(&self, session: &str, item: &str) {
         let mut state = self.state();
@@ -3304,6 +3288,15 @@ impl State {
             if let Some(item) = item.as_object_mut() {
                 item.remove("draft");
             }
+            if item["attachments"].is_null() {
+                let files = item["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                item["attachments"] = Value::Array(files.map(|name| attachment(name, item["words"].as_str().unwrap_or_default())).collect());
+            }
+            if item["actions"].is_null() {
+                let shown = item["shownIn"].clone();
+                waiting::item(&mut item);
+                if !shown.is_null() { item["shownIn"] = shown; }
+            }
             item
         }).collect();
         let mut said = json!({ "paused": self.paused.contains(session), "held": [], "items": items });
@@ -3319,6 +3312,7 @@ impl State {
         if let Some(waits) = self.queue_waits.get(session) {
             said["waitsForYou"] = waits.clone();
         }
+        if said["bar"].is_null() { waiting::bar(&mut said); }
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
         }
@@ -3597,6 +3591,59 @@ impl BufRead for Pieces {
     fn consume(&mut self, count: usize) {
         self.at += count;
     }
+}
+
+/// Mark whole groups before slicing out a page. Explicit fixtures can supply their own words.
+pub(crate) fn word_messages(rows: &mut Vec<Value>) {
+    let mut page = json!({ "data": std::mem::take(rows) });
+    let mut overrides = Vec::new();
+    for (n, row) in page["data"].as_array_mut().unwrap().iter_mut().enumerate() {
+        for key in ["line", "tone", "metadata"] {
+            if let Some(value) = row.get(key) && (key != "metadata" || ["stepGroups", "limit", "stopped"].iter().any(|k| !value["kuvo"][*k].is_null())) {
+                overrides.push((n, key, value.clone()));
+            }
+        }
+        if row["type"] == "user" && row["attachments"].is_null() {
+            let parts = &row["metadata"]["kuvo"]["parts"];
+            let words = parts["words"].as_str().or_else(|| row["text"].as_str()).unwrap_or_default();
+            let files = row["files"].as_array().into_iter().flatten().enumerate().map(|(n, file)| {
+                let name = file["name"].as_str().unwrap_or("Attachment");
+                let mut said = attachment(name, words);
+                said["file"] = json!(n);
+                said
+            });
+            let paths = parts["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|path| {
+                let mut said = attachment(path.rsplit('/').next().unwrap_or(path), words);
+                said["path"] = json!(path);
+                said["uri"] = json!(kuvo_box::pictures::file_uri(path));
+                said
+            });
+            let mut said: Vec<_> = files.chain(paths).collect();
+            said.sort_by_key(|file| file["written"]["start"].as_u64().unwrap_or(u64::MAX));
+            row["attachments"] = Value::Array(said);
+        }
+    }
+    kuvo_box::queue::word_turns(&mut page);
+    *rows = std::mem::take(page["data"].as_array_mut().unwrap());
+    for (n, key, value) in overrides {
+        rows[n][key] = value;
+    }
+}
+
+fn attachment(name: &str, words: &str) -> Value {
+    let tile = tile_said(name, &[], &[]);
+    let mut said = json!({ "name": name, "kind": tile["kind"], "kindLabel": tile["kindLabel"], "uri": null });
+    if let Some(start) = words.find(&format!("[{name}]")) {
+        said["written"] = json!({ "start": start, "end": start + name.len() + 2 });
+    }
+    said
+}
+
+fn send_request(session: &str, draft: &Value) -> Request {
+    let mut message = draft["message"].clone();
+    message["id"] = draft["id"].clone();
+    message["words"] = draft.get("quotedText").unwrap_or(&draft["text"]).clone();
+    Request::post(format!("kuvo/sessions/{session}/send"), message)
 }
 
 /// What a queue's messages say of where they are, the first that says it.
@@ -4359,8 +4406,7 @@ impl StandIn {
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
-                if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
-                if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
+                features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
                 features.push(kuvo_box::notices::RETAINED);
@@ -4390,6 +4436,7 @@ impl StandIn {
                 if !state.older {
                     said["thisComputer"] = json!({ "called": "this Mac", "starting": "Setting up this Mac…", "failed": "Couldn’t start" });
                 }
+                said["sendingOffer"] = waiting::sending_offer();
                 for (name, value) in &state.info_says {
                     said[name.as_str()] = value.clone();
                 }
@@ -4417,8 +4464,17 @@ impl StandIn {
                 }
                 None => answer(409, json!({ "message": "It has the newest Kuvo already." })),
             },
-            ("POST", ["kuvo", "sessions", session, "delivery"]) if state.delivery_enabled => {
+            // Once handed off, the conversation's queue answers edits and removals.
+            (_, ["kuvo", "sessions", _, "delivery", _, ..]) => answer(404, json!({ "message": "That message isn’t waiting here." })),
+            ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
+                if owner == "here" {
+                    if let Some(why) = state.model_states.get(*session).and_then(|model| model["refusal"].as_str()) {
+                        return answer(409, json!({ "message": why }));
+                    }
+                    drop(state);
+                    return Transport::send(self, &send_request(session, &body));
+                }
                 let id = body["id"].as_str().unwrap();
                 if !state.delivery_done.contains(id) && !state.delivery_waiting.iter().any(|(_, _, draft)| draft["id"] == body["id"]) {
                     state.delivery_waiting.push((owner.clone(), (*session).into(), body.clone()));
@@ -4460,22 +4516,29 @@ impl StandIn {
                 }
                 answer(200, json!({ "data": kept.unwrap_or_else(|| json!([])), "away": away }))
             }
-            ("GET", ["kuvo", "data", "messages", id]) if state.delivery_enabled => {
+            ("GET", ["kuvo", "data", "messages", id]) => {
                 answer(200, if state.delivery_done.contains(*id) {
                     json!({ "operation": id, "owner": "key_devbox", "status": "committed", "acceptedAt": now_ms() })
                 } else {
                     json!({ "operation": id, "owner": "key_devbox", "status": "pending", "message": "Waiting for the computer it's on." })
                 })
             }
-            ("GET", ["kuvo", "sessions", session, "delivery"]) if state.delivery_enabled => {
+            ("GET", ["kuvo", "sessions", session, "delivery"]) => {
                 let computer = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
+                if computer == "here" {
+                    return answer(200, state.queue_said(session));
+                }
                 // The owner's queue (while it answers), then what still waits here for it.
                 let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)["items"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
                 // (One that hasn't left here while its computer is away says so, as a box does.)
                 let unsent = state.peers.get(&computer).map(|peer| peer.state()).filter(|peer| peer.down).map(|peer| format!("Not sent yet · waiting to reach {}", peer.name()));
                 items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
                     .map(|(_, _, draft)| {
-                        let mut item = json!({ "id": draft["id"], "words": draft["text"], "files": [], "from": null, "on": "box", "delivery": "queue", "held": false });
+                        let delivery = if draft["message"]["delivery"] == "queue" { "queue" } else { "steer" };
+                        let files: Vec<_> = draft["message"]["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str()).collect();
+                        let mut item = json!({ "id": draft["id"], "words": draft["text"], "files": files, "from": null, "on": "box", "delivery": delivery, "held": false });
+                        waiting::item(&mut item);
+                        item["attachments"] = Value::Array(files.iter().map(|name| attachment(name, draft["text"].as_str().unwrap_or_default())).collect());
                         if let Some(unsent) = &unsent {
                             item["deliveryLine"] = json!(unsent);
                         }
@@ -4977,28 +5040,27 @@ impl StandIn {
                 answer(200, json!({ "paused": false, "held": [] }))
             }
             // Edit in place: opened with its words, files and revision; saved only from that one.
-            ("GET", ["kuvo", "sessions", session, "queue", item, "edit"]) if state.edits_in_place => {
+            ("GET", ["kuvo", "sessions", session, "queue", item, "edit"]) => {
                 let waiting = state.queues.get(*session).and_then(|queue| queue.iter().find(|row| row["id"] == json!(item)).cloned());
                 let Some(row) = waiting else {
                     let delivered = state.messages.get(*session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
                     return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered }));
                 };
                 let files: Vec<Value> = state.queued_files.get(*item).cloned().unwrap_or_default();
-                answer(200, json!({ "id": item, "words": row["words"], "draft": row["words"], "files": files, "attached": files, "revision": row["revision"].as_u64().unwrap_or(0) }))
+                answer(200, json!({ "id": item, "words": row["words"], "draft": row.get("draft").unwrap_or(&row["words"]), "files": files, "attached": files, "revision": row["revision"].as_u64().unwrap_or(0) }))
             }
-            ("POST", ["kuvo", "sessions", session, "queue", item, "edit"]) if state.edits_in_place => {
+            ("POST", ["kuvo", "sessions", session, "queue", item, "edit"]) => {
                 let session = (*session).to_owned();
                 let delivered = state.messages.get(&session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
                 let Some(row) = state.queues.get_mut(&session).and_then(|queue| queue.iter_mut().find(|row| row["id"] == json!(item))) else {
                     let mut said = json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered });
-                    if let Some(note) = &state.edit_note {
-                        said["note"] = json!(note);
-                    }
+                    let note = if delivered { "It already went to the agent · Send your change as a new message" } else { "It isn’t waiting any more · Send your change as a new message" };
+                    said["note"] = json!(state.edit_note.as_deref().unwrap_or(note));
                     return answer(404, said);
                 };
                 let revision = row["revision"].as_u64().unwrap_or(0);
                 if body["revision"].as_u64() != Some(revision) {
-                    return answer(409, json!({ "message": "It was changed meanwhile.", "revision": revision }));
+                    return answer(409, json!({ "message": "It was changed meanwhile.", "revision": revision, "note": "It was changed elsewhere meanwhile. Save again to put yours in its place." }));
                 }
                 let files: Vec<Value> = body["files"].as_array().cloned().unwrap_or_default();
                 row["words"] = body["words"].clone();
@@ -5066,7 +5128,7 @@ impl StandIn {
                 let id = body["id"].as_str().map(str::to_owned).unwrap_or_else(|| state.id("msg"));
                 // For after the run, while one runs (or a Stop holds the queue): it waits in the queue.
                 // (Steered in while it runs, on a box that says so, it waits for the agent's next step.)
-                let steered = state.edits_in_place && body["delivery"] == json!("steer") && state.running.contains(&session);
+                let steered = body["delivery"] == json!("steer") && state.running.contains(&session);
                 if (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
                     let on = if state.paused.contains(&session) { "box" } else { "engine" };
                     let delivery = if steered { "steer" } else { "queue" };
@@ -5278,7 +5340,8 @@ impl StandIn {
                 if route.starts_with("kuvo/agents/") && state.unread_before_import.remove(*session) {
                     state.agent_sessions.insert((*session).to_owned());
                 }
-                let all = state.messages.get(*session).cloned().unwrap_or_default();
+                let mut all = state.messages.get(*session).cloned().unwrap_or_default();
+                word_messages(&mut all);
                 let limit: usize = query(path, "limit").and_then(|limit| limit.parse().ok()).unwrap_or(100);
                 // Newest first; the cursor is how many of the newest are behind it.
                 let skip: usize = query(path, "cursor").and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
@@ -5622,7 +5685,7 @@ impl StandIn {
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
-            ["kuvo", "sessions", session, "queue", "events"] => Some((*session, Followed::Queue)),
+            ["kuvo", "sessions", session, "queue" | "delivery", "events"] => Some((*session, Followed::Queue)),
             ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, if query(&request.path, "kind") == Some("picture") { Followed::OutputPictures } else { Followed::Outputs })),
             ["kuvo", "wakes", session, "events"] => {
                 if self.state().down {

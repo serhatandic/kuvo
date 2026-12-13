@@ -193,8 +193,8 @@ fn a_brought_back_picture_comes_back_where_it_still_exists(cx: &mut TestAppConte
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "metadata": { "kuvo": { "parts": { "words": words, "paths": [path(&shot), path(&gone)] } } },
         "attachments": [
-            { "name": "shot.png", "kind": "picture", "path": path(&shot), "written": { "start": 0, "end": 10 } },
-            { "name": "gone.log", "kind": "text", "path": path(&gone), "written": { "start": 11, "end": 21 } },
+            { "name": "shot.png", "kind": "picture", "path": path(&shot), "uri": kuvo_box::pictures::file_uri(&path(&shot)), "written": { "start": 0, "end": 10 } },
+            { "name": "gone.log", "kind": "text", "path": path(&gone), "uri": null, "written": { "start": 11, "end": 21 } },
         ],
     });
     let (_, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
@@ -213,7 +213,7 @@ fn a_brought_back_picture_comes_back_where_it_still_exists(cx: &mut TestAppConte
 #[gpui::test]
 fn yours_waiting_in_the_queue_come_first_newest_first(cx: &mut TestAppContext) {
     let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[yours("msg_a", 10.0, "Make the second one spicier.")]);
-    let item = |id: &str, words: &str, from: Option<&str>| json!({ "id": id, "words": words, "files": [], "from": from, "on": "engine", "delivery": "queue", "held": false });
+    let item = |id: &str, words: &str, from: Option<&str>| json!({ "id": id, "words": words, "files": [], "from": from, "on": "engine", "delivery": "queue", "shownIn": "composer", "held": false });
     let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [
         item("msg_q1", "Then a dessert.", None),
         item("msg_q2", "Then a drink to go with it.", None),
@@ -246,7 +246,7 @@ fn up_then_return_at_once_sends_the_message_with_its_picture(cx: &mut TestAppCon
     let message = json!({
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "metadata": { "kuvo": { "parts": { "words": words, "paths": [path] } } },
-        "attachments": [{ "name": "shot.png", "kind": "picture", "path": path, "written": { "start": 0, "end": 10 } }],
+        "attachments": [{ "name": "shot.png", "kind": "picture", "path": path, "uri": kuvo_box::pictures::file_uri(&path), "written": { "start": 0, "end": 10 } }],
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, composer, cx) = open(cx, stand_in.clone(), &[message]);
@@ -320,10 +320,12 @@ fn a_queued_message_comes_back_with_its_file_and_is_listed_once(cx: &mut TestApp
     let notes = folder.path().join("notes.md");
     std::fs::write(&notes, "# notes\n").unwrap();
     // (Handed to the agent: its conversation has it too, under the same id.)
-    let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[yours("msg_q", 10.0, "[notes.md] follow these")]);
-    let uri = format!("file://{}", notes.to_string_lossy());
+    let uri = kuvo_box::pictures::file_uri(&notes.to_string_lossy());
+    let mut message = yours("msg_q", 10.0, "[notes.md] follow these");
+    message["attachments"] = json!([{ "name": "notes.md", "kind": "markdown", "path": notes, "uri": uri, "written": { "start": 0, "end": 10 } }]);
+    let (view, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
     let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [
-        { "id": "msg_q", "words": "[notes.md] follow these", "files": ["notes.md"], "from": null, "on": "engine", "delivery": "steer", "held": false, "attached": [{ "uri": uri, "name": "notes.md" }] },
+        { "id": "msg_q", "words": "[notes.md] follow these", "files": ["notes.md"], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "attached": [{ "uri": uri, "name": "notes.md" }] },
     ] }))
     .unwrap();
     view.update(cx, |view, cx| view.take_queue(queue, cx));
@@ -364,8 +366,8 @@ fn with_a_lost_file(folder: &std::path::Path) -> Value {
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "metadata": { "kuvo": { "parts": { "words": words, "paths": [shot, gone] } } },
         "attachments": [
-            { "name": "shot.png", "kind": "picture", "path": shot, "written": { "start": 0, "end": 10 } },
-            { "name": "gone.log", "kind": "text", "path": gone, "written": { "start": 11, "end": 21 } },
+            { "name": "shot.png", "kind": "picture", "path": shot, "uri": kuvo_box::pictures::file_uri(&shot), "written": { "start": 0, "end": 10 } },
+            { "name": "gone.log", "kind": "text", "path": gone, "uri": null, "written": { "start": 11, "end": 21 } },
         ],
     })
 }
@@ -392,7 +394,7 @@ fn writing_on_cancels_a_send_waiting_for_its_files(cx: &mut TestAppContext) {
     let message = json!({
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "metadata": { "kuvo": { "parts": { "words": words, "paths": [path] } } },
-        "attachments": [{ "name": "shot.png", "kind": "picture", "path": path, "written": { "start": 0, "end": 10 } }],
+        "attachments": [{ "name": "shot.png", "kind": "picture", "path": path, "uri": kuvo_box::pictures::file_uri(&path), "written": { "start": 0, "end": 10 } }],
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, composer, cx) = open(cx, stand_in.clone(), &[message]);
@@ -411,7 +413,7 @@ fn a_file_carried_inside_the_message_comes_back(cx: &mut TestAppContext) {
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "files": [{ "mime": "text/plain", "name": "notes.txt", "url": format!("data:text/plain;base64,{}", base64::engine::general_purpose::STANDARD.encode(b"buy basil")) }],
         "metadata": { "kuvo": { "parts": { "words": words } } },
-        "attachments": [{ "name": "notes.txt", "kind": "text", "file": 0, "written": { "start": 0, "end": 11 } }],
+        "attachments": [{ "name": "notes.txt", "kind": "text", "file": 0, "uri": null, "written": { "start": 0, "end": 11 } }],
     });
     let (_, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
     cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.path().to_path_buf())));

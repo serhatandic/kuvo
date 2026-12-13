@@ -96,13 +96,5 @@ fn goes_once_when_the_box_is_heard_again(cx: &mut TestAppContext, stand_in: Stan
 #[gpui::test]
 fn sent_while_its_box_restarts_it_is_handed_to_the_box_once_the_box_is_heard_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.enable_delivery();
     goes_once_when_the_box_is_heard_again(cx, stand_in, &format!("kuvo/sessions/{SESSION}/delivery"));
-}
-
-/// With a box from before (no `typed.delivery`, no `deliveryLine`): the same, through its send.
-#[gpui::test]
-fn an_older_box_gets_a_message_sent_while_it_restarted_once_it_is_heard_again(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    goes_once_when_the_box_is_heard_again(cx, stand_in, &format!("kuvo/sessions/{SESSION}/send"));
 }

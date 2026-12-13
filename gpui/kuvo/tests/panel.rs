@@ -946,7 +946,6 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_sig
     cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let machine = stand_in.peer_box("key_devbox").expect("the machine");
     machine.add_side_chat("ses_releases", "ses_releases_side", "What's the release waiting on?", false, Vec::new(), NOW - 300_000.);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");

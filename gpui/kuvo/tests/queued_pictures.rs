@@ -63,6 +63,11 @@ fn a_handed_messages_pictures_show_as_pictures_not_as_names(cx: &mut TestAppCont
     handed(json!({
         "id": "msg_handed", "words": "[Image 1] scrolling over the composer scrolls the chat; notes in notes.md",
         "files": [picture, "notes.md"], "from": null, "on": "engine", "delivery": "steer", "held": false,
+        "shownIn": "conversation",
+        "attachments": [
+            { "name": picture, "kind": "picture", "kindLabel": "PNG", "file": 0 },
+            { "name": "notes.md", "kind": "markdown", "kindLabel": "Markdown", "file": 1 },
+        ],
         "attached": [
             { "uri": "file:///box/attachments/ses_signup/Pasted%20Image%202026-11-29%20at%2010.28.42.png", "name": picture },
             { "uri": "file:///box/attachments/ses_signup/notes.md", "name": "notes.md" },

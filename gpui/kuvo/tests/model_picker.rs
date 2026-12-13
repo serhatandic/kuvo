@@ -921,6 +921,8 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     assert!(!shown(cx, "model-signed-out"), "a search lists every provider's");
     cx.simulate_keystrokes("backspace backspace backspace backspace");
     cx.run_until_parked();
+    // Opening Accounts reads its tab on a worker thread.
+    cx.executor().allow_parking();
     click(cx, "model-signed-out-action");
     assert!(!shown(cx, "model-picker"), "Sign In closes it");
     let place = workspace.read_with(cx, |workspace, cx| {
@@ -938,11 +940,8 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
     assert!(stand_in.seen_at("POST", "api/session/ses_mira/model").is_empty());
-    let (text, error) = composer.read_with(cx, |composer, cx| {
-        let field = composer.field().read(cx);
-        (field.text().to_owned(), field.error().map(|error| error.to_string()))
-    });
-    assert_eq!((text.as_str(), error.as_deref()), ("Check the build", Some(refusal)));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Check the build" && message.failed.as_deref() == Some(refusal))));
 }
 
 /// A conversation on a coding agent removed from its computer (#993): still there to read, its
@@ -972,6 +971,8 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     assert!(shown(cx, "model-unavailable-action"));
     let action = composer.read_with(cx, |composer, _| composer.unavailable().and_then(|unavailable| unavailable.action));
     assert_eq!(action.map(|action| action.label).as_deref(), Some("Add Back"));
+    // Opening Accounts reads its tab on a worker thread.
+    cx.executor().allow_parking();
     click(cx, "model-unavailable-action");
     let place = workspace.read_with(cx, |workspace, cx| {
         let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
@@ -987,8 +988,8 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
-    let error = composer.read_with(cx, |composer, cx| composer.field().read(cx).error().map(|error| error.to_string()));
-    assert_eq!(error.as_deref(), Some(refusal));
+    assert!(composer.read_with(cx, |composer, _| composer.outgoing().iter().any(|message|
+        message.words == "Carry on" && message.failed.as_deref() == Some(refusal))));
 }
 
 /// Sign In for a bot on another of your computers, before the session list says where its

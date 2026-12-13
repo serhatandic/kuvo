@@ -283,7 +283,6 @@ fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
 fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     devbox.set_context("ses_releases", json!({"used":76000,"window":200000}));
     let (workspace, cx) = window(cx, stand_in.clone());
