@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
+import { useService, serviceBase, clock, MINUTE, mail, call as serviceCall } from "../../account/test/http.ts";
 import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
 import { accountStandIn } from "./account-stand-in.mjs";
@@ -266,4 +267,78 @@ test("an older main uses one capable member, then takes over the same account on
   await until(async () => (await upgraded("GET", "kuvo/account/me", undefined, app)).json?.account?.email === "test@example.invalid", "updated main receives account", 30000);
   assert.equal((await member("GET", "kuvo/account/me", undefined, app)).json.account.email,"test@example.invalid");
   assert.equal(service.signIns, 1);
+});
+
+// The service runs on loopback with a scratch SQLite database and a test mailbox.
+describe("account holder recovery", () => {
+  useService({}, false, false);
+  const app = { "x-kuvo-from": "mac" };
+  const config = () => ({ KUVO_TEST_ACCOUNT_URL: serviceBase() });
+  const sessions = computer => {
+    const dir = path.join(computer.home, "run", "account");
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^[\w-]{43}\.json$/.test(name))
+      .map(name => JSON.parse(fs.readFileSync(path.join(dir, name)))) : [];
+  };
+
+  for (const takeover of [false, true]) test(`an away holder follows its replacement on return (takeover: ${takeover})`, { timeout: 90000 }, async t => {
+    const { computer, leases } = await bench(t, { handover: true });
+    const a = await computer("Mac", undefined, config);
+    const b = await computer("Laptop", undefined, config);
+    const first = a.start();
+    const mac = a.connect(await first.ready());
+    const setup = (await mac("GET", "kuvo/setup")).json;
+    const invite = await mac("POST", "kuvo/computers/add/code", {}, app);
+    await until(() => leases.leaseFor(setup.setup), "lease");
+    assert.equal((await b.join(invite.json.code)).code, 0);
+    const laptop = b.connect(await b.start().ready());
+    const ready = async client => (await client("GET", "kuvo/computers")).json.computers.some(row => !row.here && row.reach === "connected" && row.features?.includes("account.plans"));
+    await until(async () => await ready(mac) && await ready(laptop), "paired");
+    const signIn = async (client, beforeVerify) => {
+      const email = "ada@example.com";
+      const start = await client("POST", "kuvo/account/signin/start", { email }, app);
+      assert.equal(start.status, 202, start.text);
+      const body = { challengeId: start.json.challengeId, code: mail.codeFor(email) };
+      if (beforeVerify) await beforeVerify(body);
+      const verified = await client("POST", "kuvo/account/signin/verify", body, app);
+      assert.equal(verified.status, 200, verified.text);
+      assert.equal(verified.json.token, undefined);
+      return verified.json;
+    };
+    const me = client => client("GET", "kuvo/account/me", undefined, app);
+    const original = await signIn(mac);
+    assert.equal((await me(laptop)).json.sessionId, original.sessionId);
+    const [old] = sessions(a);
+    await first.stop();
+    if (takeover) {
+      const key = (await laptop("GET", "kuvo/setup")).json.you.key;
+      leases.advance(125000);
+      for (const device of [a, b]) fs.writeFileSync(path.join(device.home, "run/test-setup-clock.json"), JSON.stringify({ offset: 125000 }));
+      await until(() => leases.leaseFor(setup.setup).holder === key, "Laptop took over", 30000);
+    }
+    clock.advance(2 * MINUTE);
+    const away = await me(laptop);
+    assert.equal(away.json.reason, "holder_away", away.text);
+    assert.equal(away.json.action.route, "kuvo/account/signin/start");
+    assert.equal((await laptop("GET", "kuvo/account/availability", undefined, app)).status, 200);
+    const replacement = await signIn(laptop, async body => {
+      // Even a valid challenge cannot be redeemed on a guest. The same
+      // challenge still works after restoring the personal computer.
+      const marker = path.join(b.home, "run/rental-broker.json");
+      fs.writeFileSync(marker, "{}");
+      assert.equal((await laptop("POST", "kuvo/account/signin/verify", body, app)).status, 503);
+      fs.unlinkSync(marker);
+      assert.deepEqual(sessions(b), []);
+      assert.equal((await laptop("POST", "kuvo/account/signin/verify", { ...body, code: "00000000" }, app)).status, 400);
+      assert.deepEqual(sessions(b), []);
+      assert.equal((await serviceCall("GET", "/v1/me", { token: old.token })).json.sessionId, old.sessionId);
+    });
+    assert.equal(replacement.account.id, original.account.id);
+    assert.notEqual(replacement.sessionId, original.sessionId);
+    assert.equal((await serviceCall("POST", "/v1/licence/checkout", { token: old.token, body: { billing: "monthly" } })).status, 401);
+    assert.equal((await laptop("GET", "kuvo/account/licence", undefined, app)).status, 200);
+    const back = a.connect(await a.start().ready());
+    await until(async () => await ready(back) && sessions(a).length === 0, "returned holder discarded the retired session");
+    assert.equal((await me(back)).json.sessionId, replacement.sessionId);
+    assert.equal(sessions(b)[0].sessionId, replacement.sessionId);
+  });
 });

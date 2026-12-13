@@ -1,12 +1,31 @@
 # Kuvo Account and rented computers
 
 The desktop app calls its own computer, never the account service. It may be signed out: personal use
-does not require an account. The account owner is the accepted main computer, or, when that main has
-announced that it lacks `account.plans`, the first capable computer by key. A missing or away main is
-not mistaken for an older one. Sign-in and paid changes have one owner, not one session per app.
-The credential is kept in the owner's private setup-scoped file. An online change of owner transfers
-that credential over authenticated encrypted computer-to-computer mail. If the previous owner is away, an uncertain new sign-in waits rather than creating a second account. Neither a client response nor
-a normal Computers announcement includes it.
+does not require an account. The accepted main computer normally keeps the sign-in.
+If it is a rental or has announced that it lacks `account.plans`, the first capable personal
+computer by key takes its place. An online change of owner transfers the session by encrypted
+peer mail and the source keeps it until the destination acknowledges saving it.
+
+When that computer is away, Settings › Account names it from the roster and offers Sign In.
+The box uses the service's setup-scoped digest of a computer key to find the holder among
+accepted members. This is a routing hint only. It authorizes neither a transfer nor a purchase.
+An older session can be located by the last signed-in snapshot and registers on its next
+authenticated `me` read. No credential appears in an app reply or a Computers announcement.
+
+The email-code sheet uses the usual start and verify routes. The local box marks the challenge
+for recovery so a change of main cannot turn verification into sign-up. It saves a random
+replacement token in its private setup file before asking the service to switch sessions.
+Only after code verification for the same mailbox does the service retire the old session
+and insert the new one in a single transaction. A partial unique index permits one active
+session per setup. A failed code leaves the original valid. After a lost reply the saved token
+works with `me` to recover the new session ID. An unbound legacy session can be replaced only
+when the verified mailbox identifies one such session unambiguously.
+
+The computer where the person signed in again stays the holder across changes of main.
+Other members route account calls to it. On return the old computer checks its credential
+with the service and drops a retired copy on `signed_out`. A failed read keeps the credential.
+A purchase is never replayed. A rented computer can neither recover nor accept a session.
+Deploy the account service migration and routes before enabling recovery on desktops.
 
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
@@ -19,6 +38,8 @@ All paths below are relative to `kuvo/account/`. Require `account.plans` in `kuv
 authenticated desktop transport, not the agent's tools. POST JSON for routes with inputs. Successful
 204 replies have no body. Other replies are JSON; errors have `reason` (the account service's code),
 `message`, and where applicable `retryAfterSeconds` and `attemptsLeft`. A 503 is not a sign-out.
+On `me`, `holder_away` supplies a neutral row with `title`, `message` and `action {label,route}`
+for the existing sign-in sheet.
 The service may add fields: the box drops those its route doesn't list and checks the rest, so a
 known field that is missing or of another type is still a 503. New values are lenient only here
 (`LENIENT` in `account_plans.rs`): a plan in availability's `plans` with an id or currency the box
@@ -105,7 +126,7 @@ purchase or a request to sign in.
 
 `protocol/conformance/account-plans.test.mjs` runs against a local stand-in account service (the
 fixture supplies the loopback URL); it provisions and pays only when a scenario advances its
-fixture, so no card, real account or live provisioning is involved. Set
+fixture. Recovery tests also run the real service locally with scratch SQLite and a test mailbox, so no card, real account or live provisioning is involved. Set
 `KUVO_TEST_OLDER_ACCOUNT_BOX` to a previously built resident that does not advertise
 `account.plans` to also test fallback ownership and transfer on its upgrade. The new routes are
 optional on old Computers answers.
