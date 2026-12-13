@@ -657,6 +657,15 @@ fn an_ask_is_in_the_bell_until_its_answered_and_opens_its_session(cx: &mut TestA
     });
     cx.run_until_parked();
     let notifier = home.read_with(cx, |home, _| home.notifier().clone());
+    click(cx, "notifications");
+    assert!(shown(cx, "notifications-loading") && !shown(cx, "notifications-none"));
+    let mut frame = stand_in.bell_frame();
+    frame.as_object_mut().unwrap().remove("bell");
+    notifier.update(cx, |n, cx| n.take_setup(serde_json::from_value(frame).unwrap(), BoxClient::new(stand_in.clone()), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "notifications-unavailable") && !shown(cx, "notifications-none"));
+    click(cx, "notifications");
+    stand_in.list_bell(vec![]);
     hear(&stand_in, &notifier, cx);
     click(cx, "notifications");
     assert!(shown(cx, "notifications-none"), "nothing told: it says so");
@@ -892,8 +901,7 @@ fn an_interrupted_update_is_offered_again_and_never_says_updating_for_good(cx: &
 }
 
 /// Update runs on the computer whose notice it is; one this app can't reach now says so. An
-/// update from an older computer, which says nothing of Update, opens that computer, as the box
-/// lists it.
+/// older update with no destination offers no action.
 #[gpui::test]
 fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     let (notifier, _desk) = notifier(cx);
@@ -913,7 +921,7 @@ fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     assert_eq!(*asked.borrow(), ["key_devbox"]);
     let row = |at: usize, notifier: &Entity<Notifier>, cx: &mut TestAppContext| notifier.read_with(cx, |notifier, _| (notifier.in_kuvo()[at].act.clone(), notifier.in_kuvo()[at].detail()));
     assert_eq!(row(0, &notifier, cx), (Act::Update(Updating::Failed("Its computer can’t be reached now.".into())), "devbox · Its computer can’t be reached now.".to_owned()));
-    assert_eq!(row(1, &notifier, cx), (Act::Open, "devbox".to_owned()));
+    assert_eq!(row(1, &notifier, cx), (Act::Nothing, "devbox".to_owned()));
 }
 
 /// An agent's update its computer keeps until it's seen (#5176), as the setup's notices tell it.
@@ -964,7 +972,7 @@ fn told_rows() -> Vec<serde_json::Value> {
     let mut codex = update_row("ntc_codex", "Codex 0.172.0 is available", ("codex", "codex-cli"), "available");
     codex["at"] = json!(2.0);
     vec![
-        json!({ "id": "ntc_limit", "at": 4.0, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "It resets Monday.", "seen": false, "action": { "id": "open", "title": "Open" } }),
+        json!({ "id": "ntc_limit", "at": 4.0, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "It resets Monday.", "open": "usage:claude#mini-local||account-agents-claude-code", "seen": false, "action": { "id": "open", "title": "Open" } }),
         codex,
         update_row("ntc_claude", "Claude Code 2.1.333 is available", ("claude", "claude-code"), "available"),
     ]
@@ -1800,11 +1808,11 @@ fn a_file_kinds_source_choice_is_kept_across_app_runs(cx: &mut TestAppContext) {
 fn usage_notice_in_the_bell_selects_the_warned_plan(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::CardsPlans);
-    stand_in.tell_notices(told_notices()); stand_in.list_bell(told_rows());
+    stand_in.tell_notices(told_notices());
     stand_in.list_bell(listed_bell());
     let (notifier, cx) = home_over(cx, stand_in.clone());
     let frame = serde_json::from_value(stand_in.bell_frame()).unwrap();
-    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(BoxClient::new(stand_in)), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, BoxClient::new(stand_in), cx));
     cx.run_until_parked();
     click(cx, "notifications");
     click(cx, "notice-open-ntc_limit");
@@ -1842,13 +1850,13 @@ fn usage_notice_from_another_computer_opens_from_the_system_tag(cx: &mut TestApp
 #[gpui::test]
 fn usage_notice_without_a_destination_has_no_open_button(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.tell_notices(told_notices()); stand_in.list_bell(told_rows());
+    stand_in.tell_notices(told_notices());
     let mut rows = listed_bell();
     rows[0].as_object_mut().unwrap().remove("open");
     stand_in.list_bell(rows);
     let (notifier, cx) = home_over(cx, stand_in.clone());
     let frame = serde_json::from_value(stand_in.bell_frame()).unwrap();
-    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(BoxClient::new(stand_in)), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame, BoxClient::new(stand_in), cx));
     cx.run_until_parked();
     click(cx, "notifications");
     assert!(shown(cx, "notice-ntc_limit"));
@@ -1978,6 +1986,6 @@ fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut Tes
     notifier.update(cx, |n, cx| n.take_notices("mac", notices, cx));
     assert_eq!(desk.borrow().posts.len(), 1);
     assert_eq!(desk.borrow().posts[0].title, "Cutting It Close");
-    assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 2);
+    assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 0);
     assert_eq!(cx.update(|cx| yours::now(cx).notifications.show(NoticeKind::Usage)), yours::Show::Everywhere);
 }

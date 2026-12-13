@@ -287,7 +287,14 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
                 Button::new("notifications-clear-all", "Clear All").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.clear_all(cx))),
             )
         });
-        let empty = rows.is_empty().then(|| kuvo_ui::Empty::new("notifications-none", "Nothing needs you.").dense());
+        use crate::notifications::BellStatus;
+        let status = notifier.as_ref().map_or(BellStatus::Pending, |n| n.read(cx).bell_status());
+        let empty = match status {
+            BellStatus::Pending => Some(kuvo_ui::Empty::new("notifications-loading", "Loading notifications…").dense()),
+            BellStatus::Unavailable => Some(kuvo_ui::Empty::new("notifications-unavailable", "This computer didn’t send its notification list.").dense()),
+            BellStatus::Ready if rows.is_empty() => Some(kuvo_ui::Empty::new("notifications-none", "Nothing needs you.").dense()),
+            BellStatus::Ready => None,
+        };
         let card = div()
             .id("notifications-card")
             .debug_selector(|| "notifications-card".into())
@@ -313,7 +320,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
                     .items_center()
                     .gap(space::S1_5)
                     .child(div().debug_selector(|| "notifications-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child("Notifications"))
-                    .children((count > 0).then(|| div().debug_selector(|| "notifications-count".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())))
+                    .children((matches!(status, BellStatus::Ready) && count > 0).then(|| div().debug_selector(|| "notifications-count".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())))
                     .child(div().flex_1())
                     .children(clear),
             )

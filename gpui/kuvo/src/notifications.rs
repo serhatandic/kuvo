@@ -446,6 +446,14 @@ impl Notifier {
         cx.notify();
     }
 
+    pub(crate) fn bell_status(&self) -> BellStatus {
+        match (&self.keeper, &self.said) {
+            (_, Some(_)) => BellStatus::Ready,
+            (Some(_), None) => BellStatus::Unavailable,
+            (None, None) => BellStatus::Pending,
+        }
+    }
+
     /// How many rows the bell lists, as the box counts them.
     pub fn bell_count(&self) -> usize {
         self.said.as_ref().map_or(0, |said| said.count)
@@ -703,6 +711,7 @@ fn posted(computer: &str, told: &ToldNotice) -> (Open, String, String) {
 
 /// A bell row as the box words it, for the bell to draw as given.
 fn in_kuvo(row: &BellRow) -> InKuvo {
+    let open = Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None, open: row.open.clone() };
     let action = row.action.as_ref();
     // (What its button does; its words are the box's.)
     let act = match (row.progress.as_ref().map(|progress| progress.state.as_str()), action.map(|action| action.id.as_str())) {
@@ -806,4 +815,11 @@ mod tests {
             assert_eq!(Open::of_url(url), None, "{url}");
         }
     }
+}
+
+
+pub(crate) enum BellStatus {
+    Pending,
+    Unavailable,
+    Ready,
 }

@@ -18,7 +18,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Type the share of a plan where Kuvo pauses before a limit, such as 65%, in Settings › Usage or for one bot or session on its Activity card, which shows how much is used and where it pauses, and says when a stricter cap applies. Waiting messages say whose cap paused them, and Send Now still sends one past it.
 - When an agent asks several questions, click a question number to review or change your answer. Checkmarks show which questions you’ve answered.
 - When the Vault or a move has to wait for a computer with an older Kuvo Code, Kuvo names it and says it updates by itself, instead of asking you to update it.
-
+- The bell says when notifications are loading or unavailable before it can confirm there’s nothing to show.
 - A bot that has been quiet for a while stays in the Bots list on your other computers, however many newer conversations its computer has.
 - If you turn on a usage cap while an agent is working, messages already waiting for it are held at the cap too, and go on in order after the reset.
 - Open a usage warning from the bell or a system notification to see the limits for that account, even on another computer. The bell only shows Open when there’s somewhere to go.
