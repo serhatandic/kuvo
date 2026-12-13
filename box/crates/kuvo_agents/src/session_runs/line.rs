@@ -461,6 +461,7 @@ impl Service {
     /// What a Stop takes back from the line: Send Now, and the answer to a card its turn asked
     /// (taken out, or kept until its agent says whether it took it if it's being handed over).
     pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
+        state.conversation(session).routine_stopped = true;
         let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
         let stopped = self.store.edit_line(session, move |line| {
             let mut changed = false;
@@ -936,6 +937,7 @@ impl Service {
             input: Box::new(input.clone()),
         });
         if routine {
+            state.conversation(session).routine_stopped = false;
             if let Some(at) = input.routine_at() {
                 self.arm_routine(state, session, at);
             }
@@ -1902,6 +1904,7 @@ impl Service {
             return Ok(());
         }
         if input.is_routine() {
+            state.conversation(session).routine_stopped = false;
             // The box releasing its queue is not a person's Send Now. A routine
             // input still uses its own deadline (or rides a later prompt).
             if let Some(at) = input.routine_at() {

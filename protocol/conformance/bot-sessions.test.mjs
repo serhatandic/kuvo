@@ -1262,6 +1262,20 @@ function idleLead(verdict, window = 45000) {
     const fields = { every: "5m", check, note: id, last: "2/before", seen: now() - 125, next: now() - 1 };
     for (const [key, value] of Object.entries(fields)) write(path.join(folder, "watches", id, key), String(value));
   };
+  h.editAndWatch = async () => {
+    const file = path.join(h.claude.home, "result.txt"), check = `cat '${file}'`;
+    write(file, "edited\n");
+    h.claude.script("Edit", [
+      ...streams("$UUID", [{ type: "tool_use", id: "write", name: "Write", input: { file_path: file, content: "edited\n" } }]),
+      toolResult("write", "written"),
+      ...streams("$UUID", [{ type: "tool_use", id: "check", name: "Bash", input: { command: check } }]),
+      toolResult("check", "edited", { structured: { stdout: "edited", stderr: "", interrupted: false } }),
+      say("Done"), result(["$UUID"]),
+    ]);
+    await h.claude.prompt(h.bot.session, "Edit");
+    await h.turns(2);
+    h.watch("Self01", check);
+  };
   h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
@@ -1334,18 +1348,7 @@ describe("idle lead priorities", () => {
 describe("idle lead self-edits", () => {
   const h = idleLead("DEFER", 15000);
   test("a known watch result and news deferred by the small pass ride the next prompt", async () => {
-    const file = path.join(h.claude.home, "result.txt"), check = `cat '${file}'`;
-    write(file, "edited\n");
-    h.claude.script("Edit", [
-      ...streams("$UUID", [{ type: "tool_use", id: "write", name: "Write", input: { file_path: file, content: "edited\n" } }]),
-      toolResult("write", "written"),
-      ...streams("$UUID", [{ type: "tool_use", id: "check", name: "Bash", input: { command: check } }]),
-      toolResult("check", "edited", { structured: { stdout: "edited", stderr: "", interrupted: false } }),
-      say("Done"), result(["$UUID"]),
-    ]);
-    await h.claude.prompt(h.bot.session, "Edit");
-    await h.turns(2);
-    h.watch("Self01", check);
+    await h.editAndWatch();
     h.schedule();
     await h.waiting(line => line.length === 2 && line.filter(i => i.metadata.kuvo.routineDeferred).length === 1, 2);
     const deferred = await h.waiting(line => line.length === 2 && line.every(i => i.metadata.kuvo.routineDeferred), 2);
@@ -1367,6 +1370,27 @@ describe("idle lead deferral deadline", () => {
     const turns = await h.turns(2);
     assert.deepEqual(turns.slice(1).map(row => row.id), [wake.id]);
     assert.ok(turns[1].time.created >= wake.metadata.kuvo.routineDeferredUntil);
+    assert.deepEqual(h.pending(), []);
+  });
+});
+
+describe("idle lead routine resume", () => {
+  const h = idleLead("WAKE", 12000);
+  test("Resume releases a known watch and schedule together after Stop", async () => {
+    await h.editAndWatch();
+    h.schedule();
+    const pending = await h.waiting(line => line.length === 2, 2);
+    const watch = pending.find(i => i.metadata.kuvo.routineDeferred);
+    const wake = pending.find(i => !i.metadata.kuvo.routineDeferred);
+    const route = "kuvo/sessions/" + h.bot.session;
+    const stopped = await h.ask("POST", route + "/stop", { items: [watch.id, wake.id] });
+    assert.deepEqual(stopped.json.held, [watch.id, wake.id]);
+    const resumed = await h.ask("POST", route + "/queue/resume", {});
+    assert.equal(resumed.json.paused, false);
+    const turns = await h.turns(3);
+    assert.deepEqual(turns.slice(2).map(row => row.id), [wake.id]);
+    assert.deepEqual(turns[2].metadata.kuvo.routineAliases, [watch.id]);
+    assert.ok(turns[2].time.created >= wake.metadata.kuvo.routineAt);
     assert.deepEqual(h.pending(), []);
   });
 });

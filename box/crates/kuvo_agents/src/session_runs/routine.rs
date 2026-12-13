@@ -121,7 +121,7 @@ impl Service {
                 session,
                 kuvo_store::now_ms_u64().saturating_add(1000),
             );
-        } else if !state.conversation(session).decline_own {
+        } else if !state.conversation(session).routine_stopped {
             self.wake(state, session).await;
         }
     }
