@@ -53,6 +53,7 @@ function answer({id,method,params,sessionId}){
     case "Target.attachToTarget":result={sessionId:"session-"+tab.id};break;
     case "Target.createTarget":result={targetId:open(params.url).id};break;
     case "Target.closeTarget":result={success:true};after=()=>close(tab);break;
+    case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
     case "Page.navigate":after=()=>load(tab,params.url);break;
     case "Page.getNavigationHistory":result={currentIndex:tab.at,entries:tab.entries};break;
     case "Page.navigateToHistoryEntry":after=()=>{tab.at=tab.entries.findIndex(entry=>entry.id===params.entryId);show(tab,tab.entries[tab.at].url);};break;
@@ -85,6 +86,7 @@ input.on("data",bytes=>{
 input.on("end",()=>process.exit(0));
 const steps={
   calls:()=>calls,
+  text:({id})=>tabs.get(id).text??"",
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),

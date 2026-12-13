@@ -310,7 +310,7 @@ test("a failed first browser download reports why and observes its retry time",{
   assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
-async function browserMcp(box) {
+async function browserMcp(box, session = "ses_browser") {
   const { boxBinary, launch } = await import("./adapter.mjs");
   const { createInterface } = await import("node:readline");
   const fs = await import("node:fs");
@@ -320,7 +320,7 @@ async function browserMcp(box) {
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
   async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
-  return {client,call:(name,args={},onProgress)=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":"ses_browser",...(onProgress?{progressToken:"browser-test"}:{})}},onProgress),close:async()=>{client.child.stdin.end();await client.exited;}};
+  return {client,call:(name,args={},onProgress)=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":session,...(onProgress?{progressToken:"browser-test"}:{})}},onProgress),close:async()=>{client.child.stdin.end();await client.exited;}};
 }
 function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
 function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
@@ -890,12 +890,18 @@ test("a cold browser view opens Chrome and restores the page after the resident 
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     assert.ok(cookies.at(-1)?.includes("fixture_login=synthetic"));
     await view.close();view=null;
+    const checkSignIn = () => {
+      for (const file of ["browser.log","pages.json"]) {
+        assert.equal(fs.readFileSync(path.join(box.home,"run",file)).includes("fixture_login=synthetic"),false);
+      }
+    };
     if(releases){
       const {keptListener}=await import("./claude.mjs");
       await releases.control(["select",releases.next]);
       record=await keptListener(box.home,keeper,record.pid);
     }else{
       await resident.stop();
+      checkSignIn();
       resident=box.start();record=await resident.ready();
     }
     cookies.length=0;
@@ -905,6 +911,7 @@ test("a cold browser view opens Chrome and restores the page after the resident 
     const restored=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     assert.ok(restored.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     assert.ok(cookies.at(-1)?.includes("fixture_login=synthetic"));
+    checkSignIn();
   }finally{
     await view?.close();
     try { await until(()=>!fs.existsSync(pid),"The fixture browser did not idle after the view closed",45000); }
@@ -2345,7 +2352,7 @@ test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts 
 // The two residents and their authenticated relay socket are real. Only the
 // Chrome DevTools pipe is scripted, to keep navigation pending deterministically.
 const remoteBrowserCases = {timeout: 60000, skip: process.platform === "win32"};
-async function remoteBrowser(t) {
+async function remoteBrowser(t, multiTab = false) {
   const fs = await import("node:fs");
   const http = await import("node:http");
   const {once} = await import("node:events");
@@ -2354,10 +2361,15 @@ async function remoteBrowser(t) {
   const {computer, relay, leases} = await bench(t);
   const a = await computer("Viewer");
   const b = await computer("Browser", undefined, () => ({KUVO_BROWSER_IDLE:"1"}));
-  const build = path.join(b.home, "browser", "current");
-  write(path.join(build, "chromium-version"), "158.0.8127.91\n");
-  write(path.join(build, "chrome"), chromeScript("158.0.8127.91"));
-  fs.chmodSync(path.join(build, "chrome"), 0o755);
+  let chrome;
+  if (multiTab) {
+    chrome = (await import("./stand-ins/browser-tabs-stand-in.mjs")).tabsBrowser(b.home);
+  } else {
+    const build = path.join(b.home, "browser", "current");
+    write(path.join(build, "chromium-version"), "158.0.8127.91\n");
+    write(path.join(build, "chrome"), chromeScript("158.0.8127.91"));
+    fs.chmodSync(path.join(build, "chrome"), 0o755);
+  }
   let release, arrived;
   const search = new Promise(resolve => { arrived = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
@@ -2411,7 +2423,7 @@ async function remoteBrowser(t) {
     return {targetId, pid, go};
   }
   const frame = suffix => next(e => e.method === "Kuvo.frame" && e.fixtureUrl === url + suffix);
-  return {socket, b, search, release, fs, until, readJSON, send, next, viewed, frame};
+  return {socket, b, search, release, fs, until, readJSON, send, next, viewed, frame, chrome};
 }
 
 test("a remote browser streams a page, search and result on the same socket", remoteBrowserCases, async t => {
@@ -2691,4 +2703,120 @@ test("a finished bot's tabs stay closed on restart while a personal popup stays 
     const fresh=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"fresh"});
     assert.equal((await tabs.ask("Kuvo.pages")).active,fresh.targetId);
   } finally {await tabs.close();}
+});
+
+test("remote input stays on the tab shown by that socket", remoteBrowserCases, async t => {
+  const {socket, chrome, send, next, viewed, release} = await remoteBrowser(t, true);
+  try {
+    const {targetId} = await viewed();
+    await next(e => e.method === "Kuvo.frame" && e.params.targetId === targetId);
+    const other = await chrome.step("open", {url:site+"/background"});
+    await next(e => e.method === "Kuvo.pages" && e.params.pages.some(p => p.targetId === other));
+    for (const [id, target] of [[2,targetId],[3,other]]) {
+      send({id,method:"Kuvo.input",params:{targetId:target,kind:"text",text:String(id)}});
+      await next(e => e.id === id);
+    }
+    assert.equal(await chrome.step("text",{id:targetId}),"2");
+    assert.equal(await chrome.step("text",{id:other}),"");
+  } finally {
+    release();
+    socket.close();
+  }
+});
+
+async function twoBotTabs(t) {
+  const {computer} = await bench(t);
+  const {tabsBrowser} = await import("./stand-ins/browser-tabs-stand-in.mjs");
+  const {write} = await import("./adapter.mjs");
+  const box = await computer("Two bots");
+  tabsBrowser(box.home);
+  for (const name of ["first","second"]) {
+    const id = "bot_"+name;
+    const folder = path.join(box.home,"bots",id);
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,job:"",created:"2026-10-01T09:00:00Z"}));
+    write(path.join(folder,"session"),"ses_"+name);
+    conversation(box,{id:"ses_"+name,title:name,directory:box.home});
+  }
+  const record = await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  const tabs = await watchTabs(record);
+  const first = await browserMcp(box,"ses_first");
+  const second = await browserMcp(box,"ses_second");
+  t.after(async () => {
+    await first.close();
+    await second.close();
+    await tabs.close();
+  });
+  const order = "842391065";
+  said(await first.call("browser_new_tab",{url:site+"/orders?id="+order}));
+  const task = (await tabs.ask("Kuvo.pages")).active;
+  const {targetId} = await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"mine"});
+  await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+  const before = await tabs.ask("Kuvo.pages");
+  assert.equal(before.active,targetId);
+  assert.equal(tabs.page(before,task).session,"ses_first");
+  assert.equal(new URL(tabs.page(before,task).url).searchParams.get("id"),order);
+  const tab = before.pages.findIndex(p=>p.targetId===task)+1;
+  return {tabs,second,task,targetId,tab,order};
+}
+
+test("listing tabs keeps another bot's order ID private", tabCases, async t => {
+  const {second,order} = await twoBotTabs(t);
+  const listed = said(await second.call("browser_tabs",{action:"list"}));
+  assert.equal(listed.includes(order),false);
+});
+
+test("a bot cannot assign itself another task tab by claiming user direction", tabCases, async t => {
+  const {tabs,second,task,targetId,tab} = await twoBotTabs(t);
+  for (const userRequested of [false,true]) {
+    await second.call("browser_tabs",{action:"switch",tab,userRequested});
+    const after = await tabs.ask("Kuvo.pages");
+    assert.equal(tabs.page(after,task).session,"ses_first",JSON.stringify({userRequested}));
+    assert.equal(after.active,targetId);
+  }
+});
+
+for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new tab is not replayed on restart`, {timeout:60000,skip:!chromeBuild}, async t => {
+  const {computer} = await bench(t);
+  const fs = await import("node:fs");
+  const http = await import("node:http");
+  const {once} = await import("node:events");
+  const {until} = await import("./adapter.mjs");
+  const orders = [];
+  const destination = method === "GET" ? "/order?item=42" : "/order";
+  const server = http.createServer((req,res)=>{
+    res.writeHead(200,{"content-type":"text/html","cache-control":"no-store"});
+    if (req.url === destination) orders.push(req.method);
+    res.end(req.url === "/"
+      ? `<title>Shop</title><form method="${method}" target="_blank" action="/order"><input type="hidden" name="item" value="42"><button style="position:fixed;inset:0">Submit</button></form>`
+      : '<title>Receipt</title>');
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url = "http://127.0.0.1:"+server.address().port;
+  const box = await computer("Shop",undefined,()=>({KUVO_BROWSER_IDLE:"1"}));
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record = await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  let tabs = await watchTabs(record);
+  try {
+    const {targetId} = await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"shop"});
+    await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+    await tabs.ask("Kuvo.go",{targetId,input:url+"/"});
+    await tabs.told(f=>f.pages.some(p=>p.title==="Shop"&&!p.loading));
+    for (const type of ["mousePressed","mouseReleased"]) {
+      await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
+    }
+    await tabs.told(f=>f.pages.some(p=>p.url===url+destination&&!p.loading));
+    assert.deepEqual(orders,[method]);
+    await tabs.close();
+    await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
+    tabs = await watchTabs(record);
+    await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
+    await tabs.close();
+    await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
+    assert.deepEqual(orders,[method]);
+  } finally { await tabs.close(); }
 });
