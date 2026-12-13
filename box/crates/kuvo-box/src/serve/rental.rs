@@ -153,6 +153,7 @@ impl Guest {
         setup: Option<String>,
         drained: bool,
         demand: Option<u64>,
+        main: bool,
     ) -> Option<Value> {
         if deadline != state.deadline {
             let Some(revision) = state.revision.checked_add(1) else {
@@ -193,6 +194,9 @@ impl Guest {
         }
         let mut body = json!(message);
         body["proof"] = json!(proof);
+        // Whether it's the setup's main computer: its disk isn't erased while it is (outside the
+        // proof, which an older broker checks as it is; an older broker doesn't read it).
+        body["isMain"] = json!(main);
         if let Some(answer) = self.post("heartbeat", &body).await {
             if let Some(revision) = answer["demandRevision"].as_u64() {
                 state.demand_revision = revision;
@@ -244,7 +248,7 @@ pub(super) async fn authorize(
     let gate = Gate::new();
     let started = std::time::Instant::now();
     let deadline = state.deadline;
-    let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None).await?;
+    let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None, setup.main_here()).await?;
     if !grant(&gate, &answer, started.elapsed()) || gate.blocked().is_some() || !kuvo_os::rental::activate(gate.clone()) { return None; }
     Some(Runtime { guest, state, gate })
 }
@@ -278,6 +282,7 @@ pub(super) fn start(
         let mut was_drained = false;
         let mut revoked = false;
         let mut last_handover = None;
+        let mut said_main = None;
         loop {
             let changed = tokio::select! {
                 _ = timer.tick() => false,
@@ -305,9 +310,22 @@ pub(super) fn start(
             let Ok(deadline) = deadline else { continue; };
             let accepted = setup.queue_setup().map(|scope| scope.id);
             if accepted != state.setup { gate.revoke(); }
-            // A main cannot abandon its lease. Prefer an acknowledged handover first; until
-            // then it stays awake rather than marooning the setup's authority.
-            let main = { let view = peers.view(); view.roster.here == view.roster.main };
+            // A main hands its role to one of the owner's other computers that answers when it's
+            // idle, so that it can sleep, and when its plan has ended, so that the setup keeps a
+            // main once it's gone: then busy or not, and asked again sooner. It stays awake while
+            // such a computer answers, until it has heard that one took over (asleep before, it
+            // would wake still thinking it's main, and never take the lapsed lease again). With
+            // none answering, it stays main, and may sleep as main: whichever computer wakes next
+            // takes over once its lease has lapsed, as when any main is off.
+            let (main, successor) = {
+                let view = peers.view();
+                let successor = view.roster.members.iter().any(|member| {
+                    Some(member.key) != view.roster.here && !view.away(&member.key)
+                        && view.advertises(&member.key, super::account_plans::FEATURE)
+                });
+                (view.roster.here == view.roster.main, successor)
+            };
+            let ending = gate.blocked() == Some(Blocked::Unpaid);
             let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
             let busy = near || terminals.has_live() || !engine.running_sessions().is_empty()
                 || updates.as_ref().is_some_and(crate::updates::RentalWake::busy)
@@ -315,11 +333,12 @@ pub(super) fn start(
                     Some(runs) => tokio::time::timeout(Duration::from_secs(3), runs.rental_busy()).await.map_or(true, |v| v.unwrap_or(true)),
                     None => true,
                 };
-            if main && !busy && last_handover.is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(60)) {
+            let again = Duration::from_secs(if ending { 10 } else { 60 });
+            if main && (!busy || ending) && last_handover.is_none_or(|at: std::time::Instant| at.elapsed() >= again) {
                 last_handover = Some(std::time::Instant::now());
                 let _ = setup.rental_handover(&peers).await;
             }
-            let busy = main || busy;
+            let busy = busy || main && successor;
             #[cfg(debug_assertions)]
             let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else {
                 gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true))
@@ -338,14 +357,15 @@ pub(super) fn start(
             let heartbeat_every = if gate.blocked() == Some(Blocked::Sleeping) { Duration::from_secs(5) } else { Duration::from_secs(60) };
             #[cfg(debug_assertions)]
             let heartbeat_every = if fixture_idle.is_some() { Duration::from_secs(5) } else { heartbeat_every };
-            if !changed && !drained && drained == was_drained && last.is_some_and(|sent: std::time::Instant| sent.elapsed() < heartbeat_every) { continue; }
+            // (Whether it's main is told as soon as that changes.)
+            if !changed && !drained && drained == was_drained && said_main == Some(main) && last.is_some_and(|sent: std::time::Instant| sent.elapsed() < heartbeat_every) { continue; }
             if drained && !was_drained {
                 if tokio::time::timeout(Duration::from_secs(3), local.flush()).await.is_err() { continue; }
                 let disk = guest.file.clone();
                 if !tokio::task::spawn_blocking(move || kuvo_os::files::sync_file_system(&disk)).await.is_ok_and(|result| result.is_ok()) { continue; }
             }
             let started = std::time::Instant::now();
-            if let Some(answer) = guest.heartbeat(&mut state, deadline, accepted.clone(), drained, Some(gate.demand_generation())).await {
+            if let Some(answer) = guest.heartbeat(&mut state, deadline, accepted.clone(), drained, Some(gate.demand_generation()), main).await {
                 let sleeping = gate.blocked() == Some(Blocked::Sleeping);
                 if accepted.is_some() && accepted == state.setup && grant(&gate, &answer, started.elapsed()) {
                     revoked = false;
@@ -356,6 +376,7 @@ pub(super) fn start(
                 }
                 last = Some(started);
                 was_drained = drained;
+                said_main = Some(main);
             }
         }
     })
@@ -408,7 +429,7 @@ pub(crate) async fn bootstrap(
             state = guest.open().await;
         }
         if let Some(saved) = state.as_mut()
-            && let Some(answer) = guest.heartbeat(saved, None, None, false, None).await
+            && let Some(answer) = guest.heartbeat(saved, None, None, false, None, false).await
         {
             if answer["paid"] != true {
                 return Err(std::io::Error::other("Rental entitlement ended").into());

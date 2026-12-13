@@ -4,6 +4,7 @@
 // route, terminal and turn activity still decides whether the broker can stop it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -297,4 +298,210 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     await relayService.close();
     fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
   }
+});
+
+// A main computer and one granted sandbox that joined it, on a real relay whose lease clock a
+// scenario can move on. `extra` goes to the sandbox's environment; `seedMain` readies the main's
+// folder before it starts.
+async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}) {
+  clock.at=Date.now();
+  const binary=boxBinary(); assert.equal(binary.typescript,false);
+  const root=fs.realpathSync(scratch());
+  const relayRoot=path.join(root,'relay');
+  const skew={ms:0};
+  const leases=new SetupLeases(relayRoot,()=>Date.now()+skew.ms);
+  const custody=new Custody(relayRoot,leases,()=>Date.now(),{},wakeClient(new URL(`${serviceBase()}/v1/rentals/wake-from-relay`),'test-wake-secret-0123456789abcdefgh'));
+  const relayService=createRelay({leases,custody});
+  await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
+  const relay={url:`ws://127.0.0.1:${relayService.server.address().port}`};
+  const children=[], engines=[], homes=[];
+  const cleanup=async()=>{
+    for(const child of children.reverse()) await child.stop();
+    for(const home of homes) await stopFixtureHolders(home);
+    for(const engine of engines) await engine.close();
+    await relayService.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+  };
+  async function computer(label,env0,fresh=false){
+    const dir=path.join(root,label); fs.mkdirSync(dir,{recursive:true});
+    const env={...isolatedEnv(dir),KUVO_SANDBOX:'off',...env0};
+    const home=path.join(dir,'box'); privateHome(home); homes.push(home);
+    const agents=agentsOn(home,env); Object.assign(env,agents.env);
+    const engine=await standInEngine(dir,env); engines.push(engine);
+    write(path.join(home,'folder-version.json'),'{"version":23}\n');
+    write(path.join(home,'run','engine.json'),JSON.stringify(engine.record));
+    write(path.join(home,'run','link.json'),JSON.stringify(fresh?{phones:[]}:{phones:[],name:label}));
+    let running=null;
+    const start=async()=>{running=startBox({binary,home,env,relay});children.push(running);running.record=await running.ready();return running;};
+    const stop=async()=>{if(running){await running.stop();running=null;}};
+    const ask=(method,route,body,timeout)=>request(running.record,method,route,body,{'x-kuvo-from':'app'},timeout);
+    const link=()=>JSON.parse(fs.readFileSync(path.join(home,'run','link.json'),'utf8'));
+    return {home,env,agents,start,stop,ask,link,running:()=>running};
+  }
+  try {
+    await setCapacity(2);
+    assert.equal((await admin('POST','/pauses',{reason:'not on sale yet'})).status,201);
+    const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'});
+    seedMain(main);
+    await main.start();
+    const email=`${name}@example.com`;
+    const code=await main.ask('POST','kuvo/account/signin/start',{email});assert.equal(code.status,202,code.text);
+    assert.equal((await main.ask('POST','kuvo/account/signin/verify',{challengeId:code.json.challengeId,code:mail.codeFor(email)})).status,200);
+    const granted=await admin('POST','/grants',{email,plan:'starter'});assert.equal(granted.status,201,granted.text);
+    const held=await main.ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});
+    assert.equal(held.status,201,held.text);
+    await until(async()=>{await minuteJob();return boat().machines.size===1;},'granted rental made',30000,100);
+    const machine=[...boat().machines.values()][0];
+    const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),...extra},true);
+    const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
+    installer.child.stdin.end();
+    assert.equal((await installer.exited).code,0,installer.log());
+    seedGuest(guest);
+    await guest.start();
+    const setup=(await main.ask('GET','kuvo/setup')).json;
+    const key=(await guest.ask('GET','kuvo/setup')).json.you.key;
+    const row=async()=> (await main.ask('GET','kuvo/computers')).json?.computers?.find(row=>row.key===key);
+    await until(async()=> (await row())?.sandbox?.state==='ready','the sandbox joined',30000,100);
+    return {root,relayRoot,leases,custody,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id};
+  } catch(error) { await cleanup(); throw error; }
+}
+
+// Its role in the setup, or none while it isn't running.
+const role=async box=>{try{return box.running()?(await box.ask('GET','kuvo/setup')).json?.you?.role:undefined;}catch{return undefined;}};
+
+// The sandbox's provider as the stand-in runs it: its resident runs while the machine is ready and
+// stops when the machine is stopped, as a real stop and resume would. Stopped by its `stop`.
+function followProvider(pair) {
+  let going=true;
+  const done=(async()=>{
+    while(going){
+      clock.at=Date.now();await minuteJob();
+      const running=pair.guest.running();
+      if(pair.machine.state==='ready'&&!running) await pair.guest.start();
+      else if(pair.machine.state==='archived'&&running) await pair.guest.stop();
+      await new Promise(resolve=>setTimeout(resolve,300));
+    }
+  })();
+  return {stop:async()=>{going=false;await done;}};
+}
+
+// The broker as a sandbox reaches it, with the idle time its heartbeat answers give set by the
+// scenario (`idle.seconds`: a number, null, or undefined for none said, as an older broker; left
+// out, as the service says). The last heartbeat it heard is `idle.heard`, and its answer `idle.answer`.
+async function brokerSaying(idle) {
+  const server=http.createServer(async (request,response)=>{
+    const body=[];for await(const part of request) body.push(part);
+    const answer=await fetch(serviceBase()+request.url,{method:request.method,headers:{'content-type':request.headers['content-type']??'application/json'},body:request.method==='GET'?undefined:Buffer.concat(body)});
+    let bytes=Buffer.from(await answer.arrayBuffer());
+    if(request.url.endsWith('/heartbeat')) idle.heard=JSON.parse(Buffer.concat(body).toString('utf8'));
+    if(request.url.endsWith('/heartbeat')&&answer.ok) try{idle.answer=JSON.parse(bytes.toString('utf8'));}catch{}
+    if(request.url.endsWith('/heartbeat')&&answer.ok&&'seconds' in idle){
+      const said=JSON.parse(bytes.toString('utf8'));
+      if(idle.seconds===undefined) delete said.idleSleepSeconds; else said.idleSleepSeconds=idle.seconds;
+      bytes=Buffer.from(JSON.stringify(said));
+    }
+    response.writeHead(answer.status,{'content-type':answer.headers.get('content-type')??'application/json'});
+    response.end(bytes);
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  return {url:`http://127.0.0.1:${server.address().port}`,close:()=>new Promise(resolve=>server.close(resolve))};
+}
+
+test('a sandbox becomes main by the usual rules, tells its broker so, and at its plan’s end hands main to the Mac once the Mac answers', {timeout:420000}, async () => {
+  const heartbeats={};
+  const broker=await brokerSaying(heartbeats);
+  // (Heartbeats every few seconds, and it never sleeps meanwhile.)
+  const pair=await grantedPair('main-by-rules',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'3600000'});
+  const {main,guest,leases,setup,mainKey,key}=pair;
+  const lease=()=>leases.load(setup);
+  try {
+    await until(()=>lease()?.roster?.[key],'the relay lease lists the sandbox',30000,100);
+    await until(()=>heartbeats.heard?.isMain===false,'the sandbox tells its broker it is not main',30000,200);
+
+    // The Mac goes away and its lease lapses: the always-on sandbox takes over, as any computer would.
+    // (The relay refuses a request more than 30 seconds off its own clock, so both move on by 29
+    // and the rest is waited out.)
+    await main.stop();
+    await guest.stop();
+    pair.skew.ms=29000;
+    write(path.join(guest.home,'run','test-setup-clock.json'),JSON.stringify({offset:29000}));
+    write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
+    await guest.start();
+    await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
+    await until(()=>heartbeats.heard?.isMain===true,'the sandbox tells its broker it is main',30000,200);
+
+    // Its plan ends while the Mac is away: it stays main, and says so.
+    assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
+    await until(()=>heartbeats.answer?.paid===false,'the broker says the plan ended',90000,200);
+    const after=heartbeats.heard.nonce;
+    await until(()=>heartbeats.heard.nonce>after+1,'heartbeats go on after the end',30000,200);
+    assert.equal(heartbeats.heard.isMain,true);
+    assert.equal(await role(guest),'primary');
+
+    // The Mac comes back: the sandbox hands main to it, through the usual handover, and says it's
+    // main no more.
+    await main.start();
+    await until(async()=>await role(main)==='primary'&&await role(guest)==='member','the Mac is main again',120000,500);
+    await until(()=>lease()?.holder===mainKey,'the Mac holds the lease',60000,200);
+    await until(()=>heartbeats.heard?.isMain===false,'the sandbox tells its broker it is main no more',30000,200);
+  } finally { await pair.cleanup(); await broker.close(); }
+});
+
+test('a sandbox that gave main back to the Mac takes it again when a scheduled run wakes it while the Mac is away, and the run’s Work Queue write lands at once', {timeout:600000}, async () => {
+  const bot='bot_wakemain01', lead='ses_wakeMain';
+  const note='Look at the overnight build';
+  // (Awake until it's made main; from then on it sleeps after ten seconds idle.)
+  const pair=await grantedPair('wake-takes-main',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},()=>{},guest=>{
+    const folder=path.join(guest.home,'bots',bot), workspace=path.join(folder,'workspace');
+    fs.mkdirSync(workspace,{recursive:true});
+    guest.agents.seed(lead,{directory:workspace,title:'Night bot'});
+    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Night bot',model:{providerID:'grok-cli',id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
+    for(const [file,value] of [['directory',workspace],['session',lead],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
+    write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
+  });
+  const {main,guest,machine,leases,setup,mainKey,key}=pair;
+  const lease=()=>leases.load(setup);
+  let provider=null;
+  try {
+    // The sandbox is made main, the usual way.
+    await until(()=>lease()?.roster?.[key],'the relay lease lists the sandbox',30000,100);
+    const asked=await main.ask('POST','kuvo/setup/handover',{primary:key});
+    assert.equal(asked.status,202,asked.text);
+    await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',60000,300);
+    // Its bot has a run later, after it has slept.
+    const due=Math.floor(Date.now()/1000)+240;
+    write(path.join(guest.home,'bots',bot,'wakes',`${due}-a1b2c3d4e5f60718`),`${note}\n`);
+    guest.env.KUVO_TEST_RENTAL_IDLE_MS='10000';
+    await guest.stop();await guest.start();
+    provider=followProvider(pair);
+
+    // Idle, it gives main back to the Mac and sleeps.
+    await until(async()=>lease()?.holder===mainKey&&await role(main)==='primary','the Mac is main again',90000,300);
+    await until(()=>machine.state==='archived'&&!guest.running(),'the sandbox went to sleep',90000,300);
+    // The Mac goes away.
+    await main.stop();
+
+    // The run wakes it: the Mac's lease has lapsed, so it takes main. (The run adds an item to the
+    // Work Queue, and goes on until the scenario lets it.)
+    const args={title:'Overnight build failed',working:true}, gate='night-run-done';
+    guest.agents.script(note,[
+      {update:{sessionUpdate:'tool_call',toolCallId:'call_night',kind:'other',title:'mcp__kuvo__queue_add',status:'in_progress',rawInput:args}},
+      {until:gate},
+      {update:{sessionUpdate:'tool_call_update',toolCallId:'call_night',status:'completed'}},
+    ]);
+    const heard=()=>guest.agents.prompts().filter(text=>text.includes(note)).length;
+    await until(()=>heard()>=1,'the scheduled run reached the bot',300000,500);
+    let seen;
+    await until(async()=>(seen=await role(guest),lease()?.holder===key&&seen==='primary'),()=>`the woken sandbox took main: ${JSON.stringify({lease:lease()?.holder,key,mac:mainKey,running:!!guest.running(),role:seen,state:machine.state})}`,60000,300);
+
+    // Its Work Queue write lands at once, with its number: nothing waits for the Mac.
+    const asked2=Date.now();
+    const tool=await guest.ask('POST','kuvo/work-queue/tools',{name:'queue_add',arguments:args,session:lead,operation:'night-bot-adds'});
+    guest.agents.go(gate);
+    assert.equal(tool.status,200,tool.text);
+    assert.equal(tool.json.isError,false,tool.text);
+    assert.ok(Date.now()-asked2<10000,'not held');
+    const listed=(await guest.ask('GET','kuvo/work-queue?owner=all&glance=1')).json?.items?.find(item=>item.title==='Overnight build failed');
+    assert.ok(Number.isInteger(listed?.number),JSON.stringify(listed));
+  } finally { await provider?.stop(); await pair.cleanup(); }
 });

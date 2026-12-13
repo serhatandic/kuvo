@@ -340,6 +340,11 @@ impl SetupHandle {
         self.views.borrow().secret
     }
 
+    /// Whether this computer is the setup's main computer now.
+    pub fn main_here(&self) -> bool {
+        self.views.borrow().manage.setup.as_ref().is_some_and(|facts| facts.main_here)
+    }
+
     pub fn ownership_state(&self) -> kuvo_peers::ownership::SetupState {
         self.views.borrow().ownership.clone()
     }
