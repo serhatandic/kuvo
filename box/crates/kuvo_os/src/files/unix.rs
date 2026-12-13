@@ -539,3 +539,133 @@ pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> 
         return Ok(());
     }
 }
+
+/// Keep the directory pinned through unlink. Never recurse or follow a replacement link.
+pub fn remove_idle_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+) -> io::Result<bool> {
+    use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
+    use std::path::Component;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = rfs::open(anchor, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let mut parts = relative.components().peekable();
+    loop {
+        let Some(Component::Normal(name)) = parts.next() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if parts.peek().is_some() {
+            parent = rfs::openat(&parent, name, flags | OFlags::DIRECTORY, Mode::empty())?;
+            continue;
+        }
+        let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
+            Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
+        };
+        let meta = open(name)?.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || &stamp(&meta) != expected
+            || !idle(&anchor.join(relative), expected)?
+        {
+            return Ok(false);
+        }
+        // Unix unlinks by name. Claim this entry under a private random name first,
+        // so a writer reopening the original name cannot lose the new file. Recheck
+        // the claimed inode and its users. Restore without replacing on any doubt.
+        use std::io::Read;
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let private = format!(".kuvo-remove-{}", hex::encode(nonce));
+        let move_entry = |from: &std::ffi::OsStr, to: &std::ffi::OsStr| {
+            rfs::renameat_with(&parent, from, &parent, to, rfs::RenameFlags::NOREPLACE)
+        };
+        move_entry(name, private.as_ref())?;
+        let remove = || -> io::Result<bool> {
+            let moved = open(private.as_ref())?.metadata()?;
+            let mut after = stamp(&moved);
+            after.changed_ns = expected.changed_ns; // rename changes ctime
+            if !moved.is_file() || moved.nlink() != 1 || &after != expected
+                || !idle(&anchor.join(relative).with_file_name(&private), expected)?
+            {
+                return Ok(false);
+            }
+            let now = rfs::statat(&parent, private.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            if now.st_dev as u64 != meta.dev() || now.st_ino != meta.ino() {
+                return Ok(false);
+            }
+            rfs::unlinkat(&parent, private.as_str(), AtFlags::empty())?;
+            Ok(true)
+        };
+        let result = remove();
+        if !matches!(result, Ok(true)) {
+            move_entry(private.as_ref(), name)?;
+        }
+        return result;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn idle(path: &Path, _: &super::FileStamp) -> io::Result<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn proc_listpidspath(
+            kind: u32,
+            info: u32,
+            path: *const libc::c_char,
+            flags: u32,
+            buffer: *mut libc::c_void,
+            size: i32,
+        ) -> i32;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let mut pid = 0i32;
+    // SAFETY: a live C path and space for one pid. PROC_ALL_PIDS, include even readers.
+    let bytes = unsafe {
+        proc_listpidspath(
+            1,
+            0,
+            path.as_ptr(),
+            0,
+            (&raw mut pid).cast(),
+            size_of::<i32>() as i32,
+        )
+    };
+    Ok(bytes == 0)
+}
+
+#[cfg(target_os = "linux")]
+fn idle(_: &Path, expected: &super::FileStamp) -> io::Result<bool> {
+    // Chrome runs as this account. Check by inode, including descriptors opened before a rename.
+    for process in fs::read_dir("/proc")? {
+        let process = process?;
+        if process
+            .file_name()
+            .to_string_lossy()
+            .parse::<u32>()
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(meta) = process.metadata() else {
+            continue;
+        };
+        // SAFETY: geteuid takes no arguments.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            continue;
+        }
+        let descriptors = match fs::read_dir(process.path().join("fd")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        for entry in descriptors {
+            match fs::metadata(entry?.path()) {
+                Ok(m) if m.dev() == expected.device && u128::from(m.ino()) == expected.file => {
+                    return Ok(false);
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(true)
+}

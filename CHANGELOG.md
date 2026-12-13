@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
+
 - The model picker labels Claude’s fallback models and shows the account’s own list as soon as it arrives, even on another computer.
 
 - A used-up plan has a red ring. A missing or old reading stays grey.

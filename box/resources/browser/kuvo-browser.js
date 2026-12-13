@@ -508,21 +508,6 @@ function finishDownload(guid, name) {
   }
 }
 
-/// Downloads more than a week old.
-function clearOldDownloads() {
-  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
-  let entries = [];
-  try {
-    entries = fs.readdirSync(DOWNLOADS, { withFileTypes: true });
-  } catch {}
-  for (const entry of entries) {
-    const file = path.join(DOWNLOADS, entry.name);
-    try {
-      if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { recursive: true, force: true });
-    } catch {}
-  }
-}
-
 /// The browser in a build: Chrome itself, or the headless shell an earlier build had.
 function browserBinary(build) {
   for (const name of ["chrome", "chrome-headless-shell"]) {
@@ -1790,9 +1775,6 @@ async function host() {
   internal("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   // Downloads go into the browser's folder, each under a temporary name until it's done.
   fs.mkdirSync(DOWNLOADS, { recursive: true, mode: 0o700 });
-  clearOldDownloads();
-  // And every hour while it runs, which can be for days.
-  setInterval(clearOldDownloads, 3_600_000).unref?.();
   internal("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS, eventsEnabled: true });
   if (reopen.length) {
     for (const { url, session } of reopen) {

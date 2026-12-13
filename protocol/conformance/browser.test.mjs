@@ -1228,10 +1228,30 @@ const answer=async({id,method,params,sessionId})=>{
     case "Browser.setPermission":
       fs.appendFileSync("permission-fixture.jsonl",JSON.stringify(params)+"\\n");break;
     case "Browser.setDownloadBehavior":
-      fs.writeFileSync("download-fixture.json",JSON.stringify(params));break;
+      fs.writeFileSync("download-fixture.json",JSON.stringify(params));
+      if(fs.existsSync("exercise-downloads")){
+        const send=(method,params)=>fs.writeSync(4,JSON.stringify({method,params})+"\\0");
+        for(const [i,kind] of ["active","held","canceled","complete","second"].entries()){
+          const guid="12345678-1234-4123-8123-12345678900"+i;
+          const done=i>=3;
+          send("Browser.downloadWillBegin",{guid,suggestedFilename:kind+".txt"});
+          const file=require("node:path").join(params.downloadPath,guid+(done?"":".crdownload"));
+          fs.writeFileSync(file,"data");
+          if(kind==="held")fs.openSync(file,"a");
+          send("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:4});
+          if(kind!=="active")send("Browser.downloadProgress",{guid,state:done?"completed":"canceled",receivedBytes:4});
+        }
+      }
+      break;
     case "Page.navigate":
       if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Permissions were not set before navigation");
       url=params.url;loader++;manualPassword="";submitBinding="";
+      if(url.endsWith("/replace-partial")){
+        const guid="12345678-1234-4123-8123-123456789000";
+        for(const state of ["inProgress","canceled"])fs.writeSync(4,JSON.stringify({
+          method:"Browser.downloadProgress",params:{guid,state,receivedBytes:4}
+        })+"\\0");
+      }
       const body=await (await fetch(url)).text();
       title=/<title>([^<]*)/.exec(body)?.[1]||"";
       text=/<h1>([^<]*)/.exec(body)?.[1]||"";
@@ -1339,6 +1359,89 @@ async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, k
   const mcp=await browserMcp(box);
   return {box,ask,info,mcp,url,source,fs,executable,record,requests,release};
 }
+
+function downloadStorage(ask,until) {
+  const row=async()=>{
+    const reply=await ask("GET","kuvo/settings/storage");
+    assert.equal(reply.status,200,reply.text);
+    return reply.json.groups.flatMap(g=>g.rows).find(r=>r.id==="browser-downloads");
+  };
+  const remove=was=>ask("POST","kuvo/settings/storage/browser-downloads/delete",{was});
+  const ready=()=>until(async()=>{
+    const current=await row();
+    return current?.aside==="8 bytes" && current;
+  },"Storage did not count both verified files");
+  return {row,remove,ready};
+}
+
+test("Storage deletes only confirmed completed browser downloads",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
+  const {box,ask,mcp,url,fs}=await macBrowserDownload(t);
+  const {write,until}=await import("./adapter.mjs");
+  const browser=path.join(box.home,"browser"),file=name=>path.join(browser,"downloads",name);
+  const temp=i=>file("12345678-1234-4123-8123-12345678900"+i+".crdownload");
+  const {row,remove,ready}=downloadStorage(ask,until);
+  try{
+    write(path.join(browser,"home","exercise-downloads"),"yes");
+    write(file("older.txt"),"old");
+    write(file("notes"),"mine");
+    write(file("unknown.crdownload"),"mine");
+    const outside=path.join(box.home,"outside");
+    write(outside,"safe");
+    fs.symlinkSync(outside,file("link"));
+    for(const name of ["older.txt","unknown.crdownload"])fs.utimesSync(file(name),1,1);
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    assert.ok(fs.existsSync(file("older.txt")),"an older completed download survives launch");
+    await until(()=>fs.existsSync(file("second.txt")),"Chrome did not finish both downloads");
+    const before=await ready();
+    assert.match(before.line,/19 bytes/);
+    assert.equal(before.actions[0].confirm.button,"Delete Downloads");
+    assert.ok(!fs.existsSync(temp(2)),"canceled and closed");
+    const held=fs.openSync(file("second.txt"),"a");
+    try{
+      const result=await remove(before.revision);
+      assert.equal(result.status,200,result.text);
+      assert.ok(!fs.existsSync(file("complete.txt")));
+      assert.equal((await row()).aside,"4 bytes");
+    }finally{fs.closeSync(held);}
+    assert.equal((await remove(before.revision)).status,409);
+    assert.equal((await remove((await row()).revision)).status,200);
+    assert.equal((await row()).aside,"0 bytes");
+    assert.ok(fs.existsSync(temp(0)) && fs.existsSync(temp(1)),"active and held files stay");
+    for(const name of ["older.txt","notes","unknown.crdownload"])assert.ok(fs.existsSync(file(name)));
+    assert.ok(fs.lstatSync(file("link")).isSymbolicLink());
+    assert.equal(fs.readFileSync(outside,"utf8"),"safe");
+  }finally{await mcp.close();}
+});
+
+test("Storage protects replacements and refuses a linked downloads folder",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
+  const {box,ask,mcp,url,fs}=await macBrowserDownload(t);
+  const {write,until}=await import("./adapter.mjs");
+  const browser=path.join(box.home,"browser"),folder=path.join(browser,"downloads");
+  const {row,remove,ready}=downloadStorage(ask,until);
+  try{
+    write(path.join(browser,"home","exercise-downloads"),"yes");
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    const before=await ready();
+    const partial=path.join(folder,"12345678-1234-4123-8123-123456789000.crdownload");
+    write(path.join(folder,"mine"),"mine");
+    fs.renameSync(path.join(folder,"mine"),partial);
+    assert.match(said(await mcp.call("browser_navigate",{url:url+"/replace-partial"})),/Local browser fixture/);
+    assert.equal(fs.readFileSync(partial,"utf8"),"mine");
+    const replacement=path.join(folder,"complete.txt");
+    write(path.join(folder,"other"),"mine");
+    fs.renameSync(path.join(folder,"other"),replacement);
+    assert.equal((await remove(before.revision)).status,409);
+    const current=await row();
+    assert.equal(current.aside,"4 bytes");
+    const outside=path.join(box.home,"outside");
+    fs.renameSync(folder,outside);
+    fs.symlinkSync(outside,folder);
+    assert.equal((await row()).tone,"warning");
+    assert.notEqual((await remove(current.revision)).status,200);
+    assert.equal(fs.readFileSync(path.join(outside,"complete.txt"),"utf8"),"mine");
+    assert.ok(fs.existsSync(path.join(outside,"second.txt")));
+  }finally{await mcp.close();}
+});
 
 for(const older of [false,true])test(older?"a Mac upgrades its older browser in the background":"a fresh Mac prepares its browser before first use",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,info,mcp,url,source,fs,executable,record,requests}=await macBrowserDownload(t,{older});

@@ -591,3 +591,59 @@ pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> 
         };
     }
 }
+
+/// Deny sharing and mark the verified handle itself for deletion. Keep every parent pinned.
+pub fn remove_idle_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+) -> io::Result<bool> {
+    use std::{os::windows::fs::MetadataExt, path::Component};
+    use windows_sys::Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FileDispositionInfo,
+        },
+    };
+    let mut path = anchor.to_owned();
+    let mut held = Vec::new();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        held.push(hold_directory(&path)?);
+        path.push(name);
+    }
+    let file = match OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(false),
+        result => result?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || &opened_file_stamp(&file)? != expected
+    {
+        return Ok(false);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the exclusive handle and its disposition are live through the call.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+pub use publish_new as place_exclusive;

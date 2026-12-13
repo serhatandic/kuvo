@@ -2,6 +2,7 @@
 use super::pages::{computer_title, said};
 use super::*;
 use super::sizes::Sizes;
+use crate::browser::downloads::Inventory;
 use kuvo_protocol::settings_pages::storage::{self, AGE, AGES};
 use kuvo_protocol::settings_pages::worktrees;
 use kuvo_store::files;
@@ -225,6 +226,9 @@ pub async fn read(ctx: &Context) -> Value {
         trees,
         archived,
         logs,
+        downloads: (!ctx.searching).then(|| Inventory::read(&ctx.settings.home)
+            .map(|files| files.summary())
+            .map_err(|e| format!("Kuvo couldn’t check downloads. {e}"))),
         library_limit: crate::library::store::IMAGE_STORE_LIMIT,
     }))
 }
@@ -268,6 +272,20 @@ pub async fn change(ctx: &Context, at: &Value, given: &Value) -> Result<(), Refu
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
     if at["id"] == "used" && action["id"] == "refresh" {
+        ctx.settings.measurement.read(&ctx.settings.home, true);
+        return Ok(());
+    }
+    if at["id"] == "browser-downloads" && action["id"] == "delete" {
+        let home = ctx.settings.home.clone();
+        let revision = at["value"].clone();
+        tokio::task::spawn_blocking(move || {
+            let failed = |e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t clean up downloads. {e}"));
+            let files = Inventory::read(&home).map_err(failed)?;
+            if revision != files.summary().revision {
+                return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
+            }
+            files.delete(&home).map_err(failed)
+        }).await.map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "Kuvo couldn’t clean up downloads."))??;
         ctx.settings.measurement.read(&ctx.settings.home, true);
         return Ok(());
     }

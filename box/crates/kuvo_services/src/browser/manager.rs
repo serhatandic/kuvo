@@ -12,7 +12,7 @@ mod view;
 pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 
-use super::install::Installer;
+use super::{downloads, install::Installer};
 use access::Access;
 pub use asks::BrowserAsks;
 use kuvo_engine::Engine;
@@ -107,6 +107,7 @@ struct Tabs {
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
     downloads: HashMap<String, (String, Option<String>)>,
+    partials: HashMap<String, downloads::Partial>,
     download_notes: HashMap<String, Vec<String>>,
 }
 struct Living {
@@ -127,6 +128,7 @@ struct Living {
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
     download_folder: PathBuf,
+    started: std::time::SystemTime,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
@@ -227,7 +229,7 @@ impl Living {
         profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     ) -> io::Result<Arc<Self>> {
         // Resolve fallible local setup before launching the browser.
-        let download_folder = home.join("browser").join("downloads");
+        let download_folder = downloads::folder(&home)?;
         files::create_private_dirs(&download_folder)?;
         let passkey_event = passkeys::event_name()?;
         // Chrome's sandbox refuses the superuser.
@@ -308,6 +310,7 @@ impl Living {
             events,
             file_rules: Mutex::default(),
             download_folder,
+            started: std::time::SystemTime::now(),
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
@@ -364,7 +367,6 @@ impl Living {
         }
         live.clear_pending().await;
         live.reopen().await;
-        live.clear_old_downloads();
         Ok(live)
     }
     fn tell(&self, method: &str, params: Value) {
@@ -1016,13 +1018,25 @@ impl Living {
                 }
             }
             "Browser.downloadProgress" => {
-                if event.params["state"] != "inProgress"
-                    && let Some(guid) = event.params["guid"].as_str()
-                {
+                if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
+                    if event.params["state"] == "inProgress" {
+                        // Pin the first observation. A replacement never inherits this cancellation.
+                        if tabs.downloads.contains_key(guid) && !tabs.partials.contains_key(guid)
+                            && let Some(partial) = downloads::Partial::observe(&self.home, guid, self.started)
+                        {
+                            tabs.partials.insert(guid.into(), partial);
+                        }
+                        return;
+                    }
+                    if let Some(partial) = tabs.partials.remove(guid)
+                        && event.params["state"] == "canceled"
+                    {
+                        partial.canceled(&self.home, event.params["receivedBytes"].as_u64());
+                    }
                     if let Some((name, session)) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
-                            .then(|| finish_download(&self.download_folder, guid, &name))
+                            .then(|| finish_download(&self.home, guid, &name))
                             .flatten();
                         if let Some(file) = file {
                             if let Some(session) = &session {
@@ -1322,22 +1336,6 @@ impl Living {
         self.pipe.stop_and_wait().await;
         let _ = files::remove_file_synced(&self.home.join("run/browser.pid"));
     }
-    fn clear_old_downloads(&self) {
-        let Ok(entries) = fs::read_dir(&self.download_folder) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|at| at.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(7 * 24 * 3600))
-            {
-                let _ = files::remove_file_synced(&entry.path());
-            }
-        }
-    }
 }
 async fn site_icon(pipe: &Pipe, p: &Page, address: &str) -> Option<String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1419,7 +1417,7 @@ fn download_params(name: &str, session: Option<&str>) -> Value {
     }
     params
 }
-fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
+fn finish_download(home: &Path, guid: &str, name: &str) -> Option<PathBuf> {
     if !guid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || guid.is_empty() {
         return None;
     }
@@ -1443,6 +1441,10 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
     while stem.len() + extension.len() > 200 {
         stem.pop();
     }
+    let folder = downloads::folder(home).ok()?;
+    let source = folder.join(guid);
+    let opened = kuvo_os::files::open_payload_in(&folder, guid).ok()?;
+    files::seal_file(&source).ok()?;
     let safe = format!("{stem}{extension}");
     for n in 1..10000 {
         let target = folder.join(if n == 1 {
@@ -1450,15 +1452,21 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
         } else {
             format!("{stem} {n}{extension}")
         });
-        if !target.exists() {
-            let source = folder.join(guid);
-            if let Err(error) = kuvo_store::files::seal_file(&source)
-                .and_then(|()| kuvo_store::files::replace_synced(&source, &target))
-            {
+        kuvo_store::fence::check().ok()?;
+        match kuvo_os::files::place_exclusive(&source, &target) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
                 eprintln!("Couldn't keep a completed browser download: {error}");
                 return None;
             }
-            return Some(target);
+            Ok(()) => {
+                if let Err(error) = files::sync_parent(&target)
+                    .and_then(|()| downloads::record(home, &target, &opened))
+                {
+                    eprintln!("Couldn't verify a completed browser download: {error}");
+                }
+                return Some(target);
+            }
         }
     }
     None

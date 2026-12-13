@@ -3147,6 +3147,16 @@ fn storage_shows_its_parts_and_cleans_up_worktrees_and_archived_sessions_in_plac
     assert!(body.contains("The changes kept to restore their worktrees go too."), "{body}");
     click(cx, "confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/storage/archived-sessions/delete-archived").len(), 1);
+    let downloads = "row-browser-downloads";
+    let route = "kuvo/settings/storage/browser-downloads/delete";
+    assert_eq!(view.read_with(cx, |view, _| view.row_aside(downloads)).as_deref(), Some("42 MB"));
+    assert!(view.read_with(cx, |view, _| view.row_detail(downloads)).unwrap().contains("12 MB"));
+    click(cx, "row-browser-downloads-delete");
+    let (title, _, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Downloads ask first");
+    assert_eq!((title.as_str(), button.as_str()), ("Delete completed downloads on this Mac?", "Delete Downloads"));
+    assert!(stand_in.seen_at("POST", route).is_empty());
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", route).len(), 1);
 }
 
 /// Storage described on `stand_in`'s computer with this many archived sessions and worktrees safe
