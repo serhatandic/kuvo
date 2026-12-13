@@ -15,14 +15,16 @@ import { sessionOf } from "./engine.mjs";
 const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
-const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+// Studio can run beta.64, which requires a templates array before it will edit
+// any bot. Its own release carries that field. This fixture creates no bots from templates.
+const words = JSON.stringify({ templates: [], ...JSON.parse(fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url))) });
 
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
 
 function bot({ home, engine, agents }, id, name) {
   const folder = path.join(home, "bots", id);
   const at = "2026-10-01T09:00:00Z";
-  write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
+  write(path.join(home, "bin", "bot-words.json"), words);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
