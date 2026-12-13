@@ -541,10 +541,19 @@ describe("a bot and the sessions it starts", () => {
     // for a fixed while from now.)
     await until(async () => (await claude.rows(session)).filter(row => row.type === "idle").length >= 4,
       () => `The try at the limit never ended.\n${claude.log().split("\n").slice(-30).join("\n")}`, 60000, 200);
-    // What it left running ends: a turn it begins by itself, which goes through.
+    // The second limit holds even a background completion. Let its timer
+    // expire while paused, then release it without sending another message.
     claude.script(notified, [say("The watcher stopped."), result(["$UUID"])]);
     claude.go("x1-ends");
-    await claude.idles(session, 5, "Its own turn never ended.");
+    const queue = `kuvo/sessions/${session}/queue`;
+    const completion = await until(async () => {
+      const saved = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json")));
+      return saved.inbox?.find(item => item.metadata?.kuvo?.nativeCompletion && item.metadata.kuvo.routineAt <= Date.now());
+    }, "The completion never reached the paused queue.", 20000, 100);
+    assert.equal((await ask("GET", queue)).json.paused, true);
+    assert.equal((await ask("POST", queue + "/resume", {})).json.paused, false);
+    const rows = await claude.idles(session, 5, "Its own turn never ended.");
+    assert.deepEqual(rows.filter(row => row.type === "user").slice(4).map(row => row.id), [completion.id]);
     await heardSoFar();
     assert.equal(failed().length, 1, told());
     assert.equal(finished().length, 2, told());
