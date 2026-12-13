@@ -3166,21 +3166,12 @@ test("an offer from a computer too old for this setup's moves is refused, and sa
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("older-offer-target");
-  const { main } = seedPeerSetup(here.home, relay.url);
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
-  const older = relay.device(Buffer.alloc(32, 52));
-  t.after(() => older.leave());
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  const ask = await moveMail(t, relay, main);
   await here.start().ready();
-  const address = Buffer.from(main.address, "base64url"), key = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
-  await until(() => relay.has(address), "The destination did not join the relay");
-  const id = "mov_olderOffer01", move = { id, op: "offer", kind: "chat", thing: "ses_olderOffer", name: "Trip plans",
-    generation: 1, hash: Buffer.alloc(32, 7).toString("base64url"), size: 10, safeSwitch: true };
-  older.send(address, frame(Frame.mail, 0, sealOneWay(Buffer.from(JSON.stringify({ at: Date.now(), move })), secret, key).message));
-  const answer = await until(async () => {
-    const packet = readFrame((await older.next(12000)).subarray(17));
-    const mail = packet?.kind === Frame.mail && JSON.parse(openOneWay(packet.body, secret, key).payload);
-    return mail?.move?.id === id && mail.move;
-  }, "The destination did not answer the offer", 20000);
+  const answer = await ask({ id: "mov_olderOffer01", op: "offer", from: member.key, kind: "chat",
+    thing: "ses_olderOffer", name: "Trip plans", generation: 1,
+    hash: Buffer.alloc(32, 7).toString("base64url"), size: 10, safeSwitch: true });
   assert.equal(answer.op, "refused");
   assert.equal(answer.message, "The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has.");
   assert.deepEqual(agentSessionIds(here), []);
