@@ -1443,11 +1443,11 @@ pub async fn run(
         home.join("run"),
         peers,
         sessions,
-        bots,
+        bots.clone(),
         wakes.changes(),
         sign_ins,
     ));
-    let firing = wakes.start();
+    let firing = wakes.start(bots);
     let finishing = setup.handle();
     if let Some(analytics) = &analytics {
         steps.push(("server", std::time::Instant::now()));

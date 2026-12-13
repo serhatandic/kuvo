@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
 
 - Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
+- Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.
 
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.

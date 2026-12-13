@@ -96,6 +96,41 @@ fn engine_with(sessions: &[(&str, Value)]) -> Stand {
 const NOW: i64 = 1_893_456_000;
 
 #[tokio::test]
+async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart() {
+    let home = home();
+    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
+    let other = bot_folder(&home.roots, "bot_ben", "ses_ben");
+    let separate = session_folder(&home.roots, "ses_ada");
+    for bot in [&folder, &other, &separate] {
+        fs::write(bot.join("wakes").join(format!("{}-Ab1-1d", NOW - 5)), "Due").unwrap();
+    }
+    let watch = folder.join("watches/Wt1");
+    fs::create_dir_all(&watch).unwrap();
+    fs::write(watch.join("every"), "5m").unwrap();
+    fs::write(watch.join("note"), "Tell me").unwrap();
+    fs::write(watch.join("check"), "echo 1").unwrap();
+    let deleting = home.roots.run.join("bots-deleting");
+    fs::create_dir_all(&deleting).unwrap();
+    fs::write(deleting.join("bot_ada.json"), json!({
+        "id":"bot_ada","session":"ses_ada","trash":"20261203-010000-123",
+        "retired":false,"groups":true,"conversation":true
+    }).to_string()).unwrap();
+
+    let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
+    let roots = Roots::of(home._root.path());
+    let round = Round { roots: &roots, reach: &engine, now: NOW };
+    round.wakes().await;
+    round.watches(&Fence::Off, &check::environment()).await;
+    let sent = engine.sent.lock().unwrap();
+    assert_eq!(sent.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["ses_ben"]);
+    assert!(!watch.join("next").exists());
+    assert!(!watch.join("last").exists());
+    assert_eq!(roots.folder_of("ses_ada"), None);
+    assert!(!wanted_by(&roots, NOW));
+    assert!(next_wake(&roots).unwrap() > NOW as f64);
+}
+
+#[tokio::test]
 async fn a_due_wake_up_goes_and_a_repeating_one_comes_back_on_your_clock() {
     let home = home();
     let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
