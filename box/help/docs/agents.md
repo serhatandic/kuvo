@@ -1,7 +1,7 @@
 ---
 title: Agents
 description: The coding agents Kuvo runs, signed in with your own plans, and how much of each plan is left.
-updated: 2026-12-08
+updated: 2026-12-13
 ---
 
 Kuvo runs these coding agents as their makers built them, with your own subscriptions:
@@ -37,6 +37,6 @@ Rest the pointer on a circle to see its card:
 - **runs out ~** a time, when you're on pace to run out before it resets;
 - **Use a reset**, where your plan has one to spend.
 
-Kuvo sends notices when a limit is **Almost Out**, when you're **Cutting It Close**, or when it **Will Run Out**. To choose which, open **Settings**, pick the computer, then **Accounts › Usage**.
+Kuvo sends notices when a limit is **Almost Out**, when you're **Cutting It Close**, or when it **Will Run Out**. Choose which notices you get in **Settings › Notifications**.
 
 **Insights** (⌃6) looks back at where your usage went, by bot, provider, model and computer.

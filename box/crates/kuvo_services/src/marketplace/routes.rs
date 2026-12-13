@@ -28,7 +28,7 @@ use crate::{
 use super::{
     bots::{
         AgentBotRef, AgentBots, AgentSetup, MARKETPLACE_SCOPE, MarketplaceScope, bot_options, bots_dir_for,
-        local_agent_bots, marketplace_scope, missing_apps, offered_includes, project_bot_scope, project_bot_scopes,
+        local_agent_bots, marketplace_scope, missing_apps, offered_includes, project_bot_scope,
         seed_routine, valid_request_id,
     },
     catalog::{CatalogAgent, CatalogCheck, CatalogSkill, CatalogStore, DOWNLOAD_FAILED, is_endpoint},
@@ -169,25 +169,15 @@ impl MarketplaceService {
         bot_options(agent, self.agent_bots.get().map(AsRef::as_ref), missing).await
     }
 
-    pub async fn reconcile(&self, state: Option<&Installations>, discovered: &[PathBuf]) -> Vec<String> {
+    pub async fn reconcile(&self, state: Option<&Installations>, _discovered: &[PathBuf]) -> Vec<String> {
         let owned;
         let state = match state {
             Some(s) => s,
             None => match self.installations.read() { Ok(s) => { owned = s; &owned } Err(e) => return vec![e] },
         };
-        let mut p = self.project_skills(state, discovered);
+        let mut p = self.installations.project_skills(Some(&self.bots_dir));
         p.extend(self.connections.project_apps(Some(&state.apps)).await);
-        p.extend(self.project_scopes(state));
         p
-    }
-
-    /// The files-only parts of `reconcile` (a caller on a blocking thread keeps them there).
-    pub(super) fn project_skills(&self, state: &Installations, discovered: &[PathBuf]) -> Vec<String> {
-        self.installations.project_skills(Some(state), discovered)
-    }
-
-    pub(super) fn project_scopes(&self, state: &Installations) -> Vec<String> {
-        project_bot_scopes(&self.bots_dir, state)
     }
 
     /// The main holds the installation list. A member may not have received its latest
@@ -1139,7 +1129,7 @@ impl MarketplaceService {
             let skills = self.skills.clone();
             return match tokio::task::spawn_blocking(move || skills.trash_own(&f.folder)).await {
                 // (The list as it is now: it can have changed while the move waited for the lock.)
-                Ok(Ok(())) => (200, json!({ "problems": self.installations.project_skills(None, &[]) })),
+                Ok(Ok(())) => (200, json!({ "problems": self.installations.project_skills(None) })),
                 Ok(Err(e)) => no(e.status, &e.message),
                 Err(e) => no(502, &e.to_string()),
             };
@@ -1183,7 +1173,7 @@ impl MarketplaceService {
             Ok(_) => {
                 // (Its name may be a removed shared skill's: this computer's agents have it again.
                 // The list is read under the lock, as it is now.)
-                self.installations.project_skills(None, &[]);
+                self.installations.project_skills(None);
                 (200, json!({}))
             }
             Err((status, body)) => (status.as_u16(), body),

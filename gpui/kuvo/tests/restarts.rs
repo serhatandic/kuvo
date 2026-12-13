@@ -142,7 +142,7 @@ fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
     assert_eq!(app.went(), 0);
 }
 
-/// One button, in place of the update's mark, and only while a version waits.
+/// Restart appears beside the Updates menu only while a version waits.
 #[gpui::test]
 fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -150,7 +150,7 @@ fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppCo
     app.write("half a thought");
     assert!(!app.shows("restart-to-update"), "no version waits");
     app.waits(Some("0.8.1"));
-    assert!(!app.shows("fleet-chip") && !app.shows("update-chip"));
+    assert!(app.shows("fleet-chip") && !app.shows("update-chip"));
     app.click("restart-to-update");
     assert!(!app.shows("restart-question"), "nothing would be lost");
     let went = app.went.borrow().clone();

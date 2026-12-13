@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A restored skill stays in place even if an earlier Marketplace check finishes late.
+
 - Bots and agents can now page through all their sessions on other computers, including those older than the latest 40.
 - Choosing Always now covers matching tool requests that arrive while you answer.
 - Outputs search finds pasted pictures after an interrupted import. If Kuvo can’t save a picture when you pin it, you can retry.
