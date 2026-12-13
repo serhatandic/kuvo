@@ -355,6 +355,7 @@ struct Case {
     store: SessionStore,
     script: Shared,
     runs: SessionRuns,
+    events: tokio::sync::broadcast::Receiver<InboxEvent>,
     sent: u32,
 }
 
@@ -374,6 +375,7 @@ impl Case {
             root,
             store,
             script,
+            events: runs.events(),
             runs,
             sent: 0,
         }
@@ -382,6 +384,7 @@ impl Case {
     /// The resident starting again on the same conversations.
     async fn restart(&mut self) {
         self.runs = start(&self.root, &self.store, &self.script).await;
+        self.events = self.runs.events();
     }
 
     /// The resident making way: what it leaves, read back as the next one reads it.
@@ -399,6 +402,7 @@ impl Case {
         self.store = SessionStore::new(self.root.join("agents/sessions"));
         let update = Update { handover: Some(handover), ..Default::default() };
         let next = start_after(&self.root, &self.store, &self.script, AgentKind::Codex, update).await;
+        self.events = next.events();
         std::mem::replace(&mut self.runs, next)
     }
 
@@ -499,21 +503,12 @@ impl Case {
             .collect()
     }
 
-    /// `count` turns over, and nothing running.
-    async fn settled(&self, id: &str, count: usize) {
-        let mut tries = 0;
-        loop {
-            if self.idles(id).await.len() >= count && !self.runs.running().contains(id) {
-                // A moment for what the end starts.
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                if self.idles(id).await.len() >= count && !self.runs.running().contains(id) {
-                    return;
-                }
-            }
-            tries += 1;
-            assert!(tries < 500, "{id} didn't settle at {count} turns");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    /// The transcript can show a finished turn before the inbox has decided
+    /// what goes next. Wait for the resident's decision, even on a retry that
+    /// replaces a failed row and leaves the count unchanged.
+    async fn settled(&mut self, id: &str, count: usize) {
+        turn_idle(&mut self.events, id).await;
+        assert_eq!(self.idles(id).await.len(), count, "{id} went idle");
     }
 
     async fn inbox(&self, id: &str) -> Vec<Input> {
@@ -1158,7 +1153,7 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
 // agent eventually producing an event, and doesn't resend an uncertain input.
 #[tokio::test]
 async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::NeverStarts);
     let session = case.create("ses_never_starts");
     let mut input = Input::new("msg_neverStarts".into(), "Wake up".into(), vec![], Delivery::Steer);
@@ -1196,7 +1191,7 @@ async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
 
 #[tokio::test]
 async fn send_now_of_another_message_waits_for_a_silent_handoffs_deadline() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::NeverStarts);
     let session = case.create("ses_next_after_stall");
     let mut input = Input::new("msg_stall".into(), "Wake up".into(), vec![], Delivery::Steer);
@@ -1219,7 +1214,7 @@ async fn send_now_of_another_message_waits_for_a_silent_handoffs_deadline() {
 
 #[tokio::test]
 async fn a_handoff_deadline_never_stops_a_turn_that_has_started() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::Works);
     let session = case.create("ses_long_started_turn");
     let mut input = Input::new("msg_started".into(), "Long work".into(), vec![], Delivery::Steer);
@@ -1346,7 +1341,7 @@ async fn an_agent_that_cannot_start_fails_the_message_and_the_next_starts_again(
 // "a message sent twice goes once"
 #[tokio::test]
 async fn a_message_sent_twice_goes_once() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     let id = case.create("ses_twice");
     for _ in 0..2 {
         case.runs
@@ -1911,20 +1906,9 @@ async fn an_uncertain_handoff_is_settled_by_its_receipt_never_sent_again() {
     });
     let id = case.create("ses_doubt");
     case.send(&id, "first", Delivery::Steer).await;
-    until("the first turn", || case.runs().len() == 1).await;
+    turn_started(&mut case.events, &id).await;
     let doubtful = case.send(&id, "maybe", Delivery::Steer).await;
-    let mut tries = 0;
-    while case
-        .inbox(&id)
-        .await
-        .first()
-        .and_then(|input| input.steer_receipt.clone())
-        .is_none()
-    {
-        tries += 1;
-        assert!(tries < 100, "the receipt wasn't saved");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
     let saved = case.inbox(&id).await[0].steer_receipt.clone().unwrap();
     assert_eq!(saved.provider, "codex-cli");
     assert_eq!(saved.receipt.message, doubtful);
@@ -1948,7 +1932,6 @@ async fn an_uncertain_handoff_is_settled_by_its_receipt_never_sent_again() {
     case.with(|script| script.mode = Mode::Replies);
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(case.runs(), ["first"]);
     // The agent's conversation shows it took it.
     case.with(|script| script.resolve = Some(true));
@@ -1994,27 +1977,31 @@ async fn an_uncertain_handoff_the_agent_never_took_goes_next_also_after_a_restar
         script.receipts = true;
     });
     let id = case.create("ses_missed");
-    case.send(&id, "first", Delivery::Steer).await;
-    until("the first turn", || case.runs().len() == 1).await;
-    case.send(&id, "maybe", Delivery::Steer).await;
-    let mut tries = 0;
-    while case
-        .inbox(&id)
-        .await
-        .first()
-        .and_then(|input| input.steer_receipt.clone())
-        .is_none()
-    {
-        tries += 1;
-        assert!(tries < 100);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let first = case.send(&id, "first", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let missed = case.send(&id, "maybe", Delivery::Steer).await;
+    // The receipt is saved before the agent is asked.
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
     case.with(|script| script.mode = Mode::Replies);
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    let waiting = case.inbox(&id).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].steer_receipt.as_ref().unwrap().receipt.message, missed);
+
+    // A receipt check already in flight can outlive the old SessionRuns.
+    // Only the new resident should hear the agent's answer.
+    let mut previous = case.runs.events();
     case.restart().await;
+    answered(async {
+        while !matches!(previous.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {}
+    }).await;
     case.with(|script| script.resolve = Some(false));
     case.settled(&id, 2).await;
+    let turns = case.with(|script| script.turns.clone());
+    assert_eq!(turns.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &missed]);
+    assert!(case.idles(&id).await.iter().all(|row| row["outcome"] == "succeeded"));
     assert_eq!(case.runs(), ["first", "maybe"]);
     assert!(case.inbox(&id).await.is_empty());
 }
@@ -2023,7 +2010,7 @@ async fn an_uncertain_handoff_the_agent_never_took_goes_next_also_after_a_restar
 // a cancelled handoff refuses its message; a new token (Undo) goes.
 #[tokio::test]
 async fn a_cancelled_handoff_refuses_its_late_message() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     let id = case.create("ses_handoff");
     let token = "6f9619ff-8b86-d011-b42d-00cf4fc964ff".to_owned();
     assert!(
@@ -2837,9 +2824,10 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     });
     let script = script();
     let runs = start(&root, &store, &script).await;
+    let events = runs.events();
     assert!(tokio::time::timeout(Duration::from_secs(5), offering).await.unwrap().unwrap(),
         "a restored idle agent never reached the resident's own-turn endpoint");
-    let case = Case { _scratch:scratch, root, store, script, runs, sent:0 };
+    let mut case = Case { _scratch:scratch, root, store, script, runs, events, sent:0 };
     case.settled(id, 1).await;
     // Its reply shows as any other: nothing is said before it.
     let rows = case.rows(id).await;
@@ -2973,7 +2961,7 @@ async fn a_small_pass_can_defer_but_the_next_turn_still_sees_every_result() {
 #[tokio::test]
 async fn an_uncertain_or_failed_small_pass_wakes_the_agent_with_the_whole_result() {
     for response in ["I am not sure", "ERROR"] {
-        let case = Case::new().await;
+        let mut case = Case::new().await;
         let session = case.create("ses_uncertain_result");
         case.with(|script| script.judgment = Some(response.into()));
         let mut input = Input::new("msg_uncertain_result".into(), "New result".into(), vec![], Delivery::Queue);
@@ -3039,7 +3027,7 @@ async fn a_small_pass_timeout_fails_open_and_user_messages_never_wait_for_it() {
 // the ordinary batch (the routine_news_due_together case covers that fallback).
 #[tokio::test]
 async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
-    let case = Case::new_on(AgentKind::Claude).await;
+    let mut case = Case::new_on(AgentKind::Claude).await;
     let session = case.create("ses_haiku_result");
     let header = case.root.join("agents/sessions").join(&session).join("session.json");
     let mut fields: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
