@@ -288,9 +288,12 @@ impl Owner {
                 && setup.extra.get("leadershipHash").and_then(Value::as_str)
                     == Some(doc.digest().as_str()));
         }
+        // (Its main still holds the lease, under a later term once it had to claim it again after
+        // its own lapsed, as a sandbox does that was stopped as main and woken: a computer that
+        // missed its tip takes it then too. One that no longer holds the lease is refused.)
         Ok(cert.setup.epoch > setup.position.epoch
             && self.lease.seen.as_ref().is_some_and(|lease| {
-                lease.term == cert.relay_term
+                lease.term >= cert.relay_term
                     && lease.holder == cert.setup.primary
                     && lease.sign == encode(&doc.origin)
             }))
