@@ -675,10 +675,27 @@ fn limits_events_show_claudes_first_reading_and_remove_its_ring_on_sign_out(cx: 
 
 #[gpui::test]
 fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
+    // The Accounts tab answers on a worker thread. Let it wake the window and
+    // draw the sign-in action before the test ends.
+    cx.executor().allow_parking();
     let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
     assert!(bounds(cx, "ring-0").is_none());
     click(cx, "no-accounts");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Accounts"));
+    assert_eq!(area(&workspace, cx), Area::Settings);
+    let settings = workspace.read_with(cx, |workspace, cx| {
+        workspace.area_view(Area::Settings).unwrap().read(cx).settings().unwrap().clone()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
+        assert!(std::time::Instant::now() < deadline, "the Accounts tab never answered");
+        std::thread::yield_now();
+    }
+    cx.run_until_parked();
+    settings.read_with(cx, |view, _| {
+        assert_eq!(view.side(), kuvo::settings::Side::Computer);
+        assert_eq!(view.section(), "accounts");
+    });
+    assert!(bounds(cx, "row-account-agents-cursor-sign-in").is_some());
 }
 
 #[gpui::test]
