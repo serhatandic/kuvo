@@ -795,3 +795,21 @@ fn account_entry_waits_for_a_fresh_signed_out_answer(cx: &mut TestAppContext) {
     click(cx, "account-unread-retry");
     assert!(shown(cx, "account-who"));
 }
+
+#[gpui::test]
+fn account_entry_offers_only_sign_in_when_the_holder_is_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { holder_away: true, ..Cloud::signed_out() });
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-holder-away") && shown(cx, "account-sign-in"));
+    assert!(!shown(cx, "account-sign-up") && !shown(cx, "account-unread-retry"));
+    click(cx, "account-sign-in");
+    cx.simulate_input("sam@example.com");
+    click(cx, "plans-sign-in-go");
+    cx.simulate_input("ABCD1234");
+    click(cx, "plans-sign-in-go");
+    assert!(shown(cx, "account-who") && !shown(cx, "account-holder-away"));
+    assert!(stand_in.cloud_now().unwrap().holds.is_empty());
+}

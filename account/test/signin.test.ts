@@ -219,3 +219,59 @@ describe("sessions", () => {
     assert.equal((await call("GET", "/v1/me", { token })).status, 200);
   });
 });
+
+describe("moving a setup sign-in", () => {
+  const setupId = "set_abcdefghijklmnopqrstuv";
+  const email = "ada@example.com";
+  async function check(address: string, setup: string, recover = false, wrong = false) {
+    clock.advance(2 * MINUTE);
+    const { json } = await startSignIn(address);
+    const body = {
+      challengeId: json.challengeId, code: wrong ? "00000000" : mail.codeFor(address), setupId: setup, holder: (recover ? "b" : "a").repeat(43),
+      ...(recover ? { token: "kas_" + "x".repeat(43) } : {}),
+    };
+    return call("POST", recover ? "/v1/signin/recover" : "/v1/signin/verify", { body });
+  }
+
+  it("only a verified code for the same account replaces this setup's bearer", async () => {
+    const old = (await check(email, setupId)).json;
+    const other = (await check(email, "set_abcdefghijklmnopqrstuw")).json;
+    assert.equal((await check(email, setupId, true, true)).json.error, "wrong_code");
+    assert.equal((await check("wrong@example.com", setupId, true)).status, 409);
+    assert.equal((await check("wrong@example.com", setupId)).status, 409);
+    assert.equal(count("accounts"), 1);
+    assert.equal((await call("GET", "/v1/me", { token: old.token })).status, 200);
+    const replacement = await check(email, setupId, true);
+    assert.equal(replacement.status, 200);
+    assert.equal(replacement.json.account.id, old.account.id);
+    assert.notEqual(replacement.json.sessionId, old.sessionId);
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: old.token, body: { billing: "monthly" } })).status, 401);
+    assert.equal((await call("GET", "/v1/me", { token: other.token })).status, 200);
+    assert.equal((await call("GET", "/v1/me", { token: replacement.json.token })).json.sessionId, replacement.json.sessionId);
+  });
+
+  it("a different legacy mailbox cannot take over a setup or retire either session", async () => {
+    const a = await signIn(email);
+    const b = await signIn("other@example.com");
+    const current = async (token: string) => (await call("GET", "/v1/me", { token })).json;
+    const before = await Promise.all([current(a), current(b)]);
+    assert.notEqual(before[0].account.id, before[1].account.id);
+    const attempt = await check("other@example.com", setupId, true);
+    assert.equal(attempt.status, 409);
+    assert.deepEqual(await Promise.all([current(a), current(b)]), before);
+    assert.equal((await call("POST", "/v1/signin/holder", { body: { setupId } })).json.holder, null);
+  });
+
+  it("a legacy session registers its setup before recovery", async () => {
+    const token = await signIn(email);
+    assert.equal((await check("wrong@example.com", setupId, true)).status, 409);
+    assert.equal(count("accounts"), 1);
+    assert.equal((await check(email, setupId, true)).status, 409);
+    const bound = await call("GET", "/v1/me", { token, headers: { "kuvo-account-holder": setupId + " " + "a".repeat(43) } });
+    assert.equal(bound.status, 200);
+    const recovered = await check(email, setupId, true);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.json.account.id, bound.json.account.id);
+    assert.equal((await call("GET", "/v1/me", { token })).status, 401);
+  });
+});

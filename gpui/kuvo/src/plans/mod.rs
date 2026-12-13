@@ -29,7 +29,23 @@ pub struct Account {
     pub licence: Option<Licence>,
     /// Why who's signed in couldn't be read, in the box's words, while it's never been read.
     pub problem: Option<String>,
+    holder_away: Option<HolderAway>,
     reading: Option<Task<()>>,
+}
+
+struct HolderAway {
+    title: String,
+    message: String,
+    label: String,
+}
+
+impl HolderAway {
+    fn offered(error: &kuvo_box::Error) -> Option<Self> {
+        let kuvo_box::Error::Refused(answer) = error else { return None };
+        let action = answer.action.as_ref()?;
+        if action.route != "kuvo/account/signin/start" { return None; }
+        Some(Self { title: answer.title.clone()?, message: answer.message.clone(), label: action.label.clone() })
+    }
 }
 
 /// Everything read at once.
@@ -37,7 +53,7 @@ type Read = (kuvo_box::Result<Availability>, kuvo_box::Result<Me>, Option<kuvo_b
 
 impl Account {
     pub fn new(client: BoxClient, live: bool) -> Account {
-        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, problem: None, reading: None }
+        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, problem: None, holder_away: None, reading: None }
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -55,6 +71,7 @@ impl Account {
         if !self.signed_in() {
             self.me = None;
             self.problem = None;
+            self.holder_away = None;
         }
         self.supported = self.client.has_plans();
         if !self.supported {
@@ -80,8 +97,12 @@ impl Account {
     fn take(&mut self, (availability, me, subscriptions, licence): Read, cx: &mut Context<Self>) {
         self.availability = reading(availability, &self.availability);
         // (A transient failure keeps what was said; a sign-out is an answer, not a failure.)
+        self.holder_away = me.as_ref().err().and_then(HolderAway::offered);
+        if self.holder_away.is_some() {
+            self.me = None;
+        }
         self.problem = match &me {
-            Err(error) if self.me.is_none() => Some(kuvo_box::accounts::said(error)),
+            Err(error) if self.me.is_none() && self.holder_away.is_none() => Some(kuvo_box::accounts::said(error)),
             _ => None,
         };
         if let Ok(me) = me {

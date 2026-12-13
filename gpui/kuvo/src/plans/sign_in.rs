@@ -42,7 +42,7 @@ impl Sheet {
 pub(super) struct SignIn {
     account: Entity<Account>,
     title: &'static str,
-    description: &'static str,
+    description: String,
     /// What's being bought, where signing in is for that: said at the top, the same as while paying.
     order: Option<super::checkout::Order>,
     email: Entity<TextField>,
@@ -69,7 +69,8 @@ impl SignIn {
             })
         }).collect();
         Self {
-            account, title, description, order, focus_next: Some(email.clone()), email, code,
+            description: account.read(cx).holder_away.as_ref().map_or_else(|| description.to_owned(), |offer| offer.message.clone()),
+            account, title, order, focus_next: Some(email.clone()), email, code,
             key: kuvo_box::ids::sign_in(), challenge: None, busy: false, problem: None, _subscriptions: subscriptions,
         }
     }
