@@ -4285,6 +4285,7 @@ impl StandIn {
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
+                features.push(kuvo_box::vault::REQUEST_KEY);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -4922,6 +4923,19 @@ impl StandIn {
             }
             ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
+            ("POST", ["kuvo", "vault", "asks", ask]) => {
+                let body = request.body.as_ref().unwrap();
+                let session = body["session"].as_str().unwrap();
+                let Some(asks) = state.asks.get_mut(session) else { return answer(404, json!({})) };
+                let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({})) };
+                if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() {
+                    return answer(409, json!({"message":"No longer missing."}));
+                }
+                if body["answer"] == "allowKey" {
+                    asks.remove(at);
+                }
+                answer(200, json!({}))
+            }
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };

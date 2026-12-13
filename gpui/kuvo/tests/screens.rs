@@ -2624,14 +2624,20 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     stand_in.vault_refuses(None);
     click(cx, "ask-key-save");
     assert_eq!(add().len(), 1, "failed save cleared the key");
+    let owner = || stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").into_iter().map(|r| r.body.unwrap()).collect::<Vec<_>>();
+    assert_eq!(owner()[1]["answer"], "releaseKey");
     click(cx, "ask-key-value");
     cx.simulate_keystrokes("cmd-v");
     cx.run_until_parked();
     click(cx, "ask-key-save");
     assert_eq!(add().len(), 2);
-    assert_eq!(add()[1].body, Some(json!({"kind":"key","name":"Staging API","values":{"value":"synthetic-secret"},"onlyHere":false,"who":[]})));
-    assert_eq!(replies().len(), 1);
-    assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"v_stagingapi"})));
+    assert_eq!(add()[1].body, Some(json!({"kind":"key","name":"Staging API","values":{"value":"synthetic-secret"},"onlyHere":false,"who":[],"inlineKey":true})));
+    assert!(replies().is_empty());
+    let receipts = owner();
+    assert_eq!(receipts.len(), 4);
+    assert_eq!(receipts[2]["answer"], "reserveKey");
+    assert_eq!(receipts[3], json!({"answer":"allowKey","item":"v_stagingapi","changed":NOW as u64,
+        "session":"ses_limits","ticket":receipts[2]["ticket"],"revision":null}));
     assert!(stand_in.seen().iter().all(|r| r.path == "kuvo/vault/items" || !format!("{:?}", r.body).contains("synthetic-secret")));
     assert_eq!(stand_in.messages_of("ses_limits"), history);
     assert!(typed(&composer, cx).0.is_empty());

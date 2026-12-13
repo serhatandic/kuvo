@@ -212,7 +212,7 @@ impl Resident {
             let mut hidden = Vec::new();
             let mut credentials = Vec::new();
             for wanted in &wanted {
-                let mut values = local.vault.values(&wanted.item.id)?;
+                let mut values = local.vault.values_for_use(&wanted.item)?;
                 let value = values.remove(&wanted.field).ok_or_else(|| {
                     Error::refused(
                         400,

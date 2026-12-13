@@ -93,7 +93,7 @@ impl AgentSessionSource for Line {
     }
 }
 
-async fn post(dispatcher: &Dispatcher, path: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn post(dispatcher: &Dispatcher, path: &str, body: Value) -> (StatusCode, Value) {
     let answer = dispatcher
         .dispatch(
             DispatchRequest {

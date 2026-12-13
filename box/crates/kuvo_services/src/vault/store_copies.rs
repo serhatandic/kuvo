@@ -192,6 +192,11 @@ impl Vault {
         }
         let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
         Activity::new(&self.home).check(&[])?;
+        // The requesting computer sends once. There must be no intent
+        // for reconnect to replay after a refusal or missing reply.
+        if proposal.inline_key && proposal.before.is_none() {
+            return Ok(());
+        }
         let key = self.require_file_key()?;
         let path = self.home.join(PENDING).join(&proposal.id);
         if let Some(raw) = files::read(&path)
@@ -459,9 +464,14 @@ impl Vault {
         let now = super::super::helper::millis();
         let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
         let mut chosen = None;
+        let mut inline_key = false;
         let (item, values, id, before) = match edit {
             Edit::Add(mut given, who) => {
                 chosen = who;
+                inline_key = given.remove("inlineKey") == Some(Value::Bool(true));
+                if inline_key && (given.get("onlyHere") == Some(&Value::Bool(true)) || !chosen.as_ref().is_some_and(Vec::is_empty)) {
+                    return Err(bad_intent());
+                }
                 let mut item = Item::new(&given, &catalogue.items, now)?;
                 let mut values = Values::new();
                 if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
@@ -524,6 +534,7 @@ impl Vault {
             item
         });
         Ok(Proposal {
+            inline_key,
             setup: setup.into(),
             sender: here.into(),
             id,
@@ -585,6 +596,7 @@ impl Vault {
             item.only_on_computer = Some(here.into());
         }
         Ok(Proposal {
+            inline_key: false,
             setup: setup.into(),
             sender: here.into(),
             id: item.id.clone(),
@@ -644,7 +656,7 @@ impl Vault {
                     }
                 } else {
                     Some(Entry::client(
-                        if proposal.before.is_some() {
+                        if proposal.before.is_some() && !proposal.inline_key {
                             Action::Changed
                         } else {
                             Action::Added
@@ -1016,5 +1028,25 @@ mod scenarios {
                 assert_eq!(std::fs::read(home.path().join("box/vault/key.json")).unwrap(), key, "never re-keyed");
             }
         }
+    }
+    #[test]
+    fn inline_key_is_never_replayed_after_a_missing_reply() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let given = json!({"kind":"key","name":"Staging","values":{"value":"test-only"},"inlineKey":true});
+        let proposal = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))).unwrap();
+        vault.keep_fleet_pending(&proposal).unwrap();
+        assert!(vault.fleet_pending().unwrap().is_empty());
+
+        // Even the main's crash recovery can only finish an accepted copy.
+        let publication = proposal.for_publication();
+        vault.keep_fleet_pending(&publication).unwrap();
+        let pending = vault.fleet_pending().unwrap().pop().unwrap();
+        assert!(!pending.fits(&Catalogue::default()));
+        let mut committed = Catalogue::default();
+        committed.items.push(publication.item.unwrap());
+        assert!(pending.accepted(&committed));
     }
 }

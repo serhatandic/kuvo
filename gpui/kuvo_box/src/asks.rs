@@ -325,24 +325,54 @@ impl BoxClient {
         local.here().then_some(local)
     }
 
-    /// Recheck the offer in case the card was left open across sleep or a disconnect.
-    /// Only the new item's id goes to the conversation. Don't surface raw add errors.
+    /// Reserve the request at its owner before handing the key to this computer.
+    /// The owner sees only a ticket and the saved item's identity, never the value.
     pub fn save_requested_key(&self, session: &str, ask: &str, offer: AddApiKey, name: String, value: String) -> std::result::Result<(), String> {
         #[derive(Deserialize)]
-        struct Saved { item: Item }
+        struct Saved { item: Item, revision: Option<String> }
         #[derive(Deserialize)]
-        struct Item { id: String }
+        struct Item { id: String, changed: u64 }
 
-        let current = self.asks(session).ok().is_some_and(|list| list.asks.iter().any(|card|
-            matches!(card, Ask::Vault(v) if v.id == ask && v.add_api_key.as_ref() == Some(&offer))));
-        let Some(local) = self.local_vault().filter(|local| current && local.has_feature(crate::vault::RUN).unwrap_or(false)) else {
+        let Some(local) = self.local_vault().filter(|local| local.has_feature(crate::vault::REQUEST_KEY).unwrap_or(false)) else {
             return Err(offer.save_failed);
         };
-        let mut body = json!({ "kind": "key", "name": name, "who": [], "onlyHere": offer.only_here, "values": {} });
+        let path = format!("kuvo/vault/asks/{}", paths::segment(ask));
+        let ticket = Self::new_id();
+        let action = |answer: &str| json!({"answer":answer, "ticket":ticket, "session":session});
+        let reserve = Request::post(&path, action("reserveKey"));
+        if !self.send(&reserve).is_ok_and(|reply| reply.is_success()) {
+            return Err(offer.save_failed);
+        }
+        let release = || { let _ = self.send(&Request::post(&path, action("releaseKey"))); };
+        let mut body = json!({ "kind":"key", "name":name, "who":[], "onlyHere":offer.only_here, "inlineKey":true, "values":{} });
         body["values"]["value"] = Value::String(value);
-        let saved: Saved = local.value(&Request::post("kuvo/vault/items", body)).map_err(|_| offer.save_failed)?;
-        let once = Answer::Permission { answer: "once".into(), message: None, item: Some(saved.item.id) };
-        self.answer_ask(session, ask, &once).map_err(|_| offer.answer_failed)
+        let saved: Saved = match local.value(&Request::post("kuvo/vault/items", body)) {
+            Ok(saved) => saved,
+            Err(error) => {
+                // Only a definite refusal can undo the reservation. A missing
+                // acknowledgement doesn't tell us whether the main committed.
+                if matches!(error, Error::Refused(ref refusal) if (400..500).contains(&refusal.status)) {
+                    release();
+                }
+                return Err(offer.save_failed);
+            }
+        };
+        let mut finish = action("allowKey");
+        finish["item"] = json!(saved.item.id);
+        finish["changed"] = json!(saved.item.changed);
+        finish["revision"] = json!(saved.revision);
+        let request = Request::post(path.clone(), finish);
+        // Retry only the receipt, never the add. A slow peer can still be
+        // answered from the saved items after this bounded wait.
+        for attempt in 0..=10 {
+            match self.send(&request) {
+                Ok(reply) if reply.is_success() => return Ok(()),
+                Ok(reply) if reply.status == 425 && attempt < 10 => std::thread::sleep(std::time::Duration::from_millis(500)),
+                _ => break,
+            }
+        }
+        release();
+        Err(offer.answer_failed)
     }
 
     /// Answers `ask` in `session`. A refusal says why (an answer that didn't fit, or one already

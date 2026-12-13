@@ -88,7 +88,7 @@ impl AskCard {
         }
         let Some(offer) = vault.add_api_key.clone() else { return };
         let id = vault.id.clone();
-        let session = self.session.clone();
+        let session = vault.session.clone();
         let client = self.client.clone();
         let name = fields.name.read(cx).text().trim().to_owned();
         let value = fields.value.update(cx, |field, cx| field.take_text(cx));

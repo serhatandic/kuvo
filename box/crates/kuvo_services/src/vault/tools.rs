@@ -306,9 +306,14 @@ impl Resident {
 
     pub(super) async fn give_item(
         self: &Arc<Self>, caller: &Identity, mut given: super::asks::Answer,
-    ) -> Result<(Answer, Option<String>)> {
+    ) -> Result<(Answer, Option<Item>)> {
         let chosen = given.item.clone();
         let item = self.block(move |local| chosen.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten)).await?;
+        if let Some(version) = &given.saved
+            && item.as_ref().is_none_or(|item| &item.version() != version)
+        {
+            return Err(Error::refused(409, "The saved key changed. Ask again."));
+        }
         let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
             given.acknowledge()?;
             return Ok((Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."), None));
@@ -326,7 +331,7 @@ impl Resident {
                 &Where::default(), Some("once"), by.as_deref())).await?;
         }
         given.acknowledge()?;
-        Ok((Answer::spoken(gave_item(&item, once)), once.then(|| item.id.clone())))
+        Ok((Answer::spoken(gave_item(&item, once)), once.then_some(item)))
     }
 }
 
@@ -770,8 +775,9 @@ mod tests {
         assert_eq!(asked.notice.title, format!("Scout needs {need}"));
         assert!(answered.text.starts_with("The user gave you “Fixture key”"), "{}", answered.text);
         assert!(!answered.text.contains(TOKEN));
-        assert!(resident.broker.has_once(&scout(), id, true));
-        assert!(!resident.broker.has_once(&scout(), id, true));
+        let key = resident.with(|local| local.vault.item(id)).unwrap().unwrap();
+        assert!(resident.broker.has_once(&scout(), &key, true));
+        assert!(!resident.broker.has_once(&scout(), &key, true));
         assert!(!resident.with(|local| local.vault.grants()).unwrap().iter().any(|grant| grant.item == id));
     }
 
@@ -808,4 +814,78 @@ mod tests {
         assert_eq!(leave(&locked, "vault_ask", given).await.0, id);
         assert_ne!(leave(&locked, "vault_ask", json!({"need": "a sign-in", "why": "It expired."})).await.0, id);
     }
+    async fn inline_request(root: &Path) -> (Arc<Resident>, kuvo_server::Dispatcher, String) {
+        let resident = resident(root);
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let (id, _) = leave(&resident, "vault_ask", json!({"kind":"api-key","name":"Staging","need":"a key","why":"Check limits"})).await;
+        let mut registry = Registry::new();
+        resident.register(&mut registry);
+        (resident, registry.build(Default::default()), id)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_key_reservation_excludes_withdrawal_and_decline() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let (resident, routes, id) = inline_request(root.path()).await;
+        let path = format!("kuvo/vault/asks/{id}");
+        let reserve = json!({"answer":"reserveKey","session":SESSION,"ticket":"test"});
+        assert_eq!(post(&routes, &path, reserve.clone()).await.0, 200);
+        assert!(!resident.cancel_session_ask(SESSION, &id));
+        let restarted = asks::Book::new(&root.path().join("home"));
+        assert!(restarted.list().is_empty());
+        assert!(!restarted.cancel_for(SESSION, &id));
+        assert_ne!(post(&routes, &path, json!({"answer":"no"})).await.0, 200);
+        assert_eq!(post(&routes, &path, json!({"answer":"releaseKey","ticket":"test"})).await.0, 200);
+        assert!(resident.cancel_session_ask(SESSION, &id));
+        assert_ne!(post(&routes, &path, reserve).await.0, 200);
+        assert!(resident.with(|local| local.vault.items()).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_key_answer_waits_for_the_exact_copy() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let (resident, routes, id) = inline_request(root.path()).await;
+        let path = format!("kuvo/vault/asks/{id}");
+        let reserve = json!({"answer":"reserveKey","session":SESSION,"ticket":"test"});
+        assert_eq!(post(&routes, &path, reserve).await.0, 200);
+        use super::super::copies::{Catalogue, Edit};
+        let given = json!({"kind":"key","name":"Staging","values":{"value":TOKEN},"inlineKey":true});
+        let proposal = resident.with(|local| local.vault.prepare_fleet_edit(
+            "setup", "main", &Catalogue::default(), "mac".into(), Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))
+        )).unwrap();
+        let key = proposal.item.unwrap();
+        let mut catalogue = Catalogue::default();
+        catalogue.items.push(key.clone());
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        let finish = json!({"answer":"allowKey","ticket":"test","item":key.id,"changed":key.changed,"revision":key.revision});
+        assert_eq!(post(&routes, &path, finish.clone()).await.0, 425);
+        assert!(resident.broker.asks.deliveries().is_empty());
+        resident.with(|local| local.vault.install_fleet_copy(
+            key.clone(), proposal.values.unwrap(), Some(vec![]), None, false, "peer"
+        )).unwrap();
+        let mut stale = finish.clone();
+        stale["revision"] = json!("old");
+        assert_eq!(post(&routes, &path, stale).await.0, 409);
+        assert!(resident.broker.asks.deliveries().is_empty());
+        assert_eq!(post(&routes, &path, finish).await.0, 200);
+        assert!(resident.broker.has_once(&scout(), &key, true));
+        assert!(resident.broker.asks.deliveries()[0].1.contains("Staging"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_key_once_does_not_cover_a_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let key = add(&resident, json!({"kind":"key","name":"Staging","values":{"value":TOKEN}}), Some(&[]));
+        let give = asks::Answer { decision: Decision::Once, item: Some(key.id.clone()), ..Default::default() };
+        ask(root.path(), &resident, "vault_ask", json!({"kind":"api-key","need":"a key","why":"Check limits"}), give).await;
+        let replacement = resident.with(|local| local.vault.change(&key.id,
+            json!({"values":{"value":"replacement"}}).as_object().unwrap().clone(), key.changed)).unwrap();
+        assert!(resident.with(|local| local.vault.values_for_use(&key)).is_err());
+        assert!(resident.authorize(&replacement, &scout(), &Where::default(), false, &CancellationToken::new()).await.unwrap().is_err());
+    }
+
 }

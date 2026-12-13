@@ -27,6 +27,8 @@ fn add(shape: &mut Shape, name: &str, kind: &str) -> Result<(), Box<dyn Error>> 
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mismatch = || "The exported vault display shape has changed";
+    let add_key = answers.routes.iter_mut().find(|route| route.route == "POST kuvo/vault/items").ok_or_else(mismatch)?;
+    add(add_key.answers.get_mut(&200).ok_or_else(mismatch)?, "revision", "string")?;
     for name in ["GET kuvo/vault", "GET kuvo/vault/grants", "POST kuvo/vault/grants"] {
         let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
         let answer = route.answers.get_mut(&200).ok_or_else(mismatch)?;
