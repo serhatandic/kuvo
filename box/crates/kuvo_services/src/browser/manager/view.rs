@@ -842,6 +842,13 @@ async fn command(
     let target = target
         .ok_or_else(|| bad("That page is closed."))?
         .to_owned();
+    // Input belongs to this socket's installed view. Check before attaching
+    // or dispatching, including when there is no view or it was stopped.
+    if matches!(name, "Kuvo.input" | "Kuvo.upload" | "Kuvo.dialogAnswer")
+        && view.as_ref().is_none_or(|current| current.key.target != target)
+    {
+        return Err(bad("That tab isn’t shown here."));
+    }
     if !live
         .tabs
         .lock()
@@ -968,12 +975,10 @@ async fn command(
             live.navigation_state(&p).await;
         }
         "Kuvo.input" => {
-            if view.as_ref().is_some_and(|v| v.key.target == target) {
-                if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
-                    viewer.used = Instant::now();
-                }
-                let _ = live.resize(&p, "viewer").await;
+            if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
+                viewer.used = Instant::now();
             }
+            let _ = live.resize(&p, "viewer").await;
             let kind = text(&params["kind"]);
             let method = match kind {
                 "mouse" | "wheel" => "Input.dispatchMouseEvent",

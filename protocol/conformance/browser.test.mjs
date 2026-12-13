@@ -2852,3 +2852,23 @@ test("a shared personal tab is scoped to the viewing connection and conversation
   assert.notEqual(own.active,targetId);
   assert.equal(tabs.page(own,own.active).session,"ses_second");
 });
+
+test("two viewers send input only to their own page and stopping revokes input",tabCases,async t=>{
+  const {record,chrome}=await tabsBench(t);
+  const first=await watchTabs(record), second=await watchTabs(record);
+  try {
+    const {targetId:a}=await first.ask("Kuvo.newPanelTab",{panel:"",tab:"a"});
+    const {targetId:b}=await second.ask("Kuvo.newPanelTab",{panel:"",tab:"b"});
+    const show=(tabs,targetId)=>tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+    await show(first,a);
+    await show(second,b);
+    const input=(targetId,text)=>({targetId,kind:"text",text});
+    await first.ask("Kuvo.input",input(a,"a"));
+    await second.ask("Kuvo.input",input(b,"b"));
+    await show(first,null);
+    first.view.send({id:91,method:"Kuvo.input",params:input(a,"x")});
+    assert.ok((await first.view.until(m=>m.id===91)).error);
+    assert.equal(await chrome.step("text",{id:a}),"a");
+    assert.equal(await chrome.step("text",{id:b}),"b");
+  } finally {await second.close();await first.close();}
+});

@@ -1486,6 +1486,7 @@ closes the socket.
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
   without launching an unused browser. Personal tabs stay personal and survive the task.
+- Viewer input, uploads and dialog answers apply only to that socket’s current view.
 - A panel showing a personal page sends its conversation ID as `session` in `Kuvo.view`.
   Only that conversation can use the personal page through this view. Switching pages,
   stopping the view or disconnecting ends that access. A task tab stays private to its
