@@ -1,7 +1,7 @@
 ---
 title: Settings
 description: What's in Settings, and Kuvo's keyboard shortcuts.
-updated: 2026-12-08
+updated: 2026-12-13
 ---
 
 Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar lists this app's own settings first, then your computers by name. The search finds settings in both.
@@ -12,7 +12,7 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 This app's own, on this Mac, with what's the same on all your computers:
 
-- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by), **Appearance** (light, dark or automatic, and text size) and **Notifications**.
+- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
 - **Keyboard**, **Privacy** and **Updates**.
 - **Agents**: instructions for every session, on all your computers.
 
@@ -21,7 +21,7 @@ This app's own, on this Mac, with what's the same on all your computers:
 Each computer keeps its own. Pick the computer in the sidebar, then a tab:
 
 - **Overview**: the computer and the version of Kuvo it runs.
-- **Accounts**: the coding agents' sign-ins, and **Usage**.
+- **Accounts**: the coding agents' sign-ins.
 - **Agents**: **Models** (what new sessions start with) and **Conversations**.
 - **Permissions**: what agents may do without asking.
 - **Projects**: **Git** (branch names, commit and pull request instructions) and **Worktrees**.
