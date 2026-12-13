@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts stays up to date while a sign-in is being checked or a usage setting changes.
+- Settings › Keyboard Shortcuts names the arrow keys that move between models and thinking levels.
 - When only some usage limits are current, the card shows how many and how old each earlier reading is.
 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
