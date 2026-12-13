@@ -1021,22 +1021,23 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        // Pin the first observation. A replacement never inherits this cancellation.
+                        // Pin the first observation. A replacement never inherits completion.
                         if tabs.downloads.contains_key(guid) && !tabs.partials.contains_key(guid)
-                            && let Some(partial) = downloads::Partial::observe(&self.home, guid, self.started)
+                            && let Some(partial) = downloads::Partial::observe(&self.home, guid)
                         {
                             tabs.partials.insert(guid.into(), partial);
                         }
                         return;
                     }
-                    if let Some(partial) = tabs.partials.remove(guid)
-                        && event.params["state"] == "canceled"
-                    {
-                        partial.canceled(&self.home, event.params["receivedBytes"].as_u64());
-                    }
+                    // A canceled progress event does not prove Chrome has abandoned
+                    // a closed partial. Only Chrome can safely discard its temporary file.
+                    let partial = tabs.partials.remove(guid);
                     if let Some((name, session)) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
-                            .then(|| finish_download(&self.home, guid, &name))
+                            .then(|| finish_download(
+                                &self.home, guid, &name, self.started, partial,
+                                event.params["receivedBytes"].as_f64(),
+                            ))
                             .flatten();
                         if let Some(file) = file {
                             if let Some(session) = &session {
@@ -1417,10 +1418,14 @@ fn download_params(name: &str, session: Option<&str>) -> Value {
     }
     params
 }
-fn finish_download(home: &Path, guid: &str, name: &str) -> Option<PathBuf> {
-    if !guid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || guid.is_empty() {
-        return None;
-    }
+fn finish_download(
+    home: &Path,
+    guid: &str,
+    name: &str,
+    started: std::time::SystemTime,
+    partial: Option<downloads::Partial>,
+    received: Option<f64>,
+) -> Option<PathBuf> {
     let name = Path::new(name)
         .file_name()?
         .to_str()?
@@ -1443,7 +1448,7 @@ fn finish_download(home: &Path, guid: &str, name: &str) -> Option<PathBuf> {
     }
     let folder = downloads::folder(home).ok()?;
     let source = folder.join(guid);
-    let opened = kuvo_os::files::open_payload_in(&folder, guid).ok()?;
+    let completion = downloads::Partial::completed(&folder, guid, started, partial, received)?;
     files::seal_file(&source).ok()?;
     let safe = format!("{stem}{extension}");
     for n in 1..10000 {
@@ -1461,7 +1466,7 @@ fn finish_download(home: &Path, guid: &str, name: &str) -> Option<PathBuf> {
             }
             Ok(()) => {
                 if let Err(error) = files::sync_parent(&target)
-                    .and_then(|()| downloads::record(home, &target, &opened))
+                    .and_then(|()| completion.record(home, &target))
                 {
                     eprintln!("Couldn't verify a completed browser download: {error}");
                 }

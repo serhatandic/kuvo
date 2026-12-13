@@ -324,7 +324,7 @@ async function browserMcp(box) {
 }
 function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
 function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
-async function webPage(t,requests=[]){
+async function webPage(t,requests=[],download){
   const http=await import("node:http"),{once}=await import("node:events");
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
@@ -333,7 +333,7 @@ async function webPage(t,requests=[]){
     res.setHeader("content-type","text/html");
     res.end('<title>Browser fixture</title><h1>Fixture</h1><script>let i=0;function tick(){document.querySelector("h1").textContent="Frame "+i++;requestAnimationFrame(tick)}tick()</script>');
     return;
-  }if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  }if(req.url==="/download"){if(download)return download(res);res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -1236,7 +1236,7 @@ const answer=async({id,method,params,sessionId})=>{
           const done=i>=3;
           send("Browser.downloadWillBegin",{guid,suggestedFilename:kind+".txt"});
           const file=require("node:path").join(params.downloadPath,guid+(done?"":".crdownload"));
-          fs.writeFileSync(file,"data");
+          if(!fs.existsSync(file))fs.writeFileSync(file,"data");
           if(kind==="held")fs.openSync(file,"a");
           send("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:4});
           if(kind!=="active")send("Browser.downloadProgress",{guid,state:done?"completed":"canceled",receivedBytes:4});
@@ -1246,6 +1246,15 @@ const answer=async({id,method,params,sessionId})=>{
     case "Page.navigate":
       if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Permissions were not set before navigation");
       url=params.url;loader++;manualPassword="";submitBinding="";
+      if(url.endsWith("/interrupt") || url.endsWith("/resume")){
+        const guid="12345678-1234-4123-8123-123456789000";
+        const state=url.endsWith("/interrupt")?"canceled":"inProgress";
+        if(state==="inProgress"){
+          const {downloadPath}=JSON.parse(fs.readFileSync("download-fixture.json"));
+          fs.appendFileSync(require("node:path").join(downloadPath,guid+".crdownload"),"more");
+        }
+        fs.writeSync(4,JSON.stringify({method:"Browser.downloadProgress",params:{guid,state,receivedBytes:4}})+"\\0");
+      }
       if(url.endsWith("/replace-partial")){
         const guid="12345678-1234-4123-8123-123456789000";
         for(const state of ["inProgress","canceled"])fs.writeSync(4,JSON.stringify({
@@ -1374,6 +1383,153 @@ function downloadStorage(ask,until) {
   return {row,remove,ready};
 }
 
+test("Browser downloads verify a real Chrome completion and remove only that file",{
+  timeout:60000,skip:!chromeBuild,
+},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs");
+  const {write,until}=await import("./adapter.mjs");
+  const box=await computer("Chrome");
+  const browser=path.join(box.home,"browser"),file=name=>path.join(browser,"downloads",name);
+  write(file("older.txt"),"older");
+  fs.utimesSync(file("older.txt"),1,1);
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(browser,"current"),"junction");
+  conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
+  const resident=box.start(),ask=box.connect(await resident.ready());
+  assert.equal((await ask("GET","kuvo/info")).status,200);
+  const {row,remove}=downloadStorage(ask,until);
+  let response,started=0;
+  const url=await webPage(t,[],res=>{
+    const name=started++===0?"example.txt":"stream.txt";
+    res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename="+name});
+    if(name==="example.txt")return res.end("local download");
+    response=res;
+    res.write(Buffer.alloc(65536,65));
+  });
+  const mcp=await browserMcp(box);
+  try{
+    const page=said(await mcp.call("browser_navigate",{url}));
+    said(await mcp.call("browser_click",{index:indexOf(page,/Download example/)}));
+    await until(()=>fs.existsSync(file("example.txt")),()=>[
+      "Chrome did not finish the download",started,fs.readdirSync(file("")),resident.log().slice(-1000),
+    ].join(" "),15000);
+    assert.equal(fs.readFileSync(file("example.txt"),"utf8"),"local download");
+    const current=await until(async()=>{
+      const r=await row();
+      return r.aside==="14 bytes" && r;
+    },"Chrome's completed download was not verified");
+    assert.match(current.line,/5 bytes/);
+    const again=said(await mcp.call("browser_snapshot"));
+    said(await mcp.call("browser_click",{index:indexOf(again,/Download example/)}));
+    const partial=await until(()=>fs.readdirSync(file("")).find(name=>name.endsWith(".crdownload")),
+      "Chrome did not start the partial file");
+    const during=await row();
+    assert.equal(during.aside,"14 bytes");
+    assert.equal((await remove(during.revision)).status,200);
+    assert.equal((await row()).aside,"0 bytes");
+    assert.ok(!fs.existsSync(file("example.txt")));
+    assert.ok(fs.existsSync(file(partial)));
+    response.end("end");
+    await until(()=>fs.existsSync(file("stream.txt")),"Chrome did not finish the partial file");
+    assert.ok(!fs.existsSync(file(partial)));
+    assert.deepEqual(fs.readFileSync(file("stream.txt")),Buffer.concat([Buffer.alloc(65536,65),Buffer.from("end")]));
+    assert.equal(fs.readFileSync(file("older.txt"),"utf8"),"older");
+  }finally{response?.end();await mcp.close();}
+});
+
+const onMac={timeout:90000,skip:process.platform!=="darwin"};
+async function downloadFixture(t){
+  const {box,ask,mcp,url,fs}=await macBrowserDownload(t);
+  t.after(()=>mcp.close());
+  const {write,until}=await import("./adapter.mjs");
+  const browser=path.join(box.home,"browser"),file=name=>path.join(browser,"downloads",name);
+  const navigate=async(suffix="")=>{
+    assert.match(said(await mcp.call("browser_navigate",{url:url+suffix})),/Local browser fixture/);
+  };
+  const launch=async()=>{
+    write(path.join(browser,"home","exercise-downloads"),"yes");
+    await navigate();
+    return storage.ready();
+  };
+  const storage=downloadStorage(ask,until);
+  return {...storage,browser,file,fs,write,launch,navigate};
+}
+
+test("Browser downloads survive launch past seven days and manual cleanup leaves older files alone",onMac,async t=>{
+  const {file,fs,write,launch,remove,row}=await downloadFixture(t);
+  write(file("invoice.pdf"),"invoice");
+  fs.utimesSync(file("invoice.pdf"),1,1);
+  const before=await launch();
+  assert.equal(fs.readFileSync(file("invoice.pdf"),"utf8"),"invoice");
+  assert.equal((await remove(before.revision)).status,200);
+  const after=await row();
+  assert.equal(after.aside,"0 bytes");
+  assert.ok(!fs.existsSync(file("complete.txt")));
+  assert.equal(fs.readFileSync(file("invoice.pdf"),"utf8"),"invoice");
+});
+
+test("Browser downloads keep an active partial across cleanup, interruption and resume",onMac,async t=>{
+  const {file,fs,launch,remove,navigate}=await downloadFixture(t);
+  const before=await launch();
+  const partial=file("12345678-1234-4123-8123-123456789000.crdownload");
+  assert.equal((await remove(before.revision)).status,200);
+  assert.equal(fs.readFileSync(partial,"utf8"),"data");
+  await navigate("/interrupt");
+  await navigate("/resume");
+  assert.equal(fs.readFileSync(partial,"utf8"),"datamore");
+});
+
+test("Browser downloads refuse a completion event for an older unrelated GUID file",onMac,async t=>{
+  const {file,fs,write,navigate,row,browser}=await downloadFixture(t);
+  const guid="12345678-1234-4123-8123-123456789003";
+  write(file(guid),"mine");
+  write(path.join(browser,"home","exercise-downloads"),"yes");
+  await navigate();
+  assert.equal(fs.readFileSync(file(guid),"utf8"),"mine");
+  assert.equal((await row()).aside,"4 bytes");
+});
+
+test("Browser downloads keep hard links and outside links even after a verified download changes",onMac,async t=>{
+  const {browser,file,fs,write,launch,remove,row}=await downloadFixture(t);
+  const before=await launch();
+  const outside=path.join(browser,"outside");
+  write(outside,"mine");
+  fs.symlinkSync("../outside",file("link"));
+  fs.linkSync(file("complete.txt"),path.join(browser,"copy"));
+  assert.equal((await remove(before.revision)).status,409);
+  const current=await row();
+  assert.equal(current.aside,"4 bytes");
+  assert.equal((await remove(current.revision)).status,200);
+  assert.equal(fs.readFileSync(file("complete.txt"),"utf8"),"data");
+  assert.equal(fs.readFileSync(file("link"),"utf8"),"mine");
+  assert.equal(fs.readFileSync(outside,"utf8"),"mine");
+});
+
+test("Browser downloads reject a fabricated receipt made from file metadata",onMac,async t=>{
+  const {createHash}=await import("node:crypto");
+  const {browser,file,fs,write,row,remove,launch}=await downloadFixture(t);
+  const before=await launch();
+  write(file("notes"),"mine");
+  const m=fs.statSync(file("notes"),{bigint:true});
+  const digest=createHash("sha256").update([m.dev,m.ino,"Some("+m.birthtimeNs+")",m.mtimeNs,m.ctimeNs,m.size,"notes"].join(":")).digest("hex");
+  const ledger=path.join(browser,"completed-downloads-v1.json");
+  write(ledger,JSON.stringify([...JSON.parse(fs.readFileSync(ledger)),digest]));
+  const current=await row();
+  assert.equal(current.aside,before.aside);
+  assert.equal((await remove(current.revision)).status,200);
+  assert.equal(fs.readFileSync(file("notes"),"utf8"),"mine");
+});
+
+test("Browser downloads show no size or delete action for unreadable verification records",onMac,async t=>{
+  const {browser,launch,write,row,remove}=await downloadFixture(t);
+  const before=await launch();
+  write(path.join(browser,"completed-downloads-v1.json"),"{");
+  const failed=await row();
+  assert.equal(failed.tone,"warning");
+  assert.equal(failed.aside,undefined);
+  assert.equal(failed.actions,undefined);
+  assert.notEqual((await remove(before.revision)).status,200);
+});
+
 test("Storage deletes only confirmed completed browser downloads",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,mcp,url,fs}=await macBrowserDownload(t);
   const {write,until}=await import("./adapter.mjs");
@@ -1393,9 +1549,9 @@ test("Storage deletes only confirmed completed browser downloads",{timeout:90000
     assert.ok(fs.existsSync(file("older.txt")),"an older completed download survives launch");
     await until(()=>fs.existsSync(file("second.txt")),"Chrome did not finish both downloads");
     const before=await ready();
-    assert.match(before.line,/19 bytes/);
+    assert.match(before.line,/23 bytes/);
     assert.equal(before.actions[0].confirm.button,"Delete Downloads");
-    assert.ok(!fs.existsSync(temp(2)),"canceled and closed");
+    assert.equal(fs.readFileSync(temp(2),"utf8"),"data","canceled and closed can still resume");
     const held=fs.openSync(file("second.txt"),"a");
     try{
       const result=await remove(before.revision);

@@ -55,7 +55,7 @@ const BROWSER = path.join(K, "browser");
 const CURRENT = path.join(BROWSER, "current");
 // Website data: cookies and sign-ins stay between starts.
 const PROFILE = path.join(BROWSER, "profile");
-// What pages download, under their own names; gone after a week.
+// What pages download, under their own names; kept until deleted.
 const DOWNLOADS = path.join(BROWSER, "downloads");
 // Each page that loads (and its site's icon), noted for the box, which keeps the history from them
 // (`history.json`, in the box's link/browser/history.ts): this only adds lines.
