@@ -11,6 +11,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
+- When one computer prepares an update, your other computers check for it right away.
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
 - Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
 
