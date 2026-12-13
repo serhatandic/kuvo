@@ -250,11 +250,28 @@ describe("moving a setup sign-in", () => {
     assert.equal((await call("GET", "/v1/me", { token: replacement.json.token })).json.sessionId, replacement.json.sessionId);
   });
 
-  it("recovers a legacy sign-in without creating an account", async () => {
+  it("a different legacy mailbox cannot take over a setup or retire either session", async () => {
+    const a = await signIn(email);
+    const b = await signIn("other@example.com");
+    const current = async (token: string) => (await call("GET", "/v1/me", { token })).json;
+    const before = await Promise.all([current(a), current(b)]);
+    assert.notEqual(before[0].account.id, before[1].account.id);
+    const attempt = await check("other@example.com", setupId, true);
+    assert.equal(attempt.status, 409);
+    assert.deepEqual(await Promise.all([current(a), current(b)]), before);
+    assert.equal((await call("POST", "/v1/signin/holder", { body: { setupId } })).json.holder, null);
+  });
+
+  it("a legacy session registers its setup before recovery", async () => {
     const token = await signIn(email);
     assert.equal((await check("wrong@example.com", setupId, true)).status, 409);
     assert.equal(count("accounts"), 1);
-    assert.equal((await check(email, setupId, true)).status, 200);
+    assert.equal((await check(email, setupId, true)).status, 409);
+    const bound = await call("GET", "/v1/me", { token, headers: { "kuvo-account-holder": setupId + " " + "a".repeat(43) } });
+    assert.equal(bound.status, 200);
+    const recovered = await check(email, setupId, true);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.json.account.id, bound.json.account.id);
     assert.equal((await call("GET", "/v1/me", { token })).status, 401);
   });
 });

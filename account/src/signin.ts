@@ -198,21 +198,15 @@ export function verifySignIn(deps: Deps, input: VerifyInput): VerifyAnswer {
       `SELECT s.id, s.account_id, a.email FROM sessions s JOIN accounts a ON s.account_id = a.id
        WHERE s.setup_id = ?1 AND s.revoked_at IS NULL`, setupId,
     );
-    // A regular verification cannot replace an active setup.
-    if (previous && (!replacement || previous.email !== used.email)) throw new ApiError("account_mismatch");
     let account: { id: string; created: boolean };
     if (replacement) {
-      // Before setup IDs a lone active legacy session can be identified by the
-      // verified mailbox. Never guess between independent legacy sessions.
-      const legacy = previous ? [] : deps.db.all<{ id: string; account_id: string }>(
-        `SELECT s.id, s.account_id FROM sessions s JOIN accounts a ON s.account_id = a.id
-         WHERE a.email = ?1 AND s.setup_id IS NULL AND s.revoked_at IS NULL LIMIT 2`, used.email,
-      );
-      const session = previous || (legacy.length === 1 && legacy[0]);
-      if (!session) throw new ApiError("account_mismatch");
-      account = { id: session.account_id, created: false };
-      deps.db.run("UPDATE sessions SET revoked_at = ?1 WHERE id = ?2", now, session.id);
+      // The code proves mailbox access, never which setup a legacy session
+      // belongs to. Only an authenticated holder can register that binding.
+      if (!previous || previous.email !== used.email) throw new ApiError("account_mismatch");
+      account = { id: previous.account_id, created: false };
+      deps.db.run("UPDATE sessions SET revoked_at = ?1 WHERE id = ?2", now, previous.id);
     } else {
+      if (previous) throw new ApiError("account_mismatch");
       account = accountFor(deps, used.email, now);
     }
     const session = createSession(deps, account.id, input);

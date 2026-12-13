@@ -18,13 +18,15 @@ replacement token in its private setup file before asking the service to switch 
 Only after code verification for the same mailbox does the service retire the old session
 and insert the new one in a single transaction. A partial unique index permits one active
 session per setup. A failed code leaves the original valid. After a lost reply the saved token
-works with `me` to recover the new session ID. An unbound legacy session can be replaced only
-when the verified mailbox identifies one such session unambiguously.
+works with `me` to recover the new session ID. Recovery requires an active session already bound
+to the setup. A legacy holder must first register through an authenticated `me` read.
+An email code alone cannot establish which setup owns a legacy session.
 
 The computer where the person signed in again stays the holder across changes of main.
 Other members route account calls to it. On return the old computer checks its credential
 with the service and drops a retired copy on `signed_out`. A failed read keeps the credential.
-A purchase is never replayed. A rented computer can neither recover nor accept a session.
+Queued plan changes and cancellations check the requesting session immediately before
+each payment service call. A purchase is never replayed. A rented computer can neither recover nor accept a session.
 Deploy the account service migration and routes before enabling recovery on desktops.
 
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
