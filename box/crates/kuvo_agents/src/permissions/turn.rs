@@ -36,7 +36,7 @@ pub(crate) struct TurnRules {
 impl TurnRules {
     pub(crate) async fn verify_reply(&self, ask: &PermissionAsk) -> io::Result<()> {
         let policy = self.load(true).await?;
-        let verdict = self.evaluate(policy, ask.clone(), false, true).await?;
+        let verdict = self.evaluate(policy, ask.clone(), false, true, None).await?;
         if verdict == Some(Verdict::Deny) {
             Err(io::ErrorKind::PermissionDenied.into())
         } else {
@@ -91,7 +91,7 @@ impl TurnRules {
         interactive: bool,
     ) -> io::Result<Option<Verdict>> {
         let policy = self.load(false).await?;
-        self.evaluate(policy, ask, native_plan, interactive).await
+        self.evaluate(policy, ask, native_plan, interactive, None).await
     }
 
     async fn evaluate(
@@ -100,6 +100,7 @@ impl TurnRules {
         ask: PermissionAsk,
         native_plan: bool,
         interactive: bool,
+        before: Option<usize>,
     ) -> io::Result<Option<Verdict>> {
         let plan = self.plan && !native_plan;
         let thread = self.thread.clone();
@@ -128,9 +129,18 @@ impl TurnRules {
                 policy.agent_rules.insert(0, Rule::new(&ask.action, "*", Effect::Ask));
             }
             policy.observe_paths(&ask);
-            let verdict = check(&policy, &ask, plan, |path| {
-                weighed || thread.owns_path(path)
-            });
+            let owns = |path: &Path| weighed || thread.owns_path(path);
+            let verdict = check(&policy, &ask, plan, owns);
+            // Hold the rules and observed paths fixed. A rule disappearing, for
+            // example, must not let an unrelated Always settle this request.
+            if verdict.is_none()
+                && let Some(before) = before
+            {
+                policy.allowed.truncate(before);
+                if check(&policy, &ask, plan, owns) != Some(Ask) {
+                    return Some(Ask);
+                }
+            }
             if interactive
                 && verdict.is_none()
                 && ask.unclassified
@@ -147,6 +157,21 @@ impl TurnRules {
 }
 
 impl TurnPolicy for TurnRules {
+    fn recheck(&self, ask: &PermissionAsk, previous: usize) -> AdapterCall<'_, bool> {
+        let ask = ask.clone();
+        Box::pin(async move {
+            if ask.already_weighed || through_call_tool(&ask) {
+                return Ok(false);
+            }
+            let policy = self.load(true).await?;
+            let before = self.current.allowed.len() + previous;
+            let remembered = policy.allowed[self.current.allowed.len()..].to_vec();
+            let verdict = self.evaluate(policy, ask, false, true, Some(before)).await?;
+            // Concurrent additions are fine, but the approvals we used must still stand.
+            Ok(verdict.is_none() && self.remembered.borrow().starts_with(&remembered))
+        })
+    }
+
     fn for_role(&self, rules: Vec<Rule>) -> Option<Arc<dyn TurnPolicy>> {
         let mut policy = self.clone();
         policy.current.agent_rules = rules;

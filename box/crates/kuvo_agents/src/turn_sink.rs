@@ -12,12 +12,20 @@ use crate::{
 use std::{io, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+mod tests;
+
 pub trait TurnPolicy: Send + Sync {
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight>;
 
     /// Leave the decision to the person when the current policy calls for
     /// interaction. A caller can also apply a previous decision here.
     fn permission(&self, ask: &PermissionAsk) -> AdapterCall<'_, Option<Decision>>;
+
+    /// Only a newly remembered approval may settle an already waiting ask.
+    fn recheck(&self, _ask: &PermissionAsk, _previous: usize) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
 
     /// Approval is decided against the current policy even if the parent has since ended.
     fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
@@ -250,6 +258,7 @@ impl AskSink for AskPort {
             if self.asks.is_ended() {
                 return Ok(Decision::Reject);
             }
+            let mut approvals = None;
             match self.asks.replay_permission(&ask).await {
                 Ok(Some(decision)) => {
                     // The saved permission was checked before it was accepted. A
@@ -274,6 +283,9 @@ impl AskSink for AskPort {
                     return Ok(decision);
                 }
                 Ok(None) => {
+                    let mut watch = self.asks.watch_approvals();
+                    let previous = watch.borrow_and_update().len();
+                    approvals = Some((watch, previous));
                     if let Some(decision) = self.policy.permission(&ask).await? {
                         let decision = if self.asks.is_ended() {
                             Decision::Reject
@@ -288,12 +300,28 @@ impl AskSink for AskPort {
                 // decision. Keep the ask waiting without overwriting its record.
                 Err(_) => {}
             }
-            let ask = self.policy.card(ask).await?;
+            let card = self.policy.card(ask.clone()).await?;
             let asked = std::time::Instant::now();
-            let decision = self
-                .asks
-                .permission_with_policy(ask, self.policy.clone())
-                .await;
+            let (waiting, joined) = oneshot::channel();
+            let answer = self.asks.permission_with_policy(card, self.policy.clone(), waiting);
+            tokio::pin!(answer);
+            // Always remembers the approval before scanning pending asks. If it missed
+            // this call, its approval is visible once the ask has joined that set.
+            let recheck = async {
+                if joined.await.is_ok()
+                    && let Some((watch, previous)) = approvals
+                    && watch.has_changed().unwrap_or(false)
+                    && self.policy.recheck(&ask, previous).await.unwrap_or(false)
+                    && watch.same_channel(&self.asks.watch_approvals())
+                {
+                    let _ = self.asks.allow_once(&ask.id).await;
+                }
+            };
+            let decision = tokio::select! {
+                biased;
+                decision = &mut answer => decision,
+                () = recheck => answer.await,
+            };
             crate::turn_facts::asked(
                 self.asks.session(),
                 kuvo_telemetry::catalog::AskKind::Permission,

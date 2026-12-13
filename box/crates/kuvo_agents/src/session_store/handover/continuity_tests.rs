@@ -320,3 +320,120 @@ async fn continuity_keeps_a_turkish_correction_despite_quoted_english_output() {
     }
     assert_eq!(histories[0], histories[1], "quoted words changed retention");
 }
+
+// A conversation as releases up to 0.8.0-beta.1 left it: an array, beside its agents' record.
+fn legacy_conversation(home: &Path, agent: Value, rows: &[Value]) -> (SessionStore, Vec<u8>) {
+    let folder = home.join(ID);
+    std::fs::create_dir(&folder).unwrap();
+    let session = json!({
+        "id":ID, "location":{"directory":home},
+        "model":{"providerID":"codex-cli","id":"test"},
+        "time":{"created":1,"updated":1}
+    });
+    let transcript = serde_json::to_vec(rows).unwrap();
+    std::fs::write(folder.join("session.json"), session.to_string()).unwrap();
+    std::fs::write(folder.join("agent.json"), agent.to_string()).unwrap();
+    std::fs::write(folder.join("messages.json"), &transcript).unwrap();
+    (SessionStore::new(home.to_owned()), transcript)
+}
+
+fn assert_still_legacy(home: &Path, transcript: &[u8]) {
+    let folder = home.join(ID);
+    assert!(!folder.join(TRANSCRIPT).exists());
+    assert_eq!(std::fs::read(folder.join("messages.json")).unwrap(), transcript);
+}
+
+// Codex answered last at `done`, reading most of its context from its cache.
+fn codex_turn() -> Vec<Value> {
+    vec![
+        json!({"type":"user","id":"goal","text":"Ship the migration."}),
+        json!({"type":"assistant","id":"reply","model":{"providerID":"codex-cli","id":"test"},
+            "content":[{"type":"text","text":"Decision: ship on Monday."}],
+            "tokens":{"input":3110,"cache":{"read":90000}},"time":{"completed":1}}),
+        json!({"type":"idle","id":"done","outcome":"succeeded"}),
+    ]
+}
+
+#[tokio::test]
+async fn continuity_estimates_a_legacy_return_without_moving_its_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rows = codex_turn();
+    rows.extend(changes());
+    rows.pop(); // The next message isn't in the conversation yet.
+    let agent = json!({"threads":{
+        "codex-cli":{"state":{"codexThread":"old"},"seen":"done"},
+        "claude-code":{"state":{"claudeSession":"recent"},"seen":"end"},
+    }});
+    let (store, transcript) = legacy_conversation(home.path(), agent.clone(), &rows);
+    let later = 20 * 86400000;
+    // (agent, its window, now, whether it starts afresh)
+    let cases = [
+        ("codex-cli", 258400, later, true),
+        ("codex-cli", 258400, 100, false),
+        ("codex-cli", 100000, 100, true),
+        ("claude-code", 200000, later, false),
+        ("cursor", 200000, later, false),
+    ];
+    for (provider, window, now, fresh) in cases {
+        let chosen = store.prefer_fresh(ID, provider, "next", Some(window), now).await.unwrap();
+        assert_eq!(chosen, fresh, "{provider}, window {window}, at {now}");
+    }
+    assert_still_legacy(home.path(), &transcript);
+    assert_eq!(Value::Object(read_agent(&home.path().join(ID)).unwrap()), agent);
+
+    // A fresh thread gets the original goal, the correction and the latest reply.
+    let fresh_home = tempfile::tempdir().unwrap();
+    let (fresh, _) = legacy_conversation(fresh_home.path(), agent, &rows);
+    let history = fresh.handover(ID, "codex-cli", "next", true, None)
+        .await.unwrap().history.unwrap();
+    assert!(history.contains("Ship the migration."));
+    assert!(history.contains("ship on Friday instead of Monday"));
+    assert!(history.contains("Log checked."));
+    assert_still_legacy(fresh_home.path(), &transcript);
+
+    // The same choices once the conversation's next write has moved it in.
+    store.write_messages(ID, vec![]).await.unwrap();
+    assert!(home.path().join(ID).join(TRANSCRIPT).exists());
+    for (provider, window, now, fresh) in cases {
+        let chosen = store.prefer_fresh(ID, provider, "next", Some(window), now).await.unwrap();
+        assert_eq!(chosen, fresh, "moved in: {provider}, window {window}, at {now}");
+    }
+}
+
+#[tokio::test]
+async fn continuity_resumes_a_legacy_thread_after_a_short_gap() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rows = codex_turn();
+    rows.extend(changes().into_iter().take(2));
+    let agent = json!({"threads":{
+        "codex-cli":{"state":{"codexThread":"old"},"seen":"done"},
+        "claude-code":{"state":{"claudeSession":"recent"},"seen":"work"},
+    }});
+    let (store, transcript) = legacy_conversation(home.path(), agent, &rows);
+    let later = 20 * 86400000;
+    assert!(!store.prefer_fresh(ID, "codex-cli", "next", Some(258400), later).await.unwrap());
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("ship on Friday"));
+    assert!(!history.contains("Ship the migration."));
+    assert_still_legacy(home.path(), &transcript);
+}
+
+#[tokio::test]
+async fn continuity_resumes_a_legacy_conversation_of_one_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rows = codex_turn();
+    rows.extend((0..200).map(|i| json!({"type":"shell","id":format!("cmd{i}"),"command":"ls","output":{"output":"file ".repeat(104)}})));
+    // Native IDs at the top, from before each agent had its slot.
+    let (store, transcript) =
+        legacy_conversation(home.path(), json!({"codexThread":"only"}), &rows);
+    let context = store.context(ID, "codex-cli").await.unwrap().unwrap();
+    assert_eq!(context.state["codexThread"], "only");
+    let later = 20 * 86400000;
+    assert!(!store.prefer_fresh(ID, "codex-cli", "next", Some(258400), later).await.unwrap());
+    assert_still_legacy(home.path(), &transcript);
+}

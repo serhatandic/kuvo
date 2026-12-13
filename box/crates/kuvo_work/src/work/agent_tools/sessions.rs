@@ -5,12 +5,14 @@
 use std::{path::Path, time::Duration};
 
 use kuvo_engine::BotEngine;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     Caller, Said,
-    listing::{DAY_MS, Wanted, page_of, search_finds, some},
+    calls::{RowsThere, name_of},
+    listing::{DAY_MS, Laid, Page, Wanted, search_finds, some},
     refused, said,
 };
 use crate::work::{
@@ -63,6 +65,16 @@ fn weigh(row: &Value, now: i64) -> (bool, bool) {
     let live = left || matches!(state, "working" | "asking" | "limit");
     let recent = active_of(row).is_some_and(|at| at >= now - DAY_MS);
     (live || recent || state == "failed", live || recent)
+}
+
+/// Whether `wanted` lists a session, and then whether it's said whole.
+fn listed(wanted: &Wanted, row: &Value, now: i64) -> Option<bool> {
+    let (matters, whole) = weigh(row, now);
+    let kept = match &wanted.search {
+        Some(search) => search_finds(search, row),
+        None => wanted.all || matters,
+    };
+    kept.then_some(whole)
 }
 
 impl Work {
@@ -189,9 +201,52 @@ impl Work {
         )
     }
 
+    /// A session as list_sessions says it, whole or in a short line, and how long it counts as on
+    /// its page (a short one as if just active: pages don't move as the time since grows).
+    fn line_and_size(&self, row: &Value, whole: bool, now: i64) -> (String, usize) {
+        if whole {
+            let line = self.row_line(row);
+            let size = line.len();
+            return (line, size);
+        }
+        let size = self.short_line(row, active_of(row).unwrap_or(now)).len();
+        (self.short_line(row, now), size)
+    }
+
+    /// The sessions here of `lead`, which lives on another computer, on the page of its
+    /// list_sessions that computer is making: laid out after the rows it has before them (`after`),
+    /// so a page goes on from one computer to the next, and only that page's rows are told. Why
+    /// not where `args` don't fit; none where they can't be read now.
+    pub(crate) async fn page_for_lead(
+        &self,
+        engine: &BotEngine,
+        lead: &str,
+        args: &Map<String, Value>,
+    ) -> Option<Result<String, String>> {
+        let wanted = match Wanted::of(args) {
+            Ok(wanted) => wanted,
+            Err(why) => return Some(Err(why)),
+        };
+        let after = args.get("after").map(Laid::deserialize);
+        let after = after.and_then(Result::ok).unwrap_or_default();
+        let now = kuvo_store::now_ms();
+        let (working, _) = self.at_work_now(engine).await;
+        let mut page = Page::new(wanted.page, after);
+        for (data, row) in self.brief_rows(engine, lead, &working).await? {
+            let Some(whole) = listed(&wanted, &row, now) else {
+                page.pass();
+                continue;
+            };
+            let row = if whole { self.full_row(engine, &data, &working).await } else { row };
+            page.put_row(row, whole, |row| self.line_and_size(row, whole, now).1);
+        }
+        Some(Ok(page.answer()))
+    }
+
     /// list_sessions: the caller's sessions here, then those on each other computer (live, or as
     /// of when it last told). By default those that matter now, and a line for the rest; every one
-    /// with `all`, those a search finds with `search`; a page at a time.
+    /// with `all`, those a search finds with `search`; a page at a time. Each computer is asked in
+    /// turn for its rows on that page, which go on from where the one before it ended.
     pub(super) async fn list_sessions_tool(
         &self,
         engine: &BotEngine,
@@ -205,60 +260,85 @@ impl Work {
         let now = kuvo_store::now_ms();
         let (working, _) = self.at_work_now(engine).await;
         let here = self.brief_rows(engine, &caller.session, &working).await;
-        let there = self.rows_everywhere(caller, wanted.search.as_deref()).await;
-        let mut listed = Vec::new();
-        let (mut count, mut older) = (0, 0);
-        let mut every: Vec<(Option<usize>, Option<&Value>, &Value)> = Vec::new();
+        let mut page = Page::new(wanted.page, Laid::default());
         for (data, row) in here.iter().flatten() {
-            every.push((None, Some(data), row));
-        }
-        for (at, each) in there.iter().enumerate() {
-            for row in &each.rows {
-                every.push((Some(at), None, row));
-            }
-        }
-        for (at, data, row) in every {
-            count += 1;
-            let (matters, whole) = weigh(row, now);
-            let kept = match &wanted.search {
-                Some(search) => search_finds(search, row),
-                None => wanted.all || matters,
+            // (Its last reply and context read only for one said whole.)
+            let (line, size) = match listed(&wanted, row, now) {
+                Some(true) => self.line_and_size(&self.full_row(engine, data, &working).await, true, now),
+                Some(false) => self.line_and_size(row, false, now),
+                None => {
+                    page.pass();
+                    continue;
+                }
             };
-            if !kept {
-                older += 1;
+            page.put((None, line), size, 0);
+        }
+        let (peers, kept) = self.peers_with_rows(caller).await;
+        let mut there: Vec<RowsThere> = Vec::new();
+        // (What a list of every one, or a search, couldn't look through.)
+        let mut unseen = Vec::new();
+        for peer in &peers {
+            let asked = self.rows_there(peer, &kept, caller, wanted.there(page.laid()));
+            let Some(each) = asked.await else {
+                let name = name_of(peer);
+                unseen.push(format!("{name} isn't answering, so your sessions there aren't listed."));
                 continue;
-            }
-            // (Its last reply and context read only for one said whole; another computer's
-            // rows come whole.)
-            let line = match data {
-                Some(data) if whole => self.row_line(&self.full_row(engine, data, &working).await),
-                _ if whole => self.row_line(row),
-                _ => self.short_line(row, now),
             };
-            listed.push((at, line));
+            let (at, name) = (Some(there.len()), &each.name);
+            if let Some(told) = each.paged {
+                let lines = each.rows.iter().map(|row| {
+                    let whole = row["short"] != true;
+                    (at, self.line_and_size(row, whole, now).0)
+                });
+                page.take(told, lines);
+            } else {
+                for row in &each.rows {
+                    match listed(&wanted, row, now) {
+                        Some(whole) => {
+                            let (line, size) = self.line_and_size(row, whole, now);
+                            page.put((at, line), size, 0);
+                        }
+                        None => page.pass(),
+                    }
+                }
+                unseen.push(if each.away.is_some() {
+                    format!("{name} isn't answering, so only the latest sessions it told of are looked through: there may be older ones.")
+                } else {
+                    format!("{name} has an older Kuvo Code, which tells only its latest sessions: there may be older ones. It updates by itself.")
+                });
+            }
+            there.push(each);
+        }
+        if !wanted.all && wanted.search.is_none() {
+            unseen.clear();
         }
         let here_name = self.settings.here();
         let unread = here.is_none().then(|| {
             format!("Your sessions on {here_name} can't be read right now: try again shortly.")
         });
-        if count == 0 {
+        if page.count == 0 {
             return match unread {
                 Some(unread) => refused(unread),
+                None if !unseen.is_empty() => said(format!(
+                    "No sessions of yours are known now.\n{}",
+                    unseen.join("\n")
+                )),
                 None => said(
                     "You haven't started any sessions (or they're archived). Start one with start_session.",
                 ),
             };
         }
-        let (page, pages) = match page_of(listed, |(_, line)| line.len(), wanted.page) {
-            Ok(page) => page,
-            Err(pages) => {
-                return refused(format!(
-                    "There's no page {} of this list: it has {}.",
-                    wanted.page,
-                    some(pages, "page", "pages")
-                ));
-            }
-        };
+        let (pages, older) = (page.pages(), page.older);
+        if wanted.page > pages {
+            let mut why = vec![format!(
+                "There's no page {} of this list: it has {}.",
+                wanted.page,
+                some(pages, "page", "pages")
+            )];
+            why.extend(unseen);
+            return refused(why.join("\n"));
+        }
+        let page = page.items;
         let mut parts = Vec::new();
         if page.is_empty() {
             parts.push(match &wanted.search {
@@ -272,7 +352,9 @@ impl Work {
                 }
             });
         }
-        let others = there.iter().any(|each| !each.rows.is_empty());
+        let others = there
+            .iter()
+            .any(|each| !each.rows.is_empty() || each.paged.is_some_and(|told| told.count > 0));
         let mut at_start = 0;
         while at_start < page.len() {
             let at = page[at_start].0;
@@ -306,6 +388,7 @@ impl Work {
         if let Some(unread) = unread {
             after.push(unread);
         }
+        after.extend(unseen);
         if wanted.page < pages {
             after.push(format!(
                 "That's page {} of {pages}: list_sessions with {} gives the next.",

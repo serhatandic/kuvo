@@ -8,12 +8,12 @@ use kuvo_peers::{
     calls::{Request, Tool, known_home, plain},
     directory::{ComputerKey, Member, RecordScope},
     remote_work::Outcome,
-    work_rows::{Row, for_lead},
+    work_rows::{RemoteRows, Row, for_lead},
 };
 use kuvo_wire::keys::encode;
 use serde_json::{Map, Value, json};
 
-use super::{Caller, Said, refused, said};
+use super::{Caller, Said, listing::Told, refused, said};
 use crate::work::Work;
 
 /// Why a computer isn't answering, when the relay says it isn't there.
@@ -432,15 +432,21 @@ impl Work {
         }
     }
 
-    /// What each other computer has of the caller's sessions (list_sessions): asked live of each
-    /// that told it has some, or that the caller started one on; one that doesn't answer gives
-    /// what it last told, as of then. With `search`, each looks among all of them for those it
-    /// finds before it gives its latest.
-    pub async fn rows_everywhere(&self, caller: &Caller, search: Option<&str>) -> Vec<RowsThere> {
-        let mut args = Map::new();
-        if let Some(search) = search {
-            args.insert("search".into(), Value::from(search));
-        }
+    /// The latest of the caller's sessions on each other computer that has every word of
+    /// `search`, looked for there among all of them.
+    pub async fn rows_everywhere(&self, caller: &Caller, search: &str) -> Vec<RowsThere> {
+        let (peers, kept) = self.peers_with_rows(caller).await;
+        let args: Map<String, Value> = [("search".to_owned(), Value::from(search))].into_iter().collect();
+        let asked = peers
+            .iter()
+            .map(|peer| self.rows_there(peer, &kept, caller, args.clone()));
+        let there = futures_util::future::join_all(asked).await;
+        there.into_iter().flatten().collect()
+    }
+
+    /// The other computers that may have sessions of the caller's (each that told it has some, or
+    /// that the caller started one on), and what each last told.
+    pub(super) async fn peers_with_rows(&self, caller: &Caller) -> (Vec<Member>, Vec<RemoteRows>) {
         let kept = for_lead(&self.peers, &caller.session)
             .await
             .unwrap_or_default();
@@ -455,49 +461,52 @@ impl Work {
                     && view.advertises(&peer.key, CALLS)
             })
             .collect();
-        let calls = asked
-            .iter()
-            .map(|peer| self.call_peer(peer, "list_sessions", args.clone(), caller, Keep::No, None));
-        let outcomes = futures_util::future::join_all(calls).await;
-        let mut there = Vec::new();
-        for (peer, went) in asked.iter().zip(outcomes) {
-            let name = name_of(peer);
-            if let Went::Answer(answer) = &went
-                && !answer.refused
-                && let Ok(given) = serde_json::from_str::<Value>(&answer.text)
-                && let Some(rows) = given.get("rows").and_then(Value::as_array)
-            {
-                let rows = rows
-                    .iter()
-                    .filter(|row| row["session"].is_string())
-                    .cloned()
-                    .collect();
-                there.push(RowsThere {
-                    name,
-                    rows,
-                    as_of: None,
-                    away: None,
-                });
-                continue;
-            }
-            let Some(before) = kept.iter().find(|each| each.computer == peer.key) else {
-                continue;
-            };
-            let away = match went {
-                Went::Away { why, .. } => why.to_owned(),
-                Went::Offline { .. } => "this computer is off the relay".into(),
-                Went::Answer(_) => "its answer didn't come whole".into(),
-                _ => AWAY_WORDS.into(),
-            };
-            let rows = before.rows.iter().map(row_value).collect();
-            there.push(RowsThere {
+        (asked, kept)
+    }
+
+    /// The caller's sessions on `peer` (list_sessions there, with `args`), asked live: one that
+    /// doesn't answer gives what it last told (`kept`), as of then; none where it never has.
+    pub(super) async fn rows_there(
+        &self,
+        peer: &Member,
+        kept: &[RemoteRows],
+        caller: &Caller,
+        args: Map<String, Value>,
+    ) -> Option<RowsThere> {
+        let name = name_of(peer);
+        let went = self.call_peer(peer, "list_sessions", args, caller, Keep::No, None).await;
+        if let Went::Answer(answer) = &went
+            && !answer.refused
+            && let Ok(given) = serde_json::from_str::<Value>(&answer.text)
+            && let Some(rows) = given.get("rows").and_then(Value::as_array)
+        {
+            let rows = rows
+                .iter()
+                .filter(|row| row["session"].is_string())
+                .cloned()
+                .collect();
+            return Some(RowsThere {
                 name,
                 rows,
-                as_of: Some(before.at),
-                away: Some(away),
+                paged: Told::of(&given),
+                as_of: None,
+                away: None,
             });
         }
-        there
+        let before = kept.iter().find(|each| each.computer == peer.key)?;
+        let away = match went {
+            Went::Away { why, .. } => why.to_owned(),
+            Went::Offline { .. } => "this computer is off the relay".into(),
+            Went::Answer(_) => "its answer didn't come whole".into(),
+            _ => AWAY_WORDS.into(),
+        };
+        Some(RowsThere {
+            name,
+            rows: before.rows.iter().map(row_value).collect(),
+            paged: None,
+            as_of: Some(before.at),
+            away: Some(away),
+        })
     }
 }
 
@@ -510,6 +519,9 @@ fn row_value(row: &Row) -> Value {
 pub struct RowsThere {
     pub name: String,
     pub rows: Vec<Value>,
+    /// Where its pages stand, when `rows` are its own on the page asked for; none where they're
+    /// only its latest (as it last told, or from an earlier Kuvo).
+    pub(super) paged: Option<Told>,
     pub as_of: Option<i64>,
     pub away: Option<String>,
 }
