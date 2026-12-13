@@ -396,12 +396,14 @@ export class Rentals {
           this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
           return;
         }
-        // (Started to hand main over: it runs until it says it's main no more, or its time is up.)
-        const handover = row.handover_until !== null && row.handover_until > now && this.mayHandOver(row, now) && provider.wake !== undefined;
-        if (info.state === "running" && can.sleep && !handover) {
+        // (Started to hand main over: it runs until it says it's main no more, or its time is up,
+        // even once the computer it hands over to says it holds main, so that it hears that one took
+        // over and what it wrote reaches it. It's started only while it's still kept for main.)
+        const handingOver = row.handover_until !== null && row.handover_until > now && provider.wake !== undefined;
+        if (info.state === "running" && can.sleep && !handingOver) {
           await provider.sleep!(row.machine_id);
           this.update(id, "stopped_at=NULL, refreshed=0, handover_until=NULL");
-        } else if (info.state === "stopped" && handover) {
+        } else if (info.state === "stopped" && handingOver && this.mayHandOver(row, now)) {
           await provider.wake!(row.machine_id, row.plan, Math.max(60, Math.ceil((row.handover_until! - now) / 1000)));
           this.update(id, "stopped_at=NULL");
         } else if (info.state === "stopped") {

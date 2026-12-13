@@ -283,13 +283,18 @@ it("ended while main: started only to hand main over, one start at a time and at
   assert.equal(handover(), null);
   assert.equal(r.state().is_main, 1);
 
-  // Not again within half an hour of the last ask; then again, and once it says it's main no
-  // more it's stopped at the next minute, and never started for it again.
+  // Not again within half an hour of the last ask; then again. The Mac it hands main to says it's
+  // main first: it still runs until it says so itself. Then it's stopped at the next minute, and
+  // never started for it again.
   assert.equal((await wake({ handover: true })).status, 429);
   clock.at = asked + HANDOVER_AGAIN;
   assert.equal((await wake({ handover: true })).status, 202);
   await minuteJob();
   assert.equal(machine().state, "ready");
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 0);
+  await minuteJob();
+  assert.equal(machine().state, "ready", "runs until it says it's main no more");
   await r.beat(false);
   assert.equal(handover(), null);
   await minuteJob();

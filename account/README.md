@@ -659,7 +659,8 @@ while it was away and stopped since (only the rental has what it wrote as main).
 while its last heartbeat said it's main and it's still kept (its export window, or its erase held),
 never after a chargeback or an asked-for erase; one start at a time (asked again meanwhile, nothing
 more), at most one every 30 minutes (429), each for at most 10 minutes, and it's stopped at the next
-minute once a heartbeat says it's main no more. It may do no work, export waits for it to stop again
+minute once its own heartbeat says it's main no more (a computer's header naming the new main
+doesn't stop it sooner: it runs on until it has heard that one took over). It may do no work, export waits for it to stop again
 and nothing about resubscribing changes. Without the field, or once it's no longer main, an ended
 rental's wake answers 409 as before.
 
