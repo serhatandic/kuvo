@@ -432,6 +432,10 @@ impl Case {
     }
 
     fn create(&self, id: &str) -> String {
+        self.create_on(id, "codex-cli")
+    }
+
+    fn create_on(&self, id: &str, provider: &str) -> String {
         let folder = self.root.join("agents/sessions").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -439,7 +443,7 @@ impl Case {
             json!({
                 "id": id, "projectID": "stand", "agent": "build",
                 "location": {"directory": self.root},
-                "model": {"providerID": "codex-cli", "id": "one"},
+                "model": {"providerID": provider, "id": "one"},
                 "time": {"created": 1, "updated": 1},
             })
             .to_string(),
@@ -3150,4 +3154,46 @@ async fn the_line_waits_for_the_boxs_answer_after_a_turn_and_holds_no_other_conv
     assert_eq!(case.runs(), ["first", "beside", "second", "third"]);
     let left: Vec<_> = case.inbox(&id).await.into_iter().map(|input| input.id).collect();
     assert_eq!(left, waiting[2..]);
+}
+
+#[tokio::test]
+async fn busy_mail_opencode_interrupted_shell_followup_releases_the_queue() {
+    let mut case = Case::new_on(AgentKind::OpenCode).await;
+    let id = case.create_on("ses_shell", "opencode-go");
+    case.send(&id, "work", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = Steering::Takes;
+        s.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    assert!(case.runs.running().contains(&id));
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    let queued = "msg_report";
+    let mut input = Input::new(queued.into(), "report".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{
+        "note":{"sessions":["ses_worker"]}, "routineAt":kuvo_store::now_ms_u64(), "routineApproved":true
+    }}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Interrupted);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert!(case.inbox(&id).await.is_empty());
+    assert!(!case.runs.running().contains(&id));
+
+    // A real Stop on a later follow-up must still hold the line.
+    case.with(|s| s.mode = Mode::Works);
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    let held = case.send(&id, "later", Delivery::Queue).await;
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 4).await;
+    assert!(!case.runs.running().contains(&id));
+    assert_eq!(case.inbox(&id).await[0].id, held);
 }
