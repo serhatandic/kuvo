@@ -1815,7 +1815,6 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     let cache = two.b.home.join("box/marketplace");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("catalog-v1.json"), catalog.to_string()).unwrap();
-    two.start_box("B");
 
     let local = two.app();
     let market = local.marketplace(&Default::default()).unwrap();
@@ -1824,12 +1823,23 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     assert!(bots.items.is_empty() && local.bot_templates().unwrap().templates.is_empty());
     assert_eq!(bots.empty, "No ready-made bots yet.");
 
+    // Ask as soon as B restarts. Its relay can be connected before its routes are ready.
     let remote = two.b_from_a();
-    let market = until("B’s catalog after restart", Duration::from_secs(30), || remote.marketplace(&Default::default()).ok());
+    two.start_box("B");
+    let market = until("B’s catalog after restart", Duration::from_secs(30), || {
+        match remote.marketplace(&Default::default()) {
+            Ok(market) if market.area("agents").is_none() && market.read_again_in.is_some() => None,
+            Ok(market) => Some(market),
+            Err(kuvo_box::Error::Unreachable(_)) => None,
+            Err(kuvo_box::Error::Refused(reply)) if reply.status == 503 => None,
+            Err(error) => panic!("B's catalog: {error:?}"),
+        }
+    });
     let items = &market.area("agents").unwrap().items;
     let offered = remote.bot_templates().unwrap();
     assert_eq!((items.len(), offered.templates.len()), (1, 1));
     let template = &offered.templates[0];
+    assert_eq!(template.id, fixture["id"]);
     assert_eq!(template.id, items[0].id);
     assert_eq!(template.name, items[0].title);
     assert_eq!(template.job, items[0].summary);
