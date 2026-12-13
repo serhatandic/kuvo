@@ -242,9 +242,11 @@ kuvo-marketplace unpublish                    # return 404, keeping the removed 
 ```
 
 On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
-It checks JSON up to 5 MiB, a whole-number `format` of at least 1, and
-`apps`, `agents` and `skills` arrays with unique non-empty string IDs within each array.
-Empty arrays are allowed. `MARKETPLACE_DIR` overrides the directory above and
+It checks JSON up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
+(`apps`, `agents` and `skills`). Each can hold up to 100 entries with distinct IDs.
+Any one can be empty, but the catalog must contain at least one entry. Check the
+[contents and revision order](../catalog/CONTRIBUTING.md) before publishing.
+`MARKETPLACE_DIR` overrides the directory above and
 `MARKETPLACE_URL` overrides the address reported by `status`.
 
 ### Anonymous analytics
