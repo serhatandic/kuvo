@@ -639,7 +639,7 @@ fn protected_program(bundle: &Path) -> bool {
         let mask = if applications { 0o6002 } else { 0o6022 };
         meta.uid() == 0 && meta.mode() & mask == 0 && !writable(path)
             && if path == program { meta.is_file() } else { meta.is_dir() }
-    })
+    }) && accessible_launch_path(bundle, &program).is_ok()
 }
 
 /// Pin the running helper, not the executable that happens to occupy a path
@@ -791,12 +791,29 @@ fn protected_tree(path: &Path, me: u32) -> io::Result<()> {
     Ok(())
 }
 
+// Root can verify an owner-only copy that the account cannot even
+// identify after the swap. Without the plist the trial cannot start
+// or roll back. Check the launch path on both sides of the exchange.
+fn accessible_launch_path(path: &Path, program: &Path) -> io::Result<()> {
+    let contents = path.join("Contents");
+    for entry in [path, &contents, &contents.join("MacOS"), program] {
+        if fs::symlink_metadata(entry)?.mode() & 0o055 != 0o055 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    let plist = fs::symlink_metadata(contents.join("Info.plist"))?;
+    if !plist.is_file() || plist.mode() & 0o044 != 0o044 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 fn checked_bundle(path: &Path, version: &str, first: &Info, me: u32) -> io::Result<()> {
     protected_tree(path, me)?;
     let real = path.canonicalize()?;
     let program = first.program(path);
+    accessible_launch_path(path, &program)?;
     if program.canonicalize()? != first.program(&real) || !fs::symlink_metadata(&program)?.is_file()
-        || !fs::symlink_metadata(path.join("Contents/Info.plist"))?.is_file()
         || Info::of(path).is_none_or(|info| info.version != version || info.id != first.id || info.executable != first.executable)
     {
         return Err(io::Error::other("it isn’t that version of Kuvo"));
@@ -1254,6 +1271,24 @@ mod tests {
         let ready = kept.join("v_0.8.2");
         fs::rename(app.kept_bundle("0.8.2"), &ready).unwrap();
         fs::set_permissions(ready.join("Contents/MacOS/kuvo"), fs::Permissions::from_mode(0o6777)).unwrap();
+        assert!(swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid()).is_err());
+        assert_eq!(Info::of(&there), Some(first));
+    }
+
+    #[test]
+    fn admin_never_swaps_in_a_bundle_only_its_owner_can_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+        let first = Info::of(&there).unwrap();
+        let kept = there.parent().unwrap().join(KEPT);
+        fs::create_dir(&kept).unwrap();
+        // A restrictive build umask survives the zip and signature checks.
+        // After chown, only root would be able to read the version or start it.
+        let source = app.kept_bundle("0.8.2");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+        verify(&source, &there).unwrap();
         assert!(swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid()).is_err());
         assert_eq!(Info::of(&there), Some(first));
     }
