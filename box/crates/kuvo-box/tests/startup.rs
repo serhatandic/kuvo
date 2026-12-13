@@ -108,6 +108,13 @@ fn health_answers_before_attachments_are_swept() {
             .unwrap()
             .success()
     );
+    // A conversation can also contain a pasted reference without branch lineage.
+    let copied = home.join("attachments/ses_copied/copy/notes.txt");
+    fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    fs::write(&copied, b"linked").unwrap();
+    put(&home, "agents/sessions/ses_other/session.json", json!({"id":"ses_other"}));
+    put(&home, "agents/sessions/ses_other/messages.json",
+        json!([{"id":"msg_link","type":"user","text":copied}]));
     let orphan = home.join("attachments/ses_deleted");
     fs::create_dir_all(&orphan).unwrap();
     fs::write(orphan.join("picture.png"), b"png").unwrap();
@@ -126,6 +133,7 @@ fn health_answers_before_attachments_are_swept() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(fs::read(copied).unwrap(), b"linked");
     assert_eq!(answer(&record, "kuvo/info").0, 200);
 }
 

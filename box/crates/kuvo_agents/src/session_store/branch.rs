@@ -16,6 +16,7 @@ impl SessionStore {
         let before = before.to_owned();
         let root = self.root.clone();
         let made = self.mutate_existing_with(id, move |folder| {
+            let _change = kuvo_store::attachment_changes::begin();
             let header = read_header(folder, &source)?.ok_or_else(missing_session)?;
             if header.parent().is_some() {
                 return Err(io::Error::new(
