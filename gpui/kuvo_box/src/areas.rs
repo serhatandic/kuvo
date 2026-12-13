@@ -572,6 +572,12 @@ pub struct ComputerAction {
     /// It can't be done now: why, to show beside it.
     #[serde(default)]
     pub why: Option<String>,
+    /// What its row in Manage is about, and a line saying what it does, in the box's words.
+    /// COMPAT(2027-03-11): none from an older box; the app words its row then.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
     /// The address the Box offers for an SSH setup action.
     pub address: Option<String>,
     /// On `remove`, the removals the box allows: none drawn where it doesn't say.

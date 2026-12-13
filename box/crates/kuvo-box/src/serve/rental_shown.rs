@@ -9,12 +9,16 @@ use kuvo_protocol::routes::types::{
     GetKuvoComputersStatus200ComputersItemSandboxGrant as Grant,
     GetKuvoComputersStatus200ComputersItemSandboxLine as Line,
     GetKuvoComputersStatus200ComputersItemSandboxLineTone as Tone,
+    GetKuvoComputersStatus200ComputersItemSandboxCancel as Cancel,
+    GetKuvoComputersStatus200ComputersItemSandboxNotice as Notice,
+    GetKuvoComputersStatus200ComputersItemSandboxPlanLine as PlanLine,
     GetKuvoComputersStatus200ComputersItemSandboxState as State,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// In its last days an ended plan's line turns urgent: it says when it deletes.
-const URGENT_DAYS: i64 = 3;
+/// In its last day an ended plan's line turns urgent: it says when it deletes. (The export window
+/// is three days: quiet before its last.)
+const URGENT_DAYS: i64 = 1;
 pub(super) const NAME: &str = "Sandbox";
 pub(super) const GRANTED: &str = "Managed outside billing, no renewal or charge.";
 
@@ -33,7 +37,104 @@ pub(super) struct Said<'a> {
     /// available, as a grant makes it).
     pub resubscribe: &'a dyn Fn(&str) -> bool,
     pub plan_name: &'a dyn Fn(&str) -> String,
+    /// A plan's price for a billing as people read it ("$49 a month"), where the plans are known.
+    pub price: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// Whether a plan includes the work licence.
+    pub includes_licence: &'a dyn Fn(&str) -> bool,
     pub export: &'a dyn Fn(&str) -> Option<Export>,
+}
+
+/// The most sandboxes of one size bought at once.
+pub(super) const MOST_AT_ONCE: u64 = 10;
+
+/// Cents as people read a price: "$19", "$19.50"; another currency by its code.
+pub(super) fn money(cents: u64, currency: &str) -> String {
+    // (Thousands grouped, as prices are written: "$1,470".)
+    let digits = (cents / 100).to_string();
+    let whole = digits.chars().enumerate().fold(String::new(), |mut out, (at, digit)| {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out.push(','); }
+        out.push(digit);
+        out
+    });
+    let amount = if cents % 100 == 0 { whole } else { format!("{whole}.{:02}", cents % 100) };
+    match currency {
+        "" | "USD" => format!("${amount}"),
+        other => format!("{amount} {other}"),
+    }
+}
+
+fn per(billing: &str) -> &'static str {
+    if billing == "yearly" { "a year" } else { "a month" }
+}
+
+/// A plan's price for a billing as people read it, from the plans as the service offers them.
+pub(super) fn price(availability: &serde_json::Value, plan: &str, billing: &str) -> Option<String> {
+    let offer = availability["plans"].as_array()?.iter().find(|offer| offer["id"] == plan)?;
+    let cents = offer[if billing == "yearly" { "yearlyCents" } else { "monthlyCents" }].as_u64()?;
+    Some(format!("{} {}", money(cents, offer["currency"].as_str().unwrap_or_default()), per(billing)))
+}
+
+/// A size as far as the service says it: "4 CPUs · 8 GB memory · 80 GB disk".
+pub(super) fn size(cpus: Option<u64>, memory: Option<u64>, disk: Option<u64>) -> Option<String> {
+    let parts: Vec<String> = [cpus.map(|n| format!("{n} CPUs")), memory.map(|n| format!("{n} GB memory")), disk.map(|n| format!("{n} GB disk"))].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// What Plans draws, said into the service's availability: each plan's price for either billing
+/// with the line under it, the label of its buy button and the total for each count, its size
+/// and specs; the lowest price ("from"), the year's saving, the licence's prices; and how many
+/// more the account can rent now (`rented`: how many it has, where that's known).
+pub(super) fn say_plans(availability: &mut serde_json::Value, rented: Option<u64>) {
+    use serde_json::json;
+    let Some(plans) = availability["plans"].as_array() else { return };
+    let cheapest = plans.iter().filter(|plan| plan["monthlyCents"].as_u64().is_some_and(|cents| cents > 0)).min_by_key(|plan| plan["monthlyCents"].as_u64());
+    let from = cheapest.and_then(|plan| Some(format!("{} a month", money(plan["monthlyCents"].as_u64()?, plan["currency"].as_str().unwrap_or_default()))));
+    let saving = cheapest.and_then(|plan| {
+        let months = (plan["yearlyCents"].as_f64()? / plan["monthlyCents"].as_f64()?).round() as i64;
+        (months < 12 && months > 0).then(|| format!("{} months free", 12 - months))
+    });
+    let shown: Vec<serde_json::Value> = plans.iter().map(|plan| {
+        let currency = plan["currency"].as_str().unwrap_or_default();
+        let name = plan["name"].as_str().unwrap_or_default();
+        let monthly = plan["monthlyCents"].as_u64().unwrap_or_default();
+        let yearly = plan["yearlyCents"].as_u64().unwrap_or_default();
+        let billed = |cents: u64, per: &str, short: &str, under: String| json!({
+            "price": money(cents, currency),
+            "per": per,
+            "under": under,
+            "totals": (1..=MOST_AT_ONCE).map(|count| format!("{} {}", money(cents * count, currency), if short == "/yr" { "a year" } else { "a month" })).collect::<Vec<_>>(),
+            "buy": (1..=MOST_AT_ONCE).map(|count| if count == 1 { format!("Get {name}") } else { format!("Get {count} {name} · {}{short}", money(cents * count, currency)) }).collect::<Vec<_>>(),
+        });
+        let (cpus, memory, disk) = (plan["cpus"].as_u64(), plan["memoryGb"].as_u64(), plan["diskGb"].as_u64());
+        let specs: Vec<serde_json::Value> = [("CPUs", cpus.map(|n| n.to_string())), ("Memory", memory.map(|n| format!("{n} GB"))), ("Disk", disk.map(|n| format!("{n} GB")))]
+            .into_iter().filter_map(|(label, value)| value.map(|value| json!({"label": label, "value": value}))).collect();
+        let mut shown = json!({
+            "monthly": billed(monthly, "/ month", "/mo", "Billed monthly, cancel anytime".into()),
+            "yearly": billed(yearly, "/ year", "/yr", format!("{} a month, billed yearly", money(yearly / 12, currency))),
+            "specs": specs,
+        });
+        if let Some(size) = size(cpus, memory, disk) { shown["size"] = json!(size); }
+        shown
+    }).collect();
+    for (plan, shown) in availability["plans"].as_array_mut().into_iter().flatten().zip(shown) {
+        plan["shown"] = shown;
+    }
+    let licence = &availability["licence"];
+    let currency = licence["currency"].as_str().unwrap_or_default();
+    let licence_shown = json!({
+        "name": licence["name"].as_str().filter(|name| !name.is_empty()).unwrap_or("Work licence"),
+        "monthly": format!("{} a month", money(licence["monthlyCents"].as_u64().unwrap_or_default(), currency)),
+        "yearly": format!("{} a year", money(licence["yearlyCents"].as_u64().unwrap_or_default(), currency)),
+        "monthlyShort": format!("{}/mo", money(licence["monthlyCents"].as_u64().unwrap_or_default(), currency)),
+        "yearlyShort": format!("{}/yr", money(licence["yearlyCents"].as_u64().unwrap_or_default(), currency)),
+    });
+    availability["licenceShown"] = licence_shown;
+    if let Some(from) = from { availability["from"] = json!(from); }
+    if let Some(saving) = saving { availability["saving"] = json!(saving); }
+    if let Some(rented) = rented {
+        let limit = availability["sandboxLimit"].as_u64().unwrap_or(MOST_AT_ONCE);
+        availability["room"] = json!(limit.saturating_sub(rented).min(MOST_AT_ONCE));
+    }
 }
 
 pub(super) fn plan_id(rental: &Rental) -> String {
@@ -67,15 +168,20 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
     rental.line = None;
     rental.banner = None;
     rental.export = None;
+    say_plan(rental, &name, said);
+    let status = serde_json::to_value(&rental.status).ok().and_then(|status| status.as_str().map(str::to_owned));
     if rental.state == State::Ended {
         let Some(until) = rental.export_until.as_ref().and_then(|until| match until {
             kuvo_protocol::json::Nullable::Value(until) => until.parse::<jiff::Timestamp>().ok(),
             kuvo_protocol::json::Nullable::Null(_) => None,
         }) else { return };
         let left = until.as_millisecond() - said.now.as_millisecond();
-        if left <= 0 { return; }
-        let days = (left + DAY_MS - 1) / DAY_MS;
         let plural = |n: i64, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        if left <= 0 {
+            say_held_as_main(rental, &name, until, said);
+            return;
+        }
+        let days = (left + DAY_MS - 1) / DAY_MS;
         // (`short`: where there's little room beside its name.)
         rental.line = Some(if days > URGENT_DAYS {
             Line { words: format!("Ended · {} to export", plural(days, "day", "days")), short: Some(format!("{} to export", plural(days, "day", "days"))), tone: Tone::Quiet }
@@ -95,7 +201,10 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
                 Some(owner) => format!("Export it from {owner}, which holds your Kuvo Account."),
                 None => "Export it from the computer that holds your Kuvo Account.".into(),
             }),
-            resubscribe_label: (said.resubscribe)(&plan_id(rental)).then(|| "Resubscribe".into()),
+            // (Brought back only once its old subscription is cancelled; while that's unpaid or
+            // paused, paying it brings it back instead.)
+            resubscribe_label: (status.as_deref() == Some("canceled") && (said.resubscribe)(&plan_id(rental))).then(|| "Resubscribe".into()),
+            billing_label: matches!(status.as_deref(), Some("unpaid" | "past_due" | "paused")).then(|| "Update Payment".into()),
             // (Under its name on its page: only its last days, in red, as its row says them.)
             heading: (days <= URGENT_DAYS).then(|| rental.line.as_ref().map(|line| line.words.clone())).flatten(),
         });
@@ -111,6 +220,90 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
             }
             rental.export = Some(export);
         }
+    }
+}
+
+/// An ended rental still listed past its export window: the service keeps it (at most 7 more days)
+/// only while it's still its owner's main computer, so it says that and how to hand main back, never
+/// the past day it was to be deleted. Its data can no longer be exported. `erasesAt` (optional: a
+/// service that says it) is when it's deleted anyway.
+fn say_held_as_main(rental: &mut Rental, name: &str, until: jiff::Timestamp, said: &Said) {
+    let raw = serde_json::to_value(&*rental).unwrap_or_default();
+    let erases = raw["erasesAt"].as_str().and_then(|at| at.parse::<jiff::Timestamp>().ok()).filter(|at| *at > said.now);
+    rental.line = Some(Line { words: "Ended · still your main computer".into(), short: Some("Still your main computer".into()), tone: Tone::Urgent });
+    let then = erases.map_or_else(String::new, |at| format!(" If it's still your main computer on {}, it's deleted then.", at.to_zoned(said.zone.clone()).strftime("%-d %B %Y")));
+    rental.banner = Some(Banner {
+        title: format!("Plan ended — {name} is still your main computer"),
+        deletes_at: erases.unwrap_or(until).to_string(),
+        file_name: String::new(),
+        export_label: None,
+        export_note: Some(format!("Open Kuvo on your Mac so it takes over as your main computer.{then}")),
+        resubscribe_label: None,
+        billing_label: None,
+        heading: Some("Still your main computer".into()),
+    });
+}
+
+/// A rented computer's plan as its page says it: its price, a change at renewal, when it renews
+/// and whether the licence comes with it; what needs doing about it; cancelling it (`name`: the
+/// computer's name); its size. A granted plan says its grant instead and an ended one its banner,
+/// so neither gets these.
+fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
+    let raw = serde_json::to_value(&*rental).unwrap_or_default();
+    let text = |field: &str| raw[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
+    rental.size = size(raw["cpus"].as_u64(), raw["memoryGb"].as_u64(), raw["diskGb"].as_u64());
+    rental.plan_line = None;
+    rental.notice = None;
+    rental.cancel = None;
+    if rental.state == State::Ended || rental.granted == Some(true) {
+        return;
+    }
+    let day = |iso: &str| iso.parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(said.zone.clone()).strftime("%-d %B %Y").to_string());
+    let plan = plan_id(rental);
+    let plan_name = (said.plan_name)(&plan);
+    let billing = text("billing").unwrap_or_default();
+    let title = match (said.price)(&plan, &billing) {
+        Some(price) => format!("{plan_name} · {price}"),
+        None => plan_name,
+    };
+    let mut words: Vec<String> = Vec::new();
+    let (pending_plan, pending_billing) = (text("pendingPlan"), text("pendingBilling"));
+    if pending_plan.is_some() || pending_billing.is_some() {
+        let to = (said.plan_name)(pending_plan.as_deref().unwrap_or(&plan));
+        words.push(match pending_billing {
+            Some(billing) => format!("Changes to {to}, billed {billing}, at renewal"),
+            None => format!("Changes to {to} at renewal"),
+        });
+    }
+    let renews = text("renews").and_then(|iso| day(&iso));
+    words.extend(renews.as_ref().map(|day| format!("Renews {day}")));
+    if (said.includes_licence)(&plan) {
+        words.push("includes your work licence".into());
+    }
+    let words = words.join(" · ");
+    let mut chars = words.chars();
+    let words = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    rental.plan_line = Some(PlanLine { title, words });
+    rental.notice = match text("state").as_deref() {
+        Some("renewal_failed") => Some(Notice { title: "Its renewal didn’t go through".into(), words: "Update your payment method before it’s paused.".into(), billing_label: Some("Open Billing".into()) }),
+        Some("paused") => Some(Notice { title: "It’s paused".into(), words: "Its renewal wasn’t paid. Pay it to start it again.".into(), billing_label: Some("Open Billing".into()) }),
+        Some("failed") => Some(Notice { title: "It couldn’t be made".into(), words: String::new(), billing_label: None }),
+        _ => None,
+    };
+    if text("subscriptionId").is_some() {
+        rental.cancel = Some(Cancel {
+            label: "Cancel Sandbox".into(),
+            title: format!("Cancel {name}?"),
+            message: match &renews {
+                Some(day) => format!("It keeps working until {day}, then it and everything on it are deleted."),
+                None => "It keeps working until the end of what you paid for, then it and everything on it are deleted.".into(),
+            },
+            heading: "Cancel this sandbox".into(),
+            line: match &renews {
+                Some(day) => format!("It keeps working until {day}, then it’s deleted."),
+                None => "It keeps working until the end of what you paid for, then it’s deleted.".into(),
+            },
+        });
     }
 }
 
@@ -135,8 +328,72 @@ mod tests {
             exports_here: if export_here { Ok(()) } else { Err(Some("Studio".into())) },
             resubscribe: if resubscribe { can } else { &|_| false },
             plan_name: &|plan| if plan == "pro" { "Pro".into() } else { plan.into() },
+            price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490 a year".into() } else { "$49 a month".into() }),
+            includes_licence: &|plan| plan == "pro",
             export: &|_| None,
         }
+    }
+
+    #[test]
+    fn a_rented_plan_says_its_price_renewal_and_how_to_cancel_it() {
+        let listed = |_: &str| Some("Builder".to_owned());
+        let mut ready: Rental = serde_json::from_value(serde_json::json!({
+            "id":"sbx_1","plan":"pro","billing":"monthly","state":"ready","computerKey":"key-1",
+            "pendingPlan":"max","pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_1",
+            "renews":"2026-12-28T00:00:00Z","status":"active","cpus":4,"memoryGb":8,"diskGb":80
+        })).expect("a rental");
+        say(&mut ready, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        let line = ready.plan_line.as_ref().expect("its plan");
+        assert_eq!(line.title, "Pro · $49 a month");
+        assert_eq!(line.words, "Changes to max at renewal · Renews 28 December 2026 · includes your work licence");
+        assert_eq!(ready.size.as_deref(), Some("4 CPUs · 8 GB memory · 80 GB disk"));
+        let cancel = ready.cancel.as_ref().expect("cancelled from its page");
+        assert_eq!(cancel.title, "Cancel Builder?");
+        assert!(cancel.message.contains("28 December 2026"));
+        assert!(ready.notice.is_none(), "nothing to do while it's ready");
+
+        let mut paused: Rental = serde_json::from_value(serde_json::json!({
+            "id":"sbx_2","plan":"pro","billing":"monthly","state":"paused","computerKey":null,
+            "pendingPlan":null,"pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_2","renews":null,"status":"past_due"
+        })).expect("a rental");
+        say(&mut paused, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        assert_eq!(paused.notice.as_ref().and_then(|notice| notice.billing_label.as_deref()), Some("Open Billing"));
+
+        let mut granted = rental("ready", None);
+        say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        assert!(granted.plan_line.is_none() && granted.cancel.is_none(), "a grant says its own line and has nothing to cancel");
+    }
+
+    #[test]
+    fn money_groups_thousands_as_prices_are_written() {
+        assert_eq!((money(147_000, "USD"), money(1_583, "USD"), money(100_000_000, "EUR"), money(4_900, "")), ("$1,470".into(), "$15.83".into(), "1,000,000 EUR".into(), "$49".into()));
+    }
+
+    #[test]
+    fn plans_say_their_prices_counts_and_room() {
+        let mut offer = serde_json::json!({"sales":"open","sandboxLimit":3,"plans":[
+            {"id":"starter","name":"Starter","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true},
+            {"id":"pro","name":"Pro","currency":"USD","monthlyCents":4900,"yearlyCents":49000,"units":2,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8}
+        ],"licence":{"name":"","currency":"USD","monthlyCents":900,"yearlyCents":9000}});
+        say_plans(&mut offer, Some(1));
+        assert_eq!(offer["from"], "$19 a month");
+        assert_eq!(offer["saving"], "2 months free");
+        assert_eq!(offer["room"], 2, "the account's limit less what it has");
+        let pro = &offer["plans"][1]["shown"];
+        assert_eq!((pro["monthly"]["price"].as_str(), pro["monthly"]["per"].as_str()), (Some("$49"), Some("/ month")));
+        assert_eq!(pro["monthly"]["buy"][0], "Get Pro");
+        assert_eq!(pro["monthly"]["buy"][1], "Get 2 Pro · $98/mo");
+        assert_eq!(pro["monthly"]["totals"][1], "$98 a month");
+        assert_eq!(pro["yearly"]["under"], "$40.83 a month, billed yearly");
+        assert_eq!(pro["monthly"]["buy"].as_array().map(Vec::len), Some(MOST_AT_ONCE as usize));
+        assert_eq!(pro["specs"].as_array().map(Vec::len), Some(2), "only the specs the service gives");
+        assert!(offer["plans"][0]["shown"]["size"].is_null());
+        assert_eq!(offer["licenceShown"]["name"], "Work licence");
+        assert_eq!(offer["licenceShown"]["monthlyShort"], "$9/mo");
+        let mut unknown = offer.clone();
+        unknown.as_object_mut().map(|o| o.remove("room"));
+        say_plans(&mut unknown, None);
+        assert!(unknown["room"].is_null(), "not said while what it has isn't known");
     }
 
     #[test]
@@ -151,15 +408,46 @@ mod tests {
         assert_eq!(banner.title, "Plan ended — Sandbox deletes on 20 December 2026 (12 days left)");
         assert_eq!(banner.heading, None, "its banner says it: nothing under its name");
         assert_eq!(banner.file_name, "Sandbox-export-2026-12-08.tar");
-        assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref()), (Some("Export Data"), Some("Resubscribe")));
-        say(&mut ended, &said("2026-12-18T10:00:00Z", false, false, &listed, &can));
-        assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Deletes in 2 days", Tone::Urgent)));
+        assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (Some("Export Data"), Some("Resubscribe"), None));
+        let mut unpaid = rental("ended", Some("2026-12-20T09:00:00Z"));
+        unpaid.status = serde_json::from_value(serde_json::json!("past_due")).expect("a status");
+        say(&mut unpaid, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
+        let banner = unpaid.banner.as_ref().expect("a banner");
+        assert_eq!((banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (None, Some("Update Payment")), "paying it brings it back: no Resubscribe while it's unpaid");
+        say(&mut ended, &said("2026-12-18T10:00:00Z", true, true, &listed, &can));
+        assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Ended · 2 days to export", Tone::Quiet)), "quiet before its last day");
+        say(&mut ended, &said("2026-12-19T10:00:00Z", false, false, &listed, &can));
+        assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Deletes in 1 day", Tone::Urgent)));
         let banner = ended.banner.as_ref().expect("a banner");
-        assert_eq!(banner.heading.as_deref(), Some("Deletes in 2 days"), "its last days under its name");
+        assert_eq!(banner.heading.as_deref(), Some("Deletes in 1 day"), "its last day under its name");
         assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref()), (None, None), "export only where the account is");
         assert_eq!(banner.export_note.as_deref(), Some("Export it from Studio, which holds your Kuvo Account."));
-        say(&mut ended, &said("2026-12-20T09:00:01Z", true, true, &listed, &can));
-        assert!(ended.banner.is_none() && ended.line.is_none(), "gone once its window ends");
+    }
+
+    /// Still listed past its window, the service is keeping it as its owner's main computer: it
+    /// says so and how to hand main back, never a past day, and nothing can be exported or bought.
+    #[test]
+    fn an_ended_plan_kept_as_the_main_computer_says_so_and_no_past_day() {
+        let listed = |_: &str| Some("Sandbox".to_owned());
+        let can = |_: &str| true;
+        let mut held = rental("ended", Some("2026-12-20T09:00:00Z"));
+        held.status = serde_json::from_value(serde_json::json!("canceled")).expect("a status");
+        say(&mut held, &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
+        assert_eq!(held.line.as_ref().map(|line| line.tone), Some(Tone::Urgent));
+        let banner = held.banner.as_ref().expect("a banner");
+        assert!(!banner.title.contains("20 December") && !banner.export_note.as_deref().unwrap_or_default().contains("December"), "no past day");
+        assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (None, None, None));
+        assert!(banner.export_note.as_deref().is_some_and(|note| note.contains("Mac")), "how to hand main back");
+        // A service that says when it's deleted anyway: that day, while it's still ahead.
+        let mut held: Rental = serde_json::from_value({
+            let mut raw = serde_json::to_value(&held).expect("a rental");
+            raw["erasesAt"] = serde_json::json!("2026-12-27T09:00:00Z");
+            raw
+        }).expect("a rental");
+        say(&mut held, &said("2026-12-21T10:00:00Z", true, true, &listed, &can));
+        let banner = held.banner.as_ref().expect("a banner");
+        assert!(banner.export_note.as_deref().is_some_and(|note| note.contains("27 December 2026")));
+        assert_eq!(banner.deletes_at, "2026-12-27T09:00:00Z");
     }
 
     #[test]
@@ -168,11 +456,11 @@ mod tests {
         let can = |_: &str| true;
         let exporting = |_: &str| serde_json::from_value::<Export>(serde_json::json!({"state":"exporting","words":"Exporting… 1.4 / 4.2 GB","short":"Exporting… 33%","doneBytes":1_400_000_000u64,"totalBytes":4_200_000_000u64})).ok();
         let mut ended = rental("ended", Some("2026-12-20T09:00:00Z"));
-        let mut now = said("2026-12-18T10:00:00Z", true, true, &listed, &can);
+        let mut now = said("2026-12-19T10:00:00Z", true, true, &listed, &can);
         now.export = &exporting;
         say(&mut ended, &now);
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Exporting… 33%", Tone::Urgent)));
-        assert_eq!(ended.banner.as_ref().map(|banner| banner.title.as_str()), Some("Plan ended — Sandbox deletes on 20 December 2026 (2 days left)"));
+        assert_eq!(ended.banner.as_ref().map(|banner| banner.title.as_str()), Some("Plan ended — Sandbox deletes on 20 December 2026 (1 day left)"));
         assert_eq!(ended.banner.as_ref().and_then(|banner| banner.heading.as_deref()), None, "its export is said in its banner");
     }
 

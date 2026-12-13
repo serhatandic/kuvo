@@ -123,8 +123,105 @@ fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl 
         .items_center()
         .gap(space::S1_5)
         .child(help)
+        .children(kuvo_computers(workspace, cx))
         .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, false, cx), rail_menu(None, workspace.rail_areas(), cx)))
         .children(crate::help::menu_popover(&menu))
+}
+
+/// Where the pointer is on the rail's computers-from-Kuvo button and its card, and whether the card
+/// is open (after [`CARD_DELAY`] on the button, kept for [`CARD_GRACE`] once it's on neither).
+#[derive(Default)]
+pub struct KuvoCard {
+    on_button: bool,
+    on_card: bool,
+    open: bool,
+    settle: Option<Task<()>>,
+}
+
+impl Workspace {
+    /// The pointer came onto or left the button (`button`) or the card.
+    fn kuvo_card_hovered(&mut self, button: bool, on: bool, cx: &mut Context<Workspace>) {
+        if button {
+            self.kuvo_card.on_button = on;
+        } else {
+            self.kuvo_card.on_card = on;
+        }
+        let card = &self.kuvo_card;
+        let (wait, open) = match (card.on_button || card.on_card, card.open) {
+            (true, false) => (CARD_DELAY, true),
+            (false, true) => (CARD_GRACE, false),
+            _ => {
+                self.kuvo_card.settle = None;
+                return;
+            }
+        };
+        self.kuvo_card.settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                let card = &mut this.kuvo_card;
+                if (card.on_button || card.on_card) == open {
+                    card.open = open;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens its card at once (shots).
+    pub fn open_kuvo_card(&mut self, cx: &mut Context<Workspace>) {
+        self.kuvo_card.open = true;
+        cx.notify();
+    }
+
+    /// The button pressed: Plans while it offers them, else its card, at once.
+    fn kuvo_card_pressed(&mut self, offer: bool, window: &mut Window, cx: &mut Context<Workspace>) {
+        if offer {
+            self.kuvo_card.open = false;
+            self.show_in_computers("plans", window, cx);
+        } else {
+            self.kuvo_card.open = !self.kuvo_card.open;
+            self.kuvo_card.settle = None;
+            cx.notify();
+        }
+    }
+}
+
+/// The button between Help and Settings offering computers from Kuvo, where the box rents them;
+/// it stays once one's rented. Its card opens on hover.
+fn kuvo_computers(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let rail = crate::plans::promo::rail(workspace.account().read(cx), workspace.computers_read())?;
+    let open = workspace.kuvo_card.open;
+    let offer = matches!(rail, crate::plans::promo::Rail::Offer { .. });
+    let card = open.then(|| {
+        let (plans, page) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let plans: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            plans.update(cx, |workspace, cx| {
+                workspace.kuvo_card.open = false;
+                workspace.show_in_computers("plans", window, cx);
+            })
+            .ok();
+        });
+        let page: Rc<dyn Fn(&str, &mut Window, &mut App)> = Rc::new(move |key, window, cx| {
+            page.update(cx, |workspace, cx| {
+                workspace.kuvo_card.open = false;
+                workspace.show_computer(key, None, window, cx);
+            })
+            .ok();
+        });
+        let drawn = crate::plans::promo::rail_card(&rail, plans, page, cx);
+        // (Its gap to the button is its own padding, so the pointer crosses no gap onto it.)
+        let card = div()
+            .id("rail-kuvo-computers-over")
+            .pl(space::S2)
+            .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(false, *on, cx)))
+            .child(drawn);
+        Popover::new("rail-kuvo-computers-motion", Placement::beside().align_end().flush(), card)
+    });
+    let button = crate::plans::promo::rail_button(BUTTON, open, cx)
+        .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(true, *on, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.kuvo_card_pressed(offer, window, cx)));
+    Some(div().relative().child(button).children(card).into_any_element())
 }
 
 /// The rail's menu, from a right-click on one of its areas: Hide that one, and which show.

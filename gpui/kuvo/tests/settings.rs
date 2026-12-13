@@ -230,10 +230,8 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
     click(cx, "setting-appearance");
     click(cx, "settings-computer-here");
     assert!(shown(cx, "row-search-engine"), "its last tab");
-    // Another computer's page in Computers opens its settings, at the tab open here.
-    click(cx, "rail-computers");
-    click(cx, "computer-key_devbox");
-    click(cx, "computer-settings");
+    // Another computer opens at the tab open here.
+    click(cx, "settings-computer-key_devbox");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
 }
@@ -353,7 +351,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
     assert_eq!(stand_in.seen().len(), before);
     // Add a Machine… goes to the Computers area's.
     click(cx, "settings-add-machine");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "add-machine-page"));
 }
 

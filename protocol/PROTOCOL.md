@@ -448,12 +448,21 @@ has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, 
 `delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
 label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
 `POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
-`sandbox.line` (`tone: urgent` in its last three days, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
+`sandbox.line` (`tone: urgent` in its last day, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
-account (sales open and the plan available, as a grant makes it); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. The panel's Files, file and
+account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
+`billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
+its page, in red) only in its last days and not while an export runs. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner and heading say that and how to
+hand main back (no past day, nothing to export or buy). The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
-(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one.
+(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
+`sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the
+billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`; a client draws
+them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
+words per plan (each billing's price, the line under it, the buy label and total for one to ten),
+`licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 the export as one tar, `Content-Length` its whole size, every chunk checked before the archive's end

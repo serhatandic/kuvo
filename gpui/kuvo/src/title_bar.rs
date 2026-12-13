@@ -614,7 +614,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         .child(middle)
         .children(workspace.fleet_error().map(|error| div().px(space::S3).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .child(divider())
-        .child(quiet_row("fleet-card-open", IconName::Computer, "Open Computers", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
+        .child(quiet_row("fleet-card-open", IconName::Computer, "Open in Settings", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
         .children(changelog.map(|link| quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx))))
         .into_any_element()
 }

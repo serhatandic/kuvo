@@ -43,6 +43,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
         (".sandbox.state", Some("starting")),
         (".sandbox.pendingPlan", None),
         (".sandbox.pendingBilling", None),
+        (".sandboxes[].state", Some("starting")),
+        (".sandboxes[].pendingPlan", None),
+        (".sandboxes[].pendingBilling", None),
     ];
     &[
         Lenient { route: "GET kuvo/account/availability", left_out: &[".plans"], neutral: &[] },
@@ -53,6 +56,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
                 (".subscriptions[].sandbox.state", Some("starting")),
                 (".subscriptions[].sandbox.pendingPlan", None),
                 (".subscriptions[].sandbox.pendingBilling", None),
+                (".subscriptions[].sandboxes[].state", Some("starting")),
+                (".subscriptions[].sandboxes[].pendingPlan", None),
+                (".subscriptions[].sandboxes[].pendingBilling", None),
             ],
         },
         Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
@@ -380,14 +386,19 @@ impl Account {
         cache.checked = None;
         let Some(rental) = rental_from_subscription(value) else { return };
         let mut known = cache.known.clone();
-        let Some(row) = known.rows.as_mut().and_then(|rows| rows.iter_mut().find(|row| row.subscription_id == rental.subscription_id)) else { return };
-        row.plan = rental.plan;
-        row.billing = rental.billing;
-        row.pending_plan = rental.pending_plan;
-        row.pending_billing = rental.pending_billing;
-        row.over_capacity = rental.over_capacity;
-        row.renews = rental.renews;
-        row.status = rental.status;
+        // (Its plan and billing are the subscription's: every sandbox it bills changes with it.)
+        let mut changed = false;
+        for row in known.rows.iter_mut().flatten().filter(|row| row.subscription_id == rental.subscription_id) {
+            row.plan = rental.plan;
+            row.billing = rental.billing;
+            row.pending_plan = rental.pending_plan.clone();
+            row.pending_billing = rental.pending_billing.clone();
+            row.over_capacity = rental.over_capacity;
+            row.renews = rental.renews.clone();
+            row.status = rental.status.clone();
+            changed = true;
+        }
+        if !changed { return; }
         self.remember(cache, known);
     }
 
@@ -1162,6 +1173,8 @@ impl Account {
             exports_here,
             resubscribe: &on_sale,
             plan_name: &plan_name,
+            price: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::price(available, plan, billing)),
+            includes_licence: &|plan| availability.as_ref().is_some_and(|available| available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["includesLicence"] == true))),
             export: &|id| self.exports.shown(id),
         };
         for rental in &mut rows {
@@ -1170,10 +1183,10 @@ impl Account {
         rows
     }
 
-    /// The last availability read, if there's an ended plan to say it of; read again now and then
-    /// while there is (without waiting for it).
+    /// The last availability read, if there's a rented computer to say its plan of; read again now
+    /// and then while there is (without waiting for it).
     fn availability_for(&self, rows: &[Rental]) -> Option<Value> {
-        if !rows.iter().any(|rental| rental.state == RentalState::Ended || rental.granted == Some(true)) { return None; }
+        if rows.is_empty() { return None; }
         let ended: Vec<String> = rows.iter().filter(|rental| rental.state == RentalState::Ended).map(|rental| rental.id.clone()).collect();
         let mut known = self.availability.lock().expect("availability");
         let stale = known.as_ref().is_none_or(|(at, _, was)| at.elapsed() >= Duration::from_secs(600) || *was != ended);
@@ -1197,6 +1210,16 @@ impl Account {
         known.as_ref().map(|(_, value, _)| value.clone()).filter(|value| !value.is_null())
     }
 
+    /// How many sandboxes the account rents now, where that's known: none signed out.
+    fn rented(&self, scope: &Option<String>) -> Option<u64> {
+        let cache = self.cache(scope);
+        match cache.known.signed_in {
+            Some(false) => Some(0),
+            Some(true) => cache.known.rows.as_ref().map(|rows| rows.iter().filter(|rental| rental.state != RentalState::Ended).count() as u64),
+            None => None,
+        }
+    }
+
     /// A granted subscription's sandbox gets its one line, said here as on its Computers row.
     fn say_grants(&self, value: &mut Value) {
         let availability = self.availability.lock().expect("availability").as_ref().map(|(_, value, _)| value.clone());
@@ -1206,6 +1229,9 @@ impl Account {
             let name = availability.as_ref().and_then(|available| available["plans"].as_array()?.iter().find(|p| p["id"] == plan.as_str())?["name"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
             subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(&name));
+            for sandbox in subscription["sandboxes"].as_array_mut().into_iter().flatten() {
+                sandbox["grant"] = json!(super::rental_shown::grant(&name));
+            }
         };
         match value["subscriptions"].as_array_mut() {
             Some(subscriptions) => subscriptions.iter_mut().for_each(&mut say),
@@ -1351,17 +1377,28 @@ fn is_plan_change(method: &str, path: &str) -> bool {
 /// (a main computer on a newer version passes on values this one doesn't know): then the rented
 /// computers already known stay, rather than one still paid for being forgotten.
 fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {
-    answer["subscriptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|sub| !sub["sandbox"].is_null())
-        .map(rental_from_subscription)
-        .collect()
+    let mut rentals = Vec::new();
+    for sub in answer["subscriptions"].as_array().into_iter().flatten().filter(|sub| !sub["sandbox"].is_null()) {
+        rentals.extend(rentals_of_subscription(sub)?);
+    }
+    Some(rentals)
+}
+
+/// Every sandbox a subscription bills (`sandboxes`: one checkout can buy several), or its one
+/// `sandbox` from a service before that.
+fn rentals_of_subscription(sub: &Value) -> Option<Vec<Rental>> {
+    match sub["sandboxes"].as_array().filter(|listed| !listed.is_empty()) {
+        Some(listed) => listed.iter().map(|sandbox| rental_of(sub, sandbox)).collect(),
+        None => Some(vec![rental_from_subscription(sub)?]),
+    }
 }
 
 fn rental_from_subscription(sub: &Value) -> Option<Rental> {
-    let mut rental = sub["sandbox"].as_object()?.clone();
+    rental_of(sub, &sub["sandbox"])
+}
+
+fn rental_of(sub: &Value, sandbox: &Value) -> Option<Rental> {
+    let mut rental = sandbox.as_object()?.clone();
     rental.insert("subscriptionId".into(), sub["id"].clone());
     rental.insert("renews".into(), sub["periodEnd"].clone());
     rental.insert("status".into(), sub["status"].clone());
@@ -1424,6 +1461,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             if answer.status == 200 && call.request.path == "kuvo/account/availability" && (account.setup)() == scope {
                 account.remember_availability(answer.value.clone());
             }
+            let rented = (call.request.path == "kuvo/account/availability").then(|| account.rented(&scope)).flatten();
             if answer.status < 400 {
                 account.rentals();
             }
@@ -1431,6 +1469,9 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || is_plan_change(R::ROUTE.method, &call.request.path)
                 || call.request.path.ends_with("/cancel")) {
                 account.say_grants(&mut answer.value);
+            }
+            if answer.status == 200 && call.request.path == "kuvo/account/availability" {
+                super::rental_shown::say_plans(&mut answer.value, rented);
             }
             Ok(RouteReply::forwarded(answer.reply()))
         }
@@ -1647,6 +1688,15 @@ mod tests {
         let licence = json!({"id":"sub_4","kind":"licence","status":"active","billing":"monthly","periodEnd":null,"sandbox":null});
         let read = rentals_from(&json!({"subscriptions":[subscription("sub_3", "max", "ready"), licence]})).expect("read");
         assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_3"]);
+        // One checkout bought several: every sandbox the subscription bills is a rented computer.
+        let mut several = subscription("sub_5", "pro", "ready");
+        let second = json!({"id":"sb_sub_5b","plan":"pro","billing":"monthly","state":"zone-9","pendingPlan":null,"pendingBilling":null,"overCapacity":false});
+        several["sandboxes"] = json!([several["sandbox"].clone(), second]);
+        let shown = conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[several]})).expect("shown");
+        let read = rentals_from(&shown).expect("read");
+        assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_5", "sb_sub_5b"]);
+        let second = serde_json::to_value(&read[1]).expect("a rental");
+        assert_eq!((second["subscriptionId"].as_str(), second["state"].as_str()), (Some("sub_5"), Some("starting")), "billed by the one subscription; a state it doesn't know is getting ready");
         // Elsewhere values stay a closed set: a checkout in a state the box doesn't know is refused.
         assert_eq!(conform("GET", "kuvo/account/holds/checkout-1", json!({"id":"checkout-1","state":"refunded"})), None);
         // And a missing field or a state of another type is a broken answer.

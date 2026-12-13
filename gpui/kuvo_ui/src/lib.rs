@@ -37,6 +37,7 @@ pub mod segmented;
 pub mod selection;
 pub mod small;
 pub mod state;
+pub mod stepper;
 pub mod tabs;
 pub mod text_field;
 pub mod theme;
@@ -67,8 +68,9 @@ pub use picture::{PictureSource, Pictures, picture};
 pub use small::{Chip, ChipTone, LoadingLabel, QuoteChip};
 pub use tabs::{Tab, UnderlineTabs};
 pub use state::CouldntLoad;
+pub use stepper::Stepper;
 pub use text_field::{Pasted, TextField, TextFieldEvent};
-pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
+pub use theme::{ActiveTheme, Appearance, Display, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 
 /// Binds the keys the blocks use (text editing, menus). Call once at start-up.
 pub fn bind_keys(cx: &mut gpui::App) {

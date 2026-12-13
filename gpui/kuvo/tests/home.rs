@@ -95,7 +95,7 @@ fn computers_shows_a_quiet_pairing_check_then_the_boxs_readd_action(cx: &mut Tes
             let mut switching = workspace.switching().cloned().expect("the switcher's computers");
             switching.pairing = state;
             workspace.set_switching(Some(switching), cx);
-            workspace.show_area(kuvo::area::Area::Computers, window, cx);
+            workspace.show_in_computers("this", window, cx);
         });
         cx.run_until_parked();
     };
@@ -106,7 +106,7 @@ fn computers_shows_a_quiet_pairing_check_then_the_boxs_readd_action(cx: &mut Tes
     assert!(!shown(cx, "pairing-check"));
     let body = br#"{"reason":"pairing-readd","title":"Title from the box","message":"Message from the box","action":{"label":"Pair Again","route":"kuvo/devices/pair"}}"#;
     show(Pairing::Readd(Refusal::from_answer(409, body)), cx);
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
     assert_eq!(page.read_with(cx, |page, _| page.said("notice-pairing")), Some(("Title from the box".into(), "Message from the box".into())));
     assert!(shown(cx, "notice-pairing"));
     assert!(shown(cx, "notice-pairing-action"));
@@ -127,10 +127,10 @@ fn when_this_apps_computer_was_blocked_the_boxs_words_show_whole_on_computers(cx
         let mut switching = workspace.switching().cloned().expect("the switcher's computers");
         switching.pairing = kuvo_box::boxes::Pairing::Refused(words.into());
         workspace.set_switching(Some(switching), cx);
-        workspace.show_area(kuvo::area::Area::Computers, window, cx);
+        workspace.show_in_computers("this", window, cx);
     });
     cx.run_until_parked();
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
     assert_eq!(page.read_with(cx, |page, _| page.said("notice-pairing")), Some(("This app doesn’t reach your other computers yet".to_owned(), words.to_owned())));
     assert!(shown(cx, "notice-pairing"));
 }

@@ -71,19 +71,10 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
         assert!(says(cx, mark, words), "{mark} says “{words}” on hover");
     }
 
-    click(cx, "rail-computers");
-    for (mark, words) in [
-        ("computer-dot-this", "Connected"),
-        ("computer-dot-key_studio", "Offline"),
-        ("computer-dot-key_devbox", "Connected"),
-    ] {
-        assert!(says(cx, mark, words), "{mark} says “{words}” on hover");
-    }
-
+    // A computer's mark in Settings is said in words beside it, and only where it isn't fine.
     click(cx, "rail-settings");
-    for (mark, words) in [("settings-computer-here-dot", "Connected"), ("settings-computer-key_studio-dot", "Offline")] {
-        assert!(says(cx, mark, words), "{mark} says “{words}” on hover");
-    }
+    assert!(bounds(cx, "settings-computer-key_studio-standing").is_some() && bounds(cx, "settings-computer-key_studio-dot").is_some());
+    assert!(bounds(cx, "settings-computer-here-dot").is_none());
 }
 
 /// A new label's colours are named on hover: the swatch alone is only a colour.
