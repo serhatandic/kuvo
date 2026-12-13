@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The Browser now streams changes from Chrome at your display’s resolution on the same computer.
 - Storage shows the size of deleted browser downloads. You can undo cleanup for 7 days.
 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.

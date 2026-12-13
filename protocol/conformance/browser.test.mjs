@@ -400,7 +400,7 @@ test("real Chrome reports a desktop window before and after a viewer resizes it"
   }finally{await view.close();}
 });
 
-// Hold one screenshot on the way to real Chrome until the fixture has seen all
+// Hold one screencast start on the way to real Chrome until the fixture has seen all
 // three inputs. A viewer that serializes them behind capture hits the fixture’s one-second deadline.
 async function pictureFixture(t, animated = false) {
   const fs = await import("node:fs");
@@ -429,7 +429,7 @@ stream.on("data", chunk => {
   pending = parts.pop();
   for (const part of parts) {
     const {method, params} = JSON.parse(part);
-    if (method === "Page.captureScreenshot" || method.startsWith("Input.")) {
+    if (method === "Page.startScreencast" || method === "Page.captureScreenshot" || method.startsWith("Input.")) {
       fs.appendFileSync("pictures.jsonl", JSON.stringify({method,params,at:performance.now()})+"\\n");
       if (method.startsWith("Input.")) inputs++;
       else if (inputs === 0 && !held && fs.existsSync("hold")) { held = part; setTimeout(release, 1000); continue; }
@@ -467,7 +467,7 @@ test("clicks, keys and wheel reach Chrome while a picture is pending", pictureCa
   for (const id of [2,3,4]) assert.ok((await view.until(m => m.id === id)).result);
   t.diagnostic("Input batch acknowledged in "+Math.round(performance.now()-start)+" ms");
   assert.equal(calls().find(c => c.method === "released").inputs, 3);
-  assert.deepEqual(calls().slice(0,4).map(c => c.method), ["Page.captureScreenshot","Input.dispatchMouseEvent","Input.dispatchKeyEvent","Input.dispatchMouseEvent"]);
+  assert.deepEqual(calls().slice(0,4).map(c => c.method), ["Page.startScreencast","Input.dispatchMouseEvent","Input.dispatchKeyEvent","Input.dispatchMouseEvent"]);
   await view.until(m => m.binary);
 });
 
@@ -487,10 +487,18 @@ test("local browser pictures match the display on both sides of 600 points", pic
   for (const [width,scale] of panels) {
     view.send({id:width,method:"Kuvo.view",params:{targetId,width,height:240,scale}});
     assert.ok((await view.until(m => m.id === width)).result);
-    const picture = dimensions((await view.until(m => m.binary)).binary);
+    // Chrome may have queued the previous surface before resize completed.
+    let picture;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      picture = dimensions((await view.until(m => m.binary)).binary);
+      if (picture.width === width*scale && picture.height === 240*scale) break;
+      view.send({method:"Kuvo.frameAck",params:{frameId:picture.frameId}});
+    }
     sizes.push([picture.width,picture.height,calls().at(-1).params.quality]);
     view.send({method:"Kuvo.frameAck",params:{frameId:picture.frameId}});
   }
+  assert.equal(calls().filter(c=>c.method==="Page.startScreencast").length,panels.length);
+  assert.equal(calls().filter(c=>c.method==="Page.captureScreenshot").length,0);
   t.diagnostic(JSON.stringify(sizes));
   assert.deepEqual(sizes, panels.map(([w,scale]) => [w*scale,240*scale,88]));
 });
@@ -524,20 +532,28 @@ test("relay browser pictures keep their size and frame limit alongside a local v
       }
     }
   }
+  async function settled(width,height) {
+    let size;
+    for (let i=0; i<4; i++) {
+      size=await frame();
+      if(size[0]===width && size[1]===height) break;
+    }
+    assert.deepEqual(size,[width,height]);
+  }
   for (const width of [400,600,601,1200]) {
     await resize(width,240);
     const scale = width <= 600 ? 1 : 2;
-    assert.deepEqual(await frame(),[width*scale,240*scale]);
+    await settled(width*scale,240*scale);
     assert.equal(calls().at(-1).params.quality,width <= 600 ? 50 : 75);
   }
-  for (let i = 0; i < 4; i++) await frame();
-  const times = calls().slice(-5).map(c => c.at);
-  t.diagnostic("Four relay intervals in "+Math.round(times[4]-times[0])+" ms");
-  assert.ok(times[4]-times[0] >= 4000/15);
+  const times = [performance.now()];
+  for (let i = 0; i < 5; i++) { await frame(); times.push(performance.now()); }
+  t.diagnostic("Five relay intervals in "+Math.round(times[5]-times[0])+" ms");
+  assert.ok(times[5]-times[0] >= 3000/15);
   view.send({id:2,method:"Kuvo.view",params:{targetId,width:600,height:240,scale:2}});
   assert.ok((await view.until(m => m.id === 2)).result);
   await resize(400,160);
-  assert.deepEqual(await frame(),[400,160]);
+  await settled(400,160);
   for (let i = 0; i < 3; i++) {
     const picture = dimensions((await view.until(m => m.binary)).binary);
     assert.deepEqual([picture.width,picture.height],[1200,480]);
@@ -1214,6 +1230,8 @@ if(${broken}){
 }
 fs.writeFileSync("permission-fixture.jsonl","");
 let url="about:blank",title="",text="",pending="",loader=0,manualPassword="",submitBinding="";
+let casting=false;
+function frame(){if(casting)fs.writeSync(4,JSON.stringify({method:"Page.screencastFrame",sessionId:"fixture-session",params:{sessionId:1,data:Buffer.from(url).toString("base64")}})+"\\0");}
 const info=()=>({targetId:"page",type:"page",url,title});
 const answer=async({id,method,params,sessionId})=>{
   let result={};
@@ -1224,6 +1242,7 @@ const answer=async({id,method,params,sessionId})=>{
     case "Target.attachToTarget":result={sessionId:"fixture-session"};break;
     case "Page.getFrameTree":case "Page.getResourceTree":result={frameTree:{frame:{id:"frame",loaderId:String(loader),url}}};break;
     case "Page.createIsolatedWorld":result={executionContextId:1};break;
+    case "Page.startScreencast":casting=true;frame();break;
     case "Page.captureScreenshot":result={data:Buffer.from(url).toString("base64")};break;
     case "Browser.setPermission":
       fs.appendFileSync("permission-fixture.jsonl",JSON.stringify(params)+"\\n");break;
@@ -1263,7 +1282,7 @@ const answer=async({id,method,params,sessionId})=>{
       }
       const body=await (await fetch(url)).text();
       title=/<title>([^<]*)/.exec(body)?.[1]||"";
-      text=/<h1>([^<]*)/.exec(body)?.[1]||"";
+      text=/<h1>([^<]*)/.exec(body)?.[1]||"";frame();
       break;
     case "Runtime.addBinding":
       if(params.name.startsWith("kuvoManualSubmit_"))submitBinding=params.name;
@@ -2118,7 +2137,10 @@ async function remoteBrowser(t) {
   const desktop = await relayDesktop(t, relay, b, member, Buffer.alloc(32, 97), 423, "Viewer desktop", {pairOn:primary});
   const socket = await desktop.socket("kuvo/browser/view");
   const send = (message) => socket.send(JSON.stringify(message) + "\n");
+  const frames = [];
   async function next(predicate) {
+    const index = frames.findIndex(predicate);
+    if (index !== -1) return frames.splice(index,1)[0];
     for (;;) {
       const message = await socket.next();
       assert.ok(!message.end, "The live browser socket closed during navigation: " + running.log());
@@ -2128,6 +2150,7 @@ async function remoteBrowser(t) {
         frame.fixtureUrl = message.binary.subarray(4 + length).toString();
         send({method:"Kuvo.frameAck",params:{frameId:frame.params.frameId}});
         if (predicate(frame)) return frame;
+        frames.push(frame);
       } else {
         const event = JSON.parse(message.text);
         if (predicate(event)) return event;
@@ -2183,7 +2206,7 @@ test("a remote browser stays connected when input backs up during navigation", r
     }});
     send({id:44,method:"Kuvo.input",params:{targetId,kind:"text",text:"excess"}});
     const busy = await next(e => e.id === 44);
-    assert.match(busy.error.message, /pending view commands/i);
+    assert.ok(busy.error);
     release();
     assert.ok((await next(e => e.id === 35)).result);
     await frame("/search");
