@@ -45,7 +45,8 @@ createInterface({ input: process.stdin })
 const starting = setTimeout(() => { console.error("The two computers didn't start within 3 minutes."); end(1); }, 180_000);
 
 try {
-  const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true });
+  // As on the real relay, a restart tells the app to drop its session with the old process.
+  const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true, presenceEvents: true });
   const chrome = process.env.KUVO_TEST_CHROME_BUILD;
   // (A shell with no profile to ask questions, whoever runs the tests.)
   const capture = process.env.KUVO_TEST_ANALYTICS_URL;
