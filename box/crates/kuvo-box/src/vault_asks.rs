@@ -76,7 +76,7 @@ impl ExternalAsks for VaultAsks {
                         card: ExternalCard::Vault(ask.card),
                     })
                     .chain(self.resets.cards(sessions))
-                    .chain(self.browser.passkey_cards(sessions))
+                    .chain(self.browser.session_cards(sessions))
                     .collect()
             })
         })
@@ -87,7 +87,7 @@ impl ExternalAsks for VaultAsks {
             if answer.kind == ExternalAskKind::Browser {
                 return self
                     .browser
-                    .answer_passkey(answer.session, answer.id, answer.decision)
+                    .answer_card(answer.session, answer.id, answer.decision, answer.sign_in)
                     .then_some(())
                     .ok_or_else(|| {
                         Refusal::new(
@@ -177,7 +177,7 @@ fn joined(
                 kind: ExternalAskKind::Vault,
             })
             .chain(resets.iter().cloned())
-            .chain(browser.passkey_waiting())
+            .chain(browser.card_waiting())
             .collect(),
     )
 }

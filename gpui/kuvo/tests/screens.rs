@@ -879,6 +879,37 @@ fn close_question(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn browser_sign_in_on_another_computer_never_restores_private_answers(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let viewer = StandIn::at(Replies::Never, NOW);
+    let stand_in = viewer.peer_box("key_devbox").unwrap();
+    stand_in.set_asks("ses_cms", vec![json!({
+        "kind":"browser","id":"browser_x","session":"ses_cms","title":"x.com",
+        "questions":[{"key":"password","question":"Password","masked":true,
+            "multiple":false,"required":true,"custom":true}]
+    })]);
+    let follow = BoxClient::new(viewer.clone()).follow_peer_asks("ses_cms", "key_devbox");
+    let Some(kuvo_box::follow::Followed::Now(shown)) = follow.next_blocking() else { panic!() };
+    assert_eq!(shown.asks[0].id(), "browser_x");
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/browser_x");
+    let (_, first) = open_question(cx, folder.path(), &stand_in, Some("key_devbox"));
+    assert!(bounds(first, "ask-card").is_some());
+    click(first, "ask-words");
+    first.simulate_input("discard");
+    close_question(first);
+    let (_, again) = open_question(cx, folder.path(), &stand_in, Some("key_devbox"));
+    click(again, "ask-answer");
+    assert!(answers().is_empty());
+    click(again, "ask-words");
+    again.simulate_input("fixture");
+    click(again, "ask-answer");
+    assert_eq!(answers()[0].body, Some(json!({"answers":{"password":"fixture"}})));
+    assert!(viewer.seen_at("POST", "kuvo/sessions/ses_cms/asks/browser_x").is_empty());
+    let Some(kuvo_box::follow::Followed::Now(done)) = follow.next_blocking() else { panic!() };
+    assert!(done.asks.is_empty());
+}
+
+#[gpui::test]
 fn question_drafts_restore_editable_words_but_never_send_or_reuse_an_answer(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let stand_in = StandIn::at(Replies::Never, NOW);
