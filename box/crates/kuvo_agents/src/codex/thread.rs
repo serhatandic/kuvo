@@ -359,6 +359,7 @@ struct Active {
     stopping: bool,
     stopped_asking: bool,
     problem: Option<String>,
+    billing: Option<TurnError>,
     limit: Option<Limit>,
     took_prompt: bool,
     /// The instructions said ahead of its message, kept as told once it took it.
@@ -565,6 +566,14 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
         delivery: Delivery::Live,
         event,
     }
+}
+
+fn billing(error: &Value) -> Option<TurnError> {
+    let info = &error["codexErrorInfo"];
+    let status = info["httpConnectionFailed"]["httpStatusCode"].as_u64()
+        .or_else(|| error["httpStatusCode"].as_u64())
+        .and_then(|status| u16::try_from(status).ok());
+    TurnError::billing(info.as_str(), status, error["message"].as_str().unwrap_or_default())
 }
 
 fn failure(message: impl Into<String>) -> TurnError {
@@ -1120,6 +1129,7 @@ impl Actor {
             replay_cards: HashSet::new(),
             stopping: false,
             stopped_asking: false,
+            billing: None,
             problem: None,
             limit: None,
             took_prompt: false,
@@ -1420,6 +1430,7 @@ impl Actor {
             routine: note.state.as_ref().is_some_and(|s| s["openCards"].is_array()),
             stopping: false,
             stopped_asking: false,
+            billing: None,
             problem: None,
             limit: None,
             took_prompt: true,
@@ -2539,6 +2550,7 @@ impl Actor {
                     return Ok(());
                 }
                 if !retrying {
+                    active.billing = billing(error);
                     active.problem = error["additionalDetails"]
                         .as_str()
                         .or(message)
@@ -2592,7 +2604,11 @@ impl Actor {
             _ => None,
         };
         let message = error["message"].as_str().map(str::to_owned);
-        let outcome = if let Some(limit) = limit.filter(|_| !active.stopping) {
+        let outcome = if status == "failed" && !active.stopping
+            && let Some(refusal) = billing(error).or_else(|| active.billing.take())
+        {
+            Outcome::Failed(refusal)
+        } else if let Some(limit) = limit.filter(|_| !active.stopping) {
             let message = active
                 .problem
                 .clone()

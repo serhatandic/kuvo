@@ -378,7 +378,7 @@ impl Ended {
                 None => Outcome::Interrupted,
             },
             Self::Failed(mut error) => {
-                if error.limit.is_none() {
+                if error.limit.is_none() && error.kind != kuvo_store::plan_refusal::KIND {
                     error.limit = limit;
                 }
                 Outcome::Failed(error)
@@ -506,15 +506,17 @@ fn context(tokens: &Value) -> Option<u64> {
 }
 
 pub(super) fn error(error: &Value, kind: &str) -> TurnError {
+    let status = error["status"].as_u64().and_then(|value| u16::try_from(value).ok());
+    if let Some(error) = TurnError::billing(error["type"].as_str(), status, error["message"].as_str().unwrap_or_default()) {
+        return error;
+    }
     TurnError {
         kind: error["type"].as_str().unwrap_or(kind).to_owned(),
         message: error["message"]
             .as_str()
             .unwrap_or("OpenCode stopped with an error.")
             .to_owned(),
-        status: error["status"]
-            .as_u64()
-            .and_then(|status| u16::try_from(status).ok()),
+        status,
         limit: limit_of(error),
     }
 }

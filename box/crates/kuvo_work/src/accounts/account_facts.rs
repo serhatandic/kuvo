@@ -14,6 +14,24 @@ use super::providers::offered;
 const AGENT_DUPLICATES: &[&str] = &["claude-agent"];
 const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigravity", "opencode"];
 
+/// A working sign-in can still be refused by its plan. Keep its identity
+/// and sign-in methods, but surface Sign In Again beside the warning.
+pub(super) fn describe_on(run: &std::path::Path, listed: &[Value], agents: bool, ended: &Map<String, Value>, computer: &str, ended_subscriptions: &BTreeSet<String>) -> Vec<(Value, Value)> {
+    let mut rows = describe(listed, agents, ended, computer, ended_subscriptions);
+    for (account, facts) in &mut rows {
+        if facts["state"] == "signedIn" && account["metadata"]["unchecked"] != true
+            && facts["id"].as_str().is_some_and(|provider| kuvo_store::plan_refusal::active(run, provider))
+        {
+            facts["state"] = Standing::Problem.name().into();
+            facts["line"] = match account["metadata"]["accountShortName"].as_str() {
+                Some(who) if !who.is_empty() => format!("Plan inactive · {who}").into(),
+                _ => "Plan inactive".into(),
+            };
+        }
+    }
+    rows
+}
+
 /// What each listed account is to Accounts, with its facts: `(account, facts)`, in their order.
 /// `agents`: the coding agents' accounts. `computer`: this box's computer, as named in a sentence.
 /// `ended`: the saved sign-in the box saw end, by account. `ended_subscriptions`: the accounts
@@ -624,6 +642,23 @@ mod tests {
 
     fn vectors() -> Value {
         serde_json::from_str(include_str!("../../../../../protocol/vectors/sign-in.json")).unwrap()
+    }
+
+    #[test]
+    fn a_plan_refusal_follows_only_its_account_until_cleared() {
+        let run = tempfile::tempdir().unwrap();
+        let account = |id| json!({"id":id, "name":"Claude Code", "methods":[{"type":"oauth","id":"browser"}],
+            "connections":[{"type":"agent","method":"oauth","status":{"status":"connected"}}],
+            "metadata":{"source":"agent","agent":"claude","installed":true,"remoteSignIn":true}});
+        let listed = [account("claude-code"), account("claude-code@5e9389de")];
+        let read = || describe_on(run.path(), &listed, true, &Default::default(), "hetzner", &BTreeSet::new());
+        kuvo_store::plan_refusal::set(run.path(), "claude-code", true);
+        let rows = read();
+        assert_eq!(rows[0].1["state"], "problem");
+        assert_eq!(rows[0].1["actions"][0]["id"], "signInAgain");
+        assert_eq!(rows[1].1["state"], "signedIn");
+        kuvo_store::plan_refusal::set(run.path(), "claude-code", false);
+        assert_eq!(read()[0].1["state"], "signedIn");
     }
 
     #[test]

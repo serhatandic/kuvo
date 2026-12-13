@@ -331,8 +331,9 @@ impl Active {
 }
 
 /// A turn that ends before its prompt is sent, failed with `error`'s words.
-async fn unsent(sink: &dyn TurnSink, error: impl ToString) -> io::Result<()> {
-    let outcome = Outcome::Failed(failure(error.to_string()));
+async fn unsent(sink: &dyn TurnSink, error: io::Error) -> io::Result<()> {
+    let outcome = Outcome::Failed(error.get_ref().and_then(|cause| cause.downcast_ref::<TurnError>())
+        .cloned().unwrap_or_else(|| failure(error.to_string())));
     let result = TurnResult {
         outcome,
         took_prompt: false,
@@ -443,6 +444,14 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
         delivery: Delivery::Live,
         event,
     }
+}
+
+fn billing(error: &RpcError) -> Option<TurnError> {
+    let data = error.data.as_ref().unwrap_or(&Value::Null);
+    let status = data["status"].as_u64().and_then(|value| u16::try_from(value).ok())
+        .or_else(|| u16::try_from(error.code).ok());
+    let code = data["code"].as_str().or_else(|| data["type"].as_str());
+    TurnError::billing(code, status, data["message"].as_str().unwrap_or(&error.message))
 }
 
 fn failure(message: impl Into<String>) -> TurnError {
@@ -799,12 +808,16 @@ impl Actor {
             .await;
         let answer = match answer {
             Ok(answer) => answer,
-            Err(Failure::Refused(error)) if error.code == -32000 => {
-                self.shared.opened(process, &self.session, None, false);
-                return Err(auth_needed());
-            }
             Err(failed) => {
                 self.shared.opened(process, &self.session, None, false);
+                if let Failure::Refused(error) = &failed {
+                    if let Some(refusal) = billing(error) {
+                        return Err(io::Error::other(refusal));
+                    }
+                    if error.code == -32000 {
+                        return Err(auth_needed());
+                    }
+                }
                 return Err(self.shared.failed(process, failed));
             }
         };
@@ -1973,7 +1986,9 @@ impl Actor {
                     .unwrap_or(&error.message)
                     .to_owned();
                 let lower = words.to_ascii_lowercase();
-                if error.code == -32003 || LIMIT_WORDS.iter().any(|limit| lower.contains(limit)) {
+                if let Some(error) = billing(&error) {
+                    Outcome::Failed(error)
+                } else if error.code == -32003 || LIMIT_WORDS.iter().any(|limit| lower.contains(limit)) {
                     self.limited(Some(words))
                 } else {
                     Outcome::Failed(failure(words))

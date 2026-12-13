@@ -17,6 +17,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 /// Follows every account on `roster` until the agents stop.
 pub(crate) async fn follow(
+    run: std::path::PathBuf,
     mut roster: watch::Receiver<Arc<Roster>>,
     feed: Feed,
 ) {
@@ -25,7 +26,7 @@ pub(crate) async fn follow(
         for entry in roster.borrow_and_update().all().iter().filter(|entry| !entry.account.pending_sign_in) {
             let files = entry.agent.sign_in_files();
             if !files.is_empty() {
-                accounts.spawn(account(entry.clone(), files, feed.clone()));
+                accounts.spawn(account(run.clone(), entry.clone(), files, feed.clone()));
             }
         }
         if roster.changed().await.is_err() {
@@ -57,6 +58,7 @@ impl Seen {
 }
 
 async fn account(
+    run: std::path::PathBuf,
     entry: Entry,
     files: Vec<std::path::PathBuf>,
     feed: Feed,
@@ -75,6 +77,12 @@ async fn account(
         };
         if seen.as_ref() == Some(&now) {
             continue;
+        }
+        // Only a confirmed new sign-in, never a changed plan label or token refresh.
+        if now.signed_in && !now.ended && seen.as_ref().is_some_and(|old| {
+            !old.signed_in || old.ended || matches!((&old.identity, &now.identity), (Some(a), Some(b)) if a != b)
+        }) {
+            kuvo_store::plan_refusal::set(&run, &provider.to_string(), false);
         }
         seen = Some(now);
         entry.credentials_changed().await;

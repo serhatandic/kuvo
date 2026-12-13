@@ -17,6 +17,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::asks::Asks;
+use kuvo_box::messages::StopAction;
+use crate::settings::sign_in::{SignIn, Closed};
 use kuvo_box::queue::{Item, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
@@ -195,6 +197,7 @@ pub struct ConversationView {
     client: BoxClient,
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
+    account_sheet: Option<(Entity<SignIn>, Subscription)>,
     live: bool,
     _queue_follow: Option<Follow<Followed<Queue>>>,
     tasks: Vec<Task<()>>,
@@ -359,6 +362,7 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
+            account_sheet: None,
             live,
             _queue_follow: None,
             tasks: Vec::new(),
@@ -2689,6 +2693,25 @@ impl Render for ConversationView {
                 let this = list_view.read(cx);
                 let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
                 let own = match entry {
+                    Entry::TurnEnd { id, line, actions, .. } if !actions.is_empty() => {
+                        let mut notice = kuvo_ui::Notice::inline(SharedString::from(format!("stop-{id}")), Tone::Error, line.clone());
+                        if this.problem.is_none() && this.away.is_none() {
+                            let buttons = actions.iter().enumerate().map(|(index, action)| {
+                                let label = match action {
+                                    StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } => label,
+                                };
+                                let (view, action) = (list_view.downgrade(), action.clone());
+                                let key = format!("continue-{id}-{index}");
+                                let button = Button::new(SharedString::from(key.clone()), label.clone())
+                                    .size(ButtonSize::Small).on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| this.continue_on(&action, cx)).ok();
+                                    });
+                                div().debug_selector(move || key.into()).child(button)
+                            });
+                            notice = notice.below(div().flex().flex_wrap().gap(space::S2).children(buttons));
+                        }
+                        notice.into_any_element()
+                    }
                     Entry::Earlier => this.earlier_row(&list_view, cx),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
                     Entry::Outgoing { id, waits: true, .. } => this.waiting_actions(id, &list_view),
@@ -2830,12 +2853,40 @@ impl Render for ConversationView {
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
             .child(div().relative().flex_1().min_h_0().child(chat))
+            .children(self.account_sheet.as_ref().map(|(sheet, _)| {
+                let close = sheet.clone();
+                crate::settings::page::sheet(sheet.clone().into_any_element(), move |_, cx| close.update(cx, |sheet, cx| sheet.close(cx)), cx)
+            }))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }
 
 impl ConversationView {
+    fn continue_on(&mut self, action: &StopAction, cx: &mut Context<Self>) {
+        match action {
+            StopAction::UseModel { model, .. } => self.composer.update(cx, |composer, cx| composer.pick(model.clone(), cx)),
+            StopAction::SignInAgain { account, name, label, side } => {
+                use kuvo_box::accounts::Side;
+                let side = match side.as_str() {
+                    "agents" => Side::Agents,
+                    "engine" => Side::Engine,
+                    _ => return,
+                };
+                // The conversation's client already targets the computer running this turn.
+                let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, side, account, name, cx).sheet_title(label.clone()));
+                let closed = cx.subscribe(&sheet, |this, _, _: &Closed, cx| {
+                    this.account_sheet = None;
+                    this.composer.update(cx, |composer, cx| composer.read_models(cx));
+                    cx.notify();
+                });
+                sheet.update(cx, |sheet, cx| sheet.start(cx));
+                self.account_sheet = Some((sheet, closed));
+                cx.notify();
+            }
+        }
+    }
+
     /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
     /// words, with Export Data where this app can export it.
     fn ended_banner(&self) -> Option<AnyElement> {

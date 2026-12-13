@@ -235,10 +235,19 @@ pub struct News {
     pub group: Option<String>,
 }
 
+/// Ways to continue on the computer that ran the turn.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "id", rename_all = "camelCase")]
+pub enum StopAction {
+    SignInAgain { label: String, account: String, name: String, side: String },
+    UseModel { label: String, model: crate::typed::ModelRef },
+}
+
 /// A turn's end, as its box words it (#5615): its line (none where it shows nothing) and its tone
 /// (`danger`, `quiet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnEnd {
+    pub actions: Vec<StopAction>,
     pub line: Option<String>,
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise
@@ -598,6 +607,8 @@ impl<'de> Deserialize<'de> for Message {
                     outcome: raw.get("outcome").and_then(Value::as_str).unwrap_or("").to_owned(),
                     // (A box that words it says `line` always: `null` where it shows nothing.)
                     end: raw.get("line").map(|line| TurnEnd {
+                        actions: raw.pointer("/metadata/kuvo/stop/actions").and_then(Value::as_array)
+                            .into_iter().flatten().filter_map(|a| serde_json::from_value(a.clone()).ok()).collect(),
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
                         limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),

@@ -85,6 +85,7 @@ pub(crate) struct Projection {
     problem: Option<String>,
     limit: Option<Limit>,
     sign_in_turned_away: bool,
+    api_error: Option<String>,
     synthetic: u64,
 }
 
@@ -174,6 +175,14 @@ impl Projection {
         self.context_model.as_deref()
     }
 
+    /// If the process exited before its result, the last assistant error
+    /// still takes precedence over the diagnostic on stderr.
+    pub(super) fn billing(&self, status: Option<u16>, words: &str) -> Option<TurnError> {
+        let code = self.api_error.as_deref();
+        TurnError::billing(code, status, words)
+            .or_else(|| TurnError::billing(code, status, self.problem.as_deref()?))
+    }
+
     pub fn failure(&self, frame: &Value) -> Option<TurnError> {
         let succeeded =
             frame["subtype"] == "success" && frame["is_error"] != true && !self.compact_failed;
@@ -190,6 +199,14 @@ impl Projection {
         let status = frame["api_error_status"]
             .as_u64()
             .and_then(|value| u16::try_from(value).ok());
+        if let Some(error) = TurnError::billing(frame["error"].as_str(), status, "")
+            .or_else(|| self.billing(status, text))
+            .or_else(|| frame["errors"].as_array()?.iter().find_map(|entry| {
+                TurnError::billing(entry["type"].as_str().or(self.api_error.as_deref()), status, entry.as_str().unwrap_or_default())
+            }))
+        {
+            return Some(error);
+        }
         let at = kuvo_store::now_ms().max(0) as u64;
         let printed = |text: &str| kuvo_store::time_labels::printed_claude_reset(text, at, jiff::tz::TimeZone::system());
         let shown = printed(text).or_else(|| {
@@ -382,6 +399,7 @@ impl Projection {
                 window: None,
             });
         }
+        self.api_error = error.map(str::to_owned);
         match error {
             Some("authentication_failed") => {
                 self.problem = Some(SIGN_IN_TURNED_AWAY.into());
@@ -1173,6 +1191,24 @@ pub(super) fn heard_windows(info: &Value) -> Vec<LimitWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn billing_refusals_survive_projection_without_becoming_usage_limits() {
+        let mut turn = Projection::default();
+        turn.assistant(&json!({"error":"billing_error","message":{"content":[]}}), &mut Vec::new());
+        assert_eq!(turn.billing(None, "").unwrap().kind, "provider.billing");
+        let limited = Projection::default().failure(&json!({"is_error":true,"api_error_status":429,"result":"payment is past due"})).unwrap();
+        assert_eq!(limited.kind, "limit");
+        for (projection, result) in [
+            (turn, json!({"is_error":true,"result":"opaque"})),
+            (Projection::default(), json!({"is_error":true,"api_error_status":402})),
+            (Projection::default(), json!({"is_error":true,"result":"Claude Code can't use your Claude subscription, usually because a payment is past due"})),
+        ] {
+            let error = projection.failure(&result).unwrap();
+            assert_eq!(error.kind, "provider.billing");
+            assert!(error.limit.is_none());
+        }
+    }
 
     #[test]
     fn a_rate_limit_event_says_where_each_window_stands() {

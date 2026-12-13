@@ -338,6 +338,7 @@ impl ResidentAgents {
             return Ok(());
         }
         entry.agent.sign_out().await?;
+        kuvo_store::plan_refusal::set(&self.home.join("run"), &provider.to_string(), false);
         entry.credentials_changed().await;
         self.account_changed(provider);
         self.feed.tell_clients(provider, true);
@@ -386,6 +387,7 @@ impl ResidentAgents {
     /// Sign-ins made or ended outside Kuvo are noticed from now on, until the agents stop.
     pub fn follow_sign_ins(&self) {
         tokio::spawn(crate::sign_in::outside::follow(
+            self.home.join("run"),
             self.roster.clone(),
             self.feed.clone(),
         ));
@@ -627,6 +629,9 @@ async fn run(
             }
             Command::SettleSignIn(provider, reply) => {
                 let result = settle_stage(accounts, &factories, &mut roster, &published, &mut staged, &provider).await;
+                if result.is_ok() {
+                    kuvo_store::plan_refusal::set(&accounts.box_root().join("run"), &provider.to_string(), false);
+                }
                 let _ = reply.send(result);
             }
             Command::Remove(provider, only_unsigned, reply) => {

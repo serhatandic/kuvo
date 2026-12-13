@@ -32,6 +32,8 @@ fn row_words(row: &mut Value) {
             // (Always said, `null` where a turn's end shows nothing: a box before #5615 says no
             // `line` at all.)
             let (line, tone) = match row["outcome"].as_str() {
+                Some("failed") if row["error"]["type"] == "provider.billing" =>
+                    (row["error"]["message"].clone(), json!("danger")),
                 Some("failed") => (json!("The turn didn’t finish"), json!("danger")),
                 Some("interrupted") => (json!("Stopped"), json!("quiet")),
                 _ => (Value::Null, Value::Null),
@@ -41,6 +43,10 @@ fn row_words(row: &mut Value) {
         }
         Some("assistant") => {
             let Some(error) = row.get("error").filter(|error| !error.is_null()) else { return };
+            // The idle row owns this refusal, even if no step started.
+            if error["type"] == "provider.billing" {
+                return;
+            }
             let line = error
                 .pointer("/data/message")
                 .or_else(|| error.get("message"))
@@ -56,7 +62,7 @@ fn row_words(row: &mut Value) {
 /// The page in its own order, oldest first: its rows' indexes. (Which it is, by its first and last
 /// messages that say when they were made, and by their ids, which go up, where they were made in
 /// the same moment.)
-pub(super) fn oldest_first(rows: &[Value]) -> Vec<usize> {
+pub(crate) fn oldest_first(rows: &[Value]) -> Vec<usize> {
     let at = |row: &Value| row["time"]["created"].as_f64();
     let first = rows.iter().find(|row| at(row).is_some());
     let last = rows.iter().rev().find(|row| at(row).is_some());
