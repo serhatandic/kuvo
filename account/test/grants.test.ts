@@ -54,8 +54,7 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   const sandboxId: string = subscription.sandbox.id;
   // A grant is used up by its sandbox: the next hold is an ordinary sale, refused while paused.
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly" } })).json.error, "sales_paused");
-  // No payment to cancel or change.
-  assert.equal((await call("POST", `/v1/subscriptions/${subscription.id}/cancel`, { token })).json.error, "granted_plan");
+  // No payment to change (Cancel works: test/resubscribe.test.ts).
   assert.equal((await call("POST", `/v1/subscriptions/${subscription.id}/change`, { token, body: { plan: "pro", billing: "monthly" } })).json.error, "granted_plan");
   assert.equal((await overview()).liveUnits, 1, "a grant counts against capacity");
 

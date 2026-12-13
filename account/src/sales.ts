@@ -10,6 +10,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode } from "./errors.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
+import { EXPORT_WINDOW } from "./rentals.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
 import { answerCounts, releaseListCounts, type AnswerCounts, type ReleaseListCounts } from "./release-lists.ts";
@@ -102,20 +103,45 @@ const HOLD_VERDICT = `
     END AS refusal
   )`;
 
-export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null, grantId: string | null = null): HoldView {
+/** An ended sandbox a hold brings back: the sandbox, and the provider its machine is at. */
+export interface Resume { sandboxId: string; provider: string; grantId: string | null }
+
+/**
+ * Whether the account's ended sandbox can come back with `plan`: not ended by a chargeback, its
+ * machine still kept (inside the export window, not being erased), at a provider that's set up,
+ * and the same plan unless that provider can change the machine's size.
+ */
+export function resumable(deps: Deps, who: Signedin, sandboxId: string, plan: PlanId): Resume {
+  const row = deps.db.get<{ plan: PlanId; state: string; ended_reason: string | null; billing_end: number | null; grant_id: string | null;
+    provider: string | null; machine_id: string | null; erase_requested: number | null; deleted_at: number | null; rental_end: number | null }>(
+    `SELECT s.plan, s.state, s.ended_reason, s.ended_at AS billing_end, h.grant_id, r.provider, r.machine_id, r.erase_requested,
+       r.deleted_at, r.ended_at AS rental_end
+     FROM sandboxes s JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id
+     WHERE s.id = ?1 AND s.account_id = ?2`, sandboxId, who.accountId);
+  if (!row) throw new ApiError("not_found");
+  const ended = row.rental_end ?? row.billing_end;
+  const provider = row.provider === null ? undefined : deps.providers.get(row.provider);
+  if (row.state !== "ended" || row.ended_reason === "chargeback" || !provider || row.machine_id === null || row.erase_requested !== 0 ||
+      row.deleted_at !== null || ended === null || deps.clock.now() >= ended + EXPORT_WINDOW) throw new ApiError("not_resumable");
+  if (plan !== row.plan && !provider.capabilities.resize) throw new ApiError("plan_change_unsupported");
+  return { sandboxId, provider: provider.id, grantId: row.grant_id };
+}
+
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null, grantId: string | null = null, resumes: Resume | null = null): HoldView {
   const { units } = PLANS[plan];
   const now = deps.clock.now();
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw (the provider's pauses included).
   return deps.db.transaction(() => {
     // Where its rental will be made: undefined while rentals are off, null when no provider can.
-    const provider = deps.providers.place(deps.db, plan, grantId !== null);
+    // A sandbox coming back stays where its machine is.
+    const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
     const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
-      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null] as const;
+      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null, resumes?.sandboxId ?? null] as const;
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider)
-       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes)
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13, ?14 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
       ...params,
     );
@@ -173,11 +199,34 @@ export interface Sale {
 
 /**
  * Once a payment is confirmed: the hold becomes a live sandbox. It never goes through the capacity
- * check (a payment always gets its sandbox) and is safe to repeat.
+ * check (a payment always gets its sandbox) and is safe to repeat. A hold that names an ended
+ * sandbox brings that one back if its machine is still kept; if not, it gets a new one. The caller
+ * links the subscription in the same transaction, so the rental reads paid the moment it's live.
  */
 export function recordSale(deps: Deps, holdId: string): Sale {
   const now = deps.clock.now();
   return deps.db.transaction(() => {
+    const revived = deps.db.get<{ id: string; over_capacity: number }>(
+      `UPDATE sandboxes SET hold_id = h.id, plan = h.plan, billing = h.billing, units = h.units, state = 'live',
+         ended_at = NULL, ended_reason = NULL, pending_plan = NULL, pending_billing = NULL, pending_from = NULL,
+         over_capacity = CASE WHEN h.state = 'open' AND h.expires_at > ?2 THEN 0
+              WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + h.units > ${CAPACITY} THEN 1 ELSE 0 END
+       FROM holds h
+       WHERE h.id = ?1 AND h.state <> 'sold' AND sandboxes.id = h.resumes AND sandboxes.account_id = h.account_id
+         AND sandboxes.state = 'ended' AND COALESCE(sandboxes.ended_reason, '') <> 'chargeback'
+         AND EXISTS (SELECT 1 FROM rentals r WHERE r.sandbox_id = sandboxes.id AND r.machine_id IS NOT NULL
+           AND r.erase_requested = 0 AND r.deleted_at IS NULL AND COALESCE(r.ended_at, sandboxes.ended_at) + ?3 > ?2)
+       RETURNING id, over_capacity`,
+      holdId,
+      now,
+      EXPORT_WINDOW,
+    );
+    if (revived) {
+      // Its export window is over: the rental is paid again, and its next look wakes it on demand.
+      deps.db.run("UPDATE rentals SET ended_at = NULL, reminder_day = -1, phase = 'sleeping' WHERE sandbox_id = ?1", revived.id);
+      deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
+      return { sandboxId: revived.id, overCapacity: revived.over_capacity === 1 };
+    }
     const made = deps.db.get<{ id: string; over_capacity: number }>(
       `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
        SELECT ?1, h.account_id, h.id, h.plan, h.billing, h.units, 'live',

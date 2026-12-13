@@ -329,7 +329,9 @@ export function createService(deps: Deps): Service {
     const input = await c.body();
     const setup = input.setupId === undefined ? null : text(input.setupId, 26);
     if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
-    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup), 201);
+    // An ended sandbox of the account's to bring back, with its machine, instead of a new one.
+    const resubscribe = input.resubscribe === undefined ? null : text(input.resubscribe, 100);
+    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe), 201);
   });
 
   // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.
@@ -505,7 +507,7 @@ export function createService(deps: Deps): Service {
     async everyMinute() {
       analytics?.prune();
       await expireHolds(deps);
-      renewGrants(deps);
+      await renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
       await checkProviderAlarms(deps);

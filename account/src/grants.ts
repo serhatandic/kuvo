@@ -4,6 +4,8 @@
 // under capacity like any other (a grant skips only the pause) and becomes a sandbox at once,
 // with a subscription the service keeps itself instead of Creem. From there it runs the same
 // lifecycle as a paid one. Revoking ends it like a plan that ended: the export window, then deletion.
+// The grantee may cancel too: it ends at its period's end, and while its machine is still kept,
+// Resubscribe brings the same sandbox back on the same grant.
 
 import { DAY, iso } from "./clock.ts";
 import { productId } from "./config.ts";
@@ -11,7 +13,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { PLAN_IDS, type Billing, type PlanId } from "./plans.ts";
-import { createHold, endSandbox, recordSale, type HoldView } from "./sales.ts";
+import { createHold, endSandbox, recordSale, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -27,7 +29,7 @@ export interface GrantView {
   email: string;
   plan: PlanId;
   count: number;
-  /** Sandboxes made from it so far (each one uses it up, whatever became of it). */
+  /** Sandboxes made from it so far (each one uses it up, whatever became of it; one brought back counts once). */
   used: number;
   note: string | null;
   createdAt: string;
@@ -35,7 +37,7 @@ export interface GrantView {
   sandboxes: { id: string; state: "live" | "ended"; phase: string | null }[];
 }
 
-const USED = "(SELECT COUNT(*) FROM holds h WHERE h.grant_id = g.id AND h.state IN ('open', 'sold'))";
+const USED = "(SELECT COUNT(*) FROM holds h WHERE h.grant_id = g.id AND h.state IN ('open', 'sold') AND h.resumes IS NULL)";
 
 function view(deps: Deps, row: GrantRow): GrantView {
   const used = deps.db.get<{ n: number }>(`SELECT ${USED} AS n FROM grants g WHERE g.id = ?1`, row.id)?.n ?? 0;
@@ -83,12 +85,16 @@ export function grantedPlans(deps: Deps, who: Signedin): Set<PlanId> {
  * The app opens `checkoutUrl` as it would Creem's: here it's the page a buyer lands on after paying,
  * and the hold already reads `paid`.
  */
-export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, rentalSetup: string | null): (HoldView & { checkoutUrl: string; state: "paid" }) | null {
+export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, rentalSetup: string | null,
+  resumes: Resume | null = null): (HoldView & { checkoutUrl: string; state: "paid" }) | null {
   return deps.db.transaction(() => {
-    const grant = standingGrant(deps, who.email, plan);
+    // A sandbox coming back uses its own grant again, if that still stands for this plan; else it's paid for.
+    const grant = resumes
+      ? (resumes.grantId !== null && deps.db.get("SELECT 1 FROM grants WHERE id = ?1 AND plan = ?2 AND revoked_at IS NULL", resumes.grantId, plan) ? resumes.grantId : null)
+      : standingGrant(deps, who.email, plan);
     if (!grant) return null;
     const now = deps.clock.now();
-    const hold = createHold(deps, who, plan, billing, "", rentalSetup, grant);
+    const hold = createHold(deps, who, plan, billing, "", rentalSetup, grant, resumes);
     const sale = recordSale(deps, hold.id);
     deps.db.run(
       `INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at, grant_id)
@@ -138,15 +144,35 @@ export async function revokeGrant(deps: Deps, id: string, erase = false): Promis
   return view(deps, deps.db.get<GrantRow>("SELECT * FROM grants WHERE id = ?1", id)!);
 }
 
-/** The minute job: a standing grant's subscription runs on, a period at a time, so its lease never lapses. */
-export function renewGrants(deps: Deps): void {
+/** The grantee cancels: it stops renewing and ends at its period's end. */
+export function cancelGrantedSubscription(deps: Deps, subscriptionId: string): void {
+  deps.db.run("UPDATE subscriptions SET status = 'scheduled_cancel', checked_at = ?2 WHERE id = ?1 AND grant_id IS NOT NULL AND status = 'active'",
+    subscriptionId, deps.clock.now());
+}
+
+/**
+ * The minute job: a standing grant's subscription runs on, a period at a time, so its lease never
+ * lapses; one its grantee cancelled ends at its period's end, as a revoke would end it.
+ */
+export async function renewGrants(deps: Deps): Promise<void> {
   const now = deps.clock.now();
-  deps.db.run(
-    `UPDATE subscriptions SET period_start = ?1, period_end = ?1 + ?2, checked_at = ?1
-     WHERE grant_id IS NOT NULL AND status = 'active' AND period_end < ?1 + ?2 - ?3
-       AND (SELECT revoked_at FROM grants WHERE id = subscriptions.grant_id) IS NULL`,
-    now, PERIOD, DAY,
-  );
+  const freed = deps.db.transaction(() => {
+    deps.db.run(
+      `UPDATE subscriptions SET period_start = ?1, period_end = ?1 + ?2, checked_at = ?1
+       WHERE grant_id IS NOT NULL AND status = 'active' AND period_end < ?1 + ?2 - ?3
+         AND (SELECT revoked_at FROM grants WHERE id = subscriptions.grant_id) IS NULL`,
+      now, PERIOD, DAY,
+    );
+    let freed = false;
+    for (const sub of deps.db.all<{ id: string }>(
+      "SELECT id FROM subscriptions WHERE grant_id IS NOT NULL AND status = 'scheduled_cancel' AND period_end <= ?1", now)) {
+      deps.db.run("UPDATE subscriptions SET status = 'canceled', checked_at = ?2 WHERE id = ?1", sub.id, now);
+      const sandbox = deps.db.get<{ id: string }>("SELECT id FROM sandboxes WHERE subscription_id = ?1", sub.id);
+      if (sandbox && endSandbox(deps, sandbox.id, "plan_ended")) freed = true;
+    }
+    return freed;
+  });
+  if (freed) await notifyWaitlist(deps);
 }
 
 /** Whether a subscription is a grant's: Creem has never heard of it, so nothing asks Creem about it. */

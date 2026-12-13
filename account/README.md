@@ -103,12 +103,12 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
-| `POST /holds` | signed in | `{plan, billing, setupId?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL` |
+| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back) or while it's live, and with `plan_change_unsupported` for another plan where the provider can't resize |
 | `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
 | `DELETE /holds/:id` | signed in | Releases a hold |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes |
-| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period |
+| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
@@ -456,8 +456,10 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   once: the app opens the after-payment page instead of Creem's checkout and moves on.
 - It counts against capacity like a sale: set capacity to cover it (Starter 1 unit, Pro 2, Max 4).
 - From there it's a paid sandbox: the same machine, joining, sleep, wake, lease and refresh. Its
-  subscription renews itself monthly and never reaches Creem; cancelling or changing it in the app
-  is refused (`granted_plan`). A granted Pro or Max includes the work licence, as a paid one does.
+  subscription renews itself monthly and never reaches Creem; changing it in the app is refused
+  (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
+  revoke would, and the grant stays, so Resubscribe inside the export window brings the same
+  sandbox back on it. A granted Pro or Max includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted. `{"erase": true}` (also after a
   revoke) deletes it at the next minute instead.

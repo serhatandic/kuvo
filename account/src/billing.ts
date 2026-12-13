@@ -15,9 +15,9 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, recordSale, salesState, type HoldView } from "./sales.ts";
+import { buyerRefusal, createHold, endSandbox, recordSale, resumable, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
-import { isGranted, takeGrant } from "./grants.ts";
+import { cancelGrantedSubscription, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -63,13 +63,18 @@ export interface SandboxCheckout extends HoldView {
   state?: "paid";
 }
 
-/** Holds the plan's units and opens a Creem checkout for them, the hold's id as its request_id. */
-export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null): Promise<SandboxCheckout> {
-  // The admin's grant comes first: no checkout, the sandbox is made at once.
-  const granted = takeGrant(deps, who, plan, billing, rentalSetup);
+/**
+ * Holds the plan's units and opens a Creem checkout for them, the hold's id as its request_id.
+ * `resubscribe` names the account's ended sandbox to bring back instead of making a new one.
+ */
+export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null,
+  resubscribe: string | null = null): Promise<SandboxCheckout> {
+  const resumes = resubscribe === null ? null : resumable(deps, who, resubscribe, plan);
+  // The admin's grant comes first: no checkout, the sandbox is made (or comes back) at once.
+  const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes);
   if (granted) return granted;
   const ipHash = ipHashOf(deps, ip);
-  const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup);
+  const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes);
   let checkout: { id: string; url: string };
   try {
     checkout = await deps.creem.createCheckout({
@@ -598,10 +603,17 @@ async function callCreem<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Cancels at the end of the paid period; renewing in the portal before then undoes it. */
+/**
+ * Cancels at the end of the paid period; renewing in the portal before then undoes it. A granted
+ * plan ends the same way, at the end of its period, as a revoke would (the grant stays, for Resubscribe).
+ */
 export async function cancelSubscription(deps: Deps, who: Signedin, id: string): Promise<SubscriptionView> {
   const row = ownSubscription(deps, who, id);
-  if (isGranted(deps, id)) throw new ApiError("granted_plan");
+  if (isGranted(deps, id)) {
+    if (row.status !== "active") throw new ApiError("subscription_ended");
+    cancelGrantedSubscription(deps, id);
+    return subscriptionView(deps, ownSubscription(deps, who, id));
+  }
   if (row.status === "canceled") throw new ApiError("subscription_ended");
   await readBack(deps, id, () => callCreem(() => deps.creem.cancel(id, "scheduled")));
   return subscriptionView(deps, ownSubscription(deps, who, id));
