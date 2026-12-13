@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away.
+- Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. News deferred by the small model waits up to one more gathering window for the next prompt.
 
 - When an agent can’t use your plan, you can sign in again or switch accounts or agents from the conversation. Accounts shows which plan is inactive.
 

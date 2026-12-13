@@ -1356,3 +1356,17 @@ describe("idle lead self-edits", () => {
     assert.deepEqual(turns[2].metadata.kuvo.routineAliases.sort(), deferred.map(i => i.id).sort());
   });
 });
+
+describe("idle lead deferral deadline", () => {
+  const h = idleLead("DEFER", 3000);
+  test("a deferred schedule survives a crash and runs once without another prompt", async () => {
+    h.schedule();
+    const [wake] = await h.waiting(line => line[0]?.metadata.kuvo.routineDeferred);
+    await h.claude.crash();
+    h.listener = await h.claude.start();
+    const turns = await h.turns(2);
+    assert.deepEqual(turns.slice(1).map(row => row.id), [wake.id]);
+    assert.ok(turns[1].time.created >= wake.metadata.kuvo.routineDeferredUntil);
+    assert.deepEqual(h.pending(), []);
+  });
+});

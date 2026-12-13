@@ -2524,7 +2524,7 @@ impl Service {
             return;
         }
         let routine_selected = input.is_routine();
-        if routine_selected && !input.routine_approved() {
+        if routine_selected && !input.routine_approved() && !input.routine_deferred() {
             // Routine-only turns need the small pass. No conversation writer
             // or actor is held while the account answers; a user message can go immediately.
             if conversation.routine_judging.is_none() {

@@ -84,6 +84,9 @@ impl Service {
             return;
         }
         state.conversation(session).routine_judging = None;
+        // One extra gathering window for a prompt to carry the news. Persist
+        // the deadline with the verdict so a restart never extends it.
+        let until = kuvo_store::message_origin::routine_at();
         let saved = self
             .store
             .edit_line(session, move |line| {
@@ -99,11 +102,12 @@ impl Service {
                         .as_mut()
                         .and_then(|metadata| metadata.get_mut("kuvo"));
                     if let Some(kuvo) = kuvo {
-                        kuvo[if wake {
-                            "routineApproved"
+                        if wake {
+                            kuvo["routineApproved"] = json!(true);
                         } else {
-                            "routineDeferred"
-                        }] = json!(true);
+                            kuvo["routineDeferred"] = json!(true);
+                            kuvo["routineDeferredUntil"] = json!(until);
+                        }
                         changed = true;
                     }
                 }

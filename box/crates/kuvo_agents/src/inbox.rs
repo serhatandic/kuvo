@@ -204,8 +204,8 @@ impl Input {
     }
 
     pub(crate) fn routine_at(&self) -> Option<u64> {
-        if !self.is_routine() || self.routine_deferred() { return None; }
-        self.metadata.as_ref()?.get("kuvo")?.get("routineAt")?.as_u64()
+        if !self.is_routine() { return None; }
+        kuvo_store::message_origin::routine_deadline(self.metadata.as_ref()?.get("kuvo")?)
     }
 
     pub(crate) fn routine_aliases(&self) -> impl Iterator<Item = &str> {
