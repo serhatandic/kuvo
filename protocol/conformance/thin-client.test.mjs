@@ -650,6 +650,9 @@ describe("a client with no rules of its own", () => {
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
+    ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
+  ]) test.todo(`${what} (${item})`);
+});
 test("draws a line of counts as the box words it, shorter where it's narrow, and makes up none", () => {
   const pieces = [{ text: "1 waiting for you", short: "1 waiting", attention: true }, { text: " · 3 working" }];
   assert.deepEqual(draw.counts(pieces), { line: "1 waiting for you · 3 working", attention: ["1 waiting for you"] });

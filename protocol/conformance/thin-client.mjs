@@ -162,7 +162,6 @@ export const draw = {
     processes: feed.commands.map(command => command.command),
     finished: feed.finished.map(row => ({ session: row.session, state: row.state })),
   }),
-<<<<<<< HEAD
   /**
    * A line of counts (Activity's Sessions heading, `activity.words`; its Subagents heading and row,
    * `words` and `rowWords`): the box's pieces one right after the other, its shorter words in a
@@ -172,7 +171,6 @@ export const draw = {
     const said = (pieces ?? []).map(piece => ({ words: narrow ? piece.short ?? piece.text : piece.text, attention: piece.attention === true }));
     return { line: said.map(piece => piece.words).join(""), attention: said.filter(piece => piece.attention).map(piece => piece.words) };
   },
-=======
   /** A conversation's row in a list, and a project's: called what the box calls it. */
   row: facts => ({ title: facts.displayTitle }),
   project: project => ({ name: project.displayName }),
@@ -183,7 +181,6 @@ export const draw = {
   list: (list, sessions) => ({
     rows: list.shown.map(id => draw.row(sessions[id]).title), total: list.total, more: list.more?.count,
   }),
->>>>>>> 2c204d452f
   /** The Subagents tab: those at work and those done, in the box's order. */
   subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
   /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */

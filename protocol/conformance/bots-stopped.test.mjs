@@ -159,13 +159,15 @@ test("another computer shows a bot as stopped only as its own computer does, and
   const said = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   const send = (session, words) => main("POST", `kuvo/sessions/${session}/send`, { id: `msg_${words.replace(/\W/g, "")}`, words, delivery: "steer" }, headers);
 
-  // A session it started fails: its row says so; the bot is done, here and there.
+  // A session it started fails: its row says so, and the bot is idle, here and there (a failed
+  // child turn is not news for its bot).
   studio.agents.script("Break the build", [said("Trying."), { error: { code: -32603, message: "Something broke." } }]);
   assert.equal((await send(work, "Break the build")).status, 200);
   await until(async () => (seen.row = (await main("GET", "kuvo/sessions/list", undefined, headers)).json?.sessions?.[work])?.blocked === "error", told("Its row never said it stopped"), 30000, 100);
   if (leadIsThis) {
-    await until(async () => (await here())?.state === "done", told("Studio didn't show Far done"), 30000, 100);
-    await until(async () => (await there())?.state === "done", told("Lab didn't show Far done"), 60000, 250);
+    const turned = now => now?.state === "idle" && now.finished >= seen.row.updated;
+    await until(async () => turned(await here()), told("Studio didn't show Far idle"), 30000, 100);
+    await until(async () => turned(await there()), told("Lab didn't show Far idle"), 60000, 250);
   }
 
   // Its own conversation at work: at work here and there, whatever Studio's box ranks first.

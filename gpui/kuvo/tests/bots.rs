@@ -1618,6 +1618,7 @@ fn a_bots_model_is_in_its_boxs_words_until_another_is_picked(cx: &mut TestAppCon
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
+    click(cx, "model-effort-default");
     assert!(!shown(cx, "bot-model-value-Opus, as its box says it"), "the old model's words go with it");
 }
 
