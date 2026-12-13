@@ -22,6 +22,11 @@ pub trait TurnPolicy: Send + Sync {
     /// interaction. A caller can also apply a previous decision here.
     fn permission(&self, ask: &PermissionAsk) -> AdapterCall<'_, Option<Decision>>;
 
+    /// Only a newly remembered approval may settle an already waiting ask.
+    fn recheck(&self, _ask: &PermissionAsk, _previous: usize) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Approval is decided against the current policy even if the parent has since ended.
     fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
         Box::pin(async move {
@@ -278,7 +283,9 @@ impl AskSink for AskPort {
                     return Ok(decision);
                 }
                 Ok(None) => {
-                    approvals = Some(self.asks.watch_approvals());
+                    let mut watch = self.asks.watch_approvals();
+                    let previous = watch.borrow_and_update().len();
+                    approvals = Some((watch, previous));
                     if let Some(decision) = self.policy.permission(&ask).await? {
                         let decision = if self.asks.is_ended() {
                             Decision::Reject
@@ -302,8 +309,10 @@ impl AskSink for AskPort {
             // this call, its approval is visible once the ask has joined that set.
             let recheck = async {
                 if joined.await.is_ok()
-                    && approvals.is_some_and(|watch| watch.has_changed().unwrap_or(false))
-                    && matches!(self.policy.permission(&ask).await, Ok(Some(Decision::Once)))
+                    && let Some((watch, previous)) = approvals
+                    && watch.has_changed().unwrap_or(false)
+                    && self.policy.recheck(&ask, previous).await.unwrap_or(false)
+                    && watch.same_channel(&self.asks.watch_approvals())
                 {
                     let _ = self.asks.allow_once(&ask.id).await;
                 }

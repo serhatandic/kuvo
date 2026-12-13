@@ -49,6 +49,15 @@ struct Held {
 }
 
 impl TurnPolicy for Held {
+    fn recheck(&self, ask: &PermissionAsk, previous: usize) -> AdapterCall<'_, bool> {
+        let ask = ask.clone();
+        Box::pin(async move {
+            let result = self.rules.recheck(&ask, previous).await;
+            self.weighed.fetch_add(1, Ordering::SeqCst);
+            result
+        })
+    }
+
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.rules.preflight(ask, native_plan)
     }
@@ -342,5 +351,31 @@ async fn a_block_added_meanwhile_holds_over_an_always_answer() {
     assert_eq!(allowed.unwrap_err().kind(), ErrorKind::PermissionDenied);
     let pending = case.runs.asks().pending();
     assert!(matches!(&pending.borrow()[&late.key].ask, Ask::Permission(ask) if ask.action == SHOW));
+    case.still_asks(late, 2).await;
+}
+
+#[tokio::test]
+async fn an_always_answer_cannot_settle_a_read_when_blocks_are_unreadable() {
+    let case = Case::new().await;
+    let first = case.call("ses_one", "turn_1", "first", "read", ".env");
+    let late = case.call("ses_one", "turn_1", "late", "read", ".env");
+    case.answer_first(first, &late, Decision::Always).await;
+    std::fs::write(case.root.join("project/opencode.json"), "{").unwrap();
+    late.go_on();
+    case.still_asks(late, 2).await;
+}
+
+#[tokio::test]
+async fn an_unrelated_always_cannot_answer_a_call_when_its_ask_rule_disappears() {
+    let case = Case::new().await;
+    let first = case.call("ses_one", "turn_1", "first", SHOW, "*");
+    let late = case.call("ses_one", "turn_1", "late", UPDATE, "*");
+    case.answer_first(first, &late, Decision::Always).await;
+    let path = case.root.join("agents/sessions/ses_one/session.json");
+    let mut header: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    header["permissions"] = serde_json::json!([Rule::new(SHOW, "*", Effect::Ask)]);
+    std::fs::write(path, header.to_string()).unwrap();
+    late.go_on();
     case.still_asks(late, 2).await;
 }
