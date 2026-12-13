@@ -8,7 +8,7 @@ import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 
 import { it } from "node:test";
 import { mainComputerHeldMail } from "../src/mail.ts";
 import { EXPORT_WINDOW, MAIN_HOLD } from "../src/rentals.ts";
-import { boat, buy, call, clock, creem, DAY, db, deliver, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { boat, buy, call, clock, creem, DAY, db, deliver, mail, MINUTE, minuteJob, overview, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -110,13 +110,9 @@ it("a live main keeps being main through the Mac's calls, and is held when its p
   // Live: the Mac's call (it may hold main while the rental sleeps) doesn't touch it.
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.equal(r.state().is_main, 1);
-  // The plan ends and it's stopped; inside the window the Mac's calls still don't touch it.
+  // Its plan ends while it's still main: stopped, and at the window's end it's held; the Mac's next call ends the hold.
   const windowEnd = await r.end();
   assert.equal(boat().machines.get(r.machineId)!.state, "archived");
-  clock.advance(DAY);
-  assert.equal((await r.accountCall(MAC)).status, 200);
-  assert.equal(r.state().is_main, 1);
-  // At the window's end it's held; the Mac's next call ends the hold.
   clock.at = windowEnd;
   await minuteJob();
   assert.equal(machineKept(r.machineId), true);
@@ -126,6 +122,41 @@ it("a live main keeps being main through the Mac's calls, and is held when its p
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");
+});
+
+it("main moved to the Mac during the export window: erased on time at the window's end, with no hold and no mail", async () => {
+  const r = await rental("moved@example.com");
+  await r.beat(true);
+  const windowEnd = await r.end();
+  clock.advance(DAY);
+  assert.equal((await r.accountCall(MAC, "setup-other")).status, 200);
+  assert.equal(r.state().is_main, 1, "another setup's main says nothing about this one");
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 0);
+  clock.at = windowEnd;
+  await minuteJob();
+  assert.equal(machineKept(r.machineId), false);
+  assert.equal(r.state().phase, "deleted");
+  assert.equal(r.state().erase_held_at, null);
+  assert.equal(holdMails("moved@example.com", "starter", windowEnd + MAIN_HOLD), 0);
+});
+
+it("resubscribed, it's main again only once its own heartbeat says so", async () => {
+  const r = await rental("back@example.com");
+  await r.beat(true);
+  await r.end();
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 0);
+  const held = await call("POST", "/v1/holds", { token: r.token, body: { plan: "starter", billing: "monthly", resubscribe: r.sandboxId } });
+  assert.equal(held.status, 201, held.text);
+  assert.equal((await paid(r.token, held.json)).sandboxId, r.sandboxId);
+  await minuteJob();
+  assert.equal(r.state().is_main, 0);
+  await r.beat(true);
+  assert.equal(r.state().is_main, 1);
+  // Live again: the Mac's calls leave it.
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 1);
 });
 
 it("another account's Mac naming the same setup leaves the hold", async () => {

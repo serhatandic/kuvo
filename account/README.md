@@ -90,8 +90,8 @@ All under `/v1`. Bodies are JSON sent as `Content-Type: application/json` (anyth
 refused, so no other site's form can post them). Errors are `{ "error": "<code>" }` with the codes
 in `src/errors.ts`, plus `Retry-After` where waiting helps. Any signed-in call may carry
 `Kuvo-Main-Computer: <setupId> <computerKey>`: the computer holding that setup's main now, sent by
-the owner's computers on their account calls. It only ends a rental's erase hold that has already
-started ("The broker's routes" below).
+the owner's computers on their account calls. It tells a rental whose plan has ended that it's no
+longer main, so its erase isn't held or its hold ends ("The broker's routes" below).
 
 | Route | Who | What |
 |---|---|---|
@@ -644,10 +644,12 @@ erase) never waits.
 `Kuvo-Main-Computer: <setupId> <computerKey>` (the key base64url, as `computerKey`) may go on any
 signed-in call. It names the computer holding that setup's main now, and the owner's own computers
 send it on their account calls (they hold the account's sign-in; a rental never does, and the
-bearer authenticates the claim). It only ends an erase hold that has already started: a rental of
-this account and that setup whose erase is held, and that isn't that computer, is erased at the
-next minute. It never changes a live rental, one still inside its export window, or another
-setup's. A malformed value is ignored. Its reply says,
+bearer authenticates the claim). A rental of this account and that setup whose plan has ended
+(inside its export window, or held past it) and that isn't that computer is no longer main: it's
+stopped and can't take main back, so it's erased at its window's end with no hold, or at the next
+minute if its hold has started. It never changes a live rental, even asleep, or another setup's;
+after a resubscribe only the rental's own signed heartbeat says it's main again. A malformed value
+is ignored. Its reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
 drains). A box that doesn't read it keeps its own 15 minutes. The export answer
