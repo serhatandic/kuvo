@@ -117,7 +117,13 @@ pub enum Spot {
 impl App {
     /// The app's folder of a Mac (`~/.kuvo-code/app`).
     pub fn mac(folder: impl Into<PathBuf>) -> Self {
-        Self { folder: folder.into(), mac: true }
+        Self { folder: folder.into(), mac: true, simulated_admin: false }
+    }
+
+    /// For the stand-in and its scratch keeper only. This simulates the UI
+    /// choice, never the authorization command or the privileged checks.
+    pub fn mac_fixture(folder: impl Into<PathBuf>) -> Self {
+        Self { simulated_admin: true, ..Self::mac(folder) }
     }
 
     /// Where the bundle is, as the app said the last time it opened.
@@ -241,7 +247,7 @@ impl App {
         if self.exchange_failed(&bundle) {
             return Spot::Not("Kuvo couldn’t replace this copy in Applications. Update it from the account that installed it, or install a new copy from kuvo.run/download.".into());
         }
-        spot(&bundle, &self.versions())
+        location(&bundle, &self.versions(), self.simulated_admin)
     }
 
     /// Puts the version that's chosen where the app is, in one swap, where the app isn't open. Whether it's
@@ -292,6 +298,10 @@ impl App {
 
 /// Where a bundle is, as far as putting a version there from `versions` goes.
 pub fn spot(bundle: &Path, versions: &Path) -> Spot {
+    location(bundle, versions, false)
+}
+
+fn location(bundle: &Path, versions: &Path, simulated_admin: bool) -> Spot {
     let text = bundle.to_string_lossy();
     if text.contains("/AppTranslocation/") {
         return Spot::Not("Kuvo was opened where macOS keeps it apart, so it can’t update itself. Move it to Applications and open it from there.".into());
@@ -309,7 +319,8 @@ pub fn spot(bundle: &Path, versions: &Path) -> Spot {
         (true, false) if can_exchange(bundle, parent) => Spot::Writable,
         // (Only where the account can't change the folder either: else it could put another bundle there,
         // or rename what an administrator keeps, between the question and what's run.)
-        (false, _) => Spot::Administrator,
+        (false, _) if simulated_admin || protected_program(bundle) => Spot::Administrator,
+        (false, _) => Spot::Not("Kuvo can’t safely replace this copy. Ask an administrator to install Kuvo in Applications.".into()),
         (true, false) => Spot::Not("Kuvo was put in Applications by another account, so it can’t update itself from this one. Update it from that account, or move it to Applications from this one.".into()),
     }
 }
@@ -613,11 +624,59 @@ fn was_closed(app: &App, current: &str) -> bool {
     last.is_some_and(|id| notes.contains(&crate::openings::Note::Ended { id }))
 }
 
-/// The command that's run as an administrator for `arguments` ([`bring_back`]'s): the app's own program, by
-/// its path, which the account can't change where this is needed.
+/// A protected parent alone doesn't make a program safe to run as root.
+/// Check every path component, including who could chmod or rename it.
+/// /Applications is normally root:admin 0775. Never elevate there if this
+/// account can change it, including via a writable ancestor.
+fn protected_program(bundle: &Path) -> bool {
+    if !valid_bundle(&bundle.to_string_lossy()) {
+        return false;
+    }
+    let program = bundle.join("Contents/MacOS/kuvo");
+    program.ancestors().all(|path| {
+        let Ok(meta) = fs::symlink_metadata(path) else { return false };
+        let applications = path == Path::new("/Applications") && meta.gid() == 80;
+        let mask = if applications { 0o6002 } else { 0o6022 };
+        meta.uid() == 0 && meta.mode() & mask == 0 && !writable(path)
+            && if path == program { meta.is_file() } else { meta.is_dir() }
+    })
+}
+
+/// Pin the running helper, not the executable that happens to occupy a path
+/// after the password dialog. The system shell independently checks the path,
+/// signature and hash before it runs a single instruction from that bundle.
 pub fn as_admin_command(program: &Path, arguments: &[String]) -> String {
+    let [_, path, _, _] = arguments else { return String::new() };
+    let bundle = Path::new(path);
+    if !protected_program(bundle) || program != bundle.join("Contents/MacOS/kuvo")
+        || std::env::current_exe().as_deref().ok() != Some(program)
+    {
+        return String::new();
+    }
+    let Ok(shown) = std::process::Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=4", &std::process::id().to_string()]).output() else { return String::new() };
+    let text = String::from_utf8_lossy(&shown.stderr);
+    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
+    let (Some(team), Some(id), Some(hash)) = (value("TeamIdentifier="), value("Identifier="), value("CDHash=")) else { return String::new() };
+    if !shown.status.success() || team.is_empty() || !team.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !valid_identifier(id) || hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || Info::of(bundle).is_none_or(|info| info.id != id || info.program(bundle) != program)
+    {
+        return String::new();
+    }
+    let requirement = signing_requirement(team, id);
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-    std::iter::once(quote(&program.to_string_lossy())).chain(std::iter::once(quote(AS_ADMIN))).chain(arguments.iter().map(|argument| quote(argument))).collect::<Vec<_>>().join(" ")
+    let words = [quote(&program.to_string_lossy()), quote(&requirement), quote(hash)]
+        .into_iter().chain(arguments.iter().map(|argument| quote(argument))).collect::<Vec<_>>().join(" ");
+    format!("set -- {words}\n{}", include_str!("admin.sh"))
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
+
+fn signing_requirement(team: &str, id: &str) -> String {
+    format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\"")
 }
 
 /// What the app's program is run with as an administrator.
@@ -626,8 +685,12 @@ pub const AS_ADMIN: &str = "--put-in-place-as-admin";
 /// Asks for an administrator's password, as macOS does, and runs `command` as one. Whether it ran and
 /// ended well.
 pub fn ask_for_admin(command: &str) -> bool {
-    let script = format!("do shell script \"{}\" with prompt \"Kuvo wants to install its update.\" with administrator privileges", command.replace('\\', "\\\\").replace('"', "\\\""));
-    std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|done| done.success())
+    if command.is_empty() {
+        return false;
+    }
+    // Pass the command as data. Never interpolate paths into AppleScript.
+    let script = "on run argv\n do shell script (item 1 of argv) with prompt \"Kuvo wants to install its update.\" with administrator privileges\nend run";
+    std::process::Command::new("/usr/bin/osascript").args(["-e", script, command]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|done| done.success())
 }
 
 /// What an administrator runs ([`AS_ADMIN`]): `folder` is the app's, `bundle` where it is; `have` is there
@@ -642,18 +705,18 @@ pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
         return 2;
     }
     // (Only this very app's: the program that runs is its own, from the bundle the account can't change.)
-    let own = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.parent()?.to_owned())).and_then(|own| Info::of(&own));
-    let Some(first) = Info::of(&bundle).filter(|info| (info.version == *have || info.version == *want) && own.as_ref().is_some_and(|own| own.id == info.id)) else { return 2 };
+    let Some(first) = Info::of(&bundle).filter(|info| info.version == *have && info.executable == "kuvo" && valid_identifier(&info.id)) else { return 2 };
     let me = effective_uid();
-    // (Never where the app in place isn't signed by a team: then nothing says a bundle is Kuvo's. Only a
-    // test runs this as an account of its own.)
-    if me == 0 && team(&bundle).is_none() {
-        eprintln!("Kuvo in place isn’t signed by a team, so no other version is put there as an administrator.");
+    if std::env::current_exe().as_deref().ok() != Some(first.program(&bundle).as_path())
+        || checked_bundle(&bundle, have, &first, me).is_err()
+        || (me == 0 && team(&bundle).is_none())
+        || verify(&bundle, &bundle).is_err()
+    {
         return 2;
     }
     let Some(parent) = bundle.parent() else { return 2 };
     let kept = parent.join(KEPT);
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     // (Made by whoever runs this, an administrator, and only they write there; the account reads it, as
     // its updater looks there for the version to go back to.)
     if fs::symlink_metadata(&kept).is_ok_and(|there| !there.is_dir() || there.uid() != me) {
@@ -662,7 +725,13 @@ pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
     if !kept.exists() && fs::DirBuilder::new().mode(0o755).create(&kept).is_err() {
         return 1;
     }
-    if fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).is_err() || name_kept(&kept).is_err() {
+    let Ok(directory) = fs::File::open(&kept) else { return 1 };
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: the open directory holds this lock for the whole decision.
+    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+        || protected_tree(&kept, me).is_err() || name_kept(&kept).is_err()
+        || directory.set_permissions(fs::Permissions::from_mode(0o755)).is_err()
+    {
         return 1;
     }
     let began = Instant::now();
@@ -709,28 +778,80 @@ fn name_kept(kept: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &str), first: &Info, me: u32) -> io::Result<()> {
-    let ready = kept.join(format!("v_{chosen}"));
-    if Info::of(&ready).is_none_or(|info| info.version != chosen) {
-        // (From the account's folder: copied here first, where the account can't change it, without what
-        // would let it change it after (ACLs, write for others, setuid), and only then checked against the
-        // one in place.)
-        let next = kept.join(format!("v_{chosen}.next"));
-        let _ = fs::remove_dir_all(&next);
-        let _ = fs::remove_dir_all(&ready);
+/// A newly copied bundle and a copy left by a previous attempt must satisfy
+/// the same checks. Do not follow symlinks when inspecting ownership or modes.
+fn protected_tree(path: &Path, me: u32) -> io::Result<()> {
+    let result = std::process::Command::new("/usr/bin/find")
+        .arg("-P").arg(path)
+        .args(["(", "!", "-user", &me.to_string(), "-o", "-acl", "-o", "(", "!", "-type", "l", "-a", "-perm", "+6022", ")", ")", "-print"])
+        .output()?;
+    if !result.status.success() || !result.stdout.is_empty() || !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn checked_bundle(path: &Path, version: &str, first: &Info, me: u32) -> io::Result<()> {
+    protected_tree(path, me)?;
+    let real = path.canonicalize()?;
+    let program = first.program(path);
+    if program.canonicalize()? != first.program(&real) || !fs::symlink_metadata(&program)?.is_file()
+        || !fs::symlink_metadata(path.join("Contents/Info.plist"))?.is_file()
+        || Info::of(path).is_none_or(|info| info.version != version || info.id != first.id || info.executable != first.executable)
+    {
+        return Err(io::Error::other("it isn’t that version of Kuvo"));
+    }
+    Ok(())
+}
+
+/// Only the private wrapper is created in the traversable recovery directory.
+/// ditto may preserve the source's ownership and mode, including on the root
+/// of the copy, so the wrapper must never itself be the copy destination.
+fn stage_as_admin(source: &Path, kept: &Path, ready: &Path, me: u32, check: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let private = kept.join(format!("{}.next", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&private)?;
+    let staged = private.join("bundle");
+    let copy = || -> io::Result<()> {
+        protected_tree(&private, me)?;
         let run = |tool: &str, arguments: &[&std::ffi::OsStr]| -> io::Result<()> {
             let done = std::process::Command::new(tool).args(arguments).status()?;
             if done.success() { Ok(()) } else { Err(io::Error::other(format!("{tool} failed"))) }
         };
-        run("/usr/bin/ditto", &["--noacl".as_ref(), "--noqtn".as_ref(), app.kept_bundle(chosen).as_os_str(), next.as_os_str()])?;
-        run("/usr/sbin/chown", &["-R".as_ref(), format!("{me}:{}", if me == 0 { 0 } else { unsafe_getegid() }).as_ref(), next.as_os_str()])?;
-        run("/bin/chmod", &["-R".as_ref(), "-N".as_ref(), next.as_os_str()])?;
-        run("/bin/chmod", &["-R".as_ref(), "u-s,g-s,go-w".as_ref(), next.as_os_str()])?;
-        Info::of(&next).filter(|info| info.version == chosen && info.id == first.id).ok_or_else(|| io::Error::other("it isn’t that version of Kuvo"))?;
-        verify(&next, bundle).map_err(io::Error::other)?;
-        fs::rename(&next, &ready)?;
+        run("/usr/bin/ditto", &["--noacl".as_ref(), "--noqtn".as_ref(), "--norsrc".as_ref(), "--noextattr".as_ref(), source.as_os_str(), staged.as_os_str()])?;
+        if !fs::symlink_metadata(&staged)?.is_dir() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        run("/bin/chmod", &["-RP".as_ref(), "-N".as_ref(), staged.as_os_str()])?;
+        run("/bin/chmod", &["-RP".as_ref(), "u-s,g-s,go-w".as_ref(), staged.as_os_str()])?;
+        run("/usr/sbin/chown", &["-RPh".as_ref(), format!("{me}:{}", unsafe_getegid()).as_ref(), staged.as_os_str()])?;
+        check(&staged)?;
+        rename(&staged, ready, libc::RENAME_EXCL)?;
         sync(kept);
+        Ok(())
+    };
+    let result = copy();
+    let _ = fs::remove_dir_all(private);
+    result
+}
+
+fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &str), first: &Info, me: u32) -> io::Result<()> {
+    let ready = kept.join(format!("v_{chosen}"));
+    checked_bundle(bundle, at, first, me)?;
+    let signing_team = team(bundle);
+    if me == 0 && signing_team.is_none() {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let check = |candidate: &Path| -> io::Result<()> {
+        checked_bundle(candidate, chosen, first, me)?;
+        verify_with_team(candidate, bundle, signing_team.as_deref()).map_err(io::Error::other)
+    };
+    if !ready.try_exists()? {
+        stage_as_admin(&app.kept_bundle(chosen), kept, &ready, me, check)?;
+    }
+    // Check the actual replacement immediately before EVERY exchange, also
+    // on rollback. A directory name is neither identity nor a signature.
+    check(&ready)?;
     swap(bundle, &ready)?;
     fs::rename(&ready, kept.join(format!("v_{at}")))?;
     sync(kept);
@@ -751,6 +872,7 @@ fn unsafe_getegid() -> u32 {
 /// The team a bundle is signed by; none where it's signed ad hoc, or not at all.
 fn team(bundle: &Path) -> Option<String> {
     let shown = std::process::Command::new("/usr/bin/codesign").arg("-dv").arg(bundle).output().ok()?;
+    shown.status.success().then_some(())?;
     String::from_utf8_lossy(&shown.stderr).lines().find_map(|line| line.strip_prefix("TeamIdentifier=").map(str::to_owned)).filter(|team| team != "not set" && team.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
@@ -761,9 +883,13 @@ fn team(bundle: &Path) -> Option<String> {
 /// signed manifest's, checked before.) Why not,
 /// in a sentence.
 pub fn verify(new: &Path, old: &Path) -> Result<(), String> {
+    verify_with_team(new, old, team(old).as_deref())
+}
+
+fn verify_with_team(new: &Path, old: &Path, expected: Option<&str>) -> Result<(), String> {
     let bad = || "Kuvo’s new version isn’t signed as Kuvo is, so it wasn’t used.".to_owned();
     let (Some(info), Some(was)) = (Info::of(new), Info::of(old)) else { return Err(bad()) };
-    if info.id != was.id {
+    if info.id != was.id || !valid_identifier(&info.id) {
         return Err(bad());
     }
     let codesign = |arguments: &[&str]| std::process::Command::new("/usr/bin/codesign").args(arguments).output();
@@ -771,8 +897,8 @@ pub fn verify(new: &Path, old: &Path) -> Result<(), String> {
     if !checked.status.success() {
         return Err(bad());
     }
-    if let Some(team) = team(old) {
-        let requirement = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{}\"", info.id);
+    if let Some(team) = expected {
+        let requirement = format!("-R={}", signing_requirement(team, &info.id));
         if !codesign(&["--verify", &requirement, &new.to_string_lossy()]).is_ok_and(|done| done.status.success()) {
             return Err(bad());
         }
@@ -1076,6 +1202,84 @@ mod tests {
     }
 
     #[test]
+    fn admin_refuses_a_changeable_program_or_ancestor_before_approval() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        let parent = there.parent().unwrap();
+        let program = there.join("Contents/MacOS/kuvo");
+        let arguments = vec![app.folder().display().to_string(), there.display().to_string(), "0.8.1".into(), "0.8.2".into()];
+        let _restore = ReadOnlyFixture(fs::File::open(parent).unwrap());
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(writable(&program));
+        assert!(matches!(app.spot(), Spot::Not(_)), "a protected parent doesn't protect its contents");
+        assert!(as_admin_command(&program, &arguments).is_empty());
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(matches!(app.spot(), Spot::Not(_)), "the owner can change permissions or replace an ancestor");
+        assert!(as_admin_command(&program, &arguments).is_empty());
+    }
+
+    #[test]
+    fn admin_checks_kept_bundles_even_when_the_version_matches() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for damage in [true, false] {
+            let scratch = tempfile::tempdir().unwrap();
+            let (app, there, _fixture) = shared_install(scratch.path());
+            fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+            let first = Info::of(&there).unwrap();
+            let kept = there.parent().unwrap().join(KEPT);
+            fs::create_dir(&kept).unwrap();
+            let ready = kept.join("v_0.8.2");
+            fs::rename(app.kept_bundle("0.8.2"), &ready).unwrap();
+            if damage {
+                fs::write(ready.join("Contents/MacOS/kuvo"), "broken").unwrap();
+            } else {
+                fs::write(ready.join("Contents/Info.plist"), PLIST.replace("26.0", "13.0").replace("0.8.1", "0.8.2").replace("run.kuvo.code", "run.kuvo.other")).unwrap();
+                assert!(std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&ready).status().unwrap().success());
+            }
+            assert!(swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid()).is_err());
+            assert_eq!(Info::of(&there), Some(first));
+        }
+    }
+
+    #[test]
+    fn admin_rejects_unsafe_permissions_even_on_a_signed_kept_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+        let first = Info::of(&there).unwrap();
+        let kept = there.parent().unwrap().join(KEPT);
+        fs::create_dir(&kept).unwrap();
+        let ready = kept.join("v_0.8.2");
+        fs::rename(app.kept_bundle("0.8.2"), &ready).unwrap();
+        fs::set_permissions(ready.join("Contents/MacOS/kuvo"), fs::Permissions::from_mode(0o6777)).unwrap();
+        assert!(swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid()).is_err());
+        assert_eq!(Info::of(&there), Some(first));
+    }
+
+    #[test]
+    fn admin_staging_is_private_until_the_sanitized_copy_is_checked() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        let source = app.kept_bundle("0.8.2");
+        let kept = there.parent().unwrap().join(KEPT);
+        fs::create_dir(&kept).unwrap();
+        let ready = kept.join("v_0.8.2");
+        fs::set_permissions(source.join("Contents/MacOS/kuvo"), fs::Permissions::from_mode(0o6777)).unwrap();
+        let result = stage_as_admin(&source, &kept, &ready, effective_uid(), |candidate| {
+            assert!(!ready.exists());
+            assert_eq!(fs::metadata(candidate.parent().unwrap())?.mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(candidate.join("Contents/MacOS/kuvo"))?.mode() & 0o6022, 0);
+            Err(io::Error::other("refused"))
+        });
+        assert_eq!(result.unwrap_err().to_string(), "refused");
+        assert!(!ready.exists());
+        assert_eq!(fs::read_dir(kept).unwrap().count(), 0);
+    }
+
+    #[test]
     fn an_administrator_is_asked_only_where_the_apps_folder_is_closed_to_the_account() {
         use std::os::unix::fs::PermissionsExt as _;
         let scratch = tempfile::tempdir().unwrap();
@@ -1089,7 +1293,7 @@ mod tests {
         mode(there.parent().unwrap(), 0o777);
         assert!(matches!(spot(&there, &versions), Spot::Not(_)));
         mode(there.parent().unwrap(), 0o555);
-        assert_eq!(spot(&there, &versions), Spot::Administrator);
+        assert!(matches!(spot(&there, &versions), Spot::Not(_)));
         mode(there.parent().unwrap(), 0o755);
         mode(&there, 0o755);
         assert!(matches!(spot(Path::new("/private/var/folders/x/AppTranslocation/y/Kuvo.app"), &versions), Spot::Not(_)));

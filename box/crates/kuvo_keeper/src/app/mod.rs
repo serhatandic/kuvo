@@ -177,7 +177,7 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
         let inside = |folder: &std::path::PathBuf| folder.starts_with(account) && folder.components().all(|part| part != std::path::Component::ParentDir);
         #[cfg(target_os = "macos")]
         if let Some(folder) = given("KUVO_TEST_MAC_APP_FOLDER").filter(inside) {
-            return Ok(Some(App::mac(folder)));
+            return Ok(Some(if std::env::var_os("KUVO_TEST_MAC_SIMULATE_ADMIN").is_some() { App::mac_fixture(folder) } else { App::mac(folder) }));
         }
         if let Some(folder) = given("KUVO_TEST_APP_FOLDER").filter(inside) {
             return Ok(Some(App::at(folder)));

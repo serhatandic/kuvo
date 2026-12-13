@@ -69,11 +69,12 @@ async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needs
   const pc = await computer(t, { app: null, deferStart: true, env: { KUVO_TEST_APP_PROVES: "6000", ...env } });
   const appFolder = path.join(pc.home, "app");
   pc.env.KUVO_TEST_MAC_APP_FOLDER = appFolder;
+  if (!REAL_ADMIN) pc.env.KUVO_TEST_MAC_SIMULATE_ADMIN = "1";
   let applications = APPLICATIONS ?? path.join(path.dirname(pc.home), "Applications");
   if (shared && REAL_ADMIN) {
     // A fresh root-owned directory inside the proof's protected folder. Only
     // after root has installed the app may this account change its parent.
-    assert.match(applications, /^\/Applications\/Kuvo Update Test\.[a-zA-Z0-9]+$/);
+    assert.match(applications, /^\/Library\/Kuvo Update Test\.[a-zA-Z0-9]+$/);
     applications = path.join(applications, "Applications");
     execFileSync("/usr/bin/sudo", ["-n", "/bin/mkdir", "-m", "755", applications]);
   }

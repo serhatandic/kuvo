@@ -85,7 +85,7 @@ mod mac {
         let contents = own.parent()?.parent()?;
         let bundle = contents.parent()?.to_owned();
         let folder = std::fs::read_to_string(contents.join("Resources/test-app-folder")).ok()?;
-        let app = App::mac(folder.trim());
+        let app = if contents.join("Resources/test-admin").is_file() { App::mac_fixture(folder.trim()) } else { App::mac(folder.trim()) };
         let admin = |arguments: &[String]| match std::fs::read_to_string(contents.join("Resources/test-admin")) {
             Ok(script) => Command::new(script.trim()).arg(own).arg(mac::AS_ADMIN).args(arguments).status().is_ok_and(|done| done.success()),
             Err(_) => mac::ask_for_admin(&mac::as_admin_command(own, arguments)),

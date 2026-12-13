@@ -76,12 +76,19 @@ pub struct App {
     folder: PathBuf,
     /// A Mac's: its versions are put where its bundle is (`mac`).
     mac: bool,
+    #[cfg(target_os = "macos")]
+    simulated_admin: bool,
 }
 
 impl App {
     /// The app in `folder` (there or not).
     pub fn at(folder: impl Into<PathBuf>) -> Self {
-        Self { folder: folder.into(), mac: false }
+        Self {
+            folder: folder.into(),
+            mac: false,
+            #[cfg(target_os = "macos")]
+            simulated_admin: false,
+        }
     }
 
     /// The app in an account's local app data (`%LOCALAPPDATA%\Programs\Kuvo`).
