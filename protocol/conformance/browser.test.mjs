@@ -2776,12 +2776,14 @@ test("a bot cannot assign itself another task tab by claiming user direction", t
   }
 });
 
-for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new tab is not replayed on restart`, {timeout:60000,skip:!chromeBuild}, async t => {
+for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
+  `a ${method} form submitted into a new tab is not replayed on ${upgrade ? "upgrade" : "restart"}`,
+  {timeout:60000,skip:!chromeBuild || (upgrade && (!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || process.platform==="win32"))}, async t => {
   const {computer} = await bench(t);
   const fs = await import("node:fs");
   const http = await import("node:http");
   const {once} = await import("node:events");
-  const {until} = await import("./adapter.mjs");
+  const {until,boxBinary} = await import("./adapter.mjs");
   const orders = [];
   const destination = method === "GET" ? "/order?item=42" : "/order";
   const server = http.createServer((req,res)=>{
@@ -2798,14 +2800,15 @@ for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new
   const box = await computer("Shop",undefined,()=>({KUVO_BROWSER_IDLE:"1"}));
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
   fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
-  const record = await box.start().ready();
+  const resident = box.start(upgrade ? boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) : undefined);
+  let record = await resident.ready();
   await box.connect(record)("GET","kuvo/info");
   let tabs = await watchTabs(record);
   try {
     const {targetId} = await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"shop"});
     await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
     await tabs.ask("Kuvo.go",{targetId,input:url+"/"});
-    await tabs.told(f=>f.pages.some(p=>p.title==="Shop"&&!p.loading));
+    await tabs.told(f=>f.pages.some(p=>p.targetId===targetId&&p.url===url+"/"&&!p.loading));
     for (const type of ["mousePressed","mouseReleased"]) {
       await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
     }
@@ -2813,11 +2816,19 @@ for (const method of ["GET","POST"]) test(`a ${method} form submitted into a new
     assert.deepEqual(orders,[method]);
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
-    // Fail before restarting if Chrome would request the order again.
-    const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
-    assert.equal(saved.some(page => new URL(page.url ?? page).pathname === "/order"), false);
+    if (upgrade) {
+      // Let the released program write its actual tab records, then start the candidate.
+      await resident.stop();
+      assert.deepEqual(orders,[method]);
+      record = await box.start().ready();
+      await box.connect(record)("GET","kuvo/info");
+    } else {
+      const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
+      assert.equal(saved.some(page => new URL(page.url ?? page).pathname === "/order"), false);
+    }
     tabs = await watchTabs(record);
-    await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
+    if (upgrade) await tabs.told(f=>f.pages.length>0);
+    else await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
     assert.deepEqual(orders,[method]);
