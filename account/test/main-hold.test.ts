@@ -1,6 +1,8 @@
 // A rented computer that's still its owner's main computer when its export window ends is kept,
-// at most 7 more days, for main to move to another of their computers: its last signed heartbeat
-// says which. An older box that never says is erased on time, as before.
+// at most 7 more days, for main to move to another of their computers. Its own signed heartbeat
+// says it's main; the account's own computer (the one with the sign-in, never the rental) says
+// when main is another computer, in a header on its account calls, while the rental is stopped.
+// An older box that never says is erased on time, as before.
 import assert from "node:assert/strict";
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
@@ -48,15 +50,20 @@ async function rental(email: string) {
     await minuteJob();
     return db().get<{ ended_at: number }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", sandboxId)!.ended_at + EXPORT_WINDOW;
   };
-  return { token, sandboxId, subscriptionId, machineId: machine.id, accountId, send, beat, state, end };
+  /** An account call from the owner's own computer, saying which computer it sees as main. */
+  const accountCall = (mainComputer?: string) =>
+    call("GET", "/v1/subscriptions", { token, headers: mainComputer === undefined ? {} : { "kuvo-main-computer": mainComputer } });
+  return { token, sandboxId, subscriptionId, machineId: machine.id, computerKey, accountId, send, beat, state, end, accountCall };
 }
 
 const UNSIGNED = Symbol("unsigned");
 const machineKept = (machineId: string) => boat().machines.has(machineId);
+/** The owner's Mac, as its computer key. */
+const MAC = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
 const holdMails = (to: string, plan = "starter" as const, erasesAt: number) =>
   mail.sent.filter((m) => JSON.stringify(m) === JSON.stringify(mainComputerHeldMail(to, plan, erasesAt))).length;
 
-it("still main at the window's end: kept and the owner mailed once; erased as soon as a heartbeat says main has moved", async () => {
+it("still main at the window's end: kept and the owner mailed once; erased once the owner's Mac says it's main, with the rental stopped", async () => {
   const r = await rental("main@example.com");
   await r.beat(true);
   const windowEnd = await r.end();
@@ -72,20 +79,49 @@ it("still main at the window's end: kept and the owner mailed once; erased as so
     heldSince: new Date(windowEnd + MINUTE).toISOString(), erasesAt: new Date(erasesAt).toISOString(), mailed: true,
   }]);
 
-  // Days on, still main: still kept, no second mail.
+  // It's stopped and can't send anything more.
+  assert.equal(boat().machines.get(r.machineId)!.state, "archived");
+  const lastHeartbeat = db().get<{ heart_at: number }>("SELECT heart_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.heart_at;
+
+  // Days on: account calls that don't say, that name the rental itself as main, or say nothing
+  // readable change nothing; no second mail.
   clock.advance(2 * DAY);
-  await r.beat(true);
+  for (const header of [undefined, r.computerKey, "not-a-computer-key"]) assert.equal((await r.accountCall(header)).status, 200);
   await minuteJob();
   assert.equal(machineKept(r.machineId), true);
+  assert.equal(r.state().is_main, 1);
   assert.equal(holdMails("main@example.com", "starter", erasesAt), 1);
 
-  // Main moved to another computer: the next minute erases it.
-  await r.beat(false);
+  // The owner opens Kuvo on their Mac, which takes main and says so: the next minute erases it.
+  assert.equal((await r.accountCall(MAC)).status, 200);
   assert.deepEqual((await overview()).mainHolds, []);
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");
   assert.notEqual(r.state().deleted_at, null);
+  assert.equal(db().get<{ heart_at: number }>("SELECT heart_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.heart_at, lastHeartbeat, "no heartbeat from it");
+});
+
+it("main moved to the Mac during the export window: erased on time, with no hold and no mail", async () => {
+  const r = await rental("moved@example.com");
+  await r.beat(true);
+  const windowEnd = await r.end();
+  clock.advance(DAY);
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 0);
+  clock.at = windowEnd;
+  await minuteJob();
+  assert.equal(machineKept(r.machineId), false);
+  assert.equal(r.state().erase_held_at, null);
+  assert.equal(holdMails("moved@example.com", "starter", windowEnd + MAIN_HOLD), 0);
+});
+
+it("another account's Mac saying it's main changes nothing", async () => {
+  const r = await rental("mine@example.com");
+  await r.beat(true);
+  const other = await signIn("someone-else@example.com");
+  assert.equal((await call("GET", "/v1/subscriptions", { token: other, headers: { "kuvo-main-computer": MAC } })).status, 200);
+  assert.equal(r.state().is_main, 1);
 });
 
 it("main never moves: erased anyway 7 days after the window", async () => {

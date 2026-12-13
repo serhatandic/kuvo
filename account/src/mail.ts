@@ -145,13 +145,13 @@ export function rentalExportReminderMail(to: string, plan: PlanId, remaining: nu
     text: `Your ${name} is stopped. Its data window ends in ${remaining} day${remaining === 1 ? "" : "s"}. Renew or export your files before it ends.\n` };
 }
 
-/** Its export window is over, but it's still the owner's main computer: its erase waits until `erasesAt`. */
+/** Its export window is over, but it was still the owner's main computer: its erase waits until another takes over, or `erasesAt`. */
 export function mainComputerHeldMail(to: string, plan: PlanId, erasesAt: number): Mail {
   const name = subscriptionName(plan);
   const day = new Date(erasesAt).toISOString().slice(0, 10);
   return { to, subject: `Your ${name} is still your main computer`,
-    text: `Your ${name} has ended, but it's still your main computer in Kuvo. Open Kuvo on your Mac so it can take over as your main computer. ` +
-      `The sandbox and its files are kept until then, and are deleted on ${day} either way.\n` };
+    text: `Your sandbox was still your main computer when its plan ended. Open Kuvo on your Mac and it takes over; the sandbox is then deleted. ` +
+      `If not, it's deleted on ${day}.\n` };
 }
 
 export function adminAlertMail(to: string, subject: string, text: string): Mail {

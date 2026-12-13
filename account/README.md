@@ -631,10 +631,15 @@ the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-u
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
 secret and carries the guest's next wake deadline and whether it has drained. A newer box also
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's
-array; an older box sends neither, and what was last said stays. While the last heartbeat says
-it's main, the erase at the export window's end waits, at most 7 more days, and the owner is
-mailed once to open Kuvo on their Mac; a heartbeat saying it isn't lets the next minute erase it.
-A chargeback or an asked-for erase (a full refund, a revoke with erase) never waits. Its reply says,
+array; an older box sends neither, and what was last said stays. A stopped rental can't say it
+has stopped being main, so the account's own computer says it instead: any signed-in call may
+carry `Kuvo-Main-Computer: <computer key>` (base64url, as `computerKey`), the computer it sees as
+its setup's main. The account's sign-in is never on a rental, and the bearer authenticates the
+claim; a rental that isn't that computer is no longer main (a malformed value is ignored). While
+a rental is still main, the erase at the export window's end waits, at most 7 more days, and the
+owner is mailed once to open Kuvo on their Mac; once main is shown to be elsewhere (a heartbeat
+from the rental, or that header), the next minute erases it. A chargeback or an asked-for erase
+(a full refund, a revoke with erase) never waits. Its reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
 drains). A box that doesn't read it keeps its own 15 minutes. The export answer

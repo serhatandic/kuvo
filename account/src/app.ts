@@ -13,7 +13,7 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
-import { Rentals } from "./rentals.ts";
+import { mainComputerSeen, Rentals } from "./rentals.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -93,7 +93,9 @@ class Ctx {
   }
 
   signedIn(): Signedin {
-    return authenticate(this.deps, this.header("authorization"));
+    const who = authenticate(this.deps, this.header("authorization"));
+    mainComputerSeen(this.deps, who.accountId, this.header("kuvo-main-computer"));
+    return who;
   }
 
   requireAdmin(): void {

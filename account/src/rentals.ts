@@ -59,6 +59,21 @@ function publicKey(value: unknown): string {
   return key;
 }
 
+/**
+ * The account's own computer (the one holding its sign-in, never a rented one) says which computer
+ * is its setup's main, in the `Kuvo-Main-Computer` header of any account call. A rental that isn't
+ * that computer is no longer main, so an erase held for it goes ahead. It only ever lets a hold go:
+ * whether a rental is main is set by its own signed heartbeat. A malformed value is ignored.
+ */
+export function mainComputerSeen(deps: Deps, accountId: string, header: string | null): void {
+  if (header === null || !/^[A-Za-z0-9_-]{43}$/.test(header)) return;
+  deps.db.run(
+    `UPDATE rentals SET is_main = 0 WHERE is_main = 1 AND (guest_key IS NULL OR guest_key <> ?2)
+       AND sandbox_id IN (SELECT id FROM sandboxes WHERE account_id = ?1)`,
+    accountId, header,
+  );
+}
+
 export class Rentals {
   private readonly privateKey;
   readonly brokerKey: string;
