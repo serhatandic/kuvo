@@ -25,11 +25,13 @@ pub(crate) fn moments(
     tokio::spawn(async move {
         let mut follow = moments::Follow::seeded(seed);
         let mut queue_changes = queues.limit_changes();
+        let mut unkept = queues.limits_unkept();
         let mut active_limits = queues.active_limits().await.unwrap_or_default();
         // Those whose turn failed at a limit that the queue doesn't hold yet: stopped by it until
         // the queue keeps the stop (or the conversation runs again), so the row never says a
         // failed turn ended well meanwhile (#5749: its bot isn't Done for it, not even for a
-        // moment, as a release the queue makes just after the failure would have it).
+        // moment, as a release the queue makes just after the failure would have it). Where the
+        // queue keeps no stop, nothing waits for a reset: it stopped on an error, as any other.
         let mut limited_since: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         loop {
             let at = crate::disk::now();
@@ -51,6 +53,11 @@ pub(crate) fn moments(
                     if changed.is_err() { break; }
                     if let Ok(limits) = queues.active_limits().await { active_limits = limits; }
                     limited_since.retain(|id| !active_limits.contains_key(id));
+                },
+                // (Missed some: those marks stay until they run again.)
+                session = unkept.recv() => if let Ok(session) = session {
+                    limited_since.remove(&session);
+                    follow.limit_unkept(&session);
                 },
                 () = async {
                     match deadline {

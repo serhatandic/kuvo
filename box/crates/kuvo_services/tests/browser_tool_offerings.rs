@@ -93,7 +93,7 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     // each conversation to leave out or keep (as before the short list), without what a bot's or
     // a plain session's are for; a bot reaches its others with call_tool.
     let (shared, shared_words, _) = offered(None).await;
-    let mut wanted: Vec<String> = plain.iter().cloned().chain(["schedule_wake_up".to_owned(), "watch_for_change".to_owned()]).collect();
+    let mut wanted: Vec<String> = plain.iter().cloned().chain(["group_pass", "group_hand_out", "schedule_wake_up", "watch_for_change"].map(str::to_owned)).collect();
     let mut shared_sorted = shared.clone();
     wanted.sort();
     shared_sorted.sort();

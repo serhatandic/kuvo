@@ -814,7 +814,8 @@ impl SessionStore {
                 return Ok(());
             };
             let mut agent = read_agent(folder)?;
-            if crate::bot_memory::at_end(&mut agent, &bot, failed)? {
+            let named = |since| memory_named_since(folder, since);
+            if crate::bot_memory::at_end(&mut agent, &bot, failed, &named)? {
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())
@@ -2096,6 +2097,38 @@ impl Drop for Moving {
         }
         MOVING_IN.ended.notify_all();
     }
+}
+
+/// Whether a tool call naming its bot's `MEMORY.md` ended in this conversation at `since` (ms) or
+/// later. Only the messages since then are read, newest first.
+fn memory_named_since(folder: &Path, since: u64) -> io::Result<bool> {
+    let file = folder.join(TRANSCRIPT);
+    if !file.try_exists()? {
+        return Ok(false);
+    }
+    let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+    let mut statement = db
+        .prepare("SELECT body FROM message ORDER BY position DESC")
+        .map_err(io::Error::other)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(io::Error::other)?;
+    for body in rows {
+        let row: Value = serde_json::from_str(&body.map_err(io::Error::other)?)?;
+        if row["type"] != "assistant" {
+            continue;
+        }
+        let named = row["content"].as_array().into_iter().flatten()
+            .filter_map(crate::bot_memory::named_at)
+            .any(|ended| ended >= since);
+        if named {
+            return Ok(true);
+        }
+        if row["time"]["completed"].as_u64().is_some_and(|ended| ended < since) {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 /// The conversation's `lock`, for a change to it (or a read of its line) in `folder`: taken in

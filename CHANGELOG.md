@@ -65,6 +65,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When you reopen Kuvo on the same computer, words you typed on a question card are there to edit if the question is still waiting.
 
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer is shown in Kuvo on that computer. If the integration is signed out while its token is open, it closes.
+- After Kuvo restarts, you aren't told again of a failure you were already told of, unless a turn went well since. A conversation you had paused no longer goes on saying it's at a usage limit after its turn fails at one, and messages that waited over a week say a limit reset only where they waited at one.
+- If you change a bot's memory while it's working, or put back an earlier version of it, the bot is told with its next message.
+- A bot that was moving to another computer during an update keeps what Claude Code had saved for it.
+- If Kuvo sees an edit to a bot's memory while bringing over Claude Code's files, it keeps the edit and tries again later.
 - Claude Code no longer answers a finished background task a second time when Kuvo updates right after its first answer.
 - When you open an integration’s sign-in for one computer and then for another, the sheet stays on the one you opened last, even if the first is slow to answer.
 - In the Vault, clicking an integration’s token opens it right there instead of taking you to Marketplace. Show reads a token kept on the computer you’re using, after Touch ID or your password where it has one. A token kept on another computer can’t be shown here, and says which one keeps it. If the integration is signed out while its token is open, it closes.
@@ -154,6 +158,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
 - New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
+- Group chat leads hand out work in their own turn without an extra prompt or reply. Passing is explicit, so an ordinary message that starts with “PASS” stays in the group.
 
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.

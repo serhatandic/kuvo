@@ -1279,6 +1279,17 @@ impl Driver {
             .settle(&row.sessions)
             .await
             .map_err(io::Error::other)?;
+        // What Claude Code saved here for a bot goes with it: before its folder and conversations
+        // are packed, and while nothing of it runs.
+        if row.kind == Some(Kind::Bot) {
+            let home = self.run_dir().parent().expect("resident has a home").to_owned();
+            let id = row.thing.clone();
+            tokio::task::spawn_blocking(move || {
+                kuvo_agents::bot_memory::bring_over_leaving(&home, &id);
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
         let (exports, queues) = snapshot(&session, row).await?;
         let carried = if let Some(carry) = session.carrying() {
             let path = self.staged(&row.id).join("carry");

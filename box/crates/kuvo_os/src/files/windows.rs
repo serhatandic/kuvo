@@ -319,17 +319,69 @@ pub fn open_for_sync(path: &Path) -> io::Result<File> {
 }
 
 pub fn directory_id(path: &Path) -> Option<u64> {
+    directory_id_of(&fs::metadata(path).ok()?)
+}
+
+pub fn directory_id_of(meta: &Metadata) -> Option<u64> {
     use std::time::UNIX_EPOCH;
     u64::try_from(
-        fs::metadata(path)
-            .ok()?
-            .created()
+        meta.created()
             .ok()?
             .duration_since(UNIX_EPOCH)
             .ok()?
             .as_nanos(),
     )
     .ok()
+}
+
+/// Remove the empty folder at `path` if `wanted` says so of it, and only that very folder: never
+/// one made at the same path since. Says whether it went. Here the open folder is what's deleted,
+/// whatever is at its path by then.
+pub fn remove_dir_if(path: &Path, wanted: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED},
+        Storage::FileSystem::{
+            FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FileDispositionInfoEx,
+        },
+    };
+    let folder = OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let opened = folder.metadata()?;
+    if !opened.is_dir() || !wanted(&opened) {
+        return Ok(false);
+    }
+    // (POSIX semantics free the name at once, though another process still has the folder open.)
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: the folder is open with delete access, and info is the struct this class reads, of
+    // the size given; both live through the call.
+    let removed = unsafe {
+        SetFileInformationByHandle(
+            folder.as_raw_handle(),
+            FileDispositionInfoEx,
+            ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } != 0;
+    if removed {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    drop(folder);
+    match error.raw_os_error().map(|code| code as u32) {
+        // A file system without it (FAT, some shares): by its path, as ever.
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => {
+            fs::remove_dir(path)?;
+            Ok(true)
+        }
+        _ => Err(error),
+    }
 }
 
 pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {

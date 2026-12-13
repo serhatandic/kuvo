@@ -60,6 +60,41 @@ test("a bot's turn that failed on an error says it stopped on an error", { timeo
   assert.equal(stopped.blocked, "error", JSON.stringify(stopped));
 });
 
+// (Every agent's failures come to the box the same way.)
+test("the same failure is told once, through a restart too, and a different one, or one after a turn that went well, is told", { timeout: 120000 }, async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const id = "ses_failsAgain";
+  claude.seed(id, { model: "default" });
+  await claude.start();
+  let turns = 0;
+  const turn = async (text, error) => {
+    claude.script(text, [...words("Trying."), error ? result(["$UUID"], "error_during_execution", { errors: [error] }) : result(["$UUID"])]);
+    await claude.prompt(id, text);
+    await claude.idles(id, ++turns);
+  };
+  /** The failures told of it, oldest first, once there are `count`. */
+  const told = count => until(async () => {
+    const answer = await request(claude.listener, "GET", "kuvo/notices", undefined, headers, 20000);
+    const failed = answer.json?.notices?.filter(entry => entry.notice.thread === id && entry.notice.category === "failed").map(entry => entry.notice.body);
+    return failed?.length >= count && failed;
+  }, () => `Not ${count} failures told.\n${claude.log()}`, 30000, 100);
+
+  await turn("First try", "Something broke unexpectedly.");
+  assert.equal((await told(1)).length, 1);
+  await claude.stop();
+  await claude.start();
+  await turn("Second try", "Something broke unexpectedly.");
+  await turn("Third try", "The tests crashed.");
+  const failures = await told(2);
+  assert.equal(failures.length, 2, JSON.stringify(failures));
+  assert.match(failures[0], /Something broke unexpectedly/);
+  assert.match(failures[1], /The tests crashed/);
+  await turn("Fourth try");
+  await turn("Fifth try", "The tests crashed.");
+  assert.equal((await told(3)).length, 3);
+});
+
 test("a bot's turn a wake-up began says it's waking while it runs", { timeout: 90000 }, async () => {
   const id = "ses_botWake";
   box.claude.script("[Wake-up] check the build", [...words("Checking."), { until: "wake-ends" }, ...words("Fine."), result(["$UUID"])]);

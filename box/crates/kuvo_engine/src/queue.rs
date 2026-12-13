@@ -25,7 +25,7 @@ use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 
 use crate::{
     Engine, MoveEngineError, api, disk,
@@ -55,6 +55,8 @@ pub(crate) struct QueueStore {
     changes: watch::Sender<u64>,
     /// The list need not read the queue on unrelated message edits.
     limit_changes: watch::Sender<u64>,
+    /// Conversations whose turn failed at a limit that their queue kept no stop for.
+    limits_unkept: broadcast::Sender<String>,
     limits: limit::Classifier,
     cap_checks: limit::CapChecks,
     views: views::Views,
@@ -313,6 +315,7 @@ impl QueueStore {
             leaving: Arc::default(),
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
+            limits_unkept: broadcast::channel(256).0,
             limits: limit::Classifier::new(),
             cap_checks: Default::default(),
             views: views::Views::new(),
@@ -474,6 +477,10 @@ impl QueueStore {
 
     pub(crate) fn limit_changes(&self) -> watch::Receiver<u64> {
         self.limit_changes.subscribe()
+    }
+
+    pub(crate) fn limits_unkept(&self) -> broadcast::Receiver<String> {
+        self.limits_unkept.subscribe()
     }
 
     fn waiting_file(&self, id: &str) -> io::Result<PathBuf> {
@@ -700,6 +707,16 @@ impl Queue {
             && self.user_paused != Some(true)
             && (self.waits_for_you.is_some()
                 || self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && !stop.due(now)))
+    }
+
+    /// Whether something that waits here has waited since before its limit was resumed from.
+    fn waits_since_limit(&self) -> bool {
+        self.resumed_limit_at.is_some_and(|resumed| self.waiting.iter().any(|row| row.at > 0 && row.at <= resumed))
+    }
+
+    /// Whether what waits here waited at a usage limit, as the queue's own state says.
+    fn waited_at_limit(&self) -> bool {
+        self.has_limit_stop() || self.waits_since_limit()
     }
 
     /// The account a usage limit held it at, as Usage named it.
@@ -973,7 +990,7 @@ impl Queue {
     fn release_from(&mut self, now: u64) {
         self.paused = false;
         self.resumed = Some(now);
-        if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) {
+        if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some() {
             self.resumed_limit_at = Some(now);
         }
         self.limit_stop = None;
@@ -3022,6 +3039,18 @@ enum QueueEvent {
 }
 
 async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -> io::Result<()> {
+    let limited = matches!(operation, QueueEvent::Failed(Some(_)));
+    let mut kept = false;
+    let reacted = react_to(engine, session, operation, at, &mut kept).await;
+    if limited && !kept {
+        // (You had paused it, say: its row doesn't go on saying it waits at a limit.)
+        let _ = engine.queues.limits_unkept.send(session.to_owned());
+    }
+    reacted
+}
+
+/// `kept`: set once a failed turn's limit stop is saved.
+async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64, kept: &mut bool) -> io::Result<()> {
     let _turn = engine.turn(session).await;
     let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
         return Ok(());
@@ -3033,7 +3062,8 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         engine
             .queues
             .put(session, |state| {
-                if state.resumed_limit_at.is_some_and(|resumed| resumed <= at) {
+                // (Kept while what waited at that limit still waits: it says why, if it gets old.)
+                if state.resumed_limit_at.is_some_and(|resumed| resumed <= at) && !state.waits_since_limit() {
                     state.resumed_limit_at = None;
                 }
             })
@@ -3123,6 +3153,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
                     state.limit_stop = Some(limit);
                 })
                 .await?;
+            *kept = true;
         }
     }
     let entries = inbox(engine, lease, session)
@@ -3245,7 +3276,8 @@ async fn drain(
         return Ok(true);
     }
     // What waited over a week, as a queue an older Kuvo kept at a limit may have, isn't sent by
-    // itself: it waits for the person, as it would at the limit's reset (#5749).
+    // itself: it waits for the person, as it would at the limit's reset. Only one that
+    // waited at a limit says so; any other is paused, with nothing said of a limit.
     if limit::waited_too_long(queue, disk::now()) {
         let now = disk::now();
         engine
@@ -3253,7 +3285,9 @@ async fn drain(
             .put(session, |state| {
                 if !state.paused && limit::waited_too_long(state, now) {
                     state.paused = true;
-                    state.waits_for_you = Some(WaitsForYou { reason: WaitReason::Old, since: now, account: None });
+                    if state.waited_at_limit() {
+                        state.waits_for_you = Some(WaitsForYou { reason: WaitReason::Old, since: now, account: None });
+                    }
                 }
             })
             .await?;

@@ -17,9 +17,9 @@ pub struct TurnGroup {
     pub name: Option<String>,
 }
 
-/// The group chat whose message began the turn in `rows` (newest first): its first message since
-/// the last turn ended. None for a turn something else began, or one whose start is out of reach.
-pub fn of_turn(rows: &[Value]) -> Option<TurnGroup> {
+/// The first message of the current turn in `rows` (newest first), since the last turn ended.
+/// None when its start is out of reach.
+fn start_row(rows: &[Value]) -> Option<&Value> {
     let mut start = None;
     let mut ended = false;
     for row in rows {
@@ -37,7 +37,16 @@ pub fn of_turn(rows: &[Value]) -> Option<TurnGroup> {
     if !ended && rows.len() >= READ as usize {
         return None;
     }
-    let kuvo = &start?["metadata"]["kuvo"];
+    start
+}
+
+/// The group chat whose message began the current turn, if it was a group message.
+pub fn of_turn(rows: &[Value]) -> Option<TurnGroup> {
+    group_of_row(start_row(rows)?)
+}
+
+fn group_of_row(row: &Value) -> Option<TurnGroup> {
+    let kuvo = &row["metadata"]["kuvo"];
     let card = kuvo["news"].as_array().into_iter().flatten().find(|card| card["group"].is_string());
     let id = card
         .and_then(|card| card["group"].as_str())
@@ -93,6 +102,15 @@ impl Engine {
         if let (Some(group), Some(answers)) = (card["group"].as_str(), self.group_answers.get()) {
             answers.answered(GroupAnswer { group: group.to_owned(), session: session.to_owned(), answered });
         }
+    }
+
+    /// The exact group prompt in this conversation's active turn, for a tool that marks it.
+    pub async fn group_turn_prompt(&self, session: &str) -> Option<Value> {
+        let (source, _) = self.agent_session(session).await.ok()??;
+        let rows = source.recent(session, READ).await.ok()?;
+        let row = start_row(&rows)?;
+        group_of_row(row)?;
+        Some(row.clone())
     }
 
     /// The group chat `session`'s current turn is for, as [`of_turn`] reads it there.

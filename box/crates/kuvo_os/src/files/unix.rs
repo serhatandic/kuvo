@@ -300,7 +300,42 @@ pub fn open_for_sync(path: &Path) -> io::Result<File> {
 }
 
 pub fn directory_id(path: &Path) -> Option<u64> {
-    fs::metadata(path).ok().map(|meta| meta.ino())
+    directory_id_of(&fs::metadata(path).ok()?)
+}
+
+pub fn directory_id_of(meta: &Metadata) -> Option<u64> {
+    Some(meta.ino())
+}
+
+/// Remove the empty folder at `path` if `wanted` says so of it, and only that very folder: never
+/// one made at the same path since. Says whether it went.
+///
+/// `rmdir` takes a path, not a folder, so whoever removes one this way holds a kernel lock on the
+/// folder itself from before it's checked to be the one at `path` until it's gone. The lock goes
+/// with its process, and the open folder keeps its inode from being given to another.
+pub fn remove_dir_if(path: &Path, wanted: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    let opened = folder.metadata()?;
+    // (Before the lock, so one that isn't to go is never locked against its own holder.)
+    if !wanted(&opened) {
+        return Ok(false);
+    }
+    match folder.try_lock() {
+        Ok(()) => {}
+        // Another is removing it.
+        Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        // A mount without these locks: checked all the same, or a folder left there would stay.
+        Err(fs::TryLockError::Error(_)) => {}
+    }
+    let now = fs::symlink_metadata(path)?;
+    if (now.dev(), now.ino()) != (opened.dev(), opened.ino()) {
+        return Ok(false);
+    }
+    fs::remove_dir(path)?;
+    Ok(true)
 }
 
 pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
