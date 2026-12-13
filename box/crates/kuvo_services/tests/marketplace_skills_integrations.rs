@@ -762,8 +762,14 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     let rec: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     let folder = std::path::PathBuf::from(rec["folder"].as_str().unwrap());
     let journal = skills.store.trash_dir.join(format!(".{id}.move.json"));
+    let before_restore = mp.service.installations.read().unwrap();
+    // A file operation already on the blocking pool can outlive stop(). Publish
+    // each simulated crash as a whole before letting recovery see it.
+    let lock = mp.service.installations.marketplace_dir.join("skills.lock");
+    let stage_move = || kuvo_store::locks::OwnedLock::acquire(&lock, std::time::Duration::from_secs(15)).unwrap();
     skills.stop();
     mp.stop().await;
+    let guard = stage_move();
     put_skill(&folder, "durable-archive");
     // The cross-volume copy was staged and sealed, but has not been published.
     let stage_name = ".kuvo-skill-00000000000000000000000000000001";
@@ -772,12 +778,13 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     fs::write(stage.join("owner"), id.as_bytes()).unwrap();
     fs::rename(&away, stage.join("payload")).unwrap();
     fs::write(&journal, serde_json::to_vec(&json!({"record":rec,"restore":false,"phase":"staged","stage":stage_name})).unwrap()).unwrap();
+    drop(guard);
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).await.is_empty());
+    assert_eq!(mp.service.reconcile(None, &[]).await, Vec::<String>::new());
     assert!(!folder.exists());
     assert!(!journal.exists());
     assert!(!stage.exists());
-    assert!(record.exists());
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap(), rec);
     assert_eq!(fs::read_to_string(away.join("example.txt")).unwrap(), "Keep this file.");
     let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     assert_eq!(listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap().iter().filter(|i| i["title"] == "durable-archive").count(), 1);
@@ -788,16 +795,23 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     // haven't been retired. Recovery must retire both, not restore twice.
     skills.stop();
     mp.stop().await;
+    let guard = stage_move();
     put_skill(&away, "durable-archive");
     fs::write(&record, serde_json::to_vec(&rec).unwrap()).unwrap();
     fs::write(&journal, serde_json::to_vec(&json!({"record":rec,"restore":true,"phase":"copied"})).unwrap()).unwrap();
+    drop(guard);
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).await.is_empty());
+    // A background check that read the removal before Restore can get its turn
+    // after recovery. It must not put the restored skill back in Recently Deleted.
+    assert_eq!(mp.service.reconcile(Some(&before_restore), &[]).await, Vec::<String>::new());
+    assert!(folder.exists(), "a late check undid the restore");
+    assert_eq!(mp.service.reconcile(None, &[]).await, Vec::<String>::new());
     assert!(!away.exists());
     assert!(!record.exists());
     assert!(!journal.exists());
     assert_eq!(fs::read_to_string(folder.join("example.txt")).unwrap(), "Keep this file.");
-    assert!(mp.service.reconcile(None, &[]).await.is_empty());
+    assert_eq!(mp.service.reconcile(None, &[]).await, Vec::<String>::new());
+    assert_eq!(fs::read_dir(&skills.store.trash_dir).unwrap().count(), 0, "no duplicate archive or record");
     skills.stop();
     mp.stop().await;
 }
@@ -838,8 +852,17 @@ New bytes.
     let marketplace = home.join("box/marketplace");
     fs::create_dir_all(&marketplace).unwrap();
     fs::write(marketplace.join("standalone-v1.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    let workspace = home.join("bots/bot_limited/workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(workspace.join(".kuvo-marketplace.json"), json!({
+        "agent":"reviewer", "version":"1", "request":"req_1234567890123456789012", "apps":[], "skills":[]
+    }).to_string()).unwrap();
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
     assert!(mp.service.reconcile(None, &[]).await.is_empty());
+    // An earlier list without this skill must not give the bot access to it.
+    assert_eq!(mp.service.reconcile(Some(&Installations::default()), &[]).await, Vec::<String>::new());
+    let config: Value = serde_json::from_slice(&fs::read(workspace.join("opencode.json")).unwrap()).unwrap();
+    assert!(config["policies"].as_array().unwrap().contains(&json!({"action":"skill.use","resource":name,"effect":"deny"})));
     assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), document);
     assert_eq!(fs::read_to_string(target.join(".kuvo-marketplace.json")).unwrap(), skill_revision(&wanted));
     assert!(!archive.exists());

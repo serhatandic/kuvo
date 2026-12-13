@@ -180,11 +180,9 @@ async fn recheck(
     let (state, reconcile) = tokio::task::spawn_blocking(move || changed_state(&checked, previous, force)).await.ok().flatten()?;
     if reconcile {
         // (A projection step that panics is tried again with the next change, as it was.)
-        let (files, kept) = (svc.clone(), state.clone());
-        tokio::task::spawn_blocking(move || files.project_skills(&kept, &[])).await.ok()?;
+        let files = svc.clone();
+        tokio::task::spawn_blocking(move || files.installations.project_skills(Some(&files.bots_dir))).await.ok()?;
         let _ = svc.connections.project_apps(Some(&state.apps)).await;
-        let (scopes, kept) = (svc.clone(), state.clone());
-        tokio::task::spawn_blocking(move || scopes.project_scopes(&kept)).await.ok()?;
         svc.connections.clean_removed_connections().await;
     }
     Some(state)

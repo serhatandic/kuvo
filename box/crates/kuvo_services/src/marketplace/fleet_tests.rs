@@ -1410,7 +1410,7 @@ async fn marketplace_twenty_full_skills_sync_and_reopen() {
         let skills = Arc::new(SkillStore::for_home(&home, &account));
         let store = InstallationsStore::new(&home, &account, Some(runtime.handle()), skills.clone(), ConfigPaths::for_home(&home, false));
         assert_eq!(store.read().unwrap().skills.len(), expected.len());
-        assert_eq!(store.project_skills(None, &[]), Vec::<String>::new());
+        assert_eq!(store.project_skills(None), Vec::<String>::new());
         for (id, bytes) in &expected {
             assert!(std::fs::read(skills.skills_dir.join(id).join("SKILL.md")).unwrap() == *bytes, "{name}/{id}");
         }
@@ -2409,14 +2409,14 @@ async fn marketplace_large_github_update_offline_sync_and_restore() {
     let skills = Arc::new(SkillStore::for_home(&home, &account));
     let store = InstallationsStore::new(&home, &account, Some(member.handle()), skills.clone(), ConfigPaths::for_home(&home, false));
     assert_eq!(store.read().unwrap().skills.len(), 3);
-    assert!(store.project_skills(None, &[]).is_empty());
+    assert!(store.project_skills(None).is_empty());
     let path = skills.skills_dir.join("large/shared/data");
     assert!(std::fs::read(&path).unwrap() == raw);
 
     assert_eq!(studio.shared_mutation("remove-skill", &json!({"id":"large","was":revision})).await.0, 200);
     member.handle().accept_marketplace_snapshot(studio.installations.snapshot(None).await.unwrap()).await.unwrap();
     member.handle().accept_marketplace_snapshot(snapshot).await.unwrap();
-    assert!(store.project_skills(None, &[]).is_empty());
+    assert!(store.project_skills(None).is_empty());
     assert!(!path.exists());
     let id = std::fs::read_dir(&studio.skills.trash_dir).unwrap().flatten()
         .find(|e| e.path().is_dir()).unwrap().file_name().into_string().unwrap();
