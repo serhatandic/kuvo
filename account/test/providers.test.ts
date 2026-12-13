@@ -2,6 +2,7 @@
 // resize or export (like a dedicated machine from a pool). New rentals go to whichever provider
 // isn't paused; its machine is made, kept through the export window and released at its end.
 import assert from "node:assert/strict";
+import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
 import type { PlanId } from "../src/plans.ts";
 import type {
@@ -12,7 +13,7 @@ import { admin, boat, buy, call, clock, creem, DAY, db, deliver, hold, minuteJob
 class PoolProvider implements SandboxProvider {
   readonly id = "pool";
   readonly capabilities: ProviderCapabilities = { sleep: false, leaseTtl: false, stoppedRefreshDays: null, resize: false, export: false };
-  machines = new Map<string, { rental: string; plan: PlanId; state: MachineState; key: string }>();
+  machines = new Map<string, { rental: string; plan: PlanId; state: MachineState; key: string; claim: string }>();
   released: [string, ReleaseReason][] = [];
   alarmList: ProviderAlarm[] = [];
   available(): boolean { return true; }
@@ -24,7 +25,7 @@ class PoolProvider implements SandboxProvider {
     const again = [...this.machines].find(([, m]) => m.key === request.idempotencyKey);
     if (again) return { id: again[0], state: again[1].state };
     const id = `pool_${this.machines.size + 1}`;
-    this.machines.set(id, { rental: request.rentalId, plan: request.plan, state: "running", key: request.idempotencyKey });
+    this.machines.set(id, { rental: request.rentalId, plan: request.plan, state: "running", key: request.idempotencyKey, claim: request.claim });
     return { id, state: "running" };
   }
   async inspect(id: string): Promise<ProviderMachine> { return { id, state: this.machines.get(id)?.state ?? "gone" }; }
@@ -59,6 +60,19 @@ it("with boat paused a new rental goes to the other provider, which makes it, ke
   assert.deepEqual([pool.machines.size, machine.rental, machine.plan], [1, sandboxId, "pro"]);
   assert.equal(boat().machines.size, 0, "boat made nothing");
   assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "getting_ready");
+
+  // The computer claims its rental and heartbeats: a machine that can't sleep is told never to drain.
+  const guest = generateKeyPairSync("x25519");
+  const computerKey = guest.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  const claimed = await call("POST", `/v1/rentals/${sandboxId}/claim`, { body: { claim: machine.claim, computerKey } });
+  assert.equal(claimed.status, 200, claimed.text);
+  const brokerKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), Buffer.from(claimed.json.brokerKey, "base64url")]), format: "der", type: "spki" });
+  const shared = diffieHellman({ privateKey: guest.privateKey, publicKey: brokerKey }).toString("hex");
+  const at = clock.now();
+  const proof = createHmac("sha256", shared).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, 1, at, 0, null, false, false, 0])).digest("hex");
+  const beat = await call("POST", `/v1/rentals/${sandboxId}/heartbeat`, { body: { nonce: 1, at, revision: 0, deadline: null, drained: false, joined: false, demandRevision: 0, proof } });
+  assert.equal(beat.status, 200, beat.text);
+  assert.equal(beat.json.idleSleepSeconds, null);
 
   // It can't change size, so the plan stays; nothing reached Creem.
   const calls = creem().calls.length;

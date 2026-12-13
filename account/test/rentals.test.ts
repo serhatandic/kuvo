@@ -47,7 +47,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     demandRevision = answer.json.demandRevision;
     return answer.json;
   };
-  assert.equal((await heartbeat(false)).invitation, "opaque-encrypted-invitation");
+  const first = await heartbeat(false);
+  assert.equal(first.invitation, "opaque-encrypted-invitation");
+  assert.equal(first.idleSleepSeconds, 3600, "boat's machines sleep after an idle hour");
   assert.equal((await subscription()).state, "starting");
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);

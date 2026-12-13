@@ -364,7 +364,7 @@ data (Creem holds it), no conversations or files.
 A paid (or granted) sandbox is a Linux machine at [boat.dev](https://docs.boat.dev/api/v1) that
 joins its owner's setup as one more computer. The service owns the machine's lifecycle and never
 its contents: it makes the machine from a template, hands it a one-time claim, renews its
-auto-stop lease while it works, stops it after 15 idle minutes, starts it again on use, keeps
+auto-stop lease while it works, stops it once it has been idle (an hour), starts it again on use, keeps
 its stopped disk alive, and deletes it when the plan ends. The design is
 [docs/architecture/sandboxes-boat.md](../docs/architecture/sandboxes-boat.md).
 
@@ -625,7 +625,10 @@ made (or the hold carried its setup), seals its normal installer code to the cla
 and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
 the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
-secret and carries the guest's next wake deadline and whether it has drained. The export answer
+secret and carries the guest's next wake deadline and whether it has drained. Its reply says,
+besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
+nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
+drains). A box that doesn't read it keeps its own 15 minutes. The export answer
 gives short-lived provider chunk links to the owner during the data window only; the service never
 downloads or keeps the files, and the owning computer checks each chunk's length and SHA-256.
 If a create can't be confirmed before its claim expires, the broker stops retrying rather than

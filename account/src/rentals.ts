@@ -11,6 +11,11 @@ import type { Signedin } from "./sessions.ts";
 
 const CLAIM_LIFE = 30 * MINUTE;
 const LEASE = 2 * HOUR;
+/**
+ * How long a rented computer waits with nothing to do before it drains to sleep, sent in every
+ * heartbeat reply. Null: never (its provider can't sleep). A box that doesn't read it keeps its own.
+ */
+export const IDLE_SLEEP_SECONDS = 3600;
 /** How long an ended plan's data is kept for export, from the plan's end. */
 export const EXPORT_WINDOW = EXPORT_DAYS * DAY;
 const EXPORT = EXPORT_WINDOW;
@@ -186,7 +191,8 @@ export class Rentals {
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END`,
     nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined));
-    return { paid, mayWork, paidUntil: paid ? row.period_end : null, serverAt: now,
+    const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
+    return { paid, mayWork, paidUntil: paid ? row.period_end : null, serverAt: now, idleSleepSeconds,
       demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   async exportManifest(who: Signedin, id: string) {
