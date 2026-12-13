@@ -2214,30 +2214,37 @@ mod tests {
         let root = scratch.path().join("snapshots");
         let snapshots = Snapshots::new(root.clone());
         let first = snapshots.take(&top).await.unwrap().unwrap();
+        let mut saved = vec![(first, String::from("first\n"))];
         let store = root.join(key(&top.join(".git")));
+        let log = store.join("gc.log");
         fs::write(
-            store.join("gc.log"),
+            &log,
             "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n",
         )
         .unwrap();
         for round in 1..PACK_EVERY {
-            fs::write(top.join("a.txt"), format!("round {round}\n")).unwrap();
-            snapshots.take(&top).await.unwrap().unwrap();
+            let contents = format!("round {round}\n");
+            fs::write(top.join("a.txt"), &contents).unwrap();
+            saved.push((snapshots.take(&top).await.unwrap().unwrap(), contents));
         }
-        let objects = store.join("objects");
-        for _ in 0..300 {
-            if loose_objects(&objects).unwrap().is_empty() && !store.join("gc.log").exists() {
-                break;
+        // Packing removes gc.log under the maintenance lock. Wait for it to start,
+        // then finish, before listing directories that prune-packed can remove.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while log.try_exists().unwrap() {
+                tokio::task::yield_now().await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(snapshots.maintenance.lock().await);
+        })
+        .await
+        .expect("automatic packing did not finish");
+        assert!(loose_objects(&store.join("objects")).unwrap().is_empty());
+        for (tree, contents) in saved {
+            snapshots
+                .restore(&top, &tree, &["a.txt".into()], None)
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), contents, "{tree}");
         }
-        assert_eq!(loose_objects(&objects).unwrap(), Vec::<String>::new());
-        assert!(!store.join("gc.log").exists());
-        snapshots
-            .restore(&top, &first, &["a.txt".into()], None)
-            .await
-            .unwrap();
-        assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "first\n");
     }
 
     // #5136: the stores from before are packed in place, and many packs made one.
