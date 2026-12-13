@@ -553,7 +553,7 @@ export interface SubscriptionView {
   billing: Billing;
   /** When the paid period ends (and, cancelled, when it stops). */
   periodEnd: string | null;
-  /** An admin's grant: no checkout, no renewal charge, nothing to cancel or change. */
+  /** An admin's grant: no checkout and no renewal charge. It can be cancelled (it runs to its period's end), not changed. */
   granted: boolean;
   /** Its first sandbox, as before a subscription could bill several. */
   sandbox: SandboxView | null;
