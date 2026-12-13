@@ -515,3 +515,68 @@ fn the_side_panel_opens_again_as_it_was(cx: &mut TestAppContext) {
     assert!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.is_panel_open()), "open, as it was");
     assert!(shown(cx, "side-panel"));
 }
+
+#[gpui::test]
+fn conversation_panels_reopen_on_their_own_tab(cx: &mut TestAppContext) {
+    use kuvo::panel::Kind;
+    let (_folder, path) = kept();
+    {
+        let (home, cx) = open(cx, &path);
+        let workspace = workspace(&home, cx);
+        workspace.update_in(cx, |view, window, cx| {
+            view.open_read_at_once("ses_limits", window, cx);
+            view.show_panel(Kind::Files, cx);
+            view.toggle_panel(cx);
+            view.open_read_at_once("ses_signup", window, cx);
+            view.show_panel(Kind::Files, cx);
+            view.show_panel(Kind::Changes, cx);
+            view.start_resize(px(800.), cx);
+            view.resize_to(px(750.), px(1280.), cx);
+            view.end_resize(cx);
+        });
+        cx.run_until_parked();
+    }
+    let (home, cx) = open(cx, &path);
+    let workspace = workspace(&home, cx);
+    let active = |cx: &mut VisualTestContext| workspace.read_with(cx, |view, cx| view.panel().read(cx).active().map(|tab| tab.kind.clone()));
+    assert!(shown(cx, "side-panel"));
+    assert_eq!(active(cx), Some(Kind::Changes));
+    let wider = workspace.read_with(cx, |view, _| view.panel_width());
+    workspace.update_in(cx, |view, window, cx| view.open_read_at_once("ses_limits", window, cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "side-panel"));
+    workspace.update(cx, |view, cx| view.toggle_panel(cx));
+    cx.run_until_parked();
+    assert_eq!(active(cx), Some(Kind::Files));
+    assert_eq!(wider, workspace.read_with(cx, |view, _| view.panel_width()) + px(50.));
+}
+
+#[gpui::test]
+fn conversation_panel_is_separate_for_a_bot_and_a_group(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (home, cx) = open(cx, &path);
+    let here = workspace(&home, cx);
+    here.update_in(cx, |view, window, cx| {
+        view.open_read_at_once("ses_limits", window, cx);
+        view.show_panel(kuvo::panel::Kind::Files, cx);
+        view.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!shown(cx, "side-panel"));
+    here.update(cx, |view, cx| view.toggle_panel(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "side-panel"));
+    here.update_in(cx, |view, window, cx| view.open_group("grp_launch", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "group-strip"));
+    assert!(!shown(cx, "side-panel"));
+    assert!(shown(cx, "toggle-panel"));
+    here.update(cx, |view, cx| view.toggle_panel(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "side-panel"));
+    assert!(!shown(cx, "tile-side-chat"));
+    here.update(cx, |view, cx| view.toggle_panel(cx));
+    here.update_in(cx, |view, window, cx| view.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "side-panel"));
+}

@@ -105,12 +105,12 @@ fn the_panel_opens_beside_the_conversation_and_keeps_its_width(cx: &mut TestAppC
     let wider = bounds(cx, "side-panel").unwrap();
     assert_eq!(wider.size.width, panel.size.width + px(100.));
 
-    // Closed and opened again, as wide as it was; another conversation's folder in it.
+    // The next conversation has its own width and folder.
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
     click(cx, "toggle-panel");
-    assert_eq!(bounds(cx, "side-panel").unwrap().size.width, wider.size.width);
+    assert_eq!(bounds(cx, "side-panel").unwrap().size.width, panel.size.width);
     let place = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).place().cloned()).unwrap();
     assert_eq!(place.directory, "/Users/sam/Projects/api");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_none(), "the API has nothing changed");
@@ -547,17 +547,28 @@ fn each_conversation_keeps_its_own_tabs_and_the_panel_follows_the_one_in_view(cx
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
 
-    // Another conversation: its own strip, on its New tab page.
+    let width = workspace.read_with(cx, |workspace, _| workspace.panel_width());
+    workspace.update(cx, |workspace, cx| {
+        workspace.start_resize(px(800.), cx);
+        workspace.resize_to(px(750.), px(1280.), cx);
+        workspace.end_resize(cx);
+    });
+    // Another conversation starts closed, with its own width and strip.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
     cx.run_until_parked();
+    assert!(bounds(cx, "side-panel").is_none());
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.panel_width()), width);
+    click(cx, "toggle-panel");
     assert_eq!(showing(&workspace, cx), Some(Kind::New));
     assert!(bounds(cx, "new-tab").is_some());
+    click(cx, "toggle-panel");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_none());
 
     // Back: its Changes tab is there as it was left.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.panel_width()), width + px(50.));
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_some());
 }
 
@@ -1095,10 +1106,10 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
     assert!(bounds(cx, "entry-msg_side_a").is_some());
 
-    // Back in Sessions, the session's own tabs, not the bot's.
+    // Back in Sessions, its panel is still closed.
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "side-panel").is_some());
+    assert!(bounds(cx, "side-panel").is_none());
     assert_ne!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
 }
 
