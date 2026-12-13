@@ -115,7 +115,12 @@ pub enum WakeStatus {
     Delayed,
     Retry,
 }
+/// While work waits for a rented computer to wake, its wake is asked for again this often.
+const WAKE_ASKED_AGAIN: Duration = Duration::from_secs(30);
+
 impl WakeStatus {
+    /// How long work sent to a rented computer on standby waits for it to wake and answer.
+    pub const WORK_WAITS: Duration = Duration::from_secs(90);
     /// After this long a wake is said to be taking longer than usual.
     pub const DELAYED_AFTER: Duration = Duration::from_secs(15);
     /// After this long it's given up on, and can be tried again.
@@ -550,6 +555,62 @@ impl Handle {
         accepted
     }
 
+    /// A rented computer on standby: whether work sent to it now should wake it first (it's
+    /// rented, its plan hasn't ended and it isn't answering).
+    pub fn sleeping_rental(&self, peer: &ComputerKey) -> bool {
+        self.is_rental(peer) && !self.rental_ended(peer) && !self.answering(peer)
+    }
+
+    fn answering(&self, peer: &ComputerKey) -> bool {
+        self.members().iter().any(|member| member.key == Some(*peer) && member.reachable)
+    }
+
+    /// Wakes a rented computer on standby for work sent to it now (a session started there, a
+    /// bot moved there) and waits until it's ready for it, at most `wait`: it answers, and has
+    /// told this computer since the wake that it takes `needs` (what it said before it slept
+    /// doesn't count: it takes that work only once it has started again). Nothing is sent
+    /// meanwhile, so what follows goes once. True once it's ready; false for one that isn't
+    /// rented, whose plan ended, whose wake was refused, or that wasn't ready in time.
+    pub async fn wake_and_wait(&self, peer: ComputerKey, needs: &[&str], wait: Duration) -> bool {
+        if !self.is_rental(&peer) || self.rental_ended(&peer) {
+            return false;
+        }
+        let since = self.reader.now();
+        let ready = || {
+            let view = self.reader.view();
+            let id = encode(&peer);
+            let told = view.announcement(&id).and_then(|said| said.received_at.or(said.heard));
+            // (And this computer sees it as back, so that what follows is sent now: sent while
+            // it still looked away, it would wait for a retry and might find it asleep again.)
+            self.answering(&peer)
+                && !view.away(&peer)
+                && view.work_admitted(&id)
+                && self.reader.work_announced_to(&peer)
+                && told.is_some_and(|at| at >= since)
+                && needs.iter().all(|feature| view.advertises(&peer, feature))
+        };
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut reader = self.reader.clone();
+        let mut asked: Option<tokio::time::Instant> = None;
+        loop {
+            // (Asked again now and then while it starts: one ask lost on the way isn't the end.)
+            if asked.is_none_or(|at| at.elapsed() >= WAKE_ASKED_AGAIN) {
+                asked = Some(tokio::time::Instant::now());
+                if !self.wake_rental_after_refusal(peer).await {
+                    return false;
+                }
+            }
+            let next = deadline.min(tokio::time::Instant::now() + Duration::from_secs(1));
+            let _ = tokio::time::timeout_at(next, reader.changed()).await;
+            if ready() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+        }
+    }
+
     pub fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
         if self.rental_ended(&peer) {
             return None;
@@ -557,12 +618,12 @@ impl Handle {
         let view = self.reader.view();
         let mut wakes = self.wakes.lock().unwrap();
         let wake = wakes.get(&peer)?;
-        // Provider running is not proof that an authenticated Kuvo peer is answering.
+        // Provider running is not proof that an authenticated Kuvo peer is answering; a word
+        // from it since the wake was asked is, and that wake is over then, even if it has gone
+        // back to sleep since (its work done in a few seconds, before anyone looked).
         let id = encode(&peer);
         let heard = view.announced.get(&id).and_then(|said| said.heard);
-        if !view.reach.peer_is_away(&id, heard, self.reader.now())
-            && heard.is_some_and(|at| at >= wake.at)
-        {
+        if heard.is_some_and(|at| at >= wake.at) {
             wakes.remove(&peer);
             return None;
         }

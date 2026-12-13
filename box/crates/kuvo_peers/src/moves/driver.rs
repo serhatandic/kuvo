@@ -80,6 +80,7 @@ pub(crate) struct Handle(
     Arc<OnceLock<AgentMoves>>,
     Arc<tokio::sync::Notify>,
     Arc<OnceLock<Arc<dyn super::GroupMovePort>>>,
+    ownership::Handle,
 );
 
 struct Begin {
@@ -116,7 +117,23 @@ impl Handle {
     pub(super) fn groups(&self) -> Option<&dyn super::GroupMovePort> {
         self.3.get().map(Arc::as_ref)
     }
+    /// Whether `to` is a rented computer on standby: a move there wakes it first.
+    pub(super) fn sleeping_rental(&self, to: &str) -> bool {
+        decode_exact(to).is_some_and(|key| self.4.sleeping_rental(&key))
+    }
+
     pub(super) async fn begin(&self, request: Request) -> Result<Journal, Refusal> {
+        // A move to a rented computer on standby wakes it, and begins once it answers: nothing
+        // of it leaves here before. (One that doesn't wake in time is refused as away.)
+        if let Some(key) = decode_exact(&request.to)
+            && self.4.sleeping_rental(&key)
+        {
+            let needs: &[&str] = match request.kind {
+                Kind::Chat => &["moves"],
+                Kind::Bot | Kind::Group => &["moves", "moves.agents"],
+            };
+            self.4.wake_and_wait(key, needs, ownership::WakeStatus::WORK_WAITS).await;
+        }
         let (result, receive) = oneshot::channel();
         self.0
             .send(Begin { request, result })
@@ -150,7 +167,7 @@ pub(crate) fn start(
         reader,
         relay,
         engine,
-        ownership,
+        ownership: ownership.clone(),
         forward_evidence: forward_evidence::Index::default(),
         copies: Receiving::default(),
         sending: HashMap::new(),
@@ -165,7 +182,7 @@ pub(crate) fn start(
         asked_trash: HashMap::new(),
     };
     Ok((
-        Handle(tx, agents, ready, groups),
+        Handle(tx, agents, ready, groups, ownership),
         tokio::spawn(driver.run(events, commands)),
     ))
 }

@@ -523,3 +523,74 @@ test('a sandbox sleeps after the idle time its broker gives: never while it says
     await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},'the sandbox slept after a minute idle',60000,1000);
   } finally { await pair.cleanup(); await broker.close(); }
 });
+
+const stored=(home,title)=>{
+  const folder=path.join(home,'agents','sessions');
+  return (fs.existsSync(folder)?fs.readdirSync(folder):[]).flatMap(id=>{
+    try{const header=JSON.parse(fs.readFileSync(path.join(folder,id,'session.json'),'utf8'));return header.title===title?[header]:[];}
+    catch(error){if(error.code==='ENOENT')return [];throw error;}
+  });
+};
+
+test('a session started, a message sent and a bot moved to a sleeping sandbox each wake it and arrive once', {timeout:600000}, async () => {
+  const bot='bot_leadwake01', lead='ses_leadWake';
+  const pair=await grantedPair('wakes-for-work',{KUVO_TEST_RENTAL_IDLE_MS:'10000'},main=>{
+    const folder=path.join(main.home,'bots',bot), workspace=path.join(folder,'workspace');
+    fs.mkdirSync(workspace,{recursive:true});
+    main.agents.seed(lead,{directory:workspace,title:'Lead'});
+    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Lead',model:{providerID:'grok-cli',id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
+    for(const [file,value] of [['directory',workspace],['session',lead],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
+  });
+  const {main,guest,machine,setup,key,row}=pair;
+  // Its agent's models known there, as on a sandbox that has run before (read when it wakes), so
+  // the session runs on the lead's model and takes the message that follows.
+  write(path.join(guest.home,'run','agents','grok','catalogs','grok-cli.json'),fs.readFileSync(path.join(main.home,'run','agents','grok','catalogs','grok-cli.json'),'utf8'));
+  const tool=(name,args,timeout=150000)=>main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},timeout);
+  let shown;
+  const asleep=()=>until(async()=>machine.state==='archived'&&!guest.running()&&(shown=await row())?.reach==='away',()=>`the sandbox went to sleep: ${JSON.stringify({state:machine.state,running:!!guest.running(),row:{reach:shown?.reach,title:shown?.title,sandbox:shown?.sandbox,away:shown?.away}})}`,90000,300);
+  const provider=followProvider(pair);
+  try {
+    let listed;
+    await until(async()=>{listed=await tool('list_projects',{computer:'Sandbox'},20000);return listed.status===200&&listed.json.isError===false;},()=>`the sandbox never took work: ${listed?.text}`,60000,500);
+
+    // A session started there while it sleeps: woken, started once, given its task once.
+    await asleep();
+    const args={computer:'Sandbox',chat:true,title:'Woken',task:'Wake for this task.',wake:'none'};
+    await main.agents.holdTurn(lead,{name:'start_session',args});
+    const started=await tool('start_session',args);
+    await main.agents.finishTurn(lead);
+    assert.equal(started.status,200,started.text);
+    assert.equal(started.json.isError,false,started.text);
+    const made=stored(guest.home,'Woken');
+    assert.equal(made.length,1);
+    assert.equal(started.json.startedSession?.session??made[0].id,made[0].id);
+    const tasked=()=>guest.agents.prompts().filter(text=>text.includes('Wake for this task.')).length;
+    await until(()=>tasked()>=1,'the task reached the sandbox agent',30000,100);
+
+    // A message to it while it sleeps: held, woken, delivered once.
+    await until(async()=> (await main.ask('GET',`kuvo/sessions/${made[0].id}/submissions?scope=1`)).json?.currentOwner===key,'the main learned the session',30000,200);
+    await asleep();
+    const message='msg_wake01';
+    const sent=await main.ask('POST',`kuvo/sessions/${made[0].id}/submit`,{id:message,submission:[setup,key,message].join('.'),text:'A message while it sleeps',message:{}});
+    assert.equal(sent.status,202,sent.text);
+    await pair.custody.wakePending();
+    const heard=()=>guest.agents.prompts().filter(text=>text.includes('A message while it sleeps')).length;
+    await until(()=>heard()>=1,'the held message reached the sandbox agent',120000,200);
+
+    // The bot moved there while it sleeps: offered, woken, moved once.
+    await asleep();
+    const places=await main.ask('GET',`kuvo/moves/places?kind=bot&id=${bot}`);
+    assert.equal(places.status,200,places.text);
+    assert.equal(places.json.places.find(place=>place.key===key)?.ok,true,places.text);
+    const begun=await main.ask('POST','kuvo/moves',{kind:'bot',id:bot,to:key,receipt:true},150000);
+    assert.equal(begun.status,202,begun.text);
+    const result=await until(async()=>{const shown=(await main.ask('GET','kuvo/moves/receipt?id='+begun.json.move.id)).json;return ['done','failed'].includes(shown?.state)&&shown;},'the move finished',120000,300);
+    assert.equal(result.state,'done',JSON.stringify(result));
+    assert.ok(fs.existsSync(path.join(guest.home,'bots',bot,'bot.json')));
+
+    // Each arrived once.
+    assert.equal(stored(guest.home,'Woken').length,1);
+    assert.equal(tasked(),1);
+    assert.equal(heard(),1);
+  } finally { await provider.stop(); await pair.cleanup(); }
+});

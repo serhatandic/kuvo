@@ -266,8 +266,8 @@ pub async fn run(
     peers.attach_moves(engine.clone(), owners.clone()).await?;
     // Work for leads on your other computers: taken once this box's work is there (below).
     let elsewhere = kuvo_work::work::elsewhere::Elsewhere::new();
-    let work_calls = match peers.attach_work(Arc::new(elsewhere.clone())).await {
-        Ok(calls) => Some(calls),
+    let work_calls = match peers.attach_work_later(Arc::new(elsewhere.clone())) {
+        Ok((calls, ready)) => Some((calls.with_rentals(owners.clone()), ready)),
         Err(error) if error.kind() == std::io::ErrorKind::NotConnected => None,
         Err(error) => return Err(error.into()),
     };
@@ -999,7 +999,15 @@ pub async fn run(
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
-    let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
+    // (Told to your other computers only now that it takes their calls.)
+    let work_rows = match work_calls {
+        Some((calls, ready)) => {
+            let rows = elsewhere.serve(work.clone(), calls);
+            ready.announce().await?;
+            Some(rows)
+        }
+        None => None,
+    };
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone(), Some({
         let (engine, reader) = (engine.clone(), peers.reader());
         kuvo_services::usage::settings::CapFacts {

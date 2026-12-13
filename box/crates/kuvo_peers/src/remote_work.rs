@@ -76,6 +76,8 @@ struct Waiting {
 pub struct WorkHandle {
     send: mpsc::Sender<Command>,
     closed: Arc<Notify>,
+    /// Wakes a rented computer on standby before a session is started there.
+    rentals: Option<crate::ownership::Handle>,
 }
 
 struct CallDropped { cancelled: Arc<AtomicBool>, closed: Arc<Notify> }
@@ -87,6 +89,12 @@ impl Drop for CallDropped {
 }
 
 impl WorkHandle {
+    /// Sessions started on a rented computer on standby wake it first, through `rentals`.
+    pub fn with_rentals(mut self, rentals: crate::ownership::Handle) -> Self {
+        self.rentals = Some(rentals);
+        self
+    }
+
     /// The caller supplies its locally resolved lead and rules. Use `keep` for mutations whose
     /// answer can go to the lead's queue when the calling tool has gone away.
     pub async fn call(
@@ -97,6 +105,15 @@ impl WorkHandle {
         keep: bool,
         quiet: bool,
     ) -> io::Result<Outcome> {
+        // A session started on a rented computer on standby wakes it, and goes once it answers:
+        // never before, so it's never started twice. (One that doesn't wake in time is said to
+        // be away, with nothing sent.)
+        if request.tool == calls::Tool::StartSession
+            && let Some(rentals) = &self.rentals
+            && rentals.sleeping_rental(&key)
+        {
+            rentals.wake_and_wait(key, &[request.tool.feature()], crate::ownership::WakeStatus::WORK_WAITS).await;
+        }
         let (reply, wait) = oneshot::channel();
         // A dropped tool request wakes its owner without checking every waiter on a timer.
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -151,7 +168,7 @@ pub(crate) fn start(
         incoming_lists: BTreeMap::new(),
         deferred: VecDeque::new(),
     };
-    Ok((WorkHandle { send, closed: closed.clone() }, tokio::spawn(owner.run(events, offers, closed))))
+    Ok((WorkHandle { send, closed: closed.clone(), rentals: None }, tokio::spawn(owner.run(events, offers, closed))))
 }
 
 struct Owner {

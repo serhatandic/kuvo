@@ -177,6 +177,18 @@ enum Change {
     ReachAgain(ComputerKey, oneshot::Sender<bool>),
 }
 
+/// Tells the other computers that this one takes their calls (see `attach_work_later`).
+pub struct WorkReady(mpsc::Sender<Change>);
+
+impl WorkReady {
+    pub async fn announce(self) -> io::Result<()> {
+        self.0
+            .send(Change::WorkCalls)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Peer resident stopped"))
+    }
+}
+
 /// Asks the resident to reach a computer that's away again (Connect).
 #[derive(Clone)]
 pub struct ReachAgain(mpsc::Sender<Change>);
@@ -338,6 +350,18 @@ impl ResidentPeers {
         &mut self,
         work: Arc<dyn crate::calls::RemoteWork>,
     ) -> io::Result<remote_work::WorkHandle> {
+        let (handle, ready) = self.attach_work_later(work)?;
+        ready.announce().await?;
+        Ok(handle)
+    }
+
+    /// Enable remote work on this resident's relay, told to the other computers only by the
+    /// returned `WorkReady` once `work` takes calls: told before, a call that came at once (to a
+    /// computer just woken for it) would be put off as it starts, and tried again only later.
+    pub fn attach_work_later(
+        &mut self,
+        work: Arc<dyn crate::calls::RemoteWork>,
+    ) -> io::Result<(remote_work::WorkHandle, WorkReady)> {
         if self.work_task.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -352,11 +376,7 @@ impl ResidentPeers {
         })?;
         let (handle, task) = remote_work::start(self.reader(), relay, work)?;
         self.work_task = Some(task);
-        self.changes
-            .send(Change::WorkCalls)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Peer resident stopped"))?;
-        Ok(handle)
+        Ok((handle, WorkReady(self.changes.clone())))
     }
 
     pub fn reach_again(&self) -> ReachAgain {
