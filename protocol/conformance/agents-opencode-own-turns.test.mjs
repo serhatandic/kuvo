@@ -1,0 +1,184 @@
+// Turns OpenCode begins by itself: a command it left running ends after the turn that started it,
+// and OpenCode goes on with nothing sent to it. The conversation follows that run as any other
+// turn, also once its thread was let go, and what's sent next goes once.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { stopFixtureHolders, stopPids } from "./claude.mjs";
+import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+
+const binary = boxBinary();
+const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
+
+async function scripted(check, extra = {}) {
+  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
+  privateHome(home);
+  fs.mkdirSync(work, {recursive: true});
+  const log = path.join(root, "heard.jsonl");
+  const env = {...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", ...extra};
+  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, {mode: 0o755});
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box/opencode.json"), "{}");
+  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
+    .filter(row => !kind || row.kind === kind);
+  const server = () => JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
+  const relay = await localRelay();
+  let box;
+  try {
+    box = startBox({binary, home, env, relay});
+    const listener = await box.ready();
+    const call = (method, route, body) => request(listener, method, route, body, {"x-kuvo-from": "app"}, 45000);
+    const started = await call("POST", "kuvo/sessions", {folder: work, model: {providerID: "opencode-agent", id: "default"}, approval: "askFirst"});
+    assert.equal(started.status, 200, started.text);
+    const session = started.json.info?.id ?? started.json.id;
+    const route = `kuvo/sessions/${session}`;
+    const said = async () => `${JSON.stringify(await rows())}\n${JSON.stringify(heard())}\n${box.log()}`;
+    const rows = async () => (await call("GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
+    const working = async () => Boolean((await call("GET", "kuvo/agents/api/session/active")).json?.data?.[session]);
+    const waits = async (ready, what, timeout = 30000) => {
+      try { return await until(ready, what, timeout); } catch (error) { throw new Error(`${error.message}\n${await said()}`, {cause: error}); }
+    };
+    const send = async (id, delivery = "steer") => {
+      const sent = await call("POST", route + "/send", {id, words: `The words of ${id}.`, delivery});
+      assert.equal(sent.status, 200, sent.text);
+    };
+    const ended = count => waits(async () => {
+      const all = await rows();
+      return all.filter(row => row.type === "idle").length === count && !(await working()) && all;
+    }, `The conversation did not end ${count} turns.`);
+    const asks = async () => (await call("GET", route + "/asks")).json?.asks ?? [];
+    // What OpenCode itself does, with no word from the box.
+    const native = async (at, body) => {
+      const done = await fetch(`http://127.0.0.1:${server().port}/api/session${at}`, {
+        method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body ?? {}),
+      });
+      assert.equal(done.status, 200);
+      return done.json();
+    };
+    const own = () => heard("created").find(row => row.session === session)?.session ?? heard("created")[0].session;
+    await check({call, route, log, heard, rows, working, waits, send, ended, asks, native,
+      shell: (what, body, id = own()) => native(`/${id}/fixture-shell-${what}`, body)});
+  } finally {
+    let pid;
+    try { pid = server().pid; } catch {}
+    await box?.stop();
+    if (pid) await stopPids([pid]);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+}
+
+const byItself = rows => rows.filter(row => row.metadata?.source === "agent");
+const outcomes = rows => rows.filter(row => row.type === "idle").map(row => row.outcome);
+const prompts = (heard, id) => heard("prompt").filter(row => row.id === id).length;
+
+test("an ended command's turn shows with its ask and its tool, and the wake after it goes once", {skip, timeout: 90000}, async () => {
+  await scripted(async ({call, route, heard, rows, working, waits, send, ended, asks, native, shell}) => {
+    await send("msg_first");
+    await ended(1);
+    // Neither a command still running nor another session's ended one begins a turn here.
+    await shell("running");
+    const other = (await native("", {location: {directory: "/elsewhere"}})).data.id;
+    await shell("ended", {report: "msg_elsewhere", words: "Another program's answer."}, other);
+    assert.equal(await working(), false, "A running command showed as a turn.");
+
+    await shell("ended", {report: "msg_ended", ask: "per_own", words: "The build passed."});
+    const [ask] = await waits(async () => {
+      const open = await asks();
+      return open.length && open;
+    }, "Its request never reached the conversation.");
+    assert.match(JSON.stringify(ask), /touch built\.txt/);
+    assert.equal(await working(), true);
+    // A wake that comes meanwhile waits for the turn's end.
+    await send("msg_wake", "queue");
+    assert.equal(prompts(heard, "msg_wake"), 0);
+    const answered = await call("POST", `${route}/asks/${encodeURIComponent(ask.id)}`, {answer: "once"});
+    assert.ok(answered.status < 300, answered.text);
+
+    const done = await ended(3);
+    assert.deepEqual(outcomes(done), ["succeeded", "succeeded", "succeeded"]);
+    assert.deepEqual(heard("permission"), [{kind: "permission", id: "per_own", decision: "once"}]);
+    assert.equal(byItself(done).length, 1, JSON.stringify(done));
+    const tool = done.flatMap(row => row.content ?? []).find(part => part.type === "tool" && part.id === "call_own");
+    assert.equal(tool?.state?.status, "completed", JSON.stringify(done));
+    const told = done.findIndex(row => JSON.stringify(row).includes("The build passed."));
+    assert.ok(told >= 0 && told < done.findIndex(row => row.id === "msg_wake"), JSON.stringify(done));
+
+    // The same report told again begins nothing.
+    await shell("ended", {report: "msg_ended"});
+    await send("msg_last");
+    const all = await ended(4);
+    assert.equal(byItself(all).length, 1);
+    assert.ok(!JSON.stringify(all).includes("Another program's answer."));
+    for (const id of ["msg_first", "msg_wake", "msg_last"]) {
+      assert.equal(prompts(heard, id), 1, id);
+      assert.equal(all.filter(row => row.id === id).length, 1, id);
+    }
+    assert.deepEqual(heard("interrupt"), [], "Something was stopped.");
+    assert.deepEqual(await asks(), []);
+    assert.equal((await rows()).length, all.length);
+  });
+});
+
+test("an ended command's turn shows after the conversation was let go", {skip, timeout: 90000}, async () => {
+  await scripted(async ({log, heard, waits, send, ended, native, shell}) => {
+    await send("msg_first");
+    await ended(1);
+    // Another session keeps OpenCode running. Only once no conversation holds its server does the
+    // box ask, again and again, whether anything on it still works.
+    const other = (await native("", {location: {directory: "/elsewhere"}})).data.id;
+    await native(`/${other}/fixture-busy`);
+    write(log + ".active-reads", "");
+    await waits(() => heard("active-read").length >= 2, "The quiet conversation was never let go.", 45000);
+
+    await shell("ended", {report: "msg_ended", words: "The build passed."});
+    const done = await ended(2);
+    assert.equal(byItself(done).length, 1, JSON.stringify(done));
+    assert.ok(JSON.stringify(done).includes("The build passed."));
+    await send("msg_wake");
+    const all = await ended(3);
+    assert.equal(prompts(heard, "msg_wake"), 1);
+    assert.equal(all.filter(row => row.id === "msg_wake").length, 1);
+    assert.deepEqual(outcomes(all), ["succeeded", "succeeded", "succeeded"]);
+    assert.deepEqual(heard("interrupt"), []);
+  }, {KUVO_TEST_AGENT_IDLE_MS: "1500"});
+});
+
+test("Stop ends an ended command's turn and the next one, until the next wake", {skip, timeout: 90000}, async () => {
+  await scripted(async ({call, route, heard, waits, send, ended, asks, shell}) => {
+    const stopped = () => heard("interrupt").filter(row => row.wasActive).length;
+    await send("msg_first");
+    await ended(1);
+    await shell("ended", {report: "msg_ended", ask: "per_own", words: "Never said."});
+    await waits(async () => (await asks()).length, "Its request never reached the conversation.");
+    const stop = await call("POST", route + "/stop", {});
+    assert.ok(stop.status < 300, stop.text);
+    assert.deepEqual(outcomes(await ended(2)), ["succeeded", "interrupted"]);
+    assert.equal(stopped(), 1);
+    assert.deepEqual(await asks(), []);
+    assert.deepEqual(heard("permission"), [], "Stop answered its request.");
+
+    // Stopped by you, the conversation stays so: a command that ends later begins nothing.
+    await shell("ended", {report: "msg_later", hold: true});
+    await waits(() => stopped() === 2, "A turn nobody sees went on.");
+    const quiet = await ended(2);
+    assert.equal(byItself(quiet).length, 1, JSON.stringify(quiet));
+
+    await send("msg_wake");
+    await ended(3);
+    assert.equal(prompts(heard, "msg_wake"), 1);
+    await shell("ended", {report: "msg_again", words: "The build passed."});
+    const all = await ended(4);
+    assert.deepEqual(outcomes(all), ["succeeded", "interrupted", "succeeded", "succeeded"]);
+    assert.equal(byItself(all).length, 2);
+    assert.equal(all.filter(row => row.id === "msg_wake").length, 1);
+    assert.ok(JSON.stringify(all).includes("The build passed."));
+    assert.equal(stopped(), 2);
+  });
+});

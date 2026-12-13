@@ -1576,6 +1576,10 @@ The setup Outputs route and its events stream report `total` (all matching rows)
 the counts across pages. Absent counts mean an exact total is not available (for
 example an away computer or an older computer with an incomplete page), not zero.
 
+A conversation's pasted pictures are listed as soon as they're found and recorded afterwards.
+A row's `latest.hash` is null until recording finishes. Its ID, version and bytes already work,
+and the events stream sends the rows again with their hashes.
+
 
 ### User-set usage caps (`usage.pause-caps`)
 

@@ -8,6 +8,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Bots and agents can now page through all their sessions on other computers, including those older than the latest 40.
 - Choosing Always now covers matching tool requests that arrive while you answer.
+- Outputs search finds pasted pictures after an interrupted import. If Kuvo can’t save a picture when you pin it, you can retry.
+
+- Outputs opens faster in conversations with hundreds of pasted pictures. Kuvo lists the pictures while it adds them to the Library.
+
+- When OpenCode resumes work after a background command finishes, the conversation shows what it does and any permission requests.
 
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
 - Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
