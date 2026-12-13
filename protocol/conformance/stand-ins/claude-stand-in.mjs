@@ -336,7 +336,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     // A probe asking how much each model holds: as the test says (\`windows\` in
     // \`<root>/claude-catalog.json\`, by model), or, as an older Claude Code, it doesn't say.
     const catalogFile = ${JSON.stringify(path.join(root, "claude-catalog.json"))};
-    const windows = (fs.existsSync(catalogFile) ? JSON.parse(fs.readFileSync(catalogFile, "utf8")) : {}).windows;
+    const { windows, holdWindows } = fs.existsSync(catalogFile) ? JSON.parse(fs.readFileSync(catalogFile, "utf8")) : {};
+    if (holdWindows) {
+      fs.writeFileSync(catalogFile + ".checking", "");
+      return;
+    }
     if (subtype === "set_model") chosen = message.request.model;
     if (!windows) answer(message.request_id, { subtype: "error", error: "Not in this stand-in." });
     else if (subtype === "set_model") answer(message.request_id, { subtype: "success", response: {} });

@@ -391,7 +391,7 @@ impl Program {
         )
     }
 
-    /// The catalog is produced only during a turn or sign-in, not by the picker.
+    /// Each account keeps the list from its own sign-in or turn across restarts.
     pub fn catalog_file(&self) -> PathBuf {
         self.home
             .run()

@@ -621,6 +621,74 @@ fn a_picker_opened_before_its_conversation_is_found_on_the_agents_side_lists_tha
 }
 
 #[gpui::test]
+fn an_open_picker_keeps_the_second_account_when_its_computer_finishes_listing_models(cx: &mut TestAppContext) {
+    let laptop = StandIn::at(Replies::Never, NOW);
+    laptop.share_setup_lists();
+    let mini = laptop.peer_box("key_devbox").unwrap();
+    let session = "ses_releases";
+    mini.set_model_state(session, json!({"model":{"providerID":"claude-code","id":"opus"},"name":"Opus","runs":true}));
+    let offered = |pending: bool| {
+        let account = |id: &str, slot: &str| json!({"id":id,"name":slot,"account":{
+            "agent":"claude","id":slot,"agentName":"Claude Code","name":slot,"shortName":slot
+        }});
+        let model = |provider: &str, id: &str, name: &str| json!({
+            "providerID":provider,"id":id,"name":name,"side":"agents","aliases":[],"efforts":[]
+        });
+        let work = "claude-code@work";
+        let mut answer = json!({
+            "scoped":true,"known":{"engine":true,"agents":true},
+            "providers":[account("claude-code","default"),account(work,"work")],
+            "models":[model("claude-code","opus","Opus"), if pending {
+                model(work,"opus","Opus (fallback)")
+            } else { model(work,"fable","Fable 5.2") }]
+        });
+        if pending {
+            answer["listing"] = json!([work]);
+            answer["unavailable"] = json!([{"id":work}]);
+        }
+        answer
+    };
+    mini.set_offered_answer(offered(true));
+    let (workspace, cx) = landing(cx, laptop);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now(session, window, cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let mut found = kuvo::conversation::read_now(&client, session).unwrap();
+    click(cx, "model-chip");
+    click(cx, "model-account-switch");
+    click(cx, "model-account-claude-code@work");
+    assert!(shown(cx, "model-row-claude-code@work/opus"));
+    mini.set_offered_answer(offered(false));
+    found.apply(&json!({"type":"model.updated","data":{"program":"claude"}}));
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found.clone()), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-row-claude-code@work/fable"));
+    assert!(!shown(cx, "model-row-claude-code@work/opus") && !shown(cx, "model-row-claude-code/opus"));
+
+    // The laptop sleeps through another update. Reconnecting alone should fetch
+    // the new list from the same computer and stay on Work.
+    mini.set_down(true);
+    let mut away = found.clone();
+    away.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_devbox".into(), name: "Mini".into() },
+        last_seen: None, updating: false, back_at: None, standby: false,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-row-claude-code@work/fable"));
+    let mut newer = offered(false);
+    newer["models"][1]["id"] = json!("sonnet");
+    newer["models"][1]["name"] = json!("Sonnet 5.5");
+    mini.set_offered_answer(newer);
+    mini.set_down(false);
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-row-claude-code@work/sonnet"));
+    assert!(!shown(cx, "model-row-claude-code@work/fable"));
+}
+
+#[gpui::test]
 fn an_open_picker_refills_when_the_agents_confirm_their_models(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = conversation(cx, stand_in.clone());
