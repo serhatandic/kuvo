@@ -183,8 +183,7 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
         return kuvo_setup::ring_pins::checked(value);
     }
     if name == "pauseCaps" {
-        let caps: super::caps::Caps = serde_json::from_value(value.clone()).ok()?;
-        return caps.valid().then(|| serde_json::to_value(caps).expect("serializable caps"));
+        return kuvo_setup::pause_caps::checked(value);
     }
     if name == "codexFallback" {
         return (value.is_null() || value.as_str().is_some_and(|model| id(model, 200)))
@@ -459,6 +458,50 @@ impl Service {
             return Err(stale_ring_pins());
         }
         Ok(None)
+    }
+
+    /// A member proposes the whole versioned unit, like a ring pin. Return the main
+    /// computer's accepted version so the next field can be saved against it.
+    async fn save_conversation_caps(&self, caps: super::caps::Caps, based: &Value) -> Result<Value, Refusal> {
+        let stale = || Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again.");
+        let Some(shared) = self.shared().filter(|s| !s.primary) else {
+            let answer = self.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;
+            if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == "pauseCaps")) {
+                return Err(stale());
+            }
+            return Ok(answer);
+        };
+        let version = self.read(Some(&shared))?.units.get("pauseCaps").map(|u| u.stamp.version());
+        if json!(version) != *based {
+            return Err(stale());
+        }
+        if !caps.valid() {
+            return Err(bad("These caps couldn’t be saved."));
+        }
+        let mut setup = self.setup.clone();
+        let id = shared.id.clone();
+        let wanted = json!(caps);
+        setup.edit_usage_unit("pauseCaps", wanted.clone(), Some(shared)).await?;
+        let wait = async {
+            loop {
+                let Some(current) = setup.usage_setup().filter(|s| s.id == id) else {
+                    return Err(stale());
+                };
+                if let Some(unit) = self.read(Some(&current))?.units.get("pauseCaps") {
+                    if unit.value == wanted {
+                        return self.route(None, false).await;
+                    }
+                    if json!(unit.stamp.version()) != *based {
+                        return Err(stale());
+                    }
+                }
+                if !setup.changed().await {
+                    return Err(stale());
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), wait).await
+            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "Sent to your main computer. Kuvo couldn’t confirm the change yet."))?
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
@@ -798,20 +841,12 @@ pub type MetersRead = std::pin::Pin<Box<dyn Future<Output = Option<Vec<kuvo_engi
 pub struct CapFacts {
     /// A session's plan as its caps meet it; none where it isn't known here.
     pub meters: Arc<dyn Fn(String) -> MetersRead + Send + Sync>,
-    /// The main computer's name, where it's another one.
-    pub main: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
-async fn shown_conversation(service: &Service, facts: Option<&CapFacts>, answer: &mut Value, conversation: &str, session: Option<String>) {
+async fn shown_conversation(facts: Option<&CapFacts>, answer: &mut Value, conversation: &str, session: Option<String>) {
     let caps = serde_json::from_value::<super::caps::Caps>(answer["data"]["settings"]["pauseCaps"].clone()).unwrap_or_default();
     let threshold = caps.conversations.get(conversation).cloned().unwrap_or_default();
-    let can = if service.shared().is_some_and(|s| !s.primary) {
-        let why = match facts.and_then(|facts| (facts.main)()) {
-            Some(main) => format!("Change caps on {main}, your main computer."),
-            None => "Change caps on your main computer.".to_owned(),
-        };
-        json!({"why":why})
-    } else { json!(true) };
+    let can = json!(true);
     let mut rows = super::caps::rows("cap-conversation-", &threshold, Some(&caps.default), &can, &answer["data"]["versions"]["pauseCaps"]);
     let meters = match (facts, session) {
         (Some(facts), Some(session)) => (facts.meters)(session).await,
@@ -833,7 +868,7 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
         async move {
             let mut answer = service.route(None, false).await?;
             if let Some((conversation, session)) = conversation_query(&call.request.path)? {
-                shown_conversation(&service, facts.as_ref(), &mut answer, &conversation, session).await;
+                shown_conversation(facts.as_ref(), &mut answer, &conversation, session).await;
             }
             Ok(RouteReply::json::<200>(answer))
         }
@@ -871,11 +906,8 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
                     }
                 }
                 if t.session.is_none() && t.weekly.is_none() { caps.conversations.remove(&conversation); }
-                let mut answer = service.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;
-                if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == "pauseCaps")) {
-                    return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
-                }
-                shown_conversation(&service, facts.as_ref(), &mut answer, &conversation, session).await;
+                let mut answer = service.save_conversation_caps(caps, based).await?;
+                shown_conversation(facts.as_ref(), &mut answer, &conversation, session).await;
                 return Ok(RouteReply::json::<200>(answer));
             }
             service.route(Some(call.body), false).await.map(RouteReply::json::<200>)

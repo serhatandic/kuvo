@@ -411,6 +411,9 @@ fn checked_usage(key: &str, value: &Value) -> Option<Value> {
     if key == crate::activity_card::UNIT {
         return crate::activity_card::checked(value);
     }
+    if key == "pauseCaps" {
+        return crate::pause_caps::checked(value);
+    }
     if key == crate::ring_pins::UNIT {
         return crate::ring_pins::checked(value);
     }
@@ -810,7 +813,7 @@ pub(crate) fn apply(
             let changed_since = || history.versions[index + 1..]
                 .iter()
                 .any(|version| field(&version.fields, key) != original);
-            if kind == SharedKind::SetupUsageDisplay && key == crate::ring_pins::UNIT && changed_since() {
+            if kind == SharedKind::SetupUsageDisplay && matches!(key.as_str(), crate::ring_pins::UNIT | "pauseCaps") && changed_since() {
                 return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
             }
             if &wanted == original || &wanted == accepted {
@@ -894,4 +897,12 @@ pub(crate) fn received_receipt(value: &Value) -> Option<(&str, &str, Value)> {
         _ => return None,
     };
     Some((setup, operation, body))
+}
+
+#[test]
+fn a_conversation_cap_can_travel_in_a_shared_edit() {
+    let mut value = json!({"default": {}, "accounts": {}, "conversations":{"bot_mira":{"weekly":65}}});
+    assert_eq!(checked_usage("pauseCaps", &value).unwrap()["conversations"]["bot_mira"]["weekly"], 65);
+    value["conversations"]["bot_mira"]["weekly"] = json!(101);
+    assert!(checked_usage("pauseCaps", &value).is_none());
 }

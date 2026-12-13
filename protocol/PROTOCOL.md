@@ -1604,7 +1604,9 @@ draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absen
 `limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
 `{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
 `inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
-answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
+answers 409 when `based` is stale. Members send the edit to the main computer and return
+the accepted version. If confirmation takes too long, a 409 can still be followed by acceptance.
+Read again on 409 and keep following limits events. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
 A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
 optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;

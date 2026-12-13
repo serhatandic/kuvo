@@ -256,6 +256,21 @@ test('usage cards: a pin changed on another computer follows the account on both
     assert.deepEqual(settings.json.data.settings.notifications,notifications);
     assert.equal(settings.json.data.imported,true);
   }
+  // The member edits both windows in succession using the main computer's accepted versions.
+  const capsRoute = settingsRoute+'?conversation=bot_mira&session=ses_mira';
+  const caps = (await remote('GET',capsRoute)).json.data.conversationCaps;
+  assert.equal(caps.can,true);
+  const weekly = await remote('PUT',capsRoute,{based:caps.based,window:'weekly',value:'65'});
+  assert.equal(weekly.status,200,weekly.text);
+  const session = await remote('PUT',capsRoute,{based:weekly.json.data.conversationCaps.based,window:'session',value:'80'});
+  assert.equal(session.status,200,session.text);
+  for (const call of [local,remote]) {
+    const settings = (await call('GET',settingsRoute)).json.data.settings;
+    assert.deepEqual(settings.pauseCaps.conversations.bot_mira,{session:80,weekly:65});
+    assert.deepEqual(settings.notifications,notifications);
+  }
+  const conflict = await remote('PUT',capsRoute,{based:caps.based,follow:true});
+  assert.equal(conflict.status,409);
   const work = initial.rows.find(row => row.provider === 'codex-cli@a1').id;
   const reply = await remote('PUT',route+'/ring-pin',{agent:'codex',row:work,based:initial.ringPinsVersion});
   assert.ok([200,202].includes(reply.status),reply.text);

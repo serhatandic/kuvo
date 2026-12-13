@@ -2276,7 +2276,6 @@ async fn a_conversations_caps_show_the_plans_use_and_the_cap_in_force() {
                 Box::pin(async move { meters })
             })
         },
-        main: Arc::new(|| None),
     };
     settings::register(&mut routes, prefs.clone(), Some(facts));
     let dispatcher = routes.build(kuvo_server::LineTiming::default());
