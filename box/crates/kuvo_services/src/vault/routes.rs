@@ -511,7 +511,15 @@ impl Resident {
             let by = local.client_as(request,verified)?;
             local.require_unlocked()?;
             let item = local.vault.item(id)?.ok_or_else(missing)?;
-            let values = local.vault.values(id)?;
+            // A key linked to an integration stays in the Vault, including after
+            // removal. Keep Show available for unrelated fields on the same item.
+            if !item.integration_approvals.is_empty() && item.fields.iter().all(|field| field == "value") {
+                return Ok(json!({"values":{}}));
+            }
+            let mut values = local.vault.values_for_use(&item)?;
+            if !item.integration_approvals.is_empty() {
+                values.remove("value");
+            }
             local.note(Action::Shown, Some(&item), None, None, by)?;
             Ok(json!({ "values": values.iter().map(|(field, value)| (field.clone(), json!(value.expose()))).collect::<Map<String, Value>>() }))
         });

@@ -1538,6 +1538,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             // (A decision about its duplicates is still carried out.)
             Some(a) if st.apps.iter().any(|x| x.id == a.id) && !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
                 (200, json!({"id": a.id, "installed": true, "alreadyAdded": true})),
+            // Local removal leaves the installation and its approval intact.
+            Some(a) if a.vault_header.is_some() && s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+                s.connections.enable_here(&a).await.map_or_else(conn_pair, |problems| (200, json!({"id":a.id,"installed":true,"problems":problems}))),
             Some(a) => {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {

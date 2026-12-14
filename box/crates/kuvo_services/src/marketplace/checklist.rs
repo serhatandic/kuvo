@@ -179,6 +179,16 @@ impl MarketplaceService {
         if app.vault_header.is_some() {
             for (value,row) in sign_ins.iter_mut().zip(&rows) {
                 value["actions"] = json!([]);
+                if row.connection.removed {
+                    value["words"] = json!("Removed from this computer");
+                    if value["here"] == true {
+                        // Focus the local row so the existing Add action is available
+                        // even while the row is excluded from sign-in choices.
+                        value["focus"] = json!(true);
+                        value["actions"] = json!([{"id":"add","title":"Add on This Computer"}]);
+                    }
+                    continue;
+                }
                 match row.connection.state {
                     ConnectionState::Connected => value["words"] = json!("Connected"),
                     ConnectionState::Unavailable if row.connection.problem.is_some() => {

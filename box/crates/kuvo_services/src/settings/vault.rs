@@ -854,6 +854,11 @@ fn show_key_uses(row: &mut Value, item: &Item, details: &Value) {
         match action["id"].as_str() {
             Some("edit") => {
                 action["itemChanged"] = json!(edit_stamp(item,details));
+                for field in action["form"]["fields"].as_array_mut().into_iter().flatten() {
+                    if field["id"] == "value" && let Some(field) = field.as_object_mut() {
+                        field.remove("shows");
+                    }
+                }
                 if !uses.is_empty() {
                     action["form"]["note"] = json!(format!("Changing this key updates {uses}. Leave it blank to keep the current key."));
                 }
@@ -2081,6 +2086,7 @@ mod tests {
         show_key_uses(&mut row,&key,&details);
         let current = kit::row(row.clone());
         let form = &kit::find_action(&current,"edit").unwrap()["form"];
+        assert!(form["fields"].as_array().unwrap().iter().any(|f| f["id"] == "value" && f.get("shows").is_none()));
         let confirm = &kit::find_action(&current,"delete").unwrap()["confirm"];
         assert!(kit::find_action(&current,"who").is_none());
         for app in details["integrations"].as_array().unwrap() {

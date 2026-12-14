@@ -388,10 +388,12 @@ impl Connections {
         let app = app.clone();
         self.vault.with_vault(move |v| {
             let app = &app;
-            if !v.made() { return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false }); }
+            if !v.made() && app.vault_header.is_none() {
+                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
+            }
             if v.locked() { return Ok(Connection { state: ConnectionState::Locked, signed_in_at: None, problem: None, removed: false }); }
             if let Some(key) = &app.vault_header {
-                let item = v.item(&key.item)?;
+                let item = if v.made() { v.item(&key.item)? } else { None };
                 let ready = item.as_ref().is_some_and(|i| i.integration_approvals.contains(&super::routes::keys::approval(app))
                     && crate::vault::site_of(&app.url).is_some_and(|host| i.sites.contains(&host)))
                     && !v.grants()?.iter().any(|g| g.item == key.item)
