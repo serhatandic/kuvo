@@ -898,8 +898,19 @@ impl Letters {
                 && view.announced.get(&encode(&key)).is_some_and(|said| {
                     said.list.iter().any(|agent| agent.session == address && agent.is_chief_of(setup.as_deref()))
                 });
+            let allowed = sender.is_some() && view.announced.get(&encode(&key))
+                .and_then(|said| said.list.iter().find(|agent| agent.session == address
+                    && agent.kind == crate::directory::AgentKind::Bot && agent.unfinished != Some(true)))
+                .and_then(|agent| agent.id.as_deref()).is_some_and(|source| {
+                    view.announced_agents().iter().find(|agent| agent.session == letter.to
+                        && agent.kind == crate::directory::AgentKind::Bot)
+                        .and_then(|agent| agent.id.as_deref()).is_some_and(|recipient| {
+                            self.reader.run.parent().is_some_and(|home|
+                                kuvo_engine::work_source(&home.join("bots"), recipient, &letter.to, source))
+                        })
+                });
             let compose = |waiting| {
-                let hint = kuvo_engine::letter_hint(address, &session, chief, waiting);
+                let hint = kuvo_engine::work_hint(allowed, kuvo_engine::letter_hint(address, &session, chief, waiting));
                 LetterText {
                     text: format!("[Message from {name} · {address}] ({hint})\n\n{text}"),
                     metadata: Some(

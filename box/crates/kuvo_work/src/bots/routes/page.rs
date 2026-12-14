@@ -1,0 +1,266 @@
+//! Read each section on the bot's own computer with the desktop caller's access.
+use super::{Access, Bots, Refusal, Registry, RouteReply, StatusCode, Value, body_of, bot_of, said, typed};
+use crate::bots::here::{BotHere, MOVING, change_description};
+use http_body_util::BodyExt;
+use kuvo_protocol::routes::{get_kuvo_bots_id_page as page, post_kuvo_bots_id_sources as sources};
+use kuvo_server::{DispatchRequest, RouteCall};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+async fn read<T>(call: &RouteCall<T>, path: String) -> Value {
+    let reply = call
+        .dispatcher()
+        .dispatch(
+            DispatchRequest {
+                method: http::Method::GET,
+                path,
+                headers: call.request.headers.clone(),
+                body: Default::default(),
+                caller: call.request.caller.clone(),
+            },
+            call.cancel.child_token(),
+        )
+        .await;
+    if !reply.status.is_success() {
+        return Value::Null;
+    }
+    reply
+        .body
+        .collect()
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok())
+        .unwrap_or_default()
+}
+
+fn candidates(list: &Value, id: &str) -> Vec<Value> {
+    ["bots", "elsewhere"]
+        .into_iter()
+        .flat_map(|key| list[key].as_array().into_iter().flatten())
+        .filter(|row| {
+            row["id"] != id
+                && row["unfinished"] != true
+                && row["unlisted"] != true
+                && row["id"] != list["primaryBot"]
+                && row["name"].is_string()
+        })
+        .cloned()
+        .collect()
+}
+
+fn saved(here: &BotHere) -> BTreeSet<String> {
+    here.described
+        .get("takesWorkFrom")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn details(here: &BotHere, list: &Value) -> [Value; 3] {
+    let mut ids = saved(here);
+    let mut selected = vec![];
+    let mut choices = vec![];
+    for bot in candidates(list, &here.id) {
+        let Some(id) = bot["id"].as_str() else { continue };
+        let detail = [bot["computer"].as_str().or(bot["machine"].as_str()), bot["job"].as_str()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut row = json!({"id":id,"kind":"source","title":bot["name"],"detail":detail,"meta":""});
+        if ids.remove(id) {
+            row["action"] = json!("remove");
+            row["label"] = json!("Remove");
+            selected.push(row);
+        } else {
+            row["action"] = json!("add");
+            choices.push(row);
+        }
+    }
+    for id in ids {
+        selected.push(
+            json!({"id":id,"kind":"source","title":"Bot unavailable","detail":id,"meta":"","action":"remove","label":"Remove"}),
+        );
+    }
+    let sources = json!({"id":"sources","title":"Takes work from","note":format!("These bots can hand {} work that fits its job. Only you can change this list.",here.name()),"rows":selected});
+    let mut picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
+    if list["pendingComputers"].as_array().is_some_and(|rows| !rows.is_empty()) || !list["elsewhere"].is_array() {
+        picker["note"] = json!("Some computers haven’t shared their bots yet.");
+    }
+    let mut memory = json!({"id":"memory","title":"Memory","rows":[]});
+    let file = here.folder.join("MEMORY.md");
+    let read = std::fs::symlink_metadata(&file).and_then(|meta| {
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        std::fs::read_to_string(&file)
+    });
+    match read {
+        Ok(text) => {
+            memory["rows"] = json!([{"id":"memory","kind":"file","title":"MEMORY.md","detail":text,"meta":"","action":"open","label":"Open Memory"}])
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => memory["empty"] = json!("Nothing saved in memory yet."),
+        Err(_) => memory["note"] = json!("Couldn’t read MEMORY.md."),
+    }
+    [sources, picker, memory]
+}
+
+fn gone() -> Refusal {
+    Refusal::new(StatusCode::NOT_FOUND, crate::bots::BOT_GONE)
+}
+fn failed(error: impl ToString) -> Refusal {
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+}
+
+pub(super) fn register(bots: &Bots, routes: &mut Registry) {
+    let here = bots.clone();
+    routes.register::<page::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            let (list, _) = said(&bots).await?;
+            let bot = list["bots"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+                .cloned()
+                .ok_or_else(gone)?;
+            let session = bot["session"]
+                .as_str()
+                .filter(|s| crate::wakes::folder::folder_name(s))
+                .ok_or_else(gone)?
+                .to_owned();
+            let extra = tokio::task::spawn_blocking(move || {
+                let here = BotHere::read(bots.bots_folder(), &id).ok_or_else(gone)?;
+                Ok::<_, Refusal>(details(&here, &list))
+            });
+            let id = bot["id"].as_str().ok_or_else(gone)?;
+            let (work, wakes, queue) = tokio::join!(
+                read(&call, format!("kuvo/work?bot={id}")),
+                read(&call, format!("kuvo/wakes/{session}")),
+                read(&call, format!("kuvo/work-queue?owner=all&owners={id}&glance=1&counts=1"))
+            );
+            let mut answer = kuvo_protocol::bot_page::page(&bot, &work, &wakes, &queue, kuvo_store::now_ms() as f64);
+            answer["sections"]
+                .as_array_mut()
+                .unwrap()
+                .extend(extra.await.map_err(failed)??);
+            Ok(RouteReply::json::<200>(typed(answer)?))
+        }
+    });
+    let here = bots.clone();
+    routes.register::<sources::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            let given = body_of(&call);
+            let bad = || Refusal::new(StatusCode::BAD_REQUEST, "Choose another bot from the list.");
+            let source = given["id"]
+                .as_str()
+                .filter(|v| crate::bots::here::bot_id(v) && *v != id.as_str())
+                .ok_or_else(bad)?
+                .to_owned();
+            let add = given["add"].as_bool().ok_or_else(bad)?;
+            if add && !candidates(&said(&bots).await?.0, &id).iter().any(|row| row["id"] == source) {
+                return Err(bad());
+            }
+            tokio::task::spawn_blocking(move || {
+                let here = BotHere::read(bots.bots_folder(), &id).ok_or_else(gone)?;
+                if here.moving() {
+                    return Err(failed(MOVING));
+                }
+                change_source(&here, source, add)?;
+                bots.changed();
+                Ok::<_, Refusal>(())
+            })
+            .await
+            .map_err(failed)??;
+            Ok(RouteReply::json::<200>(typed(json!({}))?))
+        }
+    });
+}
+
+fn change_source(here: &BotHere, source: String, add: bool) -> Result<(), Refusal> {
+    change_description(
+        &here.folder,
+        |old| {
+            let mut old = old.ok_or(std::io::ErrorKind::NotFound)?;
+            let mut ids = old
+                .remove("takesWorkFrom")
+                .map(serde_json::from_value::<BTreeSet<String>>)
+                .transpose()?
+                .unwrap_or_default();
+            if add {
+                ids.insert(source);
+            } else {
+                ids.remove(&source);
+            }
+            old.insert("takesWorkFrom".into(), json!(ids));
+            Ok(Some(old))
+        },
+        true,
+    )
+    .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_page_grants_only_by_identity_and_revokes_without_touching_the_job() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("bot_watch");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("session"), "ses_watch").unwrap();
+        let descriptor = json!({"kuvo":1,"id":"bot_watch","name":"watch","job":"job1"});
+        kuvo_store::files::write_atomic(&folder.join("bot.json"), descriptor.to_string().as_bytes()).unwrap();
+        let read = || BotHere::read(home.path(), "bot_watch").unwrap();
+        let allows = |sender| kuvo_engine::work_source(home.path(), "bot_watch", "ses_watch", sender);
+        let list = json!({"bots":[descriptor,{"id":"bot_other","name":"Lead"}],"elsewhere":[{"id":"bot_lead","name":"Lead"}]});
+        assert!(!allows("bot_lead"));
+        let [sources, choices, memory] = details(&read(), &list);
+        assert!(sources["rows"].as_array().unwrap().is_empty());
+        assert_eq!(choices["rows"].as_array().unwrap().len(), 2);
+        assert!(memory["empty"].is_string());
+        std::fs::write(folder.join("MEMORY.md"), "note1").unwrap();
+        assert!(change_source(&read(), "bot_lead".into(), true).is_ok());
+        assert!(allows("bot_lead"));
+        assert!(!allows("bot_other"));
+        assert!(!kuvo_engine::work_source(home.path(), "bot_watch", "ses_other", "bot_lead"));
+        let [sources, choices, memory] = details(&read(), &list);
+        assert_eq!(sources["rows"][0]["id"], "bot_lead");
+        assert_eq!(choices["rows"][0]["id"], "bot_other");
+        assert_eq!(memory["rows"][0]["id"], "memory");
+        assert!(change_source(&read(), "bot_lead".into(), false).is_ok());
+        assert!(!allows("bot_lead"));
+        assert_eq!(read().field("job"), Some("job1"));
+    }
+
+    #[test]
+    fn bot_page_preserves_actions_and_distinguishes_pending_from_empty() {
+        let show = |work: Value, schedule: Value, queue: Value| {
+            kuvo_protocol::bot_page::page(&json!({"id":"bot_a"}), &work, &schedule, &queue, 10000.)["sections"].clone()
+        };
+        let pending = show(Value::Null, Value::Null, Value::Null);
+        assert!(
+            pending
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s.get("empty").is_none() && s["note"].is_string())
+        );
+        let page = show(
+            json!({"sessions":[{"session":"ses_a","state":"asking"}]}),
+            json!({"wakes":[{"id":"a","cancelKey":"abc"}],"watches":[{"letters":"xyz","every":"10m"}]}),
+            json!({"items":[{"id":"i1","status":"todo"},{"id":"i2","status":"done"}],"statuses":[{"id":"todo","closed":false},{"id":"done","closed":true}]}),
+        );
+        assert_eq!(page[0]["rows"][0]["kind"], "asking");
+        assert_eq!(page[1]["rows"][0]["action"], "abc");
+        assert_eq!(page[1]["rows"][1]["action"], "xyz");
+        assert_eq!(page[2]["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(page[2]["rows"][0]["id"], "i1");
+    }
+}

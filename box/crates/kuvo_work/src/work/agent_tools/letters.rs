@@ -662,7 +662,12 @@ impl Work {
                         && setup.is_some()
                         && bot.field("primarySetup") == setup.as_deref()
                 });
-                let hint = kuvo_engine::letter_hint(from, &data, chief, false);
+                let allowed = target.bot && caller.and_then(|c| c.bot.as_ref()).is_some_and(|sender| {
+                    crate::wakes::folder::names(&self.bots).iter().any(|id| {
+                        kuvo_engine::work_source(&self.bots, id, &target.session, &sender.id)
+                    })
+                });
+                let hint = kuvo_engine::work_hint(allowed, kuvo_engine::letter_hint(from, &data, chief, false));
                 let letter = format!("[Message from {sender} · {from}] ({hint})\n\n{words}");
                 let parts = kuvo_engine::parts_metadata(&letter);
                 let id = match got["message"].as_str().filter(|_| again) {

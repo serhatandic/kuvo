@@ -123,7 +123,7 @@ pub use session_move::{
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
-    letter_hint, reports_to, session_note, started_by,
+    letter_hint, work_hint, work_source, reports_to, session_note, started_by,
 };
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
