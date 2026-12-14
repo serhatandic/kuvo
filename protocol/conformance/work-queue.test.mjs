@@ -4733,7 +4733,7 @@ test("item action capabilities match the mutations the keeper will accept", { ti
 });
 
 test("a signed label removal while a member is offline strips live and deleted rows when it returns", { timeout: 140000 }, async t => {
-  const { computer, leases } = await bench(t);
+  const { computer, leases, relay } = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   const main = await connectQueue(studio, await studio.start().ready());
@@ -4769,12 +4769,21 @@ test("a signed label removal while a member is offline strips live and deleted r
   assert.deepEqual((await member("GET", items + "/" + live)).json?.item?.labels, [defect.id, mine.id]);
   assert.deepEqual(copied().find(row => row.id === removed).labels, [defect.id, mine.id]);
   assert.ok(copied().find(row => row.id === removed).removed);
+  // Studio can miss a quick disconnect. Drop mail for the absent Lab silently,
+  // so Lab must check its saved position even if Studio still thinks it's online.
+  const address = relayAddress(Buffer.from(readJSON(path.join(lab.home, "run", "link.json")).secret, "base64url"));
+  relay.intercept(null, address, () => !relay.has(address));
   await resident.stop();
+  const before = readJSON(path.join(queueRoot(studio), "main.json"));
   const changed = await keep({ change: mine.id, name: "Docs", color: "violet" });
   assert.deepEqual(changed.label, { id: mine.id, name: "Docs", color: "violet" });
   await keep({ remove: defect.id });
   const again = await keep({ add: "Defect", color: "mint" });
   assert.equal(again.label.id, defect.id + "-2");
+  await until(() => {
+    const counted = readIf(path.join(queueRoot(studio), "main.json"));
+    return counted?.term === before.term && counted.seq > before.seq;
+  }, "Studio did not count the label removal while Lab was offline.", 30000);
   resident = lab.start();
   member = await connectQueue(lab, await resident.ready());
   const library = await until(async () => {
