@@ -723,6 +723,8 @@ struct Owner {
     next: Option<Instant>,
     next_edits: Option<Instant>,
     next_digest: Instant,
+    /// Recent, authenticated reports of our signed documents held by each member.
+    member_documents: HashMap<[u8; 32], replication::HeldDocuments>,
     activity: activity::Sender,
 }
 

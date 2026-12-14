@@ -1,6 +1,6 @@
 //! Revisioned list mail. A recipient applies a delta only to its exact base.
-//! An acknowledged copy is the sender's only baseline; a missed reply or a
-//! reconnect falls back to a complete compatible copy.
+//! An acknowledged copy is the sender's only baseline; a returning peer
+//! either confirms the next revision or asks for a complete compatible copy.
 use super::*;
 use lists::{BotActivity, Catalog, Project, Queued, Session, Waiting};
 
@@ -155,12 +155,17 @@ impl Delta {
 #[derive(Default)]
 pub(super) struct SendState {
     acknowledged: Option<(Millis, Arc<Lists>)>,
-    pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, send time, list
+    pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, first send time, list
     latest_revision: Millis,
     legacy: Option<([u8; 32], Millis)>,
 }
 impl SendState {
     pub fn acknowledge(&mut self, at: Millis) -> bool {
+        if at == 0 {
+            self.pending = None;
+            self.acknowledged = None;
+            return true;
+        }
         if self.pending.as_ref().is_some_and(|(rev, _, _)| *rev == at) {
             let (_, _, lists) = self.pending.take().expect("matching pending");
             self.acknowledged = Some((at, lists));
@@ -213,22 +218,32 @@ impl SendState {
         let expired = self
             .pending
             .as_ref()
-            .is_some_and(|(_, sent, _)| now.saturating_sub(*sent) >= 60_000);
-        if !forced && self.pending.is_some() && !expired {
+            .is_some_and(|(_, sent, _)| !(0..60_000).contains(&now.saturating_sub(*sent)));
+        if expired {
+            // A peer may be unable to read this particular delta. Do not let
+            // reconnect retries keep later, readable edits behind it forever.
+            self.pending = None;
+            self.acknowledged = None;
+        }
+        if !forced && self.pending.is_some() {
             return;
         }
-        let at = now.max(self.latest_revision.saturating_add(1));
-        let base = if forced || expired {
-            None
-        } else {
-            self.acknowledged.as_ref()
+        // Refresh even an unchanged copy so the receiver knows it is live. If the
+        // acknowledgement was lost, repeat the same delta. Either the receiver
+        // still has its base or it can acknowledge the duplicate. Newer edits
+        // follow as soon as this revision is acknowledged.
+        let retry = self.pending.as_ref().filter(|_| self.acknowledged.is_some());
+        let (at, first_sent, current) = match retry {
+            Some((at, sent, pending)) => (*at, *sent, pending.clone()),
+            None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
-        let (field, content) = if let Some((base, old)) = base {
-            if Arc::ptr_eq(old, &current) && now.saturating_sub(*base) < 60_000 {
+        let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
+            let fresh = !forced && now.saturating_sub(*base) < 60_000;
+            if fresh && Arc::ptr_eq(old, &current) {
                 return;
             }
             let delta = Delta::between(old, &current, *base, at);
-            if delta.empty() && now.saturating_sub(*base) < 60_000 {
+            if fresh && delta.empty() {
                 return;
             }
             (
@@ -240,10 +255,10 @@ impl SendState {
             value["at"] = json!(at);
             ("setupLists", value)
         };
-        // Never reuse a revision, even when a multipart send failed.
+        // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
         if send_content(relay, host, field, &content, now).await {
-            self.pending = Some((at, now, current));
+            self.pending = Some((at, first_sent, current));
         } else {
             // Some parts might have landed; don't try another delta until a
             // fresh complete copy has established the baseline.
