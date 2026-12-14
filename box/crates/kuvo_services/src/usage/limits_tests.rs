@@ -1338,17 +1338,27 @@ mod notice_and_peer_tests {
             Window { source: Source::Usage, id: "rolling".into(), minutes: Some(300), resets_at: None, ..weekly(at, 0.) },
             Window { source: Source::Usage, id: "monthly".into(), minutes: Some(43200), resets_at: Some(at + WEEK * 3), ..weekly(at, 0.03) },
         ];
-        service.observe(go.clone(), windows.clone(), at).unwrap();
+        let facts = crate::usage::plan_facts::Facts { go_api_key: true, checked: Some(at), ..Default::default() };
+        service.observe_facts(go.clone(), windows.clone(), Some(facts), at).unwrap();
         service.peer_roster(&BTreeMap::from([("peer".into(), "mini".into())]), None, at);
         let mut peer = AccountMail {
             provider: go.provider.clone(), service: Provider::Opencode, account: None, agent: None,
             identity: Some("0123456789abcdef".into()), label: None, facts: Default::default(),
             windows, notices: vec![], notice_state: BTreeMap::new(), agents_reset: false,
         };
-        let send = |account, at| service.take_peer("peer", "mini", Reading {
-            at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None,
-        }, at);
+        let send = |account, at| {
+            let mail = Reading {
+                at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None,
+            };
+            service.take_peer("peer", "mini", Reading::from(&mail.wire(), at, None).unwrap(), at);
+        };
+        // Matching usage alone cannot identify a Console workspace or an older peer's sign-in.
         send(peer.clone(), at);
+        assert_eq!(service.answer(at)["data"]["rows"].as_array().unwrap().len(), 2);
+        peer.facts.go_api_key = true;
+        peer.facts.checked = Some(at + 1);
+        send(peer.clone(), at + 1);
+        let at = at + 1;
         let answer = service.answer(at);
         let rows = answer["data"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
@@ -1367,7 +1377,8 @@ mod notice_and_peer_tests {
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(service.answer(at)["data"]["rail"][0]["pinned"], rows[0]["id"]);
         peer.windows[0].used = 0.4;
-        peer.windows[0].read += 1;
+        peer.windows[0].read = at + 1;
+        peer.facts.checked = Some(at + 1);
         send(peer, at + 1);
         assert_eq!(service.answer(at + 1)["data"]["rows"].as_array().unwrap().len(), 2);
     }

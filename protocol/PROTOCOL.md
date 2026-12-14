@@ -1395,7 +1395,8 @@ What a client must know that the routes don't say.
   suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
   boxes. Draw the account names and computers in the list and the selected account’s limits
   below it. Older clients use `strip[].line` for a summary on each row. The box groups OpenCode Go
-  keys when all three current windows report the same usage and reset times.
+  API keys when all three current windows report the same usage and reset times. Console
+  sign-ins share a row only for the same member and workspace.
   The rail item names the account in `ring` and supplies
   its `meter` for the arc. Draw its `window`, `left`, and `tone` until its `freshUntil` when
   supplied (Unix milliseconds). `meter.tone: "unknown"` omits the figure. The box chooses an

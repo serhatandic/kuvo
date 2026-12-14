@@ -1577,6 +1577,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         plan_read,
         window_set_read: members.iter().filter_map(|m| m.entry.facts.window_set_read).max(),
         go_entitlement,
+        go_api_key: members.iter().any(|m| m.entry.facts.go_api_key),
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),
         balance,
         extras,

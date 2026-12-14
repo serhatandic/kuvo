@@ -184,6 +184,10 @@ pub struct Facts {
         skip_serializing_if = "Option::is_none"
     )]
     pub go_entitlement: Option<GoEntitlement>,
+    /// Only key-based Go readings lack a Console member and workspace identity.
+    /// An older reading with no evidence of the sign-in method stays separate.
+    #[serde(default, rename = "goApiKey", skip_serializing_if = "false_value")]
+    pub go_api_key: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     #[serde(default, rename = "planRead", skip_serializing_if = "Option::is_none")]
