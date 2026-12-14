@@ -305,7 +305,7 @@ impl AskCard {
     pub(crate) fn take_for(&mut self, mut asks: Asks, group: Option<&str>, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
         let old_request = self.integration_request().cloned();
-        let old_offer = self.key_offer().cloned();
+        let old_offer = self.key_offer();
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
@@ -323,7 +323,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() || self.integration_request() != old_request.as_ref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
         cx.notify();
@@ -376,13 +376,10 @@ impl AskCard {
         crate::unsent::keep_question(format!("{prefix}{}", self.question), words, cx);
     }
 
-    fn key_offer(&self) -> Option<&kuvo_box::asks::AddApiKey> {
+    fn key_offer(&self) -> Option<kuvo_box::asks::AddItem> {
         let Ask::Vault(vault) = self.shown()? else { return None };
-        let [choice] = vault.choices.as_slice() else { return None };
-        if choice.answer != "reject" {
-            return None;
-        }
-        vault.add_api_key.as_ref()
+        vault.choices.last().filter(|choice| choice.answer == "reject")?;
+        vault.entry()
     }
 
     /// Restore only editable text on the same pending question. No choices or actions.
@@ -390,7 +387,7 @@ impl AskCard {
         self.moved_on();
         self.presentation = self.presentation.wrapping_add(1);
         self.controls = self.integration_controls(cx);
-        self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(offer, cx));
+        self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(&offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
         self.drafts.clear();
@@ -875,7 +872,15 @@ impl AskCard {
 
     /// The numbered answers of what the box asks itself, as this app offers them.
     fn choice_rows(&self, choices: &[Choice], cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<AnyElement> = offered(choices).iter().enumerate().map(|(at, choice)| self.answer_row(AnswerRow::of(choice, at), move |this, window, cx| this.choose(at, window, cx), cx)).collect();
+        let presentation = self.presentation;
+        let rows: Vec<AnyElement> = choices.iter().cloned().enumerate().map(|(at, choice)| {
+            self.answer_row(AnswerRow::of(&choice, at), move |this, window, cx| {
+                // A refresh can put a different item at this position.
+                if this.presentation == presentation && this.choices().get(at) == Some(&choice) {
+                    this.choose(at, window, cx);
+                }
+            }, cx)
+        }).collect();
         div().flex().flex_col().gap(space::S0_5).children(rows).into_any_element()
     }
 
@@ -883,8 +888,9 @@ impl AskCard {
     /// answers (an item it needs, given by name).
     fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        let entry = self.key.as_ref().zip(vault.add_api_key.as_ref());
-        let title = entry.map_or(&vault.title, |(_, offer)| &offer.title);
+        let offer = self.key_offer();
+        let entry = self.key.as_ref().zip(offer.as_ref());
+        let title = entry.map_or(&vault.title, |(_, offer)| &offer.form.title);
         let mut parts = vec![self.header(IconName::Shield, title.clone().into(), false, cx)];
         if let Some(message) = vault.message.as_ref().filter(|message| !message.trim().is_empty()) {
             parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message.clone()).into_any_element());
@@ -911,8 +917,11 @@ impl AskCard {
         if let Some(site) = &vault.site {
             parts.push(div().flex().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("For").child(div().text_mono(TypeSize::Caption).child(site.clone())).into_any_element());
         }
-        if let Some((fields, offer)) = entry {
-            parts.push(fields.draw(offer, &vault.choices[0].title, self.answering.is_some(), cx));
+        if let Some((fields, offer)) = entry && let Some((reject, existing)) = vault.choices.split_last() {
+            parts.push(fields.draw(&offer.form, &reject.title, self.answering.is_some(), cx));
+            if !existing.is_empty() {
+                parts.push(self.choice_rows(existing, cx));
+            }
             return parts;
         }
         if let Some(note) = &vault.note {

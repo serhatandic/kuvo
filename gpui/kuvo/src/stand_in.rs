@@ -2859,9 +2859,7 @@ pub fn vault_ask() -> Value {
     })
 }
 
-/// A bot's ask for an API key (`vault_ask` with `kind` "api-key", #5845), as the box words it: with
-/// `has_key`, only that key is offered (the vault's sign-ins never are); without, nothing is, and
-/// its note says where to add one.
+/// A key request always offers entry. A taken name gets a numbered suggestion.
 pub fn vault_ask_for_key(has_key: bool) -> Value {
     let (note, mut choices) = if has_key {
         (Value::Null, vec![
@@ -2876,15 +2874,14 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
         "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
-    if !has_key {
-        card["addApiKey"] = json!({
-            "name": "OPENAI_API_KEY", "title": "Let Scout use an OpenAI API key once?",
-            "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
-            "onlyHere": false, "storage": "Kuvo will keep the key on all your computers.",
-            "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
-            "answerFailed": "The key is saved. Check the request in Vault."
-        });
-    }
+    card["addApiKey"] = json!({
+        "name": if has_key { "OPENAI_API_KEY (2)" } else { "OPENAI_API_KEY" },
+        "title": "Let Scout use an OpenAI API key once?",
+        "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
+        "onlyHere": false, "storage": "Kuvo will keep this item on all your computers.",
+        "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+        "answerFailed": "The item is saved. Check the request in Vault."
+    });
     card
 }
 
@@ -5073,8 +5070,8 @@ impl StandIn {
                 let session = body["session"].as_str().unwrap();
                 let Some(asks) = state.asks.get_mut(session) else { return answer(404, json!({})) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({})) };
-                if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() {
-                    return answer(409, json!({"message":"No longer missing."}));
+                if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() && !asks[at]["addItem"].is_object() {
+                    return answer(409, json!({"message":"Entry unavailable."}));
                 }
                 if body["answer"] == "allowKey" {
                     asks.remove(at);
