@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
 - Wake-up times, canceled wake-up summaries and Work Queue numbers stay on conversation steps when an agent rewords the reply.
+- Restoring a skill keeps private files on their original computer and returns nested skills to their original folder. Other computers’ edits stay in Recently Deleted, and a delayed delete can’t remove the restored skill again.
 - When you share anonymous usage, Kuvo measures how long the window and Sessions list take to appear at startup.
 
 - Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.

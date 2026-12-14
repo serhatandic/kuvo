@@ -29,7 +29,14 @@ pub use kuvo_setup::marketplace_data::BuiltinSkill;
 pub struct BuiltinOffer { pub skill: BuiltinSkill, pub text: Option<String> }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchivedSkill { pub name: String, pub key: String, pub folder: String, pub managed: bool }
+pub struct ArchivedSkill {
+    pub name: String,
+    /// Empty for a local deletion, which no shared restore can match.
+    pub key: String,
+    pub folder: String,
+    #[serde(default)]
+    pub managed: bool,
+}
 
 pub fn builtin_path(place: &str) -> bool { place.starts_with("skill://") || place.starts_with("/builtin/") }
 fn trash_record(trash_dir: &Path, id: &str) -> PathBuf { trash_dir.join(format!(".{id}.json")) }
@@ -419,11 +426,41 @@ pub fn archive_skill(home: &Path, skills: &Path, trash_dir: &Path, folder: &Path
     finish_move(trash_dir, &id, intent)
 }
 
+pub(crate) const LOCAL_SKILL: &str = ".kuvo-local-skill";
+
 pub fn restore_archive(home: &Path, skills: &Path, trash_dir: &Path, id: &str, rec: &ArchivedSkill) -> io::Result<()> {
     let dest = Path::new(&rec.folder);
     if !plain_store_root(home, trash_dir) || !owned_skill_path(home, skills, dest) { return Err(io::ErrorKind::PermissionDenied.into()); }
+    if !real_directory(&fs::symlink_metadata(trash_dir.join(id))?) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     if exists(dest)? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill folder already exists at {}.", rec.folder)));
+    }
+    if !rec.managed {
+        // A new skill in an ancestor would include these files in its package.
+        // The scanner can give us either the configured or canonical store path.
+        let root = if dest.starts_with(skills) { skills.to_owned() } else { fs::canonicalize(skills)? };
+        let mut top = dest;
+        while let Some(parent) = top.parent().filter(|p| *p != root) {
+            if exists(&parent.join("SKILL.md"))? || exists(&parent.join(MARKETPLACE_SKILL))? {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Another skill is using the parent folder."));
+            }
+            top = parent;
+        }
+        // Mark the folder before publishing it. Legacy import (including on
+        // older releases) refuses unknown hidden entries anywhere in a package.
+        // The mark travels with the skill if it is moved or renamed.
+        let local = trash_dir.join(id).join(LOCAL_SKILL);
+        if !exists(&local)? { files::write_new(&local, b"1")?; }
+        // With unknown scope even a leftover marker cannot authorize
+        // retirement or replacement by the shared library.
+        let marker = trash_dir.join(id).join(MARKETPLACE_SKILL);
+        if exists(&marker)? {
+            let saved = marker.with_file_name(".kuvo-local-revision");
+            if exists(&saved)? { return Err(io::ErrorKind::AlreadyExists.into()); }
+            files::replace_synced(&marker, &saved)?;
+        }
     }
     let intent = ArchiveMove { record: rec.clone(), restore: true, phase: MovePhase::Moving, stage: None };
     save_move(trash_dir, id, &intent)?;

@@ -827,7 +827,12 @@ async fn a_managed_archive_from_an_older_revision_is_updated_after_restore() {
     let trash = home.join("trash/skills");
     let archive = trash.join(&id);
     put_skill(&archive, name);
-    fs::write(archive.join(".kuvo-marketplace.json"), "older-revision").unwrap();
+    let previous = InstalledSkill {
+        name: name.into(), origin: "created".into(), source: None, version: None,
+        files: ["SKILL.md", "example.txt"].into_iter()
+            .map(|path| pack_file(path, &fs::read(archive.join(path)).unwrap())).collect(),
+    };
+    fs::write(archive.join(".kuvo-marketplace.json"), skill_revision(&previous)).unwrap();
     let record = trash.join(format!(".{id}.json"));
     fs::write(&record, serde_json::to_vec(&json!({
         "folder":target,"name":name,"key":key,"managed":true
