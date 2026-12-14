@@ -11,7 +11,6 @@ pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged_checked};
 mod offline;
 mod peer_actions;
-mod review;
 mod rows;
 mod session_links;
 pub use session_links::{Activity, StartLink};
@@ -261,7 +260,6 @@ pub struct Runtime {
     task: tokio::task::JoinHandle<()>,
     pub(super) link: session_links::StartLink,
     pub(super) edits: Arc<dyn kuvo_setup::RecordEdits>,
-    pub(super) review: Arc<dyn kuvo_setup::backup::QueueReview>,
     pub(super) archives: Arc<
         tokio::sync::OnceCell<(
             kuvo_services::settings::ArchiveHandle,
@@ -320,7 +318,6 @@ impl Writer {
     fn start(self, relay: Option<RelayHandle>) -> Runtime {
         let mut incoming = relay.as_ref().and_then(RelayHandle::subscribe);
         let edits = Arc::new(offline::Routes(self.clone()));
-        let review = Arc::new(self.clone());
         let link = session_links::StartLink::new(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
@@ -432,7 +429,6 @@ impl Writer {
             task,
             link,
             edits,
-            review,
             archives,
             archive_forward,
             session_write_forward,
@@ -1252,11 +1248,6 @@ impl Writer {
     #[track_caller]
     fn round_lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Error>> + Send + 'static {
         lock_for_round(self.store.clone())
-    }
-
-    #[track_caller]
-    fn lock_here(&self) -> Result<QueueLock, Refusal> {
-        lock_queue(&self.store).map_err(storage_refusal)
     }
 
     /// Every owner's queue, and every item: as kept in memory (`memory`), each file read only

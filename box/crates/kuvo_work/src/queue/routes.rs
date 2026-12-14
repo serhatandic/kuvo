@@ -352,10 +352,6 @@ impl Runtime {
         self._writer.edits.clone()
     }
 
-    pub fn queue_review(&self) -> Arc<dyn kuvo_setup::backup::QueueReview> {
-        self._writer.review.clone()
-    }
-
     /// The Work Queue's link for a session a tool starts.
     pub fn start_link(&self) -> super::items::StartLink {
         self._writer.link.clone()
