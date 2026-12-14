@@ -62,6 +62,7 @@ pub(super) fn said(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        wake: Default::default(),
         send_result: None,
     }
 }
@@ -73,6 +74,7 @@ pub(super) fn refused(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        wake: Default::default(),
         send_result: None,
     }
 }
@@ -147,6 +149,7 @@ impl Work {
             ("startedSession", "startedCall", "startedSessions"),
             ("answeredSession", "answeredCall", "answeredSessions"),
             ("sendResult", "sendCall", "sendResults"),
+            ("wakeResult", "wakeCall", "toolResults"),
         ] {
             if let (Some(session), Some(row), Some(call), Some(target), Some(source)) = (
                 session, answer[call_key]["row"].as_str(), answer[call_key]["step"].as_str(),
@@ -249,6 +252,8 @@ impl Work {
                         // A replay belongs to the original step, not a later tool of the same arguments.
                         work.mark_session_step(session, &answer).await;
                         answer.as_object_mut().map(|fields| {
+                            fields.remove("wakeResult");
+                            fields.remove("wakeCall");
                             fields.remove("startedSession");
                             fields.remove("startedCall");
                             fields.remove("answeredSession");
@@ -262,7 +267,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -279,6 +284,12 @@ impl Work {
                     {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
+                            if matches!(name, "schedule_wake_up" | "cancel_wake_up")
+                                && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
+                            {
+                                value["wakeResult"] = json!(answer.wake);
+                                value["wakeCall"] = json!({ "row": row, "step": step });
+                            }
                             if let Some(delivery) = answer.delivery {
                                 value["delivery"] = json!(delivery);
                             }
@@ -345,6 +356,8 @@ impl Work {
                         operation.finish(&answer);
                     }
                     answer.as_object_mut().map(|fields| {
+                        fields.remove("wakeResult");
+                        fields.remove("wakeCall");
                         fields.remove("startedSession");
                         fields.remove("startedCall");
                         fields.remove("answeredSession");

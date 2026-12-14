@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Wake-up times, canceled wake-up summaries and Work Queue numbers stay on conversation steps when an agent rewords the reply.
+
 - Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
 
 - Attachments scroll sideways in one row above your message. When they don’t all fit, the count sits beside the row so every remove button stays within reach.

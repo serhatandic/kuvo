@@ -56,7 +56,11 @@ impl Writer {
                 } else {
                     None
                 };
-                if let Some(previous) = previous {
+                if let Some(mut previous) = previous {
+                    // A receipt recovered from the item may still include the internal result.
+                    if let Some(fields) = previous.as_object_mut() {
+                        fields.remove("queueNumber");
+                    }
                     return typed(previous);
                 }
                 let origin = call.extension::<QueueToolOrigin>();
@@ -79,7 +83,9 @@ impl Writer {
                 } else {
                     true
                 };
-                let answer = match caller {
+                let step = caller.as_ref().filter(|_| name == "queue_add")
+                    .and_then(|caller| Some((caller.session.clone(), caller.call.clone()?)));
+                let mut answer = match caller {
                     Some(_) if !approved => refused("The conversation's permissions don't allow this Work Queue call."),
                     Some(caller) if needs_approval(&caller)
                         && !engine.queue_tool_still_active(session, name, args, origin, &caller).await =>
@@ -117,6 +123,18 @@ impl Writer {
                     },
                     None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
+                let number = answer.as_object_mut().and_then(|fields| fields.remove("queueNumber"));
+                if let Some((session, (row, call))) = step
+                    && let Some(source) = engine.agent_source()
+                {
+                    let mut result = json!({});
+                    if answer["isError"] == false && let Some(number) = number.and_then(|n| n.as_u64()) {
+                        result["queueNumber"] = number.into();
+                    }
+                    if let Err(error) = source.mark_row(&session, &row, "toolResults", json!({call: result})).await {
+                        eprintln!("Kuvo could not mark a queue step: {error}");
+                    }
+                }
                 if !reading && name != "queue_use" {
                     writer.copies.confirm().await;
                 }

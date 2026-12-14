@@ -644,6 +644,7 @@ impl Work {
         let not_sent = |why: String| {
             self.message_back(key, counted);
             Ok(Said {
+                wake: Default::default(),
                 send_result: Some(SendResult::not_sent(&target.name, "It couldn't be sent.")),
                 ..refused(why)
             })
@@ -732,12 +733,14 @@ impl Work {
                             self.note_sent(&caller.session, &target.session, words);
                         }
                         return Ok(Said {
+                            wake: Default::default(),
                             send_result: Some(SendResult::pending(&target.name)),
                             ..said(format!("Saved the message to {}, but its delivery couldn't be confirmed. Don't send it again.", target.name))
                         });
                     }
                     Err(LetterDeliveryError::Uncertain(_)) => {
                         return Ok(Said {
+                            wake: Default::default(),
                             send_result: Some(SendResult::pending(&target.name)),
                             ..said(format!("Delivery to {} couldn't be confirmed. It may have reached its conversation; check before trying again.", target.name))
                         });
@@ -818,6 +821,7 @@ impl Work {
                         Err(LetterSaveError::Before(_)) => return not_sent(format!("It couldn't be sent to {}.", target.name)),
                         Err(LetterSaveError::Uncertain(_)) => {
                             return Ok(Said {
+                                wake: Default::default(),
                                 send_result: Some(SendResult::pending(&target.name)),
                                 ..said(format!("Delivery to {} couldn't be confirmed. It may be on its way; check before trying again.", target.name))
                             });
@@ -851,6 +855,7 @@ impl Work {
         }
         Ok(Said {
             delivery,
+            wake: Default::default(),
             send_result: Some(result),
             ..said(answer)
         })

@@ -169,6 +169,7 @@ impl Work {
                     delivery: None,
                     started_session: self.started_session(&started),
                     answered_session: None,
+                    wake: Default::default(),
                     send_result: None,
                 })
             }
@@ -271,6 +272,7 @@ impl Work {
             delivery: None,
             started_session: self.started_session(&started),
             answered_session: None,
+            wake: Default::default(),
             send_result: None,
         }))
     }
@@ -437,6 +439,7 @@ impl Work {
                         delivery: None,
                         started_session: None,
                         answered_session: None,
+                        wake: Default::default(),
                         send_result: None,
                     },
                     Some(session) => {
@@ -456,6 +459,7 @@ impl Work {
                             delivery: None,
                             started_session: started,
                             answered_session: None,
+                            wake: Default::default(),
                             send_result: None,
                         }
                     }
