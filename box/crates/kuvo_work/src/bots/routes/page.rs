@@ -91,14 +91,7 @@ fn details(here: &BotHere, list: &Value) -> [Value; 3] {
         picker["note"] = json!("Some computers haven’t shared their bots yet.");
     }
     let mut memory = json!({"id":"memory","title":"Memory","rows":[]});
-    let file = here.folder.join("MEMORY.md");
-    let read = std::fs::symlink_metadata(&file).and_then(|meta| {
-        if !meta.is_file() || meta.len() > 1024 * 1024 {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        std::fs::read_to_string(&file)
-    });
-    match read {
+    match here.memory(1024 * 1024) {
         Ok(text) => {
             memory["rows"] = json!([{"id":"memory","kind":"file","title":"MEMORY.md","detail":text,"meta":"","action":"open","label":"Open Memory"}])
         }
@@ -225,6 +218,26 @@ mod tests {
             let [_, _, memory] = details(&bot, &Value::Null);
             assert_eq!(memory["rows"], json!([]));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bot_page_refuses_another_bots_memory() {
+        let home = tempfile::tempdir().unwrap();
+        let bots = home.path().join("bots");
+        let folder = bots.join("bot_watch");
+        let sibling = bots.join("bot_other");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(folder.join("session"), "ses_watch").unwrap();
+        std::fs::write(folder.join("bot.json"), json!({"kuvo":1,"id":"bot_watch","name":"Watch"}).to_string()).unwrap();
+        std::fs::write(sibling.join("MEMORY.md"), "# Job\nPrivate").unwrap();
+        std::os::unix::fs::symlink(sibling.join("MEMORY.md"), folder.join("MEMORY.md")).unwrap();
+        let bot = BotHere::read(&bots, "bot_watch").unwrap();
+        let [_, _, memory] = details(&bot, &Value::Null);
+        assert_eq!(memory["rows"], json!([]));
+        assert!(memory["note"].is_string());
+        assert!(crate::bots::job::job_checked(&bot).is_err());
     }
 
     #[test]
