@@ -177,7 +177,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         .map(|n| storage::Tree {
             removal: json!({ "path": format!("{TREES}/kuvo/tree-{n}"), "was": { "uncommitted": false, "ahead": 0 } }),
             bytes: (!measuring).then_some(if n < 9 { 3_810_000_000 / 9 } else { 1_820_000_000 / 5 }),
-            safe: n < 9,
+            safe: Some(n < 9),
         })
         .collect();
     let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
@@ -195,7 +195,13 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         trees: Some(Ok(storage::Trees { trees, ready: true })),
         archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
         logs: 47_000_000,
-        downloads: Some(Ok(storage::Downloads { bytes: 42_000_000, count: 2, revision: "verified".into(), other: Some(12_000_000) })),
+        downloads: Some(Ok(storage::Downloads {
+            bytes: 42_000_000,
+            count: 2,
+            revision: "verified".into(),
+            deleted: None,
+            other: Some(12_000_000),
+        })),
         library_limit: 5 * 1024 * 1024 * 1024,
     });
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
@@ -646,6 +652,9 @@ impl Settings {
                     let name = original.split_once(" · ").map_or(original, |(base, _)| base);
                     let label = body["label"].as_str().unwrap_or_default();
                     account["name"] = json!(format!("{name} · {label}"));
+                    if let Some((identity, _)) = account["metadata"]["accountShortName"].as_str().and_then(|s| s.rsplit_once(" · ")) {
+                        account["metadata"]["accountShortName"] = json!(format!("{identity} · {label}"));
+                    }
                     account["metadata"]["accountLabel"] = json!(label);
                     return Some((200, json!({})));
                 }
@@ -701,7 +710,7 @@ impl Settings {
                         // Only what the catalog says of an account: its label, version and update.
                         let said = &account["metadata"];
                         let mut metadata = json!({});
-                        for name in ["accountLabel", "version"] {
+                        for name in ["accountLabel", "accountShortName", "version"] {
                             if said[name].is_string() {
                                 metadata[name] = said[name].clone();
                             }

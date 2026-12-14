@@ -1,6 +1,6 @@
 //! Claude Code's command line and stream-json protocol.
 
-mod diagnostic;
+pub(crate) mod diagnostic;
 mod generate;
 mod grants;
 mod model;

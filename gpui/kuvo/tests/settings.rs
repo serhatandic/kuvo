@@ -151,7 +151,7 @@ fn tick(cx: &mut VisualTestContext) {
 /// Signs in to another of OpenCode's accounts from its row, as to any agent's: its sign-in sheet,
 /// searched for `typed`, the first one found.
 fn choose_opencode_provider(cx: &mut VisualTestContext, typed: &str) {
-    click(cx, "row-account-agents-opencode-agent-add-another-account");
+    click(cx, "row-program-opencode-agent-add-provider");
     assert!(shown(cx, "sign-in-search"), "searched first");
     cx.simulate_input(typed);
     park(cx);
@@ -864,37 +864,41 @@ fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut Te
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
     assert!(shown(cx, "settings-title") && !shown(cx, "settings-whose"));
-    // One list: each agent, its accounts right under it. OpenCode's are the providers it's
-    // signed in to; the others are chosen in the sign-in sheet, never rows of their own.
-    let rows = ["row-account-agents-claude-code", "row-account-agents-claude-code@w0rk1a2b", "row-account-agents-codex-cli", "row-account-agents-antigravity", "row-account-agents-cursor", "row-account-agents-grok-cli", "row-account-agents-opencode-agent", "row-account-engine-github-copilot", "row-account-engine-openrouter", "row-account-engine-gitlab"];
-    let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter().filter(|key| key.starts_with("row-account-")).collect();
-    assert_eq!(listed, rows, "in the box's order");
+    let rows = ["row-program-claude-code", "row-account-agents-claude-code", "row-account-agents-claude-code@w0rk1a2b",
+        "row-program-codex-cli", "row-account-agents-codex-cli", "row-program-antigravity", "row-account-agents-antigravity",
+        "row-program-cursor", "row-account-agents-cursor", "row-program-opencode-agent", "row-account-engine-github-copilot",
+        "row-account-engine-openrouter", "row-account-engine-gitlab", "row-account-agents-grok-cli"];
+    let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter()
+        .filter(|key| key.starts_with("row-account-") || key.starts_with("row-program-")).collect();
+    assert_eq!(listed, rows);
+    assert!(shown(cx, "row-program-claude-code-add-account"));
     for left_out in ["row-account-engine-anthropic", "row-account-engine-groq", "row-account-engine-openai", "row-account-engine-amazon-bedrock"] {
         assert!(!shown(cx, left_out), "{left_out}: not signed in, it's the sign-in sheet's");
     }
     let page = view.read_with(cx, |view, _| view.page_words());
     assert!(!page.contains("Add a Provider") && !page.contains("Providers"), "no sections apart: {page}");
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-engine-github-copilot")).as_deref(), Some("OpenCode · GitHub Copilot"));
+
     // Only those the box says Accounts lists (`listed`): a web search service, an MCP server's
     // sign-in and the engine's own way to Claude's plan are left out, as it says.
     for left_out in ["row-account-engine-tavily", "row-account-engine-linear", "row-account-engine-claude-agent"] {
         assert!(!shown(cx, left_out), "{left_out}");
     }
-    // Each one's mark is the box's `service`; one it names none for shows its letter.
-    for marked in ["row-account-agents-claude-code", "row-account-agents-codex-cli", "row-account-agents-opencode-agent", "row-account-engine-github-copilot", "row-account-engine-openrouter"] {
+    for marked in ["row-program-claude-code", "row-program-codex-cli", "row-program-opencode-agent"] {
         assert!(shown(cx, &format!("{marked}-mark")), "{marked}");
     }
-    assert!(shown(cx, "row-account-engine-gitlab-initial") && !shown(cx, "row-account-engine-gitlab-mark"));
+    for bare in ["row-account-agents-claude-code", "row-account-engine-github-copilot", "row-account-engine-gitlab"] {
+        assert!(!shown(cx, &format!("{bare}-mark")) && !shown(cx, &format!("{bare}-initial")));
+    }
     // Signed in, ended, never: each says so, with the box's ways.
     assert!(shown(cx, "row-account-agents-antigravity-sign-in-again"), "an agent whose sign-in ended");
-    assert!(shown(cx, "row-account-engine-gitlab-sign-in-again") && shown(cx, "row-account-engine-gitlab-disconnect"), "an engine plan the box says ended");
+    assert!(shown(cx, "row-account-engine-gitlab-sign-in-again") && shown(cx, "row-account-engine-gitlab-menu"), "an engine plan the box says ended");
     // One that ended says so inside its own row, as the one notice (#339): its warning glyph and
     // the box's line, not amber words.
     assert!(shown(cx, "row-account-engine-gitlab-needs-you") && shown(cx, "row-account-engine-gitlab-needs-you-icon"), "the ended sign-in's notice in its row");
     assert!(!shown(cx, "row-account-agents-codex-cli-needs-you"), "none on one that's fine");
     assert!(shown(cx, "row-account-agents-cursor-sign-in"));
     assert!(shown(cx, "row-account-agents-grok-cli-install"));
-    assert!(shown(cx, "row-account-agents-opencode-agent-add-another-account"));
+    assert!(shown(cx, "row-program-opencode-agent-add-provider"));
     // What each offers is the box's `actions`, no more: the agent's own sign-in has no Remove
     // Account (only one you added does), and one signed in from where nothing's kept, no Disconnect.
     click(cx, "row-account-agents-claude-code-menu");
@@ -921,11 +925,11 @@ fn opencodes_row_has_the_same_structure_as_codexs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    for (row, name, version) in [("row-account-agents-codex-cli", "Codex", "0.98.0"), ("row-account-agents-opencode-agent", "OpenCode", "2.4.4")] {
+    for (row, name, version) in [("row-program-codex-cli", "Codex", "0.98.0"), ("row-program-opencode-agent", "OpenCode", "2.4.4")] {
         assert!(shown(cx, &format!("{row}-mark")), "{row}");
         assert_eq!(view.read_with(cx, |view, _| view.row_title(row)).as_deref(), Some(name));
         // (Its version in its own slot beside the row, as its box gives it.)
-        assert!(view.read_with(cx, |view, _| view.row_detail(row)).is_some_and(|detail| !detail.is_empty() && !detail.contains(version)), "{row}");
+        assert!(view.read_with(cx, |view, _| view.row_detail(row)).is_some_and(|detail| !detail.contains(version)), "{row}");
         assert_eq!(view.read_with(cx, |view, _| view.row_aside(row)).as_deref(), Some(version));
         assert!(shown(cx, &format!("{row}-aside")), "{row}");
     }
@@ -940,7 +944,7 @@ fn opencodes_row_has_the_same_structure_as_codexs(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to Codex".into()));
     cx.simulate_keystrokes("escape");
     park(cx);
-    click(cx, "row-account-agents-opencode-agent-add-another-account");
+    click(cx, "row-program-opencode-agent-add-provider");
     assert!(shown(cx, "sign-in"));
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to OpenCode".into()));
 }
@@ -953,7 +957,7 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-agents-opencode-agent-add-another-account");
+    click(cx, "row-program-opencode-agent-add-provider");
     assert_eq!(step(&view, cx), Some(Step::Choose));
     assert!(shown(cx, "sign-in-search") && shown(cx, "sign-in-choice-0"));
     let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().unwrap());
@@ -1013,6 +1017,7 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     let page = view.read_with(cx, |view, _| view.page_words());
     assert!(!page.contains("aren’t running on") && !page.contains("isn’t running on"), "no words of the app's own: {page}");
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(words));
+    assert!(shown(cx, "row-coding-agents-unavailable-try-again"));
     // The engine's accounts are still there.
     assert!(shown(cx, "row-account-engine-github-copilot") && !shown(cx, "row-account-agents-claude-code"));
     assert!(!shown(cx, "row-notices-unavailable"));
@@ -1026,6 +1031,7 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(later));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)), None, "its state is the page's, not a problem over it");
 
+    assert!(!shown(cx, "row-coding-agents-unavailable-try-again"));
     // Running again: their accounts return.
     stand_in.agents_running(true);
     section(&workspace, cx, "Browser");
@@ -1281,7 +1287,7 @@ fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
 fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     section(&workspace, cx, "Accounts");
-    click(cx, "row-account-agents-opencode-agent-add-another-account");
+    click(cx, "row-program-opencode-agent-add-provider");
     assert!(shown(cx, "sign-in"));
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
     // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
@@ -1289,7 +1295,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
     assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
-    click(cx, "row-account-agents-opencode-agent-add-another-account");
+    click(cx, "row-program-opencode-agent-add-provider");
     assert!(shown(cx, "sign-in"));
     cx.simulate_keystrokes("escape");
     park(cx);
@@ -1332,8 +1338,9 @@ fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppCont
     stand_in.set_account_said("anthropic", json!({ "state": "ended", "line": "The box’s line", "actions": [{ "id": "signInAgain", "label": "Sign In Once More", "sheetTitle": "Continue with Anthropic" }, asks] }));
     let view = again(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-engine-anthropic")).as_deref(), Some("The box’s line"));
-    assert!(shown(cx, "row-account-engine-anthropic-sign-in-once-more") && shown(cx, "row-account-engine-anthropic-forget-this-plan"));
-    click(cx, "row-account-engine-anthropic-forget-this-plan");
+    assert!(shown(cx, "row-account-engine-anthropic-sign-in-once-more"));
+    click(cx, "row-account-engine-anthropic-menu");
+    click(cx, "menu-item-Forget This Plan…");
     assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Forget it?".into(), "The box’s own words.".into(), "Forget".into())));
     assert!(acted(&stand_in, "account-engine-anthropic", "disconnect").is_empty(), "nothing sent until it's confirmed");
     cx.simulate_keystrokes("escape");
@@ -1408,7 +1415,7 @@ fn an_added_account_can_be_renamed(cx: &mut TestAppContext) {
     click(cx, "settings-form-submit");
     assert_eq!(acted(&stand_in, row, "rename").iter().map(|sent| sent["values"]["label"].clone()).collect::<Vec<_>>(), [json!("Studio")]);
     assert!(!shown(cx, "settings-form"));
-    assert!(view.read_with(cx, |view, _| view.page_words()).contains("Claude Code · Studio"));
+    assert!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code@w0rk1a2b")).is_some_and(|name| name.ends_with("Studio")));
 }
 
 /// The app's way: the box asked off the window's thread, its answers coming in later.
@@ -1573,9 +1580,9 @@ mod live {
     fn accounts_are_read_again_while_the_providers_are_read_and_list_them_once_read(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         stand_in.providers_reading(true);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert_eq!(view.read_with(cx, |view, _| view.row_title("row-engine-unavailable")).as_deref(), Some("Reading OpenCode’s providers. This may take a few seconds."));
+        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        assert!(shown(cx, "row-program-opencode-agent-needs-you"));
+        assert!(!shown(cx, "row-program-opencode-agent-add-provider"));
         assert!(!shown(cx, "row-account-engine-openrouter"));
         let reads = stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len();
         advance(cx, 1);
@@ -1584,7 +1591,7 @@ mod live {
         stand_in.providers_reading(false);
         advance(cx, 1);
         assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len(), reads + 1, "asked again as the box said");
-        assert!(shown(cx, "row-account-engine-openrouter") && !shown(cx, "row-engine-unavailable"));
+        assert!(shown(cx, "row-account-engine-openrouter") && !shown(cx, "row-program-opencode-agent-needs-you"));
     }
 
     /// Update, from an agent's row: sent once (its row is busy at once, nothing to press again),
@@ -1596,17 +1603,17 @@ mod live {
         let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
         let view = host.read_with(cx, |host, _| host.settings.clone());
         assert!(shown(cx, "row-account-agents-claude-code-menu"));
-        click(cx, "row-account-agents-claude-code-update-to-2.4.2");
-        assert_eq!(acted(&stand_in, "account-agents-claude-code", "update").len(), 1);
-        assert!(shown(cx, "row-account-agents-claude-code-busy-label"));
-        assert!(!shown(cx, "row-account-agents-claude-code-update-to-2.4.2"), "nothing to press again");
+        click(cx, "row-program-claude-code-update-to-2.4.2");
+        assert_eq!(acted(&stand_in, "program-claude-code", "update").len(), 1);
+        assert!(shown(cx, "row-program-claude-code-busy-label"));
+        assert!(!shown(cx, "row-program-claude-code-update-to-2.4.2"), "nothing to press again");
 
         stand_in.set_agent_metadata("claude-code", json!({
             "outdated": false, "programUpdate": { "state": "updated", "version": "2.4.2", "at": 2 }
         }));
         advance(cx, 2);
-        assert!(!shown(cx, "row-account-agents-claude-code-busy-label"));
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-account-agents-claude-code")).as_deref(), Some("2.4.2"));
+        assert!(!shown(cx, "row-program-claude-code-busy-label"));
+        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.2"));
     }
 
     /// An update started elsewhere shows on Accounts as the box reads it again, by itself; Accounts
@@ -1617,17 +1624,33 @@ mod live {
         outdated_agent(&stand_in);
         let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
         let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(shown(cx, "row-account-agents-claude-code-update-to-2.4.2"));
+        assert!(shown(cx, "row-program-claude-code-update-to-2.4.2"));
         program_update(&stand_in, json!({ "state": "updating", "at": 1 }));
         advance(cx, 2);
-        assert!(shown(cx, "row-account-agents-claude-code-busy-label"));
-        assert!(!shown(cx, "row-account-agents-claude-code-update-to-2.4.2"));
+        assert!(shown(cx, "row-program-claude-code-busy-label"));
+        assert!(!shown(cx, "row-program-claude-code-update-to-2.4.2"));
 
         let route = "kuvo/settings/tabs/accounts";
         let reads = stand_in.seen_at("GET", route).len();
         view.update(cx, |view, cx| view.set_place("Clock", cx));
         advance(cx, 30);
         assert_eq!(stand_in.seen_at("GET", route).len(), reads);
+    }
+
+    #[gpui::test]
+    fn failed_update_details_open_only_from_the_program_head(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        outdated_agent(&stand_in);
+        program_update(&stand_in, json!({"state":"failed","at":2,"message":"diagnostic-fixture"}));
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in)));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        assert!(!view.read_with(cx, |view, _| view.page_words()).contains("diagnostic-fixture"));
+        assert!(!shown(cx, "row-account-agents-claude-code-details"));
+        assert!(shown(cx, "row-program-claude-code-details"));
+        click(cx, "row-program-claude-code-details");
+        assert!(shown(cx, "update-details-copy"));
+        click(cx, "update-details-close");
+        assert!(!shown(cx, "update-details-copy"));
     }
 
     /// An update that failed says so in its row, naming the agent and the box's reason for it
@@ -1641,12 +1664,12 @@ mod live {
             "reason": "Claude Code is still 2.4.1 after “claude update”." }));
         let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in)));
         let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(!shown(cx, "row-account-agents-claude-code-busy-label"));
-        assert!(shown(cx, "row-account-agents-claude-code-notice"));
+        assert!(!shown(cx, "row-program-claude-code-busy-label"));
+        assert!(shown(cx, "row-program-claude-code-notice"));
         let words = view.read_with(cx, |view, _| view.page_words());
-        assert!(words.contains("Couldn’t update Claude Code\nClaude Code is still 2.4.1 after “claude update”.\n"), "{words}");
+        assert!(shown(cx, "row-program-claude-code-try-again"));
         assert!(!words.contains("EACCES") && !words.contains("someone") && !words.contains("sk-fixture"), "{words}");
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-account-agents-claude-code")).as_deref(), Some("2.4.1"));
+        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.1"));
     }
 
     /// A failure the box gives no reason for (a box from before it did) says only that it failed:
@@ -1661,15 +1684,15 @@ mod live {
         let words = view.read_with(cx, |view, _| view.page_words());
         assert!(words.contains("Couldn’t update Claude Code\n") && !words.contains("ENOENT"), "{words}");
 
-        click(cx, "row-account-agents-claude-code-update-to-2.4.2");
-        assert_eq!(acted(&stand_in, "account-agents-claude-code", "update").len(), 1);
+        click(cx, "row-program-claude-code-try-again");
+        assert_eq!(acted(&stand_in, "program-claude-code", "update").len(), 1);
         stand_in.set_agent_metadata("claude-code", json!({
             "outdated": false, "programUpdate": { "state": "updated", "version": "2.4.2", "at": 3 }
         }));
         advance(cx, 2);
-        assert!(!shown(cx, "row-account-agents-claude-code-notice"));
+        assert!(!shown(cx, "row-program-claude-code-notice"));
         assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Couldn’t update"));
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-account-agents-claude-code")).as_deref(), Some("2.4.2"));
+        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.2"));
     }
 
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
@@ -3262,8 +3285,7 @@ fn added_agent_cancel(cx: &mut TestAppContext, completed: bool) {
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "accounts");
     assert!(view.read_with(cx, |view, _| view.account_act("codex-cli", "addAnother").is_some()));
-    click(cx, "row-account-agents-codex-cli-menu");
-    click(cx, "menu-item-Add Another Account…");
+    click(cx, "row-program-codex-cli-add-account");
     park(cx);
     assert!(view.read_with(cx, |view, _| view.sign_in().is_some()));
     // Codex offers two ways (its browser sign-in and an API key): the browser's is picked.

@@ -143,11 +143,14 @@ struct Settings {
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
+    checks: crate::git::worktrees::Checks,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
     mcp_sign_ins: mcp_sign_in::SignIns,
     /// Removing Kuvo from this computer, where it was asked (`removal.rs`).
     removal: removal::Standing,
+    /// Local account slots to keep visible read-only during a restart.
+    last_agents: std::sync::Mutex<Vec<Value>>,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
     integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
     /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
@@ -179,7 +182,7 @@ impl Settings {
                 "box/projects.json",
                 "run/engine.json",
             ],
-            Section::Storage => vec!["run/storage-sizes.json", "artifacts/settings.json"],
+            Section::Storage => vec!["box/worktrees.json", "run/storage-sizes.json", "artifacts/settings.json"],
             Section::Computer => vec![
                 "run/engine.json",
                 "run/serve.json",
@@ -771,9 +774,11 @@ pub fn register(
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
+        checks: Default::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
+        last_agents: Default::default(),
         integration_tokens: Default::default(),
         screen: crate::mac_permissions::screen(),
         opened: Default::default(),

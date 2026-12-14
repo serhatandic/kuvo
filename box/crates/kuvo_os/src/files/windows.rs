@@ -648,3 +648,29 @@ pub fn remove_idle_file(
     Ok(true)
 }
 pub use publish_new as place_exclusive;
+
+/// Keep the Internet zone mark on recovered downloads. Resolve both names
+/// through the open handles and create the draft's alternate stream exclusively.
+pub fn copy_download_origin(from: &File, to: &File) -> io::Result<()> {
+    fn zone(file: &File) -> io::Result<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let mut buffer = vec![0u16; 32768];
+        // SAFETY: file stays open and the wide buffer has the supplied capacity.
+        let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) }
+            as usize;
+        if n == 0 || n >= buffer.len() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut name = std::ffi::OsString::from_wide(&buffer[..n]);
+        name.push(":Zone.Identifier");
+        Ok(name.into())
+    }
+    let mut input = match File::open(zone(from)?) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let mut output = File::create_new(zone(to)?)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()
+}

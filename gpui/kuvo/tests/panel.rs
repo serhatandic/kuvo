@@ -105,12 +105,12 @@ fn the_panel_opens_beside_the_conversation_and_keeps_its_width(cx: &mut TestAppC
     let wider = bounds(cx, "side-panel").unwrap();
     assert_eq!(wider.size.width, panel.size.width + px(100.));
 
-    // Closed and opened again, as wide as it was; another conversation's folder in it.
+    // The next conversation has its own width and folder.
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
     click(cx, "toggle-panel");
-    assert_eq!(bounds(cx, "side-panel").unwrap().size.width, wider.size.width);
+    assert_eq!(bounds(cx, "side-panel").unwrap().size.width, panel.size.width);
     let place = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).place().cloned()).unwrap();
     assert_eq!(place.directory, "/Users/sam/Projects/api");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_none(), "the API has nothing changed");
@@ -547,17 +547,28 @@ fn each_conversation_keeps_its_own_tabs_and_the_panel_follows_the_one_in_view(cx
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
 
-    // Another conversation: its own strip, on its New tab page.
+    let width = workspace.read_with(cx, |workspace, _| workspace.panel_width());
+    workspace.update(cx, |workspace, cx| {
+        workspace.start_resize(px(800.), cx);
+        workspace.resize_to(px(750.), px(1280.), cx);
+        workspace.end_resize(cx);
+    });
+    // Another conversation starts closed, with its own width and strip.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
     cx.run_until_parked();
+    assert!(bounds(cx, "side-panel").is_none());
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.panel_width()), width);
+    click(cx, "toggle-panel");
     assert_eq!(showing(&workspace, cx), Some(Kind::New));
     assert!(bounds(cx, "new-tab").is_some());
+    click(cx, "toggle-panel");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_none());
 
     // Back: its Changes tab is there as it was left.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.panel_width()), width + px(50.));
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_some());
 }
 
@@ -1095,10 +1106,10 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
     assert!(bounds(cx, "entry-msg_side_a").is_some());
 
-    // Back in Sessions, the session's own tabs, not the bot's.
+    // Back in Sessions, its panel is still closed.
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "side-panel").is_some());
+    assert!(bounds(cx, "side-panel").is_none());
     assert_ne!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
 }
 
@@ -1532,4 +1543,86 @@ fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx
     assert!(bounds(cx, "file-capped").is_none(), "the source itself fits");
     click(cx, "file-rendered");
     assert!(bounds(cx, "file-capped").is_some());
+}
+
+#[gpui::test]
+fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    let pages = json!({"active":"P","pages":[
+        {"targetId":"P","panelTab":"one","title":"Inbox","url":"https://example.test/","pinned":true},
+        {"targetId":"Q","panelTab":"two","title":"Archive","url":"https://example.test/archive"}
+    ]});
+    stand_in.browser_pages(pages.clone());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    click(cx, "tile-browser");
+    assert!(bounds(cx, "browser-overview").is_some());
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    click(cx, "browser-tab-Q");
+    let shown = stand_in.browser_sent_of("Kuvo.view");
+    assert_eq!(shown.last().unwrap()["targetId"], "Q");
+    assert_eq!(shown.last().unwrap()["session"], "ses_signup");
+    click(cx, "browser-overview-button");
+    assert!(bounds(cx, "browser-overview").is_some());
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .panel()
+            .update(cx, |panel, cx| panel.open(Kind::Browser(0), cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .panel()
+            .read(cx)
+            .strip()
+            .unwrap()
+            .tabs()
+            .iter()
+            .filter(|tab| matches!(tab.kind, Kind::Browser(_)))
+            .count()),
+        1
+    );
+    let tab = tab_of(&workspace, cx, &Kind::Browser(0));
+    workspace.update(cx, |workspace, cx| {
+        workspace.panel().update(cx, |panel, cx| panel.close(tab, cx))
+    });
+    cx.run_until_parked();
+    assert!(stand_in.browser_sent_of("Kuvo.closePanelTab").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.closeTab").is_empty());
+}
+
+#[gpui::test]
+fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({"active":"A","pages":[{"targetId":"A","url":"about:blank","placeholder":true}]}));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    let field = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).search().clone());
+    let input = "https://example.test/";
+    field.update(cx, |_, cx| cx.emit(kuvo_ui::TextFieldEvent::Submit(input.into())));
+    cx.run_until_parked();
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1);
+    let id = created[0]["tab"].as_str().unwrap();
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    for active in ["P", "P", "A"] {
+        stand_in.browser_pages(json!({"active":active,"pages":[
+            {"targetId":"A","session":"task","url":"https://example.test/agent"},
+            {"targetId":"P","panelTab":id,"url":"about:blank"}
+        ]}));
+        cx.run_until_parked();
+        let shown = stand_in.browser_sent_of("Kuvo.view");
+        assert_eq!(shown.last().unwrap()["targetId"], active);
+        assert_eq!(shown.last().unwrap()["follow"], true);
+    }
+    let commands = stand_in.browser_sent_of("Kuvo.go");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["targetId"], "P");
+    assert_eq!(commands[0]["input"], input);
 }

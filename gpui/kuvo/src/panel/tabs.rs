@@ -4,7 +4,7 @@
 //! which shows. What's in each comes from the box.
 
 /// What a tab shows.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// The New tab page: a search for files or a page, and the tools to open.
     New,

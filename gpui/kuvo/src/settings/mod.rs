@@ -314,6 +314,7 @@ pub struct SettingsView {
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
     logs: Option<LogPreview>,
+    update_details: Option<kuvo_box::settings_pages::UpdateDetails>,
     /// Where each page was scrolled to as it was left, by its place: it opens there again.
     scrolled: HashMap<String, gpui::ListOffset>,
     /// Where the page just opened goes back to, once it has the items to be scrolled there.
@@ -553,6 +554,7 @@ impl SettingsView {
             old_sign_ins: None,
             why_skipped: false,
             logs: None,
+            update_details: None,
             scrolled: HashMap::new(),
             scroll_back: None,
             left: HashMap::new(),
@@ -891,6 +893,7 @@ impl SettingsView {
         self.form = None;
         self.why_skipped = false;
         self.logs = None;
+        self.update_details = None;
         self.form_events = None;
         self.codes.clear();
     }
@@ -1000,6 +1003,7 @@ impl SettingsView {
             // (A form open for the page left goes with it, and what was typed in it.)
             self.why_skipped = false;
             self.logs = None;
+            self.update_details = None;
             self.form = None;
             self.form_events = None;
             self.folder_picker = None;
@@ -1128,7 +1132,7 @@ impl SettingsView {
 
     /// The same, on Accounts as `page` describes it (for the shots, before the tab is read here).
     pub fn account_act_on(&self, page: &Page, account: &str, id: &str) -> Option<Act> {
-        let row = page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account))?;
+        let row = page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account) && row.find_action(id).is_some())?;
         described::push(row, row.find_action(id)?, &self.drawing("accounts")).act
     }
 
@@ -1398,8 +1402,9 @@ impl SettingsView {
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
                                 let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
+                                let separate_card = rows.first().is_some_and(|row| matches!(row.account_layout, Some(rows::AccountLayout::Program(_) | rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
-                                    label if !label.is_empty() || !words.is_empty() || own_heading || !in_card => (label, false),
+                                    label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {
                                         Some(Item::Row { row, last, .. }) if *last && row.layout == rows::Layout::Beside => {
                                             *last = false;
