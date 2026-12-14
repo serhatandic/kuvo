@@ -140,6 +140,8 @@ pub async fn run(
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
+    // (What waited for a project put here keeps waiting until the placements run.)
+    engine.hold_until_placed(kuvo_work::work::placements::held_sessions(home));
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     if let Some(server) = &opencode { tool_engine.attach(server); }
     // Read the existing OpenCode server only if there is one; otherwise import the file.
@@ -176,7 +178,7 @@ pub async fn run(
         let runtime = kuvo_agents::runtime::Runtime::for_home(&agent_home);
         match kuvo_agents::resident::ResidentAgents::start(runtime.clone(), factories).await {
             Ok((agents, failures)) => {
-                let agents = agents.with_feed(feed).with_subagents(
+                let agents = agents.with_feed(feed.clone()).with_subagents(
                     kuvo_agents::custom_subagents::Source::new(
                         home.to_owned(),
                         if kind == ComputerKind::Mac {
@@ -1375,6 +1377,25 @@ pub async fn run(
             dispatcher.downgrade(),
             owners.clone(),
         )
+    });
+    // Projects put on this computer from your others, and this one's given to them.
+    let _project_link = peers.relay_handle().and_then(|relay| {
+        let source = Arc::new(kuvo_work::work::placements::Given(work.placements.clone()));
+        let (link, answering) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source)?;
+        let looking = work.placements.attach(link);
+        // (A key added, or one shared with every bot: those waiting for one try again.)
+        let (mut keys, placements) = (vault.changes(), work.placements.clone());
+        let keys = tokio::spawn(async move {
+            while keys.changed().await.is_ok() {
+                placements.keys_changed();
+            }
+        });
+        // (Each session in a placement hears of its changes: its page's `project` is read again.)
+        let feed = feed.clone();
+        let told = tokio::spawn(work.placements.clone().tell_sessions(move |session, directory| {
+            feed.emit_from("project.updated", serde_json::json!({"sessionID": session}), directory);
+        }));
+        Some((answering, looking, keys, told))
     });
     work_queue.serve_archives(archives.clone(), dispatcher.clone());
     let archive_source = tokio::spawn({

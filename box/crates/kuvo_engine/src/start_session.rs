@@ -303,6 +303,25 @@ async fn create_as(
                 .filter(|project| !project.removed)
                 .collect()
         });
+    // Another computer's project (`{from, source, remote?}`): put here for it, its folder made at
+    // once; what's sent to the session waits until it's here.
+    // (Or, from a lead on another computer, its own project where this one has none by that
+    // name: `projectFrom`.)
+    let named_here = |name: &str| projects.iter().any(|entry| {
+        entry.directory == Path::new(name) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
+    });
+    let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
+        given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && string("project").is_some_and(|name| !named_here(name)))
+    });
+    let placed = match elsewhere {
+        Some(_) if side.is_some() || flag("chat") => return Err(bad("A side chat or a chat has no project.")),
+        Some(project) => Some(
+            engine.project_places()
+                .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."))?
+                .place(project)?,
+        ),
+        None => None,
+    };
     let chats = engine.home.join("chats");
     let mut named = None;
     let mut folder = if let Some(main) = &side {
@@ -310,7 +329,7 @@ async fn create_as(
     } else if flag("chat") {
         chats.clone()
     } else {
-        if let Some(project) = string("project") {
+        if let Some(project) = string("project").filter(|_| placed.is_none()) {
             named = Some(
                 projects
                     .iter()
@@ -326,7 +345,7 @@ async fn create_as(
                     })?,
             );
         }
-        let supplied = string("folder").map(PathBuf::from);
+        let supplied = string("folder").map(PathBuf::from).or_else(|| placed.as_ref().map(|placed| placed.folder.clone()));
         let mut path = supplied
             .clone()
             .or_else(|| named.map(|project| project.directory.clone()))
@@ -371,6 +390,7 @@ async fn create_as(
             let allowed = parent
                 .as_ref()
                 .is_some_and(|parent| Path::new(parent.directory()) == path)
+                || placed.as_ref().is_some_and(|placed| std::fs::canonicalize(&placed.folder).is_ok_and(|folder| folder == path))
                 || touched_project(&path, mapped.as_deref(), &projects)
                     .await
                     .is_some()
@@ -509,7 +529,8 @@ async fn create_as(
         .unwrap_or_default();
     let skills = named_skills(&engine.home, given.get("skills"), provider, name).map_err(bad)?;
 
-    let created_tree = if flag("worktree") && side.is_none() {
+    // (A project still on its way here has no worktree yet: the session works in its folder.)
+    let created_tree = if flag("worktree") && side.is_none() && placed.as_ref().is_none_or(|placed| placed.ready) {
         let under = under
             .as_ref()
             .ok_or_else(|| bad("A chat has no worktree: give a project."))?;
@@ -635,6 +656,9 @@ async fn create_as(
     let id = made["id"].as_str().expect("checked session id");
     if let Some(steps) = steps {
         steps.made(id);
+    }
+    if let (Some(placed), Some(places)) = (&placed, engine.project_places()) {
+        places.hold(&placed.id, id);
     }
     let _ = engine.tell_worktree(id).await;
     // Told in its own instructions which conversation it's beside, and how it reads it.

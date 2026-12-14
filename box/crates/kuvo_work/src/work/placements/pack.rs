@@ -1,0 +1,633 @@
+//! A project packed to be copied to another of your computers, and unpacked there.
+//!
+//! A pack is one gzipped tar: `manifest.json`, a git bundle of the commits the other computer
+//! hasn't got (`bundle`, none when it has them all), and under `files/` each working file that's
+//! changed from its commit (edited, added, not yet committed) and differs from what the other
+//! computer already has of it. Nothing git ignores goes, nor build and cache folders, nor
+//! `.env`-style files unless the project says they may (`copyEnv`). Its name is its own SHA-256,
+//! and it's kept a day for the computer that asked for it, to be pulled a chunk at a time and
+//! pulled on from where it stopped.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::source;
+use crate::work::projects::git;
+use kuvo_services::git::safe;
+
+/// Folders that are made again by building, or kept as caches: never copied, whatever git says.
+const SKIPPED: [&str; 16] = [
+    "node_modules", "target", "build", "dist", ".venv", "venv", "__pycache__", ".cache", ".next",
+    ".nuxt", ".gradle", ".turbo", ".parcel-cache", ".pytest_cache", ".mypy_cache", "DerivedData",
+];
+/// What a working file is when it's gone (deleted from its commit).
+pub const DELETED: &str = "deleted";
+/// The largest pack made.
+const MOST: u64 = 4 << 30;
+/// How long a pack is kept for the computer that asked for it.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// git bundling or cloning a big repository.
+const GIT_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Whether a folder of this name is never copied.
+pub fn skipped(name: &str) -> bool {
+    SKIPPED.contains(&name)
+}
+
+/// What the computer that asks has already: the commit and the working files it was last given.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    #[serde(default)]
+    pub have: Option<String>,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+/// One working file in a pack: its digest ([`DELETED`] when it's gone), and whether its bytes
+/// are in this pack (else the computer asking has them already).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub digest: String,
+    #[serde(default)]
+    pub sent: bool,
+    #[serde(default)]
+    pub exec: bool,
+    /// A `.env`-style file the project lets go with it.
+    #[serde(default)]
+    pub env: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub format_version: u32,
+    pub git: bool,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub remote: Option<String>,
+    pub bundle: bool,
+    pub files: BTreeMap<String, Entry>,
+}
+
+/// A pack made: its name (its SHA-256) and size.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Built {
+    pub id: String,
+    pub size: u64,
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn packs(home: &Path) -> PathBuf { home.join("box/packs") }
+
+pub fn pack_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.tgz")) }
+
+fn owner_path(home: &Path, id: &str) -> PathBuf { packs(home).join(format!("{id}.for")) }
+
+/// A relative path git or a pack may name, never out of its folder or into `.git`.
+pub fn safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with("./")
+        && Path::new(path).components().all(|part| matches!(part, Component::Normal(name) if name != ".git"))
+}
+
+fn digest_of(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(hex::encode(hash.finalize()))
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool { false }
+
+fn split_z(said: &str) -> impl Iterator<Item = &str> {
+    said.split('\0').filter(|path| !path.is_empty())
+}
+
+pub(super) async fn git_long(folder: &Path, args: &[&str]) -> Result<String, String> {
+    let output = safe::run(folder, args, safe::Intent::Own, &[], GIT_FOR).await?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(said.trim().lines().last().unwrap_or("git failed").to_owned())
+    }
+}
+
+/// The working files changed from the commit in `folder` (all its files where it isn't a
+/// repository), each with its digest, and those that are programs. `.env`-style files that git
+/// ignores aren't among them.
+pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, String>, BTreeSet<String>), String> {
+    let mut paths = BTreeSet::new();
+    if is_git {
+        let head = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await.filter(|head| !head.is_empty());
+        let changed = match head {
+            Some(_) => git(folder, &["diff", "--name-only", "-z", "--no-renames", "HEAD"], &[]).await,
+            None => git(folder, &["ls-files", "-z", "--cached"], &[]).await,
+        };
+        let changed = changed.ok_or("git couldn't say what changed")?;
+        paths.extend(split_z(&changed).map(str::to_owned));
+        let untracked = git(folder, &["ls-files", "-z", "--others", "--exclude-standard"], &[]).await.ok_or("git couldn't say what's new")?;
+        // (A `.env`-style file goes only where the project says, git ignoring it or not.)
+        paths.extend(split_z(&untracked).filter(|path| !path.split('/').any(skipped) && !source::env_like(path)).map(str::to_owned));
+    } else {
+        let folder = folder.to_owned();
+        let found = tokio::task::spawn_blocking(move || walk(&folder)).await.map_err(|error| error.to_string())?;
+        paths.extend(found.map_err(|error| error.to_string())?);
+    }
+    let folder = folder.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (mut files, mut exec) = (BTreeMap::new(), BTreeSet::new());
+        for path in paths.into_iter().filter(|path| safe_path(path)) {
+            let at = folder.join(&path);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.is_file() => {
+                    files.insert(path.clone(), digest_of(&at).map_err(|error| error.to_string())?);
+                    if executable(&at) { exec.insert(path); }
+                }
+                // (A link or a folder git names: left out.)
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => { files.insert(path, DELETED.to_owned()); }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok((files, exec))
+    }).await.map_err(|error| error.to_string())?
+}
+
+/// Whether `folder` changed here since `placed` was put there: its commit, or its working files
+/// (not counting `.env`-style ones). Taken as changed where it can't be told.
+pub async fn own_changes(folder: &Path, placed: &super::model::Placed) -> bool {
+    let is_git = folder.join(".git").exists();
+    let head = if is_git { git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
+    if head != placed.head { return true; }
+    let Ok((files, _)) = working(folder, is_git).await else { return true };
+    // (A `.env`-style file git tracks is one of its files like any other: an edit to it here is
+    // this computer's own. One git doesn't track is never among the working files now, so it's
+    // left out of what was placed too.)
+    let mut then: BTreeMap<&String, &String> = BTreeMap::new();
+    for (path, digest) in &placed.files {
+        if source::env_like(path) && !files.contains_key(path) {
+            let tracked = is_git && git(folder, &["cat-file", "-e", &format!("HEAD:{path}")], &[]).await.is_some();
+            if !tracked { continue; }
+        }
+        then.insert(path, digest);
+    }
+    files.iter().collect::<BTreeMap<_, _>>() != then
+}
+
+/// Every file in a folder that isn't a repository, but build and cache folders and `.env`-style
+/// files.
+fn walk(folder: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    let mut folders = vec![(folder.to_owned(), String::new())];
+    while let Some((dir, prefix)) = folders.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = entry.file_type()?;
+            let path = format!("{prefix}{name}");
+            if kind.is_dir() && !skipped(&name) && name != ".git" {
+                folders.push((entry.path(), format!("{path}/")));
+            } else if kind.is_file() && !source::env_like(&name) {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn plain_env(folder: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    entries.flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        (entry.file_type().is_ok_and(|kind| kind.is_file()) && source::env_like(&name)).then_some(name)
+    }).collect()
+}
+
+/// Packs `directory` (a listed project here) for `from` (a computer's key), who has `ask` of it
+/// already.
+pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Result<Built, String> {
+    let (folder, entry) = source::listed(home, directory).ok_or("There's no such project here.")?;
+    let copy_env = entry.get("copyEnv").and_then(serde_json::Value::as_bool) == Some(true);
+    let facts = source::facts(home, directory).await.ok_or("There's no such project here.")?;
+    let (working, exec) = working(&folder, facts.git).await?;
+    let mut files: BTreeMap<String, Entry> = working.into_iter().map(|(path, digest)| {
+        let entry = Entry { sent: digest != DELETED && ask.files.get(&path) != Some(&digest), exec: exec.contains(&path), env: false, digest };
+        (path, entry)
+    }).collect();
+    if copy_env {
+        let env = if facts.git { facts.env.clone() } else { plain_env(&folder) };
+        for path in env.into_iter().filter(|path| safe_path(path)) {
+            if let Ok(digest) = digest_of(&folder.join(&path)) {
+                files.insert(path, Entry { digest, sent: true, exec: false, env: true });
+            }
+        }
+    }
+    // What the other computer has that's no longer changed here: put back as its commit has it.
+    for path in ask.files.keys() {
+        files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
+    }
+    std::fs::create_dir_all(packs(home)).map_err(|error| error.to_string())?;
+    forget_old(home);
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+    let making = packs(home).join(format!("making-{}", hex::encode(random)));
+    let bundle = making.with_extension("bundle");
+    let mut bundled = false;
+    if facts.git && let Some(head) = &facts.head && ask.have.as_ref() != Some(head) {
+        let known = match &ask.have {
+            Some(have) => git(&folder, &["cat-file", "-e", &format!("{have}^{{commit}}")], &[]).await.is_some().then_some(have.as_str()),
+            None => None,
+        };
+        let into = bundle.to_string_lossy().into_owned();
+        let mut args = vec!["bundle", "create", "--quiet", &into, "HEAD", "--branches", "--tags"];
+        if let Some(known) = known { args.extend(["--not", known]); }
+        match git_long(&folder, &args).await {
+            Ok(_) => bundled = true,
+            // (Nothing new since what it has, on any branch.)
+            Err(why) if why.contains("empty bundle") => {}
+            Err(why) => return Err(why),
+        }
+    }
+    let manifest = Manifest {
+        format_version: 1,
+        git: facts.git,
+        head: facts.head.clone(),
+        branch: facts.branch.clone(),
+        remote: facts.remote.clone(),
+        bundle: bundled,
+        files,
+    };
+    let (making_, bundle_, folder_) = (making.clone(), bundle.clone(), folder.clone());
+    let written = tokio::task::spawn_blocking(move || write_pack(&making_, &manifest, bundled.then_some(bundle_.as_path()), &folder_))
+        .await.map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(&bundle);
+    let (id, size) = match written {
+        Ok(made) => made,
+        Err(error) => { let _ = std::fs::remove_file(&making); return Err(error.to_string()); }
+    };
+    if size > MOST {
+        let _ = std::fs::remove_file(&making);
+        return Err("It's too big to copy (more than 4 GB, leaving out what git ignores).".into());
+    }
+    std::fs::rename(&making, pack_path(home, &id)).map_err(|error| error.to_string())?;
+    std::fs::write(owner_path(home, &id), from).map_err(|error| error.to_string())?;
+    Ok(Built { id, size })
+}
+
+/// Writes the pack, the same bytes for the same contents: its SHA-256 and size.
+fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &Path) -> io::Result<(String, u64)> {
+    struct Hashing<W> { inner: W, hash: Sha256, size: u64 }
+    impl<W: Write> Write for Hashing<W> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let wrote = self.inner.write(bytes)?;
+            self.hash.update(&bytes[..wrote]);
+            self.size += wrote as u64;
+            Ok(wrote)
+        }
+        fn flush(&mut self) -> io::Result<()> { self.inner.flush() }
+    }
+    let out = Hashing { inner: io::BufWriter::new(File::create(into)?), hash: Sha256::new(), size: 0 };
+    let gz = flate2::GzBuilder::new().mtime(0).write(out, flate2::Compression::new(6));
+    let mut tar = tar::Builder::new(gz);
+    tar.mode(tar::HeaderMode::Deterministic);
+    let header = |size: u64, mode: u32| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(size);
+        header.set_mode(mode);
+        header.set_mtime(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        header
+    };
+    let said = serde_json::to_vec(manifest)?;
+    tar.append_data(&mut header(said.len() as u64, 0o644), "manifest.json", said.as_slice())?;
+    if let Some(bundle) = bundle {
+        let file = File::open(bundle)?;
+        let size = file.metadata()?.len();
+        tar.append_data(&mut header(size, 0o644), "bundle", file)?;
+    }
+    for (path, entry) in manifest.files.iter().filter(|(_, entry)| entry.sent) {
+        let file = File::open(folder.join(path))?;
+        let size = file.metadata()?.len();
+        let mode = if entry.exec { 0o755 } else { 0o644 };
+        // (Read only as far as it was when its size was taken: a file that grows meanwhile can't
+        // make the entry lie about its size.)
+        tar.append_data(&mut header(size, mode), format!("files/{path}"), file.take(size))?;
+    }
+    let mut out = tar.into_inner()?.finish()?;
+    out.flush()?;
+    out.inner.get_ref().sync_all()?;
+    Ok((hex::encode(out.hash.finalize()), out.size))
+}
+
+/// Packs made more than a day ago, gone.
+fn forget_old(home: &Path) {
+    let Ok(entries) = std::fs::read_dir(packs(home)) else { return };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let old = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| now.duration_since(at).unwrap_or_default() > KEPT_FOR);
+        if old { let _ = std::fs::remove_file(entry.path()); }
+    }
+}
+
+/// `len` bytes of pack `id` from `offset`, for `from` (only the computer it was made for).
+pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Result<Vec<u8>> {
+    let gone = || io::Error::new(io::ErrorKind::NotFound, "There's no such pack here.");
+    if !valid_id(id) { return Err(gone()); }
+    let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
+    if owner.trim() != from { return Err(gone()); }
+    let mut file = File::open(pack_path(home, id)).map_err(|_| gone())?;
+    io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(u64::from(len)).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether the pack at `pack` is the one named `id`.
+pub fn verified(pack: &Path, id: &str) -> io::Result<bool> {
+    Ok(digest_of(pack)? == id)
+}
+
+/// What unpacking a pack into a project here did.
+pub struct Applied {
+    pub head: Option<String>,
+    /// The working files as placed (not the `.env`-style ones).
+    pub files: BTreeMap<String, String>,
+    pub env_copied: bool,
+}
+
+pub(super) fn unpack(pack: &Path, into: &Path) -> io::Result<Manifest> {
+    let _ = std::fs::remove_dir_all(into);
+    std::fs::create_dir_all(into)?;
+    let gz = flate2::read::GzDecoder::new(io::BufReader::new(File::open(pack)?));
+    let mut tar = tar::Archive::new(gz);
+    tar.set_preserve_permissions(false);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.to_string_lossy().into_owned();
+        let fine = path == "manifest.json" || path == "bundle" || path.strip_prefix("files/").is_some_and(safe_path);
+        if !fine || entry.header().entry_type() != tar::EntryType::Regular {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("A pack can't hold {path}.")));
+        }
+        let at = into.join(&path);
+        if let Some(parent) = at.parent() { std::fs::create_dir_all(parent)?; }
+        io::copy(&mut entry, &mut File::create(&at)?)?;
+    }
+    let manifest: Manifest = serde_json::from_slice(&std::fs::read(into.join("manifest.json"))?)?;
+    if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
+    }
+    Ok(manifest)
+}
+
+fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
+    if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
+    // (A file, not what a link there points to.)
+    if std::fs::symlink_metadata(to).is_ok_and(|meta| !meta.is_file()) { let _ = std::fs::remove_file(to); }
+    std::fs::copy(from, to)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+    }
+    #[cfg(not(unix))]
+    let _ = exec;
+    Ok(())
+}
+
+/// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
+/// working files. `staging` is this placement's own folder to unpack in. None where `folder`
+/// changed here since it was placed (while the pack came, say): it's left as it is.
+pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>) -> Result<Option<Applied>, String> {
+    let unpacked = staging.join("unpacked");
+    let (pack_, unpacked_) = (pack.to_owned(), unpacked.clone());
+    let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_)).await
+        .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+    // (Looked at again just before anything here is written: a session's edits since stay.)
+    if let Some(placed) = placed && own_changes(folder, placed).await {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Ok(None);
+    }
+    let previous = placed.map(|placed| &placed.files);
+    let first = previous.is_none() && !folder.join(".git").exists();
+    // (What's there already and goes on as it is, kept aside before git changes the folder.)
+    let keep = staging.join("keep");
+    let _ = std::fs::remove_dir_all(&keep);
+    for (path, entry) in manifest.files.iter().filter(|(_, entry)| !entry.sent && entry.digest != DELETED) {
+        put_file(&folder.join(path), &keep.join(path), entry.exec).map_err(|_| format!("{path} isn't here as it was: copy it again."))?;
+    }
+    let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
+    if manifest.git {
+        let head = manifest.head.as_deref().ok_or("The copy has no commit.")?;
+        if first {
+            if !manifest.bundle { return Err("The copy has no commits.".into()); }
+            let parent = folder.parent().ok_or("No folder for it.")?;
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            let into = folder.to_string_lossy().into_owned();
+            git_long(parent, &["clone", "--quiet", "--no-checkout", &bundle, &into]).await?;
+            match manifest.remote.as_deref().or(remote) {
+                Some(remote) => git_long(folder, &["remote", "set-url", "origin", remote]).await?,
+                None => git_long(folder, &["remote", "remove", "origin"]).await?,
+            };
+        } else if manifest.bundle {
+            git_long(folder, &["fetch", "--quiet", "--no-tags", &bundle, "HEAD"]).await?;
+        }
+        let now = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
+        if first || now.as_deref() != Some(head) {
+            match &manifest.branch {
+                Some(branch) => git_long(folder, &["checkout", "--quiet", "--force", "-B", branch, head]).await?,
+                None => git_long(folder, &["checkout", "--quiet", "--force", "--detach", head]).await?,
+            };
+        }
+    } else {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    // Put back as the commit has it (or take away) what's no longer changed there.
+    let mut back: BTreeSet<&str> = manifest.files.iter().filter(|(_, entry)| entry.digest == DELETED).map(|(path, _)| path.as_str()).collect();
+    for path in previous.into_iter().flat_map(BTreeMap::keys) {
+        if manifest.files.get(path).is_none_or(|entry| entry.digest == DELETED) { back.insert(path); }
+    }
+    for path in back.into_iter().filter(|path| safe_path(path)) {
+        let tracked = match manifest.head.as_deref().filter(|_| manifest.git) {
+            Some(head) => git(folder, &["cat-file", "-e", &format!("{head}:{path}")], &[]).await.is_some(),
+            None => false,
+        };
+        if tracked {
+            git_long(folder, &["checkout", "--quiet", manifest.head.as_deref().unwrap_or("HEAD"), "--", path]).await?;
+        } else {
+            let _ = std::fs::remove_file(folder.join(path));
+        }
+    }
+    let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
+    tokio::task::spawn_blocking(move || -> io::Result<()> {
+        for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
+            let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
+            put_file(&from, &folder_.join(path), entry.exec)?;
+        }
+        Ok(())
+    }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_dir_all(&unpacked);
+    let _ = std::fs::remove_dir_all(&keep);
+    Ok(Some(Applied {
+        head: manifest.head.clone(),
+        files: manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect(),
+        env_copied: manifest.files.values().any(|entry| entry.env && entry.digest != DELETED),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pack_names_only_files_inside_its_project() {
+        for fine in ["README.md", "src/main.rs", ".github/workflows/ci.yml", ".env"] { assert!(safe_path(fine), "{fine}"); }
+        for not in ["", "../x", "/etc/passwd", "a/../../b", ".git/config", "src/.git/hooks/pre-commit", "./x"] { assert!(!safe_path(not), "{not}"); }
+    }
+
+    /// A `.env` file git doesn't ignore (new, never committed) goes with a copy only where the
+    /// project says its `.env`-style files may, like one git ignores.
+    #[tokio::test]
+    async fn an_env_file_git_doesnt_ignore_goes_only_where_the_project_says() {
+        let test = tempfile::tempdir().unwrap();
+        let (folder, home) = (test.path().join("app"), test.path().join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(folder.join("README.md"), "app\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(folder.join(".env"), "TOKEN=secret\n").unwrap();
+        std::fs::write(folder.join("notes.txt"), "new\n").unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": folder.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let built = build(&home, folder.to_str().unwrap(), "mac", &Ask::default()).await.unwrap();
+        let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked")).unwrap();
+        assert!(manifest.files.contains_key("notes.txt"));
+        assert!(!manifest.files.contains_key(".env"), "{:?}", manifest.files.keys().collect::<Vec<_>>());
+    }
+
+    /// A refresh pulled while a session here edits the project: the edit made meanwhile stays,
+    /// and the refresh is left for later; with nothing changed here it goes.
+    #[tokio::test]
+    async fn an_edit_made_here_while_a_refresh_came_is_kept() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&mac).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(mac.join("README.md"), "app\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": mac.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let source = mac.to_str().unwrap();
+
+        let first = build(&home, source, "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None).await.unwrap().unwrap();
+        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+
+        // The Mac edits; a refresh is packed, and meanwhile a session here edits the same file.
+        std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let refresh = build(&home, source, "x", &ask).await.unwrap();
+        std::fs::write(there.join("README.md"), "the session's edit\n").unwrap();
+        let kept = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await.unwrap();
+        assert!(kept.is_none());
+        assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the session's edit\n");
+
+        // Nothing changed here: it goes.
+        std::fs::write(there.join("README.md"), "app\n").unwrap();
+        let went = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await.unwrap();
+        assert!(went.is_some());
+        assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the mac's edit\n");
+    }
+
+    /// Every kind of `.env`-style file, ignored or not, at the top or in a folder, stays out of a
+    /// copy unless the project says.
+    #[tokio::test]
+    async fn no_env_style_file_goes_unless_the_project_says() {
+        let test = tempfile::tempdir().unwrap();
+        let (folder, home) = (test.path().join("app"), test.path().join("home"));
+        std::fs::create_dir_all(folder.join("web")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(folder.join(".gitignore"), ".env.production\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        for path in [".env", ".env.local", ".env.production", "web/.env", "web/.env.development.local"] {
+            std::fs::write(folder.join(path), "TOKEN=secret\n").unwrap();
+        }
+        std::fs::write(folder.join("web/notes.txt"), "new\n").unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": folder.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let built = build(&home, folder.to_str().unwrap(), "mac", &Ask::default()).await.unwrap();
+        let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked")).unwrap();
+        assert!(manifest.files.contains_key("web/notes.txt"));
+        let env: Vec<&String> = manifest.files.keys().filter(|path| source::env_like(path)).collect();
+        assert!(env.is_empty(), "{env:?}");
+    }
+
+    /// A `.env` the project commits is one of its files like any other: an edit to it here is
+    /// this computer's own, and a refresh with a new commit from the Mac leaves it as it is.
+    #[tokio::test]
+    async fn an_edit_here_to_a_committed_env_file_is_kept_through_a_refresh() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&mac).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(mac.join("README.md"), "app\n").unwrap();
+        std::fs::write(mac.join(".env"), "MODE=dev\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": mac.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let source = mac.to_str().unwrap();
+        let first = build(&home, source, "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None).await.unwrap().unwrap();
+        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+
+        // A session here edits the committed .env; the Mac commits something else.
+        std::fs::write(there.join(".env"), "MODE=sandbox\n").unwrap();
+        assert!(own_changes(&there, &placed).await, "an edit to a committed file is this computer's own");
+        std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
+        git(&["commit", "-qam", "second"]);
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let refresh = build(&home, source, "x", &ask).await.unwrap();
+        let _ = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await;
+        assert_eq!(std::fs::read_to_string(there.join(".env")).unwrap(), "MODE=sandbox\n");
+    }
+}

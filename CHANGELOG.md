@@ -25,6 +25,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
 - Add Integration can save an API key in the Vault or use one already saved for the same host. Bots can use the integration without seeing the key.
 
+- A session can start in a project on another of your computers: the project is copied or cloned there, the first message waits until it's ready, and what was done there can be brought back onto a new branch.
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.

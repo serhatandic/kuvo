@@ -67,6 +67,11 @@ pub struct Engine {
     /// Where a group chat's asks answered here are told, for the line each leaves in its group.
     pub(crate) group_answers:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::group_turn::GroupAnswers>>>,
+    /// What puts projects here from your other computers, once attached.
+    pub(crate) project_places:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::ProjectPlaces>>>,
+    /// Sessions held as the box starts, until `project_places` is attached.
+    pub(crate) project_held_early: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -128,6 +133,8 @@ impl Engine {
             work_stops: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),
             group_answers: std::sync::Arc::default(),
+            project_places: std::sync::Arc::default(),
+            project_held_early: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),

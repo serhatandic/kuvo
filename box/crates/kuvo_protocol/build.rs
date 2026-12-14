@@ -15,7 +15,9 @@ mod file_previews;
 mod message_files;
 mod generate;
 mod installed_app;
+mod project_place;
 mod project_removal;
+mod project_remote;
 mod remove_kuvo;
 mod rehome_import;
 mod queue_preferences;
@@ -298,6 +300,8 @@ fn build() -> Result<(), Box<dyn Error>> {
     message_files::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
+    project_remote::extend(&mut answers)?;
+    project_place::extend(&mut answers)?;
     remove_kuvo::extend(&mut answers)?;
     installed_app::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
