@@ -2967,3 +2967,25 @@ fn integration_form_buttons_never_answer_a_replacement_card(cx: &mut TestAppCont
         assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).is_empty());
     }
 }
+
+#[gpui::test]
+fn a_number_for_a_vault_item_cannot_give_a_replacement_at_the_same_position(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = kuvo::stand_in::vault_ask();
+    stand_in.set_asks("ses_limits", vec![ask.clone()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    ask["choices"].as_array_mut().unwrap().drain(..2);
+    stand_in.set_asks("ses_limits", vec![ask]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
+    assert!(replies().is_empty(), "a key meant for the previous item gave another one");
+    quiet(cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_cloud"})));
+}

@@ -319,6 +319,13 @@ impl AskCard {
         if let Some(group) = group {
             asks.asks.retain(|ask| ask.group() == Some(group));
         }
+        // A number can now point to another item on the same request. Give
+        // the new choices the same pause as a new card, preserving any entry.
+        if let Some(Ask::Vault(old)) = self.shown()
+            && asks.asks.iter().any(|ask| matches!(ask, Ask::Vault(new) if new.id == old.id && new.choices != old.choices))
+        {
+            self.quiet_since = Some(cx.background_executor().now());
+        }
         let told = asks.asks.len();
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
