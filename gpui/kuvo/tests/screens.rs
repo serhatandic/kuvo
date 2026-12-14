@@ -2171,28 +2171,51 @@ fn pasting_a_screenshot_or_copied_files_attaches_them_and_text_still_pastes(cx: 
 }
 
 #[gpui::test]
-fn at_and_ampersand_offer_what_the_box_suggests_and_an_agent_picked_is_named(cx: &mut TestAppContext) {
+fn at_can_name_a_session_in_the_first_message(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
+    let field = landing.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("@Rate lim");
+    cx.simulate_keystrokes("enter enter");
+    cx.run_until_parked();
+    let sent = stand_in.seen().into_iter().find(|seen| seen.method == "POST" && seen.path.ends_with("/send")).unwrap();
+    assert_eq!(sent.body.unwrap()["named"], json!(["ses_limits"]));
+}
+
+#[gpui::test]
+fn ampersand_is_plain_text(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let composer = open_session(&workspace, "ses_recipes", cx);
+    cx.simulate_input("Ask &Mira");
+    assert!(composer.read_with(cx, |composer, cx| composer.shown_offers(cx).is_empty()));
+    assert!(stand_in.seen_at("GET", "kuvo/sessions/ses_recipes/mentions").is_empty());
+}
 
-    // "@": the files the box finds for what's typed; Return puts the one picked in.
-    cx.simulate_input("Check @sche");
+#[gpui::test]
+fn at_lists_bot_faces_and_sessions_and_sends_the_pick(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let composer = open_session(&workspace, "ses_recipes", cx);
+    cx.simulate_input("@");
     let offers = composer.read_with(cx, |composer, cx| composer.shown_offers(cx));
-    assert_eq!(offers.iter().map(|offer| offer.name.as_str()).collect::<Vec<_>>(), vec!["schema.ts"]);
+    assert!(offers.iter().any(|offer| offer.icon == Some(kuvo_ui::IconName::Message)));
+    assert!(offers.iter().all(|offer| offer.bot.is_some() || offer.icon == Some(kuvo_ui::IconName::Message)));
+    let faces = offers.iter().filter_map(|offer| offer.bot.as_ref()).map(|bot| (bot.id.as_str(), bot.look.shape.as_str())).collect::<Vec<_>>();
+    assert_eq!(faces, [("bot_mira", "round"), ("bot_scout", "gem")]);
+    assert!(stand_in.seen_at("GET", "kuvo/sessions/ses_recipes/mentions").iter().all(|seen| seen.path.contains("for=agents")));
+    assert!(bounds(cx, "mention-face-bot_mira").is_some());
+    assert!(bounds(cx, "mention-face-bot_scout").is_some());
+    cx.simulate_input("mi");
     cx.simulate_keystrokes("enter");
-    assert_eq!(typed(&composer, cx).0, "Check @web/src/signup/schema.ts ");
-
-    // "&": bots and sessions; the one picked is named when it's sent.
-    cx.simulate_input("with &mi");
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.shown_offers(cx).first().map(|offer| offer.name.clone())), Some("Mira".into()));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(typed(&composer, cx).0, "Check @web/src/signup/schema.ts with &Mira ");
+    assert_eq!(typed(&composer, cx).0, "@Mira ");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let sent = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).expect("sent");
     assert_eq!(sent["named"], json!(["ses_mira"]));
-    assert_eq!(sent["words"], json!("Check @web/src/signup/schema.ts with &Mira "));
+    assert_eq!(sent["words"], json!("@Mira "));
 }
 
 #[gpui::test]

@@ -1030,8 +1030,8 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
         let count = parts.comments.len();
         below.push(Chip::new(("comments", ix), if count == 1 { "1 comment on the changes".to_owned() } else { format!("{count} comments on the changes") }).icon(IconName::Message).into_any_element());
     }
-    for (n, agent) in parts.agents.iter().enumerate() {
-        below.push(Chip::new(("named", ix * 1000 + n), format!("&{}", agent.name)).icon(IconName::Bot).into_any_element());
+    for agent in &parts.agents {
+        below.push(Chip::new(SharedString::from(format!("named-{key}-{}", agent.session)), format!("@{}", agent.name)).icon(IconName::Bot).into_any_element());
     }
     // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());

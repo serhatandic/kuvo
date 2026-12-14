@@ -1,7 +1,7 @@
 //! One group chat's conversation: its messages in the app's chat list, each bot's marked by who
 //! wrote it (its still face and name, a wrap-up or a report said so), yours in your bubble, the
 //! chat's own notes and meetings as quiet lines; who's talking and what they're doing at the end;
-//! and the composer, whose "&" offers the chat's bots. Everything is the box's (`kuvo/groups/<id>`,
+//! and the composer, whose "@" offers the chat's bots. Everything is the box's (`kuvo/groups/<id>`,
 //! followed): the app draws it, and sends what you write, Stop and Keep Going to its routes.
 //!
 //! Its messages are drawn as a session's are (`entries::message_body`): your words as your
