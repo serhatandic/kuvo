@@ -18,6 +18,7 @@ use gpui::{AnimationExt as _,
 use kuvo_box::accounts::Confirm;
 use kuvo_box::follow::{Follow, ListUpdate, Timing};
 use kuvo_box::models::StartIn;
+use kuvo_box::project_place::Startable;
 use kuvo_box::search::{Found, SEARCHED_FROM};
 use kuvo_box::sessions::{Facts, project_name};
 use kuvo_box::areas::{Computer, Waiting};
@@ -334,6 +335,15 @@ pub struct Workspace {
     /// been picked.
     landing_place: Option<StartIn>,
     landing_picked: bool,
+    /// The projects a new one can start in on the computer picked in Runs on, as this computer's
+    /// box lists them (`projects.startable`), by that computer's key: none until read, or where
+    /// they can't be said (that computer away, or a box that doesn't list them).
+    startable: Option<(String, Vec<Startable>)>,
+    startable_read: Option<Task<()>>,
+    /// The project (this computer's folder) set before another computer was picked in Runs on that
+    /// has none of it, and whether it was picked: put there as it starts, once that computer's list
+    /// says it can be (and picked as before).
+    carry: Option<(String, bool)>,
     /// What the box said of sessions started here, until its list has them: their projects.
     started: HashMap<String, Option<String>>,
     /// Sessions started here on another computer (picked in Runs on), by that computer's key, until
@@ -729,6 +739,9 @@ impl Workspace {
             composers: HashMap::new(),
             landing_place: None,
             landing_picked: false,
+            startable: None,
+            startable_read: None,
+            carry: None,
             started: HashMap::new(),
             started_on: HashMap::new(),
             opening_session: None,
@@ -2882,9 +2895,101 @@ impl Workspace {
                 let name = self.project_name(directory);
                 projects.into_iter().find(|(_, other)| *other == name).map(|(key, _)| StartIn::Project(key))
             }
+            // (One put there as it starts, back on the computer it's on: its own folder there.)
+            StartIn::Placed(placed) => (computer.is_none() && self.here_key() == Some(placed.from.as_str())).then(|| StartIn::Project(placed.source.clone())),
             StartIn::Chat => self.landing_picked.then_some(StartIn::Chat),
             StartIn::Side(_) => None,
         }
+    }
+
+    /// This computer's key, as Runs on says it.
+    fn here_key(&self) -> Option<&str> {
+        self.runs_on.iter().find(|row| row.here).map(|row| row.computer.id.as_str())
+    }
+
+    /// The projects a new one can start in on a computer (none: this one), as the landing's
+    /// project menu lists them, and whether more of them are still being read: on another
+    /// computer, its own then this one's it has none of yet (put there as it starts), as this
+    /// computer's box lists them; until it has, or where it can't, its own as the lists have them.
+    pub fn landing_rows(&self, computer: Option<&str>) -> (Vec<StartRow>, bool) {
+        if let (Some(on), Some((listed, rows))) = (computer, &self.startable)
+            && listed == on
+        {
+            let rows = rows
+                .iter()
+                .map(|row| StartRow {
+                    place: row.start_in(on),
+                    name: row.name.clone(),
+                    from: (row.computer != on).then(|| self.runs_on.iter().find(|computer| computer.computer.id == row.computer).map(|computer| computer.computer.name.clone())).flatten(),
+                })
+                .collect();
+            return (rows, false);
+        }
+        let rows = self.landing_projects(computer).into_iter().map(|(directory, name)| StartRow { place: StartIn::Project(directory), name, from: None }).collect();
+        (rows, computer.is_some() && self.startable_read.is_some())
+    }
+
+    /// The name of where a new one starts, as the landing's project chip says it.
+    pub fn place_name(&self, place: &StartIn) -> String {
+        match place {
+            StartIn::Project(directory) => self.project_name(directory),
+            StartIn::Placed(placed) => self
+                .startable
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .find(|row| matches!(&row.start, kuvo_box::project_place::Start::Placed(listed) if listed == placed))
+                .map_or_else(|| self.project_name(&placed.source), |row| row.name.clone()),
+            StartIn::Chat | StartIn::Side(_) => "No project".to_owned(),
+        }
+    }
+
+    /// Reads what a new one can start in on `computer` (none: this one, whose lists say it).
+    fn read_startable(&mut self, computer: Option<String>, cx: &mut Context<Self>) {
+        self.startable = None;
+        self.startable_read = None;
+        let Some(computer) = computer else { return };
+        let client = self.client.clone();
+        if !self.live {
+            let read = client.startable(&computer).ok().flatten();
+            return self.take_startable(computer, read, cx);
+        }
+        let task = cx.background_executor().spawn({
+            let computer = computer.clone();
+            async move { client.startable(&computer).ok().flatten() }
+        });
+        self.startable_read = Some(cx.spawn(async move |this, cx| {
+            let read = task.await;
+            this.update(cx, |this, cx| this.take_startable(computer, read, cx)).ok();
+        }));
+    }
+
+    /// What a new one can start in on `computer`, as read: the project set before it was picked,
+    /// which it has none of, put there as it starts where it can be (and nothing else picked since).
+    fn take_startable(&mut self, computer: String, read: Option<Vec<Startable>>, cx: &mut Context<Self>) {
+        self.startable_read = None;
+        if self.landing.read(cx).runs_on() != Some(computer.as_str()) {
+            return;
+        }
+        let carry = self.carry.take().filter(|_| !self.landing_picked);
+        let place = carry.and_then(|(source, picked)| {
+            read.iter().flatten().find(|row| matches!(&row.start, kuvo_box::project_place::Start::Placed(placed) if placed.source == source)).map(|row| (row.start_in(&computer), picked))
+        });
+        self.startable = read.map(|rows| (computer, rows));
+        if let Some((place, picked)) = place {
+            self.landing_place = Some(place.clone());
+            self.landing_picked = picked;
+            self.place_panel(cx);
+            self.landing.update(cx, |composer, cx| {
+                composer.set_start(place, cx);
+                if composer.reads() {
+                    composer.read_models(cx);
+                } else {
+                    #[cfg(feature = "stand-in")]
+                    composer.read_at_once(cx);
+                }
+            });
+        }
+        cx.notify();
     }
 
     /// The projects a new one can start in on a computer (none: this one), newest first, by
@@ -2968,11 +3073,20 @@ impl Workspace {
             // Another computer picked in Runs on: a new one starts in that computer's own project
             // of the one set (the same one, from a project's +, or the one of the same name), else
             // where its lists say (its newest project, else a chat), with what it offers read there.
+            // One of this computer's projects that computer has none of is put there as it starts,
+            // once its list says it can be.
             ComposerEvent::RunsOn(computer) => {
-                let place = match self.same_place_on(&self.landing_place(), computer.as_deref()) {
+                let was = self.landing_place();
+                self.carry = None;
+                let place = match self.same_place_on(&was, computer.as_deref()) {
                     Some(place) => place,
                     None => {
-                        self.landing_picked = false;
+                        let picked = std::mem::replace(&mut self.landing_picked, false);
+                        self.carry = match was {
+                            StartIn::Project(directory) if computer.is_some() && kuvo_box::sessions::project_elsewhere(&directory).is_none() => Some((directory, picked)),
+                            StartIn::Placed(placed) if computer.is_some() => Some((placed.source, picked)),
+                            _ => None,
+                        };
                         self.default_place_on(computer.as_deref())
                     }
                 };
@@ -2989,6 +3103,7 @@ impl Workspace {
                         composer.read_at_once(cx);
                     }
                 });
+                self.read_startable(computer.clone(), cx);
                 cx.notify();
             }
             // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
@@ -6088,4 +6203,13 @@ pub struct ProjectPage {
     again: bool,
     failed: Option<String>,
     _task: Option<gpui::Task<()>>,
+}
+
+/// A project a new one can start in, as the landing's project menu lists it: `from`, the computer
+/// it's put there from, by name, where it's another's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRow {
+    pub place: StartIn,
+    pub name: String,
+    pub from: Option<String>,
 }

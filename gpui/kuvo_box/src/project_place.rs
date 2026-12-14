@@ -5,9 +5,14 @@
 use serde::Deserialize;
 
 use crate::BoxClient;
+use crate::client::decode;
 use crate::error::Result;
-use crate::paths::segment;
+use crate::models::{Placed, StartIn};
+use crate::paths::{query_value, segment};
 use crate::transport::Request;
+
+/// The feature of the list of projects a session can start in on another computer.
+pub const STARTABLE: &str = "projects.startable";
 
 /// How the session's project is getting onto the computer it runs on, and what came back from it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -76,6 +81,47 @@ pub struct BringBack {
     pub shown: Option<Shown>,
 }
 
+/// A project a new session can start in on another computer, as this computer's box lists them
+/// (`projects.startable`): that computer's own, then this one's it has none of yet.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Startable {
+    pub name: String,
+    /// The computer it's on, by its key.
+    pub computer: String,
+    /// Its folder there.
+    pub directory: String,
+    /// What a start sends as its project.
+    pub start: Start,
+    /// It was put there from another computer.
+    #[serde(default)]
+    pub placed: bool,
+}
+
+/// A startable project as a start sends it: a folder of the computer it runs on, or one of
+/// another's, put there as it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Start {
+    Folder(String),
+    Placed(Placed),
+}
+
+#[derive(Deserialize)]
+struct StartableList {
+    projects: Vec<Startable>,
+}
+
+impl Startable {
+    /// Where a session started in it on `on` starts: a folder there by its key in the lists
+    /// (`<key>:<folder>`), or the project put there.
+    pub fn start_in(&self, on: &str) -> StartIn {
+        match &self.start {
+            Start::Folder(folder) => StartIn::Project(format!("{on}:{folder}")),
+            Start::Placed(placed) => StartIn::Placed(placed.clone()),
+        }
+    }
+}
+
 impl Project {
     /// What's said of it, in order: its state, then the choice of its `.env` files, then its
     /// changes brought back.
@@ -95,6 +141,16 @@ impl BoxClient {
             body["copy"] = serde_json::json!(copy);
         }
         self.done(&Request::post(format!("kuvo/projects/placements/{}/action", segment(&project.placement)), body))
+    }
+
+    /// The projects a new session on `computer` can start in, where this box can say them (none
+    /// where it can't, or the computer is away: nothing's known of its projects then).
+    pub fn startable(&self, computer: &str) -> Result<Option<Vec<Startable>>> {
+        if !self.has_feature(STARTABLE)? {
+            return Ok(None);
+        }
+        let list: StartableList = decode(&self.send(&Request::get(format!("kuvo/projects/startable?computer={}", query_value(computer))))?)?;
+        Ok(Some(list.projects))
     }
 
     /// Brings the changes made to `project` on its computer to this one, on a new branch.

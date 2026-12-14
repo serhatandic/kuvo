@@ -323,10 +323,22 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Re
 pub enum StartIn {
     /// A project, by its folder (or its name) on the box.
     Project(String),
+    /// A project of another computer's, put on the one it runs on as it starts.
+    Placed(Placed),
     /// A chat, in no project.
     Chat,
     /// A side chat beside the conversation with this id: in its folder, on its box (`side`).
     Side(String),
+}
+
+/// A project to put on the computer a new conversation runs on, from the one it's on
+/// (`projects.startable`): `from` by its key, `source` its folder there, and `remote` as it's listed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Placed {
+    pub from: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// How a new conversation starts, as its composer picked: in a worktree of its own, and in which mode
@@ -558,6 +570,7 @@ impl BoxClient {
     pub fn start_session(&self, place: &StartIn, model: Option<&ModelRef>, how: &StartHow) -> Result<Started> {
         let mut body = match place {
             StartIn::Project(project) => json!({ "project": project }),
+            StartIn::Placed(placed) => json!({ "project": placed }),
             StartIn::Chat => json!({ "chat": true }),
             StartIn::Side(main) => json!({ "side": main }),
         };

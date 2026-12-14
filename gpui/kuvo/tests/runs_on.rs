@@ -218,6 +218,92 @@ fn choosing_another_computer_with_kuvo_code_picked_starts_in_that_computers_kuvo
     assert!(started_in(&stand_in).is_empty(), "nothing started here");
 }
 
+// This computer's Website, which devbox has none of: devbox's list (as this computer's box says it)
+// offers it, put there as a session starts.
+const HERE_SITE: &str = "/Users/sam/Projects/website";
+const DEVBOX_NOTES: &str = "/home/sam/notes";
+
+fn website_put() -> Value {
+    json!({ "from": "key_stand_in", "source": HERE_SITE, "remote": "git@github.com:sam/website.git" })
+}
+
+fn website_here(listed_on: &str) -> (StandIn, StandIn) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    BoxClient::new(devbox.clone()).make_project(DEVBOX_NOTES, Some("Notes"), &[]).unwrap();
+    BoxClient::new(stand_in.clone()).make_project(HERE_SITE, Some("Website"), &[]).unwrap();
+    stand_in.set_startable(
+        listed_on,
+        json!([
+            { "name": "Notes", "computer": listed_on, "directory": DEVBOX_NOTES, "start": DEVBOX_NOTES, "placed": false },
+            { "name": "Website", "computer": "key_stand_in", "directory": HERE_SITE, "start": website_put(), "placed": false },
+        ]),
+    );
+    (stand_in, devbox)
+}
+
+#[gpui::test]
+fn a_project_picked_here_goes_with_a_new_session_to_a_computer_that_has_none_of_it(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = website_here("key_devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "project-chip");
+    click(cx, "menu-item-Website");
+    assert_eq!(place(&workspace, cx), StartIn::Project(HERE_SITE.to_owned()));
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/projects/startable").len(), 1, "what devbox can start in is asked of this computer's box");
+    assert_eq!(place(&workspace, cx), StartIn::Placed(serde_json::from_value(website_put()).unwrap()), "Website, put on devbox as it starts");
+    // And so it stays as New Session opens again.
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(place(&workspace, cx), StartIn::Placed(serde_json::from_value(website_put()).unwrap()), "still Website");
+    // devbox's own and this computer's, in one menu.
+    click(cx, "project-chip");
+    assert!(shown(cx, "menu-item-Notes") && shown(cx, "menu-item-Website"));
+    click(cx, "menu-item-Website");
+
+    write(&workspace, cx, "Fix the footer");
+    let asked = stand_in.seen_at("POST", "kuvo/sessions");
+    assert_eq!(asked.len(), 1, "asked of this computer's box");
+    assert_eq!(asked[0].body.as_ref().unwrap()["project"], website_put(), "the project, from where it is");
+    assert_eq!(asked[0].body.as_ref().unwrap()["computer"], json!("key_devbox"), "for devbox");
+    assert_eq!(devbox.seen_at("POST", "kuvo/sessions").len(), 1, "which starts it there");
+    let opened = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the new session opens");
+    let client = workspace.read_with(cx, |workspace, _| workspace.client_for(&opened)).expect("its computer's box");
+    assert!(!client.here(), "its conversation is devbox's");
+}
+
+#[gpui::test]
+fn another_computers_own_project_from_the_list_starts_in_its_folder_there(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = website_here("key_devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "project-chip");
+    click(cx, "menu-item-Notes");
+    assert_eq!(place(&workspace, cx), StartIn::Project(format!("key_devbox:{DEVBOX_NOTES}")));
+    write(&workspace, cx, "Tidy the notes");
+    assert_eq!(started_in(&devbox), vec![json!(DEVBOX_NOTES)], "started on devbox, in its folder");
+    assert!(started_in(&stand_in).is_empty(), "nothing asked of this computer's box");
+}
+
+#[gpui::test]
+fn a_computer_whose_list_cant_be_said_offers_only_its_own_projects(cx: &mut TestAppContext) {
+    // (This box lists another computer's, not devbox's: devbox's is 503, as one away.)
+    let (stand_in, _devbox) = website_here("key_other");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "project-chip");
+    click(cx, "menu-item-Website");
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/projects/startable").len(), 1);
+    assert!(matches!(place(&workspace, cx), StartIn::Project(key) if key.starts_with("key_devbox:")), "devbox's own, as its lists have it");
+    click(cx, "project-chip");
+    assert!(shown(cx, "menu-item-Notes"));
+    assert!(!shown(cx, "menu-item-Website"), "nothing offered that can't be said to be startable there");
+}
+
 #[gpui::test]
 fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

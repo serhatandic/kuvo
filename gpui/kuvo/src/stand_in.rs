@@ -235,6 +235,9 @@ struct State {
     placed: HashMap<String, Value>,
     /// What was asked of placements and bring-backs (`kuvo/projects/…`), in order: `{route, body}`.
     project_calls: Vec<Value>,
+    /// The projects a session can start in on each other computer, by its key, as this box lists
+    /// them (`kuvo/projects/startable`); one not listed is away.
+    startable: HashMap<String, Value>,
     /// The files each message waiting went with, as they were sent (`{uri, name}`), by its id.
     queued_files: HashMap<String, Vec<Value>>,
     /// The conversations whose queue a Stop holds until Resume.
@@ -2690,6 +2693,12 @@ impl StandIn {
         self.state().project_calls.clone()
     }
 
+    /// The projects a session can start in on `computer` (by its key), as this box lists them
+    /// (`projects.startable`): `[{name, computer, directory, start, placed}]`.
+    pub fn set_startable(&self, computer: &str, projects: Value) {
+        self.state().startable.insert(computer.to_owned(), projects);
+    }
+
     /// An engine event, to those following the engine's events.
     pub fn emit(&self, kind: &str, data: Value) {
         self.state().emit(kind, data);
@@ -4418,6 +4427,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::vault::REQUEST_KEY);
+                if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -4474,6 +4484,10 @@ impl StandIn {
                 // (What its box says of it comes as the page's `project` again.)
                 answer(200, json!({ "placement": null }))
             }
+            ("GET", ["kuvo", "projects", "startable"]) => match query(path, "computer").map(decoded).and_then(|computer| state.startable.get(&computer).cloned()) {
+                Some(projects) => answer(200, json!({ "projects": projects })),
+                None => answer(503, json!({ "message": "That computer isn’t answering." })),
+            },
             ("POST", ["kuvo", "projects", "bring-back"]) => {
                 state.project_calls.push(json!({ "route": route, "body": body }));
                 answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,
@@ -4746,6 +4760,14 @@ impl StandIn {
             }
             ("POST", ["kuvo", "sessions"]) => {
                 let body = request.body.clone().unwrap_or(Value::Null);
+                // (One whose project is put on the computer it runs on as it starts: forwarded
+                // there, as the box does.)
+                if body["project"].is_object()
+                    && let Some(peer) = body["computer"].as_str().and_then(|computer| state.peers.get(computer).cloned())
+                {
+                    drop(state);
+                    return Transport::send(&peer, request);
+                }
                 // (A side chat: in its conversation's folder, on its model, listed only with it.)
                 let side = body["side"].as_str().map(str::to_owned);
                 if let Some(main) = &side
@@ -4755,7 +4777,8 @@ impl StandIn {
                 }
                 let id = state.id("ses_new");
                 let now = now_ms();
-                let (kind, mut folder, project) = match (&side, body["project"].as_str()) {
+                // (One put here as it starts: in its folder as it was where it's from.)
+                let (kind, mut folder, project) = match (&side, body["project"].as_str().or_else(|| body["project"]["source"].as_str())) {
                     (Some(main), _) => ("hidden", state.sessions[main]["directory"].as_str().unwrap_or(HOME).to_owned(), state.sessions[main]["project"].as_str().map(str::to_owned)),
                     (None, Some(project)) => ("project", project.to_owned(), Some(project.to_owned())),
                     (None, None) => ("chat", format!("{HOME}/.kuvo-code/chats"), None),
