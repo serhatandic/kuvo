@@ -310,15 +310,31 @@ fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
     let answers = vectors("routes/shapes/answers.json");
     let route = answers["routes"].as_array().unwrap().iter().find(|route| route["route"] == "GET kuvo/sessions/:id/asks").expect("the asks route's shape");
     let kinds = route["answers"]["200"]["object"]["asks"]["list"]["oneOf"].as_array().expect("each kind of ask");
-    let samples: Vec<Value> = kinds.iter().map(sample).collect();
-    assert_eq!(samples.len(), 6, "permission, question, sandbox, vault, other, browser");
+    let mut samples: Vec<Value> = kinds.iter().map(sample).collect();
+    let expected = ["permission", "question", "sandbox", "vault", "other", "elicitation", "browser"];
+    assert_eq!(samples.len(), expected.len());
+    for (ask, kind) in samples.iter_mut().zip(expected) {
+        assert_eq!(ask["kind"], kind);
+        assert!(ask["id"].is_string());
+        ask["id"] = Value::String(format!("ask_{kind}"));
+    }
     let asks: Asks = serde_json::from_value(serde_json::json!({ "asks": samples })).unwrap();
-    assert!(matches!(asks.asks.as_slice(), [Ask::Permission(_), Ask::Question(_), Ask::Unknown, Ask::Vault(_), Ask::Other { .. }, Ask::Browser(_)]), "{asks:?}");
+    assert!(matches!(asks.asks.as_slice(), [
+        Ask::Permission(_), Ask::Question(_), Ask::Unknown, Ask::Vault(_),
+        Ask::Other { .. }, Ask::Elicitation(_), Ask::Browser(_),
+    ]), "{asks:?}");
+    for (ask, sample) in asks.asks.iter().zip(&samples) {
+        if !matches!(ask, Ask::Unknown) {
+            assert_eq!(sample["id"], ask.id());
+        }
+    }
     let mut unmarked = samples.clone();
-    unmarked[5]["questions"][0].as_object_mut().unwrap().remove("masked");
+    let browser = expected.iter().position(|kind| *kind == "browser").unwrap();
+    unmarked[browser]["questions"][0].as_object_mut().unwrap().remove("masked");
     let read: Asks = serde_json::from_value(serde_json::json!({ "asks": unmarked })).unwrap();
-    assert_eq!(read.asks[5], Ask::Unknown);
-    assert_eq!(read.asks[..5], asks.asks[..5]);
+    let mut without_browser = asks.asks.clone();
+    without_browser[browser] = Ask::Unknown;
+    assert_eq!(read.asks, without_browser);
 
     for (n, kind) in samples.iter().enumerate() {
         for field in kind.as_object().unwrap().keys().filter(|field| *field != "kind") {
