@@ -1,4 +1,4 @@
-// A conversation's @ and & suggestions through both real residents; the source
+// A conversation's @ suggestions and the file list for older clients; the source
 // conversation inventory and project files are fixtures, not mocked route replies.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -46,7 +46,33 @@ test("a conversation suggests its project's files and other named conversations 
   assert.deepEqual((await suggest("for=agents&q=FIX")).map(each => each.title), ["Fix login", "Fixture cleanup", "Login fix", "Prefix tests", "Docs"]);
   assert.deepEqual((await suggest("for=agents&q=fix%20l")).map(each => each.title), ["Fix login"]);
   assert.deepEqual((await suggest("for=agents&q=&limit=3")).map(each => each.session), ["ses_fix", "ses_fixture", "ses_word"]);
-  assert.deepEqual((await suggest("for=agents&q=cafe"))[0], { text: "&Café menu", title: "Café menu", detail: "App", kind: "session", session: "ses_cafe" });
+  assert.deepEqual((await suggest("for=agents&q=cafe"))[0], { text: "@Café menu", title: "Café menu", detail: "App", kind: "session", session: "ses_cafe" });
+  const first = await request(record, "GET", "kuvo/sessions/new/mentions?for=agents&q=cafe", undefined, headers);
+  assert.equal(first.json.mentions[0].session, "ses_cafe");
   assert.equal((await request(record, "GET", `${route}?q=a`, undefined, headers)).status, 400);
   assert.equal((await request(record, "GET", "kuvo/sessions/ses_none/mentions?for=files", undefined, headers)).status, 404);
+});
+
+test("a bot picked from another computer keeps its face and session on send", async t => {
+  const { seedPeerSetup } = await import("./peer-fixture.mjs");
+  const { computer, relay } = await bench(t, { agents: true, presenceEvents: true });
+  const here = await computer("Host");
+  const { member, save } = seedPeerSetup(here.home, relay.url);
+  const look = { color: "sky", shape: "gem", face: "happy" };
+  const bot = { session: "ses_ben", id: "bot_ben", kind: "bot", name: "Ben", look };
+  const now = Date.now();
+  save("run/peer-agents.json", { [member.key]: { at: now, heard: now, kind: member.kind, features: ["moves"], list: [bot] } });
+  here.agents.seed("ses_here", { title: "Here" });
+  const record = await here.start().ready();
+  const route = "kuvo/sessions/ses_here";
+  const picked = await until(async () => {
+    const reply = await request(record, "GET", route + "/mentions?for=agents&q=ben", undefined, headers);
+    return reply.json?.mentions?.find(row => row.session === bot.session);
+  }, "The remote bot never appeared");
+  assert.deepEqual(picked.bot, { id: bot.id, look });
+  const id = "msg_peer";
+  const sent = await request(record, "POST", route + "/send", { id, words: picked.text, named: [picked.session] }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  const stored = await until(async () => (await here.agents.rows(record, "ses_here")).find(row => row.id === id), "The message never arrived");
+  assert.deepEqual(stored.metadata.kuvo.parts.agents.map(agent => agent.session), [bot.session]);
 });

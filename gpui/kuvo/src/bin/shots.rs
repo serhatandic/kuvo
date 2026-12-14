@@ -982,7 +982,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-narrow", width: 550., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_narrow) },
     Screen { slug: "bot-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
-    // Group chats (`kuvo/src/groups`): one mid-discussion, "&" offering its bots, one paused with
+    // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
     // a wrap-up and a bot that left, an empty one, its editor, New Group and what the box turns down.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     // #5321: what's pasted long in a chat's message, in a box of its own as in a conversation's.
@@ -1902,12 +1902,12 @@ fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &
         window.focus(&card.read(cx).focus_handle_any(cx), cx);
     }
 }
-/// "&" in a chat's composer: its bots.
+/// "@" in a chat's composer: its bots.
 fn group_mention(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_planning", window, cx);
     let chat = groups_view(workspace, cx).read(cx).chat("grp_planning").cloned().expect("the chat");
     let field = chat.read(cx).composer().read(cx).field().clone();
-    field.update(cx, |field, cx| field.set_text("What’s on this week? &", cx));
+    field.update(cx, |field, cx| field.set_text("What’s on this week? @", cx));
     window.focus(&field.focus_handle(cx), cx);
 }
 fn group_wrap_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

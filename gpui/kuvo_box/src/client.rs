@@ -94,7 +94,7 @@ pub struct Draft {
     pub notes: Notes,
     /// Review comments on the changes that go with it.
     pub comments: Vec<Comment>,
-    /// The sessions picked from the "&" list as it was written.
+    /// The sessions picked from the "@" list as it was written.
     pub named: Vec<String>,
     /// The title of the widget it answers ("" for one without a title).
     pub widget: Option<String>,

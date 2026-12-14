@@ -243,6 +243,29 @@ fn roots(home: &Path, folder: &str, project: Option<&str>) -> Result<Vec<String>
     Ok(roots)
 }
 
+/// The engine already has local session titles. Supply the same bot names and peer
+/// announcements as the picker so a picked address also resolves on send and edit.
+pub fn names(home: &Path, peers: &Reader) -> Vec<kuvo_engine::MentionName> {
+    use crate::groups::named::{AgentKind, directory};
+    use kuvo_engine::{MentionKind, MentionName};
+
+    directory(home, &peers.view(), None, false)
+        .agents
+        .into_iter()
+        .map(|agent| MentionName {
+            session: agent.session,
+            name: agent.name,
+            kind: match agent.kind {
+                AgentKind::Bot => MentionKind::Bot,
+                AgentKind::Session => MentionKind::Session,
+            },
+            project: agent.project,
+            machine: agent.machine,
+            about: agent.about,
+        })
+        .collect()
+}
+
 pub fn register(
     routes: &mut Registry,
     home: PathBuf,
@@ -262,11 +285,14 @@ pub fn register(
             let typed = query.get("q").map_or("", |value| value.as_ref());
             let limit = query.get("limit").and_then(|value| value.parse::<usize>().ok()).filter(|limit| *limit > 0).map_or(DEFAULT, |limit| limit.min(MOST));
             let kind = query.get("for").map(|value| value.as_ref());
-            if !matches!(kind, Some("files" | "agents")) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what's suggested: for=files (\"@\") or for=agents (\"&\").")); }
+            if !matches!(kind, Some("files" | "agents")) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Use for=agents or for=files.")); }
             let catalog = sessions.catalog();
             if !catalog.is_listed() { return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents on this computer aren't ready yet.")); }
-            let Some(row) = catalog.row(session.as_ref()).filter(|row| !row.flag("away")) else { return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")); };
+            let row = catalog.row(session.as_ref()).filter(|row| !row.flag("away"));
+            let missing = || Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.");
             let result = if kind == Some("agents") {
+                // The first message has no session to exclude yet.
+                if session != "new" && row.is_none() { return Err(missing()); }
                 let view = peers.view();
                 let local = {
                     let mut followed = followed.lock().expect("the list followed");
@@ -277,6 +303,7 @@ pub fn register(
                 directory.agents.retain(|agent| agent.session != session);
                 serde_json::to_value(crate::groups::named::mentions(typed, &[], &directory.agents, limit)).map_err(|error|Refusal::new(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?
             } else {
+                let row = row.ok_or_else(missing)?;
                 let roots = roots(&home, row.directory(), row.text("project"))?;
                 if roots.is_empty() { json!([]) } else {
                     let dated = typed.is_empty();

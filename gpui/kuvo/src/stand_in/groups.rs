@@ -63,7 +63,7 @@ impl Groups {
             "gm_l2",
             Some("bot_release"),
             now - 40.0 * minute,
-            "Three things are still open:\n\n1. The sign-up fix (#482), in review\n2. The new pricing page copy\n3. The release notes\n\nThe first two should land Thursday. &Docs Keeper owns the notes.",
+            "Three things are still open:\n\n1. The sign-up fix (#482), in review\n2. The new pricing page copy\n3. The release notes\n\nThe first two should land Thursday. @Docs Keeper owns the notes.",
         );
         release["steps"] = json!([step("st_l2", "shell", json!({ "command": "gh pr list --label 2.4" }))]);
         let mut mira = message(
@@ -79,7 +79,7 @@ impl Groups {
             purpose: Some("Get 2.4 out the door on Friday".into()),
             members: vec!["bot_mira".into(), "bot_release".into(), "bot_docs".into()],
             messages: vec![
-                message("gm_l1", None, now - 42.0 * minute, "We ship 2.4 on Friday. &Release Captain, what’s still open? Everyone else, say if anything worries you."),
+                message("gm_l1", None, now - 42.0 * minute, "We ship 2.4 on Friday. @Release Captain, what’s still open? Everyone else, say if anything worries you."),
                 release,
                 // A bot that's gone since (deleted): the chat keeps what it said.
                 message("gm_l3", Some("bot_quill"), now - 30.0 * minute, "I’d hold the pricing page until legal has read the new copy."),
@@ -214,7 +214,7 @@ impl Groups {
                         }
                         chat.messages.push(said);
                         // Who talks next is the bridge's to say: here, the first it names, else the first.
-                        let named = chat.members.iter().find(|member| bots.iter().any(|bot| bot["id"] == json!(member) && bot["name"].as_str().is_some_and(|name| text.contains(&format!("&{name}"))))).cloned();
+                        let named = chat.members.iter().find(|member| bots.iter().any(|bot| bot["id"] == json!(member) && bot["name"].as_str().is_some_and(|name| text.contains(&format!("@{name}"))))).cloned();
                         chat.speaking = named.or_else(|| chat.members.first().cloned());
                         chat.discussing = true;
                         chat.paused = false;
@@ -312,7 +312,7 @@ impl Groups {
         changed
     }
 
-    /// What "&" offers in chat `id` for `typed` (`kuvo/groups/<id>/mentions`), as a box ranks them:
+    /// What "@" offers in chat `id` for `typed` (`kuvo/groups/<id>/mentions`), as a box ranks them:
     /// its bots, then the guests a message can name (`bots` not in it, then the sessions), each
     /// with names starting with what's typed first; none for no such chat.
     pub fn mentions(&self, id: &str, typed: &str, bots: &[Value]) -> Option<Vec<Value>> {
@@ -334,7 +334,7 @@ impl Groups {
                         None => "In this chat".to_owned(),
                     };
                     let session = member["session"].as_str().filter(|session| !session.is_empty());
-                    (name.clone(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": "bot", "session": session }))
+                    (name.clone(), json!({ "text": format!("@{name}"), "title": name, "detail": detail, "kind": "bot", "session": session, "bot": {"id":member["id"], "look":member["look"]} }))
                 })
                 .collect(),
         );
@@ -347,9 +347,9 @@ impl Groups {
                 Some(computer) => format!("{job} · on {computer}"),
                 None => job.to_owned(),
             };
-            (name.clone(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": "bot", "session": bot["session"] }))
+            (name.clone(), json!({ "text": format!("@{name}"), "title": name, "detail": detail, "kind": "bot", "session": bot["session"], "bot": {"id":bot["id"], "look":bot["look"]} }))
         });
-        let sessions = super::named().into_iter().filter(|(_, kind, _, _)| *kind == "session").map(|(name, kind, session, detail)| (name.to_owned(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": kind, "session": session })));
+        let sessions = super::named().into_iter().filter(|(_, kind, _, _)| *kind == "session").map(|(name, kind, session, detail)| (name.to_owned(), json!({ "text": format!("@{name}"), "title": name, "detail": detail, "kind": kind, "session": session })));
         let guests: Vec<(String, Value)> = guest_bots.chain(sessions).filter(|(name, mention)| !taken(name, mention["session"].as_str().unwrap_or(""))).collect();
         let mut offered = theirs;
         offered.extend(ranked(guests));

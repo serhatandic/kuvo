@@ -328,7 +328,7 @@ impl Work {
         said(parts.join("\n\n"))
     }
 
-    /// The agent `wanted` names (its name, with "&" or not, or its address), and where it is; or
+    /// The agent `wanted` names (its name, with "@" or not, or its address), and where it is; or
     /// why it can't be written to (`reading`: read).
     async fn find_agent(
         &self,
@@ -339,7 +339,7 @@ impl Work {
         reading: bool,
     ) -> Result<(Agent, Place), Said> {
         let mut name = wanted.trim();
-        if name.starts_with('&') && !agents.iter().any(|agent| agent.name == name) {
+        if name.starts_with('@') && !agents.iter().any(|agent| agent.name == name) {
             name = &name[1..];
         }
         let address = session_id(name);

@@ -2,7 +2,7 @@
 //! this state only decides who gets the floor and when the discussion ends.
 //!
 //! A message from you (a meeting starting, or Keep Going) opens one round. The bots it names go
-//! first, then each member once in the chat's order, its lead first. A name with & in a member's
+//! first, then each member once in the chat's order, its lead first. A name with @ in a member's
 //! own turn gives that bot one reply (a guest, one answer); a name inside such a reply opens
 //! nothing. Once everyone has had their turn the round ends and the chat waits for you. The turn
 //! limit stays only as a guard.
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn guests_then_members_and_a_round_ends_once_each_has_spoken() {
         let (group, bots) = (group(), bots());
-        let mut messages = vec![message("gm_a", None, "&Cy first")];
+        let mut messages = vec![message("gm_a", None, "@Cy first")];
         let mut discussion = Discussion::new(1, false, false);
         assert_eq!(
             discussion.next(&group, &messages, &bots),
@@ -371,11 +371,11 @@ mod tests {
         let mut messages = vec![message("gm_a", None, "Is the server ready?")];
         let mut discussion = Discussion::new(1, false, false);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
-        says(&mut discussion, &mut messages, "a", "&Ben, can you check?");
+        says(&mut discussion, &mut messages, "a", "@Ben, can you check?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
-        says(&mut discussion, &mut messages, "b", "&Ada, fine. Can you check DNS?");
+        says(&mut discussion, &mut messages, "b", "@Ada, fine. Can you check DNS?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
-        says(&mut discussion, &mut messages, "a", "&Ben, can you check again?");
+        says(&mut discussion, &mut messages, "a", "@Ben, can you check again?");
         assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
         assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn the_bot_you_name_goes_first_then_the_lead() {
         let (group, bots) = (group(), bots());
-        let mut messages = vec![message("gm_a", None, "&Ben, what do you think?")];
+        let mut messages = vec![message("gm_a", None, "@Ben, what do you think?")];
         let mut discussion = Discussion::new(1, false, false);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
         says(&mut discussion, &mut messages, "b", "It's fine.");
@@ -400,9 +400,9 @@ mod tests {
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
         discussion.answered(Outcome::Passed, None);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
-        says(&mut discussion, &mut messages, "b", "&Ada?");
+        says(&mut discussion, &mut messages, "b", "@Ada?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
-        says(&mut discussion, &mut messages, "a", "Ask &Cy.");
+        says(&mut discussion, &mut messages, "a", "Ask @Cy.");
         assert_eq!(discussion.next(&group, &messages, &bots), Next::End);
     }
 
@@ -415,7 +415,7 @@ mod tests {
         // You write while Ada answers: her answer is from before, and she hears you in her turn.
         messages.push(message("gm_b", None, "Second"));
         discussion.asked(2);
-        says(&mut discussion, &mut messages, "a", "&Ben?");
+        says(&mut discussion, &mut messages, "a", "@Ben?");
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
         discussion.answered(Outcome::Passed, None);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
@@ -429,7 +429,7 @@ mod tests {
         let mut messages = vec![message("gm_a", None, "First")];
         let mut discussion = Discussion::new(1, false, false);
         assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
-        messages.push(message("gm_b", None, "&Cy, the logs? &Ben too."));
+        messages.push(message("gm_b", None, "@Cy, the logs? @Ben too."));
         discussion.asked(2);
         messages.push(message("gm_c", None, "Also disk space."));
         discussion.asked(3);
@@ -449,7 +449,7 @@ mod tests {
     fn keep_going_doesnt_ask_a_guest_that_answered_again() {
         let (group, bots) = (group(), bots());
         let messages = vec![
-            message("gm_a", None, "&Cy?"),
+            message("gm_a", None, "@Cy?"),
             message("gm_b", Some("c"), "Here."),
         ];
         let mut discussion = Discussion::new(1, true, false);

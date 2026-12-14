@@ -22,7 +22,7 @@ To add a project, click **+** beside **Projects**, or choose **File › Open Fol
 - **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
 - **Stop** stops the current step.
 
-Type `@` to mention a file. Drop files on the field, or click **Attach**, to send them along.
+Type `@` to mention a bot or session. Drop files on the field, or click **Attach**, to send them along.
 
 <!-- picture: a session with the side panel open on Changes -->
 

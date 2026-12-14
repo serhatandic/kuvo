@@ -43,7 +43,7 @@ struct Earlier {
     files: Vec<File>,
     here: Vec<PathBuf>,
     names: Vec<(PathBuf, String)>,
-    /// The agents it named with "&", as its words write each, and their sessions.
+    /// The agents it named with "@", as its words write each, and their sessions.
     named: Vec<(String, String)>,
 }
 

@@ -657,7 +657,7 @@ empty list) and no `metadata`, `text` is only the new words: the owner keeps the
 rest of the original (its files, its blocks after the words and its parts; a
 pasted part stays marked where its words still are unless the client gives
 the complete new `pasted` list, by UTF-8 byte offsets in `text`; newly named
-`&` agents are resolved as in a send and agents no longer named go; who a
+`@` agents are resolved as in a send and agents no longer named go; who a
 letter was from and a wake-up's card don't stay). Kept files retain their
 stored MIME type. Empty words are allowed with remaining files or blocks;
 a wholly empty replacement is refused.
@@ -927,8 +927,8 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 - A client sends fields, never blocks: `POST kuvo/sessions/<id>/send` (`messages.send`). The box
   writes what the agent reads, and keeps the parts in `metadata.kuvo.parts`. Clients draw from the
   parts, and never read or write blocks.
-- What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `&` (`<named-agents>`, from everyone the box lists then),
-  the review comments, and the files note. A `&` name the box doesn't list is refused (`409`), never
+- What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `@` (`<named-agents>`, from everyone the box lists then),
+  the review comments, and the files note. A `@` name the box doesn't list is refused (`409`), never
   dropped. For a group chat, a client sends only the words (and the `pasted` marks of them), and the chat's own computer writes the
   block. Vectors: `vectors/message-parts.json`, `vectors/routes/names/agent-naming.json`.
 - Older messages have no parts: `POST kuvo/messages/parts` reads them, once each, before the page

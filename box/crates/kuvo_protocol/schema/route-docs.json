@@ -5,7 +5,7 @@
     "artifacts": "Outputs, what a box's agents write or change (PROTOCOL.md, \"Per area\"): a place's list and Timeline, one thing with its versions, a version's bytes and what it changed, pinning, putting a version back, and what the copies take. The coding agents' bridge keeps the record and answers (src/agents/artifacts/routes.ts), and the box passes its answers on as they are: these are the shapes it answers in. Times are seconds since 1970.",
     "asks": "What agents ask you for while they browse (PROTOCOL.md, \"Per area\"): a sign-in, a code or a step only you can do, as the cards over the composer show them, and a client's answer.",
     "bots": "Bots (PROTOCOL.md, \"Per area\"): the bots that live on the box asked, New Bot's templates, a bot made, changed, deleted, brought here from another computer and told what it is now.",
-    "box": "The box itself (PROTOCOL.md, \"This computer's box\" and \"Updates\"): what it is and runs, its updates, the phones paired with it, whether you're at a computer, and who `&` can name.",
+    "box": "The box itself (PROTOCOL.md, \"This computer's box\" and \"Updates\"): what it is and runs, its updates, the phones paired with it, whether you're at a computer, and who `@` can name.",
     "browser": "The browser's data on a box (PROTOCOL.md, \"The browser\"): its history and site icons, the sites that keep data in it, and its settings. Every box keeps its own, in its `browser` folder, and they never leave it but in these answers.",
     "changes": "Changes: a project's changes on the box as git has them, for a client to show and parse, and staging, unstaging, discarding, committing and pushing them there, bringing a branch's work back (Merge into…, Create Pull Request), and the repository's branches and status.",
     "custom-auto": "The model-list settings kept by the agents service; running a turn on one is separate.",
@@ -481,7 +481,7 @@
     },
     "GET kuvo/named": {
       "area": "box",
-      "description": "Who `&` can name: this box's bots and latest sessions, then those your other computers told of."
+      "description": "Who `@` can name: this box's bots and latest sessions, then those your other computers told of."
     },
     "POST kuvo/agents/api/kuvo/accounts": {
       "area": "box",
@@ -742,7 +742,7 @@
     },
     "GET kuvo/groups/:id/mentions": {
       "area": "groups",
-      "description": "What \"&\" offers in this chat: its bots, then guests."
+      "description": "What @ offers in this chat. Members come first, then guests. A bot can include its id and look."
     },
     "GET kuvo/integrations": {
       "area": "integrations",
@@ -1473,7 +1473,7 @@
     },
     "GET kuvo/sessions/:id/mentions": {
       "area": "sessions",
-      "description": "What \"@\" (`for=files`) or \"&\" (`for=agents`) suggest for what's typed, ranked by the box."
+      "description": "Suggestions for @ (`for=agents`), ranked by the box. Use `new` as the id before the first message. A bot can include its id and look. Older clients can still request `for=files`."
     },
     "POST kuvo/sessions/:id/stop": {
       "area": "sessions",

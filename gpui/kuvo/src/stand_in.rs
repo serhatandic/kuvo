@@ -2918,7 +2918,7 @@ fn signup_queue() -> Vec<Value> {
 /// The files "@" finds in a session's folder.
 const FILES: &[&str] = &["web/src/signup/Form.tsx", "web/src/signup/Form.test.tsx", "web/src/signup/schema.ts", "web/src/settings/Profile.tsx", "web/src/api/client.ts", "web/package.json", "README.md"];
 
-/// The agents and sessions "&" names: bots, then sessions with titles.
+/// The agents and sessions "@" names: bots, then sessions with titles.
 fn named() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>)> {
     vec![("Mira", "bot", "ses_mira", Some("Design reviews")), ("Scout", "bot", "ses_scout", Some("Watches CI")), ("Rate limits per API key", "session", "ses_limits", Some("API")), ("Move the blog to the new CMS", "session", "ses_cms", Some("Website"))]
 }
@@ -4945,7 +4945,7 @@ impl StandIn {
                     }),
                 )
             }
-            ("GET", ["kuvo", "sessions", session, "mentions"]) if state.sessions.contains_key(*session) => {
+            ("GET", ["kuvo", "sessions", session, "mentions"]) if *session == "new" || state.sessions.contains_key(*session) => {
                 let wanted = query(path, "q").map(decoded).unwrap_or_default().to_lowercase();
                 let mentions: Vec<Value> = match query(path, "for") {
                     Some("files") => FILES
@@ -4960,7 +4960,13 @@ impl StandIn {
                     Some("agents") => named()
                         .into_iter()
                         .filter(|(name, _, id, _)| *id != *session && name.to_lowercase().contains(&wanted))
-                        .map(|(name, kind, id, detail)| json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": kind, "session": id }))
+                        .map(|(name, kind, id, detail)| {
+                            let mut mention = json!({ "text": format!("@{name}"), "title": name, "detail": detail, "kind": kind, "session": id });
+                            if let Some(bot) = state.bots.bots.iter().chain(&state.bots.elsewhere).find(|bot| bot["session"] == id) {
+                                mention["bot"] = json!({"id":bot["id"], "look":bot["look"]});
+                            }
+                            mention
+                        })
                         .collect(),
                     _ => return answer(400, json!({ "message": "Say which: for=files or for=agents." })),
                 };

@@ -262,8 +262,19 @@ fn up_then_return_at_once_sends_the_message_with_its_picture(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_saved_ampersand_mention_still_has_its_chip(cx: &mut TestAppContext) {
+    let words = "Ask &Mira";
+    let message = json!({
+        "type": "user", "id": "msg_old", "time": { "created": NOW - 3_600_000.0 }, "text": words,
+        "metadata": { "kuvo": { "parts": { "words": words, "agents": [{ "name": "Mira", "session": "ses_mira" }] } } },
+    });
+    let (_, _, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
+    assert!(cx.debug_bounds("named-msg_old-ses_mira").is_some());
+}
+
+#[gpui::test]
 fn a_brought_back_message_names_the_agents_it_named(cx: &mut TestAppContext) {
-    let words = "&Mira check the build";
+    let words = "@Mira check the build";
     let message = json!({
         "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
         "metadata": { "kuvo": { "parts": { "words": words, "agents": [{ "name": "Mira", "session": "ses_mira" }] } } },

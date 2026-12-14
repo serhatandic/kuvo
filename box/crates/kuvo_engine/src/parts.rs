@@ -509,7 +509,7 @@ pub(crate) fn compose(
             .collect::<Vec<_>>()
             .join(" ")
             .trim()
-            .replace('&', "＆")
+            .to_owned()
     });
     let comments = given
         .get("comments")
@@ -560,7 +560,8 @@ pub(crate) fn compose(
         .filter_map(Value::as_str)
         .take(200)
         .collect::<Vec<_>>();
-    let named = naming.names(&text, session, &picked)?;
+    // A widget title is context, never a name the user picked.
+    let named = naming.names(words, session, &picked)?;
     if !named.is_empty() {
         shown.get_or_insert_with(|| trim(&text).to_owned());
         append_named(&mut text, naming, &named);
@@ -679,6 +680,28 @@ fn given_comment(value: &Value) -> Option<Comment<'_>> {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
+
+    #[test]
+    fn only_at_names_agents_in_new_messages() {
+        let directory = serde_json::from_value(json!({"agents":[
+            {"session":"ses_a","kind":"bot","name":"Mira"},
+            {"session":"ses_b","kind":"bot","name":"Mira"},
+            {"session":"ses_c","kind":"session","name":"Other work"}
+        ]})).unwrap();
+        let given = json!({"words":"&Other work and @Mira", "named":["ses_b"], "widget":"@Other work"});
+        let message = compose(
+            given.as_object().unwrap(), false, &Default::default(), false, false,
+            &directory, "ses_here",
+        ).unwrap();
+        let agents = read_parts(&message.text).agents;
+        assert_eq!(agents.iter().map(|a| a.session).collect::<Vec<_>>(), ["ses_b"]);
+    }
+
+    #[test]
+    fn old_named_agent_blocks_still_identify_the_session() {
+        let saved = "Ask &Mira\n\n<named-agents>\nAgents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:\n- &Mira (ses_mira): bot, here\n</named-agents>";
+        assert_eq!(read_parts(saved).agents[0].session, "ses_mira");
+    }
 
     #[test]
     fn unsent_files_use_computer_and_old_mac_notes_still_parse() {

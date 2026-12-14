@@ -316,7 +316,7 @@ impl StandIn {
             message
         };
         let chief = said("gm_r2", Some("bot_chief"), at(-1.0, 41.0) + 40.0,
-            "On it. &Keeper, take the webhook flake on build-server. &Lens, review the billing diff since 2.3. I’ll pull it together for the morning.");
+            "On it. @Keeper, take the webhook flake on build-server. @Lens, review the billing diff since 2.3. I’ll pull it together for the morning.");
         let mut keeper = said("gm_r3", Some("bot_keeper"), at(2.0, 14.0),
             "Fixed: a race in `retry.rs:84` let two retries take the same delivery. It’s on `fix/webhook-retry`, and **148/148** tests are green, 200 runs in a row.");
         keeper["steps"] = steps(&[("st_r3", "shell", json!({ "command": "cargo test -p acorn-webhooks" }))]);

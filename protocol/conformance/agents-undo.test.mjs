@@ -794,7 +794,7 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
         assert.ok((await claude.rows(id)).some(row => row.id === original.id));
       }
       const replacement = { messageID: original.id, id: "msg_changed", text: "Replacement" };
-      if (scenario === "names" || isReview) replacement.text = "Replacement &Mira";
+      if (scenario === "names" || isReview) replacement.text = "Replacement @Mira";
       if (scenario === "pasted") {
         replacement.text = "Replacement\nnew log";
         replacement.pasted = [{start: 12, end: 19}];
@@ -845,17 +845,17 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
         // An old selected agent, now unavailable as well, must match the same
         // whole-name boundaries as a normal send (case insensitive).
         await until(async () => (await claude.rows(id)).some(row => row.id === replacement.id && row.canEdit), "Replacement wasn't editable.");
-        const second = await ask({messageID: replacement.id, id: "msg_changedAgain", text: "Ask &mira and &Miram"});
+        const second = await ask({messageID: replacement.id, id: "msg_changedAgain", text: "Ask @mira and @Miram"});
         assert.equal(second.status, 200, second.text);
         const retained = await until(async () => (await claude.rows(id)).find(row => row.id === "msg_changedAgain"), () => claude.log());
         assert.deepEqual(retained.metadata?.kuvo?.parts?.agents, [{name: "Mira", session: "ses_mira"}]);
         assert.match(retained.text, /- @Mira \(ses_mira\): bot, here/);
         await claude.idles(id);
         await until(async () => (await claude.rows(id)).some(row => row.id === "msg_changedAgain" && row.canEdit), "Second replacement wasn't editable.");
-        const third = await ask({messageID: "msg_changedAgain", id: "msg_withoutName", text: "Write x&Mira"});
+        const third = await ask({messageID: "msg_changedAgain", id: "msg_withoutName", text: "Write x@Mira"});
         assert.equal(third.status, 200, third.text);
         const changed = await until(async () => (await claude.rows(id)).find(row => row.id === "msg_withoutName"), () => claude.log());
-        assert.equal(changed.text, "Write x&Mira");
+        assert.equal(changed.text, "Write x@Mira");
         assert.equal(changed.metadata?.kuvo?.parts?.agents, undefined);
       }
     } finally { await claude.close(); }

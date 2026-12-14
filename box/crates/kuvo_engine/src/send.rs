@@ -251,7 +251,7 @@ async fn compose(
     let naming = if given
         .get("words")
         .and_then(Value::as_str)
-        .is_some_and(|words| words.contains('&'))
+        .is_some_and(|words| words.contains('@'))
     {
         crate::naming::Naming::local(engine, list).await
     } else {

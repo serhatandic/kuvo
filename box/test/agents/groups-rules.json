@@ -1,138 +1,4 @@
 {
-  "ampersands": [
-    {
-      "names": [
-        "Mira",
-        "Nova"
-      ],
-      "shown": "&Mira — you first?",
-      "text": "@Mira — you first?"
-    },
-    {
-      "names": [
-        "Mira",
-        "Nova"
-      ],
-      "shown": "Over to &mira and &NOVA.",
-      "text": "Over to @mira and @NOVA."
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "@Miranda isn't &Mira",
-      "text": "@Miranda isn't @Mira"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "Write to x@mira.com",
-      "text": "Write to x@mira.com"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "&Mira already",
-      "text": "&Mira already"
-    },
-    {
-      "names": [
-        "Zoë"
-      ],
-      "shown": "&Zoë and &Zoe",
-      "text": "@Zoë and @Zoe"
-    },
-    {
-      "names": [
-        "Sam",
-        "Samantha"
-      ],
-      "shown": "&Sam, &Samantha!",
-      "text": "@Sam, @Samantha!"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "No names here",
-      "text": "No names here"
-    },
-    {
-      "names": [
-        "Işık",
-        "Ada"
-      ],
-      "shown": "&Işık 😀 &Ada",
-      "text": "@Işık 😀 @Ada"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "(&Mira)",
-      "text": "(@Mira)"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "",
-      "text": ""
-    },
-    {
-      "names": [
-        "Max"
-      ],
-      "shown": "```py\n@max_retries(3)\n```\nThanks &Max.",
-      "text": "```py\n@max_retries(3)\n```\nThanks @Max."
-    },
-    {
-      "names": [
-        "Nova"
-      ],
-      "shown": "Use `@nova/core`, &Nova",
-      "text": "Use `@nova/core`, @Nova"
-    },
-    {
-      "names": [
-        "Nova"
-      ],
-      "shown": "See medium.com/@nova/post and npm i @nova/core",
-      "text": "See medium.com/@nova/post and npm i @nova/core"
-    },
-    {
-      "names": [
-        "Nova"
-      ],
-      "shown": "@nova.dev or &Nova.",
-      "text": "@nova.dev or @Nova."
-    },
-    {
-      "names": [
-        "Mira",
-        "Nova",
-        "Ada"
-      ],
-      "shown": "**&Mira** and _@Nova_ > &Ada",
-      "text": "**@Mira** and _@Nova_ > @Ada"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "@mira-core vs &Mira - yes",
-      "text": "@mira-core vs @Mira - yes"
-    },
-    {
-      "names": [
-        "Mira"
-      ],
-      "shown": "&Mira's turn, &Mira: go",
-      "text": "@Mira's turn, @Mira: go"
-    }
-  ],
   "chatBudget": [
     {
       "all": [
@@ -384,7 +250,7 @@
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -438,7 +304,7 @@
       ],
       "asker": null,
       "bot": "bot_ben",
-      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
+      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
       "group": {
         "created": "1970-01-01T00:00:00Z",
         "heard": {},
@@ -450,14 +316,14 @@
         "name": "Crew",
         "seats": {}
       },
-      "guest": "You're not in \"Crew\", but the user named you there with &Ben, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Ben. Reply to the group, or call group_pass if you have nothing to add.",
+      "guest": "You're not in \"Crew\", but the user named you there with @Ben, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Ben. Reply to the group, or call group_pass if you have nothing to add.",
       "named": null,
       "names": {
         "bot_ada": "Ada",
         "bot_ben": "Ben",
         "bot_cy": "Cy"
       },
-      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Ben. Reply to the group, or call group_pass if you have nothing new to add.",
+      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nYou:\n    User: go ahead\n    I think so\n\nYou (reporting back on your part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Ben. Reply to the group, or call group_pass if you have nothing new to add.",
       "wrapUp": false
     },
     {
@@ -465,7 +331,7 @@
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -519,7 +385,7 @@
       ],
       "asker": null,
       "bot": "bot_ada",
-      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n",
+      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n",
       "group": {
         "created": "1970-01-01T00:00:00Z",
         "heard": {},
@@ -531,14 +397,14 @@
         "name": "Crew",
         "seats": {}
       },
-      "guest": "You're not in \"Crew\", but the user named you there with &Ada, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing to add.",
-      "named": "<named-agents>\n- &Scout (ses_x): a bot\n</named-agents>",
+      "guest": "You're not in \"Crew\", but the user named you there with @Ada, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing to add.",
+      "named": "<named-agents>\n- @Scout (ses_x): a bot\n</named-agents>",
       "names": {
         "bot_ada": "Ada",
         "bot_ben": "Ben",
         "bot_cy": "Cy"
       },
-      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n\n<named-agents>\n- &Scout (ses_x): a bot\n</named-agents>\n\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't call group_pass for a wrap-up.",
+      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nYou (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYou:\n    Ben's part is in.\n\n<named-agents>\n- @Scout (ses_x): a bot\n</named-agents>\n\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't call group_pass for a wrap-up.",
       "wrapUp": true
     },
     {
@@ -557,7 +423,7 @@
         "name": "Crew",
         "seats": {}
       },
-      "guest": "You're not in \"Crew\", but the user named you there with &Ada, so you answer this once, as a guest.\n\nNothing has been said in \"Crew\" yet.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing to add.",
+      "guest": "You're not in \"Crew\", but the user named you there with @Ada, so you answer this once, as a guest.\n\nNothing has been said in \"Crew\" yet.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing to add.",
       "named": null,
       "names": {
         "bot_ada": "Ada",
@@ -572,7 +438,7 @@
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -626,7 +492,7 @@
       ],
       "asker": "bot_ada",
       "bot": "bot_cy",
-      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
+      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
       "group": {
         "created": "1970-01-01T00:00:00Z",
         "heard": {},
@@ -638,14 +504,14 @@
         "name": "Crew",
         "seats": {}
       },
-      "guest": "You're not in \"Crew\", but Ada named you there with &Cy, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing to add.",
+      "guest": "You're not in \"Crew\", but Ada named you there with @Cy, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing to add.",
       "named": null,
       "names": {
         "bot_ada": "Ada",
         "bot_ben": "Ben",
         "bot_cy": "Cy"
       },
-      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing new to add.",
+      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing new to add.",
       "wrapUp": false
     },
     {
@@ -653,7 +519,7 @@
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -707,7 +573,7 @@
       ],
       "asker": null,
       "bot": "bot_cy",
-      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
+      "chat": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n",
       "group": {
         "created": "1970-01-01T00:00:00Z",
         "heard": {},
@@ -719,14 +585,14 @@
         "name": "Crew",
         "seats": {}
       },
-      "guest": "You're not in \"Crew\", but the user named you there with &Cy, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing to add.",
+      "guest": "You're not in \"Crew\", but the user named you there with @Cy, so you answer this once, as a guest.\n\nEverything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing to add.",
       "named": null,
       "names": {
         "bot_ada": "Ada",
         "bot_ben": "Ben",
         "bot_cy": "Cy"
       },
-      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing new to add.",
+      "start": "Everything said in \"Crew\" so far, from the start:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nAda:\n    Ben's part is in.\n\nYour turn, Cy. Reply to the group, or call group_pass if you have nothing new to add.",
       "wrapUp": false
     }
   ],
@@ -761,7 +627,7 @@
         {
           "id": "gm_0",
           "kind": "message",
-          "text": "&Scout, what do you think?",
+          "text": "@Scout, what do you think?",
           "time": "2026-09-21T14:13:20Z"
         }
       ]
@@ -797,7 +663,7 @@
         {
           "id": "gm_0",
           "kind": "message",
-          "text": "&Scout and &Cy, join in",
+          "text": "@Scout and @Cy, join in",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -836,7 +702,7 @@
         {
           "id": "gm_0",
           "kind": "message",
-          "text": "&Ben and &Ada, both of you",
+          "text": "@Ben and @Ada, both of you",
           "time": "2026-09-21T14:13:20Z"
         }
       ]
@@ -870,7 +736,7 @@
           "author": "bot_ada",
           "id": "gm_0",
           "kind": "message",
-          "text": "> &Scout said so\nI agree",
+          "text": "> @Scout said so\nI agree",
           "time": "2026-09-21T14:13:20Z"
         }
       ]
@@ -904,7 +770,7 @@
           "author": "bot_cy",
           "id": "gm_0",
           "kind": "message",
-          "text": "Ask &Cy please",
+          "text": "Ask @Cy please",
           "time": "2026-09-21T14:13:20Z"
         }
       ]
@@ -937,7 +803,7 @@
         {
           "id": "gm_0",
           "kind": "message",
-          "text": "&scoutish isn't Scout",
+          "text": "@scoutish isn't Scout",
           "time": "2026-09-21T14:13:20Z"
         }
       ]
@@ -1116,7 +982,7 @@
         "Sam",
         "Samantha"
       ],
-      "text": "&Sam and &Samantha"
+      "text": "@Sam and @Samantha"
     },
     {
       "ids": [
@@ -1126,16 +992,14 @@
         "Sam",
         "Samantha"
       ],
-      "text": "&samantha first"
+      "text": "@samantha first"
     },
     {
-      "ids": [
-        "bot_Sam"
-      ],
+      "ids": [],
       "names": [
         "Sam"
       ],
-      "text": "mail me at me&Sam.com"
+      "text": "mail me at me@Sam.com"
     },
     {
       "ids": [
@@ -1146,7 +1010,7 @@
         "Ben",
         "Ada"
       ],
-      "text": "&Ada's idea, then &Ben"
+      "text": "@Ada's idea, then @Ben"
     },
     {
       "ids": [
@@ -1155,7 +1019,7 @@
       "names": [
         "Zoë"
       ],
-      "text": "&Zoe and &ZOË"
+      "text": "@Zoe and @ZOË"
     },
     {
       "ids": [
@@ -1164,7 +1028,7 @@
       "names": [
         "İlkay"
       ],
-      "text": "&İlkay?"
+      "text": "@İlkay?"
     },
     {
       "ids": [],
@@ -1180,14 +1044,14 @@
       "names": [
         "Ada"
       ],
-      "text": "&Ada2 and &Ada"
+      "text": "@Ada2 and @Ada"
     },
     {
       "ids": [],
       "names": [
         "🐱"
       ],
-      "text": "&🐶 only"
+      "text": "@🐶 only"
     },
     {
       "ids": [
@@ -1198,7 +1062,7 @@
         "Jean-Luc",
         "Jean"
       ],
-      "text": "&Jean-Luc, thoughts? &Jean too"
+      "text": "@Jean-Luc, thoughts? @Jean too"
     },
     {
       "ids": [
@@ -1207,7 +1071,7 @@
       "names": [
         "猫"
       ],
-      "text": "&猫，你呢？"
+      "text": "@猫，你呢？"
     },
     {
       "ids": [
@@ -1216,7 +1080,169 @@
       "names": [
         "C++ Bot"
       ],
-      "text": "&C++ Bot please"
+      "text": "@C++ Bot please"
+    },
+    {
+      "ids": [
+        "bot_Mira"
+      ],
+      "names": [
+        "Mira",
+        "Nova"
+      ],
+      "text": "@Mira — you first?"
+    },
+    {
+      "ids": [
+        "bot_Mira",
+        "bot_Nova"
+      ],
+      "names": [
+        "Mira",
+        "Nova"
+      ],
+      "text": "Over to @mira and @NOVA."
+    },
+    {
+      "ids": [
+        "bot_Mira"
+      ],
+      "names": [
+        "Mira"
+      ],
+      "text": "@Miranda isn't @Mira"
+    },
+    {
+      "ids": [],
+      "names": [
+        "Mira"
+      ],
+      "text": "Write to x@mira.com"
+    },
+    {
+      "ids": [],
+      "names": [
+        "Mira"
+      ],
+      "text": "&Mira already"
+    },
+    {
+      "ids": [
+        "bot_Zoë"
+      ],
+      "names": [
+        "Zoë"
+      ],
+      "text": "@Zoë and @Zoe"
+    },
+    {
+      "ids": [
+        "bot_Sam",
+        "bot_Samantha"
+      ],
+      "names": [
+        "Sam",
+        "Samantha"
+      ],
+      "text": "@Sam, @Samantha!"
+    },
+    {
+      "ids": [],
+      "names": [
+        "Mira"
+      ],
+      "text": "No names here"
+    },
+    {
+      "ids": [
+        "bot_Işık",
+        "bot_Ada"
+      ],
+      "names": [
+        "Işık",
+        "Ada"
+      ],
+      "text": "@Işık 😀 @Ada"
+    },
+    {
+      "ids": [
+        "bot_Mira"
+      ],
+      "names": [
+        "Mira"
+      ],
+      "text": "(@Mira)"
+    },
+    {
+      "ids": [],
+      "names": [
+        "Mira"
+      ],
+      "text": ""
+    },
+    {
+      "ids": [
+        "bot_Max"
+      ],
+      "names": [
+        "Max"
+      ],
+      "text": "```py\n@max_retries(3)\n```\nThanks @Max."
+    },
+    {
+      "ids": [
+        "bot_Nova"
+      ],
+      "names": [
+        "Nova"
+      ],
+      "text": "Use `@nova/core`, @Nova"
+    },
+    {
+      "ids": [],
+      "names": [
+        "Nova"
+      ],
+      "text": "See medium.com/@nova/post and npm i @nova/core"
+    },
+    {
+      "ids": [
+        "bot_Nova"
+      ],
+      "names": [
+        "Nova"
+      ],
+      "text": "@nova.dev or @Nova."
+    },
+    {
+      "ids": [
+        "bot_Mira",
+        "bot_Ada"
+      ],
+      "names": [
+        "Mira",
+        "Nova",
+        "Ada"
+      ],
+      "text": "**@Mira** and _@Nova_ > @Ada"
+    },
+    {
+      "ids": [
+        "bot_Mira"
+      ],
+      "names": [
+        "Mira"
+      ],
+      "text": "@mira-core vs @Mira - yes"
+    },
+    {
+      "ids": [
+        "bot_Mira"
+      ],
+      "names": [
+        "Mira"
+      ],
+      "text": "@Mira's turn, @Mira: go"
     }
   ],
   "nextSpeaker": [
@@ -1278,7 +1304,7 @@
         {
           "id": "u1",
           "kind": "message",
-          "text": "What do you think, &Ben?",
+          "text": "What do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         }
       ],
@@ -1499,7 +1525,7 @@
           "author": "bot_ada",
           "id": "a1",
           "kind": "message",
-          "text": "> &Carl said this\n\nI agree",
+          "text": "> @Carl said this\n\nI agree",
           "time": "2026-09-21T14:13:20Z"
         }
       ],
@@ -1533,7 +1559,7 @@
         {
           "id": "u1",
           "kind": "message",
-          "text": "&zoe ready?",
+          "text": "@zoe ready?",
           "time": "2026-09-21T14:13:20Z"
         }
       ],
@@ -1567,7 +1593,7 @@
         {
           "id": "u1",
           "kind": "message",
-          "text": "&işık, sen?",
+          "text": "@işık, sen?",
           "time": "2026-09-21T14:13:20Z"
         }
       ],
@@ -1690,7 +1716,7 @@
         {
           "id": "u1",
           "kind": "message",
-          "text": "&Carl first, then &Ada",
+          "text": "@Carl first, then @Ada",
           "time": "2026-09-21T14:13:20Z"
         }
       ],
@@ -4303,12 +4329,12 @@
         "bot_ada": "Ada",
         "bot_ben": "Ben"
       },
-      "text": "New in \"Crew\" since you last spoke:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing new to add.",
+      "text": "New in \"Crew\" since you last spoke:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\nYour turn, Ada. Reply to the group, or call group_pass if you have nothing new to add.",
       "unheard": [
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {
@@ -4365,17 +4391,17 @@
         },
         "seats": {}
       },
-      "named": "<named-agents>\n- &Scout (ses_x): a bot\n</named-agents>",
+      "named": "<named-agents>\n- @Scout (ses_x): a bot\n</named-agents>",
       "names": {
         "bot_ada": "Ada",
         "bot_ben": "Ben"
       },
-      "text": "The user took back their message starting \"Should we\" and everything said after it. Set all of that aside: it no longer stands.\n\nNew in \"Crew\" since you last spoke:\n\nUser:\n    Should we ship?\n    What do you think, &Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\n<named-agents>\n- &Scout (ses_x): a bot\n</named-agents>\n\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't call group_pass for a wrap-up.",
+      "text": "The user took back their message starting \"Should we\" and everything said after it. Set all of that aside: it no longer stands.\n\nNew in \"Crew\" since you last spoke:\n\nUser:\n    Should we ship?\n    What do you think, @Ben?\n\nBen:\n    User: go ahead\n    I think so\n\nBen (reporting back on its part of the work):\n    Done: fixed it.\n\nAda (wrap-up):\n    We ship.\n\nMeeting the user scheduled, now:\n    Standup: what's new?\n\nA bot that left:\n    I left.\n\n<named-agents>\n- @Scout (ses_x): a bot\n</named-agents>\n\nWrap up this discussion now, the one since the user last wrote: in a few short lines, what was decided, what's still open, and who does what next. Write to the user as \"you\". Don't call group_pass for a wrap-up.",
       "unheard": [
         {
           "id": "gm_a",
           "kind": "message",
-          "text": "Should we ship?\nWhat do you think, &Ben?",
+          "text": "Should we ship?\nWhat do you think, @Ben?",
           "time": "2026-09-21T14:13:20Z"
         },
         {

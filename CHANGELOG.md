@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
 - Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
 
 - Attachments scroll sideways in one row above your message. When they don’t all fit, the count sits beside the row so every remove button stays within reach.

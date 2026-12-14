@@ -296,6 +296,11 @@ pub async fn run(
             owners.clone(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
+        .with_mention_names({
+            let home = home.to_owned();
+            let directory = peers.reader();
+            move || kuvo_work::session_mentions::names(&home, &directory)
+        })
         .with_bot_starter({
             let directory = peers.reader();
             move |starter| directory.view().bot_starter(starter)
