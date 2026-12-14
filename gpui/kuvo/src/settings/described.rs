@@ -511,6 +511,32 @@ impl Push {
     }
 }
 
+/// Promote only the Mac's actionable warnings. The same action as the row opens the
+/// pane on that Mac, including when the person is looking at it from another computer.
+pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::Item> {
+    page.rows().filter_map(|row| {
+        let permission = row.id.strip_prefix("allows-")?;
+        let (effect, pane) = match permission {
+            "screenRecording" => ("Agents can’t look at the screen", "Screen Recording"),
+            "accessibility" => ("Agents can’t click or type in other apps", "Accessibility"),
+            "fullDiskAccess" => ("Agents may be blocked from opening protected files", "Full Disk Access"),
+            _ => return None,
+        };
+        if row.tone != Said::Warning || row.kind != Kind::Actions {
+            return None;
+        }
+        let action = row.actions.iter().find(|action| action.id.strip_prefix("open-") == Some(permission))?;
+        let mut button = push(row, action, drawing);
+        let row_key = key(&row.id);
+        if drawing.busy.iter().any(|(busy, _)| *busy == row_key) {
+            button.act = None;
+        }
+        Some(super::Item::Permission {
+            key: format!("overview-{}", row.id), effect, fix: format!("Turn on Kuvo Helper under {pane}."), button,
+        })
+    }).collect()
+}
+
 /// One of a row's actions as a button: it opens its address itself, or asks the box.
 pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
     let act = match (&action.opens, action.why_not()) {

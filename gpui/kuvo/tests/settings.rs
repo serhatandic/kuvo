@@ -1992,6 +1992,70 @@ fn sleep_finds_keep_awake_on_this_macs_overview_and_its_switch_goes_to_the_box(c
 }
 
 #[gpui::test]
+fn overview_permission_notices_follow_confirmed_access(cx: &mut TestAppContext) {
+    use kuvo::stand_in::permissions::Permissions;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_permissions(|permissions| *permissions = Permissions {
+        known: false, full_disk_access: true, later: vec!["screenRecording".into()], ..Permissions::nothing_allowed()
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    let screen = "overview-allows-screenRecording";
+    let accessibility = "overview-allows-accessibility";
+    assert!(shown(cx, "row-allows-screenRecording"));
+    assert!(!shown(cx, screen) && !shown(cx, accessibility));
+
+    stand_in.set_permissions(|permissions| permissions.known = true);
+    click(cx, "settings-tab-overview");
+    assert!(shown(cx, screen) && shown(cx, accessibility));
+    assert!(!shown(cx, "overview-allows-fullDiskAccess"));
+    assert!(bounds(cx, screen).unwrap().bottom() <= bounds(cx, "computer-details").unwrap().top());
+    click(cx, "overview-allows-screenRecording-action");
+    assert!(cx.opened_url().is_some_and(|url| url.ends_with("?Privacy_ScreenCapture")));
+
+    cx.deactivate_window();
+    stand_in.set_permissions(|permissions| permissions.screen_recording = true);
+    cx.update(|window, _| window.activate_window());
+    park(cx);
+    assert!(!shown(cx, screen) && shown(cx, accessibility));
+    stand_in.set_permissions(|permissions| permissions.accessibility = true);
+    click(cx, "settings-tab-overview");
+    assert!(!shown(cx, screen) && !shown(cx, accessibility));
+}
+
+#[gpui::test]
+fn overview_permission_notices_use_only_the_selected_computers_fresh_answer(cx: &mut TestAppContext) {
+    use kuvo::stand_in::permissions::Permissions;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let peer = stand_in.peer_box("key_devbox").unwrap();
+    peer.set_permissions(|permissions| *permissions = Permissions {
+        screen_recording: true, accessibility: true, ..Permissions::nothing_allowed()
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    let files = "overview-allows-fullDiskAccess";
+    assert!(!shown(cx, files));
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, files));
+    click(cx, "overview-allows-fullDiskAccess-action");
+    assert_eq!(peer.computer().opened_panes, ["fullDiskAccess"]);
+    assert_eq!(cx.opened_url(), None);
+
+    peer.hold_settings_tabs(true);
+    let tab = bounds(cx, "settings-tab-overview").unwrap();
+    cx.simulate_click(tab.center(), Modifiers::default());
+    cx.run_until_parked();
+    let cached_notice = shown(cx, files);
+    peer.hold_settings_tabs(false);
+    park(cx);
+    assert!(!cached_notice && shown(cx, files));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.page_scrolled_to()), 0);
+    peer.set_down(true);
+    click(cx, "settings-tab-overview");
+    assert!(shown(cx, "settings-stale") && !shown(cx, files));
+}
+
+#[gpui::test]
 fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { accessibility: true, later: vec!["screenRecording".into()], ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });

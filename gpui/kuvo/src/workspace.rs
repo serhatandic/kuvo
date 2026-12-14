@@ -677,6 +677,13 @@ impl Workspace {
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
             if window.is_window_active() {
                 this.rings.update(cx, |rings, cx| rings.attend(cx));
+                // Coming back from System Settings, the Mac may now allow a permission.
+                if this.area == Area::Settings
+                    && let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+                    && settings.read(cx).section() == crate::settings::OVERVIEW
+                {
+                    settings.update(cx, |settings, cx| settings.try_again_tab(cx));
+                }
             }
         }));
         let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
