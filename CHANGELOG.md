@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- A session on a sandbox shows its progress while its project is copied there. It asks before copying .env files, offers a fix when something is in the way, and can bring the sandbox's changes to your Mac on a new branch.
+- A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
 - Kuvo uses less bandwidth while another computer is asleep or offline.
