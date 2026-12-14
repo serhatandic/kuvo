@@ -115,7 +115,8 @@ async function revisionQueueReady(ask, ref, app) {
 // resident's release (it may remove the folder between mkdir and write).
 async function placeMarker(lock, pid) {
   const stage = lock + ".fixture-" + pid;
-  write(path.join(stage, `owner-${pid}-ee00ee00ee00ee00`), "");
+  const marker = `owner-${pid}-ee00ee00ee00ee00`;
+  write(path.join(stage, marker), "");
   try {
     await until(() => {
       try { renameSync(stage, lock); return true; }
@@ -127,6 +128,9 @@ async function placeMarker(lock, pid) {
   } finally {
     rmSync(stage, {recursive:true, force:true});
   }
+  // The next writer reclaims the empty directory. A recursive removal
+  // could reach that writer's marker after it has taken the lock.
+  return () => rmSync(path.join(lock, marker));
 }
 
 async function withQueue(run) {
@@ -456,7 +460,7 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
       // particular it cannot replace an item while the resident trusts the
       // file stamps it checked under its own lock.
       const lock = path.join(queue, ".lock");
-      await placeMarker(lock, process.pid);
+      const release = await placeMarker(lock, process.pid);
       try {
         if (process.platform === "win32") {
           // Node's rename uses the legacy Windows replace operation, which can
@@ -473,7 +477,7 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
           renameSync(file + ".stage", file);
         }
       } finally {
-        rmSync(lock, { recursive: true, force: true });
+        release();
       }
       // An unrelated view update can arrive first. The follower must still see
       // the new title without reconnecting.
@@ -3241,12 +3245,20 @@ test("an item file an older handoff left without its queue no longer stops the W
   };
   const handed = (await ok("POST", "kuvo/work-queue/items", { operation: "left-handed", owner: other.id, title: "Handed long ago" })).item.id;
   // What a handoff before #5562's fix left: the lead's owner file gone, its old copy of the item still there.
-  const leftover = JSON.parse(readFileSync(itemFile(folder, other.id, handed), "utf8"));
-  leftover.owner = lead.id;
-  leftover.items[0].title = "Stale copy";
-  write(itemFile(folder, lead.id, handed), JSON.stringify(leftover));
-  rmSync(path.join(folder, lead.id + ".json"), { force: true });
-  assert.deepEqual(ownerless(folder), [path.basename(itemFile(folder, lead.id, handed))]);
+  // Every queue writer sets aside ownerless files. Hold the writer lock
+  // until the fixture is complete and we have seen the leftover in place.
+  const lock = path.join(queue, ".lock");
+  const release = await placeMarker(lock, process.pid);
+  try {
+    const leftover = JSON.parse(readFileSync(itemFile(folder, other.id, handed), "utf8"));
+    leftover.owner = lead.id;
+    leftover.items[0].title = "Stale copy";
+    write(itemFile(folder, lead.id, handed), JSON.stringify(leftover));
+    rmSync(path.join(folder, lead.id + ".json"), { force: true });
+    assert.deepEqual(ownerless(folder), [path.basename(itemFile(folder, lead.id, handed))]);
+  } finally {
+    release();
+  }
 
   const all = await ok("GET", "kuvo/work-queue?owner=all&glance=1");
   assert.deepEqual(all.items.filter(row => row.id === handed).map(row => [row.owner, row.title]), [[other.id, "Handed long ago"]]);
@@ -3504,7 +3516,7 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
   assert.equal(numbered.status, 200, numbered.text);
   assert.ok(await numberOf(numbered) > firstNumber);
 
-  await placeMarker(writer, process.pid);
+  const release = await placeMarker(writer, process.pid);
   const waiting = ask("POST", "kuvo/work-queue/items", {
     operation: "wait-for-living-queue-writer", title: "Wait for the live writer",
     files: [{ name: "waiting.txt", uri: "data:text/plain;base64,d2FpdGluZw==" }],
@@ -3517,7 +3529,7 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
     assert.equal(answer.status, 200, answer.text);
     assert.ok(existsSync(path.join(writer, `owner-${process.pid}-ee00ee00ee00ee00`)));
   } finally {
-    rmSync(writer, { recursive: true, force: true });
+    release();
   }
   const written = await waiting;
   assert.equal(written.status, 200, written.text);
@@ -4317,15 +4329,30 @@ test("legacy labels retain their order and ownership and a future format is not 
   write(futureLabelFile, future);
   const refusedLabel = await far("POST", labels, { add: "Never" }, app);
   assert.notEqual(refusedLabel.status, 200, refusedLabel.text);
-  assert.match(refusedLabel.json.message, /Work Queue labels format version 2 is unsupported/);
+  assert.equal(refusedLabel.json.code, "unsupportedFormatVersion", refusedLabel.text);
   assert.equal(readFileSync(futureLabelFile, "utf8"), future);
   // Check the model fence independently of the label fence.
   if (beforeLabels === undefined) rmSync(futureLabelFile); else write(futureLabelFile, beforeLabels);
   const futureModel = JSON.stringify({ formatVersion: 1, model: 4, additional: ["keep me too"] });
-  write(futureModelFile, futureModel);
+  // A newer writer can publish its model while this resident waits for
+  // the writer lock. The waiting edit must respect the new model too.
+  const writer = path.join(newer, ".lock");
+  const release = await placeMarker(writer, process.pid);
+  const waiting = far("POST", "kuvo/work-queue/items", { operation: "future-model", title: "Queued edit" }, app);
+  void waiting.catch(() => {});
+  try {
+    await until(() => readdirSync(newer).some(name => name.startsWith(".lock.owner-") || name.startsWith(".lock.pending-")),
+      "The resident did not queue behind the newer writer.", 1800);
+    write(futureModelFile, futureModel);
+  } finally {
+    release();
+  }
+  const refusedEdit = await waiting;
+  assert.equal(refusedEdit.status, 409, refusedEdit.text);
+  assert.equal(refusedEdit.json.code, "unsupportedFormatVersion", refusedEdit.text);
   const refusedModel = await far("GET", route);
   assert.equal(refusedModel.status, 409, refusedModel.text);
-  assert.match(refusedModel.json.message, /Work Queue status model format version 4 is unsupported/);
+  assert.equal(refusedModel.json.code, "unsupportedFormatVersion", refusedModel.text);
   assert.equal(readFileSync(futureModelFile, "utf8"), futureModel);
 });
 

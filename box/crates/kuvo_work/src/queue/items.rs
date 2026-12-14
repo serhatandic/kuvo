@@ -1502,6 +1502,9 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     migration::migrate(&queue.root)?;
     let lock = QueueLock::take_by(&queue.root, wait, by)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
+    // A newer writer may have changed the model while we waited for the lock.
+    // Check again before replaying a transition or converting any files.
+    migration::current(&queue.root)?;
     crate::queue::copies::files::recover_transition(queue)?;
     migration::upgrade_storage_locked(&queue.root)?;
     // (Not while the queue's exact bytes are the receipt of its move to the main.)
