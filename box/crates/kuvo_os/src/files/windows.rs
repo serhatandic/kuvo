@@ -602,6 +602,27 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
+    remove_checked_file(anchor, relative, expected, 0, |_| Ok(true))
+}
+
+/// Verify the contents on the same exclusive handle marked for deletion.
+pub fn remove_verified_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+    remove_checked_file(anchor, relative, expected, FILE_READ_DATA, verify)
+}
+
+fn remove_checked_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    access: u32,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
+) -> io::Result<bool> {
     use std::path::Component;
     use windows_sys::Win32::{
         Foundation::ERROR_SHARING_VIOLATION,
@@ -620,7 +641,7 @@ pub fn remove_idle_file(
         path.push(name);
     }
     let file = match OpenOptions::new()
-        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES | access)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -629,7 +650,7 @@ pub fn remove_idle_file(
         result => result?,
     };
     let file = single_file(file)?;
-    if &opened_file_stamp(&file)? != expected {
+    if &opened_file_stamp(&file)? != expected || !verify(&file)? {
         return Ok(false);
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };

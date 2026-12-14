@@ -305,7 +305,10 @@ fn read_files(folder: &Path) -> io::Result<Files> {
 fn read_file(path: &Path, limit: usize) -> io::Result<SkillFile> {
     let mut options = fs::OpenOptions::new();
     kuvo_os::files::not_through_link(options.read(true));
-    let file = options.open(path)?;
+    read_open_file(&options.open(path)?, limit)
+}
+
+fn read_open_file(file: &fs::File, limit: usize) -> io::Result<SkillFile> {
     let metadata = file.metadata()?;
     if !kuvo_store::skills::real_file(&metadata) || metadata.len() > limit as u64 {
         return Err(io::Error::other("Skill is too large to deliver."));
@@ -1092,6 +1095,46 @@ mod antigravity_tests {
         computer.deliver();
         assert_eq!(tree(&other), before);
         assert_eq!(fs::read_link(copy.join("scripts")).unwrap(), other.join("scripts"));
+    }
+
+    #[test]
+    fn an_editor_save_after_the_first_read_survives_removal() {
+        let computer = Computer::new();
+        let own = computer.own("saving", "v1");
+        computer.deliver();
+        fs::remove_dir_all(own).unwrap();
+        antigravity::AFTER_READ.set(Some(|path| {
+            if path.ends_with("scripts/helper.txt") {
+                files::write_atomic(path, &[7, 8]).unwrap();
+            }
+        }));
+        computer.deliver();
+        antigravity::AFTER_READ.set(None);
+        assert_eq!(fs::read(computer.native("saving/scripts/helper.txt")).unwrap(), [7, 8]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_link_swapped_in_after_the_first_read_cannot_redirect_cleanup() {
+        let computer = Computer::new();
+        let own = computer.own("moving", "v1");
+        computer.deliver();
+        let outside = computer.profile.join("outside");
+        fs::create_dir(&outside).unwrap();
+        // Matching bytes ensure a second path-based digest alone cannot pass.
+        fs::write(outside.join("helper.txt"), "v1").unwrap();
+        fs::remove_dir_all(own).unwrap();
+        antigravity::AFTER_READ.set(Some(|path| {
+            if path.ends_with("scripts/helper.txt") {
+                let parent = path.parent().unwrap();
+                fs::rename(parent, parent.with_file_name("old-scripts")).unwrap();
+                std::os::unix::fs::symlink("../../../outside", parent).unwrap();
+            }
+        }));
+        computer.deliver();
+        antigravity::AFTER_READ.set(None);
+        assert_eq!(fs::read(outside.join("helper.txt")).unwrap(), b"v1");
+        assert!(computer.native("moving/scripts").is_symlink());
     }
 
     #[test]

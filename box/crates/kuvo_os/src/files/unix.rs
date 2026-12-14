@@ -546,7 +546,17 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
-    remove_after_check(anchor, relative, expected, idle, |_| Ok(()))
+    remove_after_check(anchor, relative, expected, idle, |_| Ok(true), |_| Ok(()))
+}
+
+/// Recheck the claimed file through its pinned parent before unlinking it.
+pub fn remove_verified_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    remove_after_check(anchor, relative, expected, |_, _| Ok(true), verify, |_| Ok(()))
 }
 
 fn remove_after_check(
@@ -554,6 +564,7 @@ fn remove_after_check(
     relative: &Path,
     expected: &super::FileStamp,
     idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
     before_unlink: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<bool> {
     use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags};
@@ -631,7 +642,11 @@ fn remove_after_check(
         {
             return Ok(false);
         }
-        let now = open(private.as_ref())?.metadata()?;
+        let claimed = open(private.as_ref())?;
+        if !verify(&claimed)? {
+            return Ok(false);
+        }
+        let now = claimed.metadata()?;
         if now.nlink() != 1 || stamp(&now) != stamp(&moved) {
             return Ok(false);
         }
@@ -747,6 +762,7 @@ fn download_folder_moved_during_idle_check_is_not_cleaned() {
             }
             Ok(true)
         },
+        |_| Ok(true),
         |_| Ok(()),
     );
     assert!(!matches!(result, Ok(true)));
@@ -768,6 +784,7 @@ fn download_directory_swap_after_check_preserves_both_files() -> io::Result<()> 
         name,
         &expected,
         |_, _| Ok(true),
+        |_| Ok(true),
         |private| {
             fs::rename(&folder, &outside)?;
             fs::create_dir(&folder)?;
@@ -804,6 +821,7 @@ fn download_parent_swap_preserving_the_downloads_inode_stops_removal() -> io::Re
             }
             Ok(true)
         },
+        |_| Ok(true),
         |_| Ok(()),
     )?;
     assert!(!result);

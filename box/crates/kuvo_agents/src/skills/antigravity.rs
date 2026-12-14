@@ -8,6 +8,11 @@ use std::path::Component;
 // successfully published here, never a listing of everything in the folder.
 const MANIFEST: &str = ".kuvo-delivered-files.json";
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static AFTER_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Manifest {
     version: u32,
@@ -96,13 +101,30 @@ impl Manifest {
             {
                 continue;
             }
-            let Ok(file) = read_file(&path, MAX_BYTES) else {
+            let Ok(handle) = kuvo_os::files::open_payload(&path) else {
                 continue;
             };
+            let stamp = kuvo_os::files::opened_file_stamp(&handle)?;
+            let Ok(file) = read_open_file(&handle, MAX_BYTES) else {
+                continue;
+            };
+            drop(handle);
+            #[cfg(test)]
+            if let Some(after_read) = AFTER_READ.get() {
+                after_read(&path);
+            }
             if digest(relative, &file) != *expected {
                 continue;
             }
-            fs::remove_file(&path)?;
+            // The first read can race an editor or a moved directory. Only
+            // unlink the same revision, verified again through the pinned parent.
+            let removed =
+                kuvo_os::files::remove_verified_file(folder, relative, &stamp, |current| {
+                    Ok(digest(relative, &read_open_file(current, MAX_BYTES)?) == *expected)
+                });
+            if !matches!(removed, Ok(true)) {
+                continue;
+            }
             // Only empty directories can go. A sibling, even a hidden one,
             // keeps the directory and all its parents in place.
             for dir in parent.ancestors().take_while(|dir| *dir != folder) {
