@@ -222,6 +222,7 @@ impl ProfileField {
 }
 
 struct FieldSave {
+    owner: Option<String>,
     text: String,
     generation: u64,
 }
@@ -756,6 +757,7 @@ impl BotsView {
 
     /// Works the page's items out again, from what it's drawn from now.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.discard_unavailable_saves(cx);
         self.sync_profile(cx);
         let items = match self.shown.clone() {
             Shown::Nothing => self.nothing_items(),
@@ -1404,6 +1406,7 @@ impl BotsView {
         }
         self.capture_profile(cx);
         let Some(id) = self.profile_shown.clone() else { return };
+        let owner = self.owner().map(|owner| owner.computer_key.clone());
         let Some(draft) = self.profiles.get_mut(&id) else { return };
         for &field in fields {
             let state = &mut draft[field as usize];
@@ -1426,7 +1429,9 @@ impl BotsView {
                 state.queued = None;
                 state.error = Some(FieldError { generation: state.generation, message: bot_words::NEEDS_NAME.into() });
             } else {
-                state.queued = Some(FieldSave { text: text.to_owned(), generation: state.generation });
+                state.queued = Some(FieldSave {
+                    text: text.to_owned(), generation: state.generation, owner: owner.clone(),
+                });
             }
         }
         self.draw_profile_fields(cx);
@@ -1434,7 +1439,37 @@ impl BotsView {
         cx.notify();
     }
 
+    // A save waiting behind another field belongs to the computer it was edited on.
+    // Drop it on disconnect, even if the first response arrives after a reconnect.
+    fn discard_unavailable_saves(&mut self, cx: &mut Context<Self>) {
+        let mut redraw = false;
+        let read_only = self.read_only();
+        for (id, fields) in &mut self.profiles {
+            for state in fields {
+                let Some(save) = &state.queued else { continue };
+                let Some(owner) = &save.owner else { continue };
+                if !(read_only && self.profile_shown.as_ref() == Some(id))
+                    && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
+                        &bot.id == id && &bot.computer_key == owner && !bot.unlisted && !bot.away && !bot.updating))
+                {
+                    continue;
+                }
+                if save.generation == state.generation {
+                    state.text = state.pending.as_ref().map(|sent| sent.text.clone())
+                        .or_else(|| state.saved.clone()).unwrap_or_default();
+                    state.clean_generation = state.generation;
+                    redraw |= self.profile_shown.as_ref() == Some(id);
+                }
+                state.queued = None;
+            }
+        }
+        if redraw {
+            self.draw_profile_fields(cx);
+        }
+    }
+
     fn drain_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.discard_unavailable_saves(cx);
         if self.change_pending(id) {
             return;
         }

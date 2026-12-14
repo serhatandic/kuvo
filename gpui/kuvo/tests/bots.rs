@@ -1270,7 +1270,7 @@ mod live {
     }
 
     #[gpui::test]
-    fn a_queued_profile_field_waits_when_the_owner_goes_offline(cx: &mut TestAppContext) {
+    fn a_queued_profile_field_is_dropped_when_the_owner_goes_offline(cx: &mut TestAppContext) {
         let local = StandIn::at(Replies::Never, NOW);
         let owner = local.peer_box("key_devbox").unwrap();
         local.move_bot("bot_docs", "devbox");
@@ -1289,6 +1289,12 @@ mod live {
         });
         cx.run_until_parked();
         assert!(!shown(cx, "bot-job-line"));
+        local.bot_computer_away("bot_docs", None);
+        page.update(cx, |page, cx| {
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
         assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
     }
