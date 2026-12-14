@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can add a computer over SSH even if it has Kuvo Code 0.7 sessions. Those sessions stay where they are.
+
 - Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
 - Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
 
