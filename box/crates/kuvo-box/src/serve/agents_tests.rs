@@ -16,12 +16,15 @@ use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, 
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
-struct FixtureFactory;
-struct Fixture;
+#[derive(Clone, Copy)]
+enum Fixture {
+    Accounts,
+    IdleCodex,
+}
 
-impl Factory for FixtureFactory {
+impl Factory for Fixture {
     fn create(&self, _: &Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
-        Ok(Arc::new(Fixture))
+        Ok(Arc::new(*self))
     }
 }
 
@@ -42,6 +45,35 @@ impl Adoption for Fixture {
 }
 
 impl Agent for Fixture {
+    fn plan_sign_in(&self) -> BoxFuture<'_, Option<kuvo_agents::roster::PlanSignIn>> {
+        Box::pin(async {
+            matches!(self, Self::IdleCodex).then(|| kuvo_agents::roster::PlanSignIn {
+                mark: "fixture".into(), identity: "fixture".into(), login: None,
+            })
+        })
+    }
+
+    fn read_plan_limits(
+        &self,
+        start: bool,
+    ) -> AdapterCall<'_, Option<kuvo_agents::session::DirectPlanReading>> {
+        use kuvo_agents::session::{DirectPlanReading, LimitWindow, PlanLimitReading};
+        Box::pin(async move {
+            // The app-server has idled out.
+            Ok((start && matches!(self, Self::IdleCodex)).then(|| {
+                let mut reading = DirectPlanReading::windows(PlanLimitReading {
+                    windows: vec![LimitWindow {
+                        id: "secondary".into(), used: 0.84, minutes: Some(10080),
+                        resets_at: None, model: None,
+                    }],
+                    sign_in: Some("fixture".into()),
+                });
+                reading.plan = Some("prolite".into());
+                reading
+            }))
+        })
+    }
+
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async {
             Ok(AccountStatus {
@@ -168,7 +200,7 @@ async fn agent_account_routes_keep_the_models_and_signup_on_their_own_account() 
         runtime.clone(),
         HashMap::from([(
             AgentKind::Codex,
-            Arc::new(FixtureFactory) as Arc<dyn Factory>,
+            Arc::new(Fixture::Accounts) as Arc<dyn Factory>,
         )]),
     )
     .await
@@ -257,7 +289,7 @@ async fn agent_account_routes_keep_an_oauth_attempt_on_its_provider() {
         runtime,
         HashMap::from([(
             AgentKind::Codex,
-            Arc::new(FixtureFactory) as Arc<dyn Factory>,
+            Arc::new(Fixture::Accounts) as Arc<dyn Factory>,
         )]),
     )
     .await
@@ -326,7 +358,7 @@ async fn each_agents_second_account_lists_its_own_models_beside_the_first() {
         let runtime = Runtime::for_home(&home);
         let (agents, failures) = ResidentAgents::start(
             runtime.clone(),
-            HashMap::from([(kind, Arc::new(FixtureFactory) as Arc<dyn Factory>)]),
+            HashMap::from([(kind, Arc::new(Fixture::Accounts) as Arc<dyn Factory>)]),
         )
         .await
         .unwrap();
@@ -348,4 +380,42 @@ async fn each_agents_second_account_lists_its_own_models_beside_the_first() {
         assert_eq!(catalog.accounts.len(), 2, "{kind:?}");
         assert_eq!(providers, [kind.provider(), second.as_str()], "{kind:?}");
     }
+}
+
+#[tokio::test]
+async fn usage_refreshes_idle_codex_before_the_week_goes_stale() {
+    use crate::serve::usage;
+    use kuvo_services::usage::{limits, readings::{IDLE_READ_MS, Source, Window}, settings};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let home = kuvo_store::home::Home::new(scratch.path().to_owned()).unwrap();
+    let (agents, failures) = ResidentAgents::start(
+        Runtime::for_home(&home),
+        HashMap::from([(AgentKind::Codex, Arc::new(Fixture::IdleCodex) as Arc<dyn Factory>)]),
+    ).await.unwrap();
+    assert!(failures.is_empty());
+    let setup = kuvo_setup::SetupRuntime::prepare(scratch.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let service = limits::Service::new(scratch.path().to_owned(),
+        settings::Service::new(scratch.path().to_owned(), setup.handle()),
+        Default::default(), "Fixture".into(), "fixture".into());
+    usage::confirm(&service, &agents).await;
+    let read = limits::now() - IDLE_READ_MS - 60_000;
+    service.observe(limits::Account {
+        provider: "codex-cli".into(), service: limits::Provider::Codex,
+        account: Some("default".into()), identity: Some(limits::Account::identity_of("fixture")),
+        sign_in: "fixture".into(), label: None, login: None, notice_card: None,
+    }, vec![Window {
+        id: "secondary".into(), minutes: Some(10080), used: 0.8, read,
+        source: Source::Turn, resets_at: None, model: None, name: None, amount: None,
+    }], read).unwrap();
+    assert_eq!(service.answer(limits::now())["data"]["rows"][0]["rings"]["long"]["state"], "fresh");
+
+    assert!(!usage::refresh(service.clone(), agents, None, false).await);
+    let row = &service.answer(read + 2 * IDLE_READ_MS)["data"]["rows"][0];
+    assert_eq!(row["rings"]["long"]["state"], "fresh", "{row}");
+    assert_eq!(row["windows"][0]["id"], "secondary");
+    assert_eq!(row["currentPlan"], "prolite");
+    assert_eq!(row["rings"]["long"]["used"], 0.84);
+    assert_eq!((row["card"]["left"].as_f64().unwrap() * 100.).round(), 16.);
 }
