@@ -2779,3 +2779,43 @@ fn missing_api_key_needs_a_current_offer_and_the_local_vault(cx: &mut TestAppCon
     assert!(bounds(cx, "ask-note").is_some());
     assert!(bounds(cx, "ask-key-value").is_none());
 }
+
+#[gpui::test]
+fn integration_open_cannot_be_transferred_to_the_next_server(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let link = |id| json!({"session":"ses_limits","kind":"elicitation","mode":"url","id":id,
+        "server":id,"message":"Sign in","title":id,"url":format!("https://{id}.example/login"),"dismiss":true});
+    stand_in.set_asks("ses_limits", vec![link("a"),link("b")]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    let at = bounds(cx, "integration-open").unwrap().center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    stand_in.set_asks("ses_limits", vec![link("b")]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_ne!(cx.opened_url().as_deref(), Some("https://b.example/login"));
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/b").is_empty());
+}
+
+#[gpui::test]
+fn integration_open_uses_the_validated_address_even_with_a_link_in_the_label(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let addresses = ["data:text/plain,bad","JaVaScRiPt:void(0)","һttps://example.test/","https://user:pass@example.test","hTtPs://а.example.test/login"];
+    stand_in.set_asks("ses_limits", addresses.iter().enumerate().map(|(i,url)| json!({
+        "session":"ses_limits","kind":"elicitation","mode":"url","id":format!("ask{i}"),
+        "server":"a","message":"[Open](data:text/plain,bad)","title":"[Sign in](https://other.test)","url":url,"dismiss":true
+    })).collect());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    for _ in 0..4 {
+        assert!(bounds(cx, "integration-open").is_none());
+        click(cx, "ask-dismiss");
+    }
+    click(cx, "integration-open");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://xn--80a.example.test/login"));
+}
