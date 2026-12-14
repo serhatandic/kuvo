@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo uses less bandwidth when computers reconnect or sit idle.
+
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
 - Kuvo uses less bandwidth while another computer is asleep or offline.
