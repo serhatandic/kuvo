@@ -1120,6 +1120,63 @@ test("Vault Settings forms never return values and edits keep the empty secret u
     assert.notEqual((await ask("PATCH",route,body,signed)).status,200);
   }
 });
+async function archiveAfterTurn(t) {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Archive");
+  const id = "ses_manualArchive";
+  box.agents.seed(id);
+  const ask = box.connect(await box.start().ready());
+  await box.agents.holdTurn(id);
+  await box.agents.finishTurn(id);
+  const archive = async () => {
+    const result = await ask("POST", `kuvo/sessions/${id}/archive`, { archived: true });
+    assert.equal(result.status, 200, result.text);
+    const { activity, updated } = kept(box, id).time;
+    assert.ok(updated > activity);
+  };
+  await archive();
+  const read = () => until(async () => {
+    const page = await ask("GET", "kuvo/settings/archived");
+    assert.equal(page.status, 200, page.text);
+    return item(page.json, "session-" + id) && page.json;
+  }, id);
+  return { box, id, ask, archive, read };
+}
+
+test("Archived Sessions can unarchive and delete a session archived by hand after a turn", async t => {
+  const { box, id, ask, archive, read } = await archiveAfterTurn(t);
+  const original = item(await read(), "session-" + id);
+  const restore = await perform(ask, "archived", original, "unarchive");
+  assert.equal(restore.status, 200, restore.text);
+  assert.equal(kept(box, id).metadata["kuvo.archived"], false);
+  await box.agents.holdTurn(id);
+  await box.agents.finishTurn(id);
+  await archive();
+  assert.equal((await perform(ask, "archived", original, "delete")).status, 409);
+  assert.equal(kept(box, id).id, id);
+  const remove = await perform(ask, "archived", item(await read(), "session-" + id), "delete");
+  assert.equal(remove.status, 200, remove.text);
+  assert.deepEqual(keptAll(box).map(s => s.id), []);
+});
+
+test("Archived Sessions refuses stale actions after a change that leaves last use alone", async t => {
+  const { box, id, ask, read } = await archiveAfterTurn(t);
+  const page = await read();
+  const before = kept(box, id).time;
+  const pin = await ask("POST", `kuvo/sessions/${id}/pin`, { pinned: true });
+  assert.equal(pin.status, 200, pin.text);
+  const after = kept(box, id).time;
+  assert.equal(after.activity, before.activity);
+  assert.ok(after.updated > before.updated);
+  const current = await read();
+  for (const action of ["delete", "unarchive", "delete-all"]) {
+    const at = item(page, action === "delete-all" ? action : "session-" + id);
+    assert.notEqual(item(current, at.id).revision, at.revision);
+    assert.equal((await perform(ask, "archived", at, action)).status, 409);
+    assert.equal(kept(box, id).metadata["kuvo.archived"], true);
+  }
+});
+
 test("Archived Sessions publishes owner menus and checks a remote change again on its computer", {timeout:90000}, async t => {
   const {computer,leases}=await bench(t,{agents:true});
   const main = await computer("Studio");
