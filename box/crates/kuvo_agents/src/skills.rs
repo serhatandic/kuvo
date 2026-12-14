@@ -285,31 +285,12 @@ fn read_files(folder: &Path) -> io::Result<Files> {
             {
                 visit(root, &path, depth + 1, total, files)?;
             } else if kind.is_file() {
-                let mut options = fs::OpenOptions::new();
-                kuvo_os::files::not_through_link(options.read(true));
-                let file = options.open(entry.path())?;
-                let metadata = file.metadata()?;
-                let len = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-                if !kuvo_store::skills::real_file(&metadata)
-                    || files.len() >= MAX_FILES
-                    || total.saturating_add(len) > MAX_BYTES
-                {
+                if files.len() >= MAX_FILES {
                     return Err(io::Error::other("Skill is too large to deliver."));
                 }
-                let mut bytes = Vec::with_capacity(len);
-                file.take((MAX_BYTES - *total + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                *total += bytes.len();
-                if *total > MAX_BYTES {
-                    return Err(io::Error::other("Skill is too large to deliver."));
-                }
-                files.insert(
-                    path,
-                    SkillFile {
-                        bytes,
-                        permissions: metadata.permissions(),
-                    },
-                );
+                let file = read_file(&entry.path(), MAX_BYTES - *total)?;
+                *total += file.bytes.len();
+                files.insert(path, file);
             } else {
                 return Err(io::Error::other("Skill contains a non-regular file."));
             }
@@ -321,7 +302,23 @@ fn read_files(folder: &Path) -> io::Result<Files> {
     Ok(result)
 }
 
-fn fingerprint(files: &Files) -> String {
+fn read_file(path: &Path, limit: usize) -> io::Result<SkillFile> {
+    let mut options = fs::OpenOptions::new();
+    kuvo_os::files::not_through_link(options.read(true));
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !kuvo_store::skills::real_file(&metadata) || metadata.len() > limit as u64 {
+        return Err(io::Error::other("Skill is too large to deliver."));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("Skill is too large to deliver."));
+    }
+    Ok(SkillFile { bytes, permissions: metadata.permissions() })
+}
+
+fn fingerprint<'a>(files: impl IntoIterator<Item = (&'a PathBuf, &'a SkillFile)>) -> String {
     let mut hash = Sha256::new();
     for (path, file) in files {
         let name = path.to_string_lossy();
@@ -349,13 +346,17 @@ fn write_files(folder: &Path, files: &Files) -> io::Result<()> {
 }
 
 fn write_skill(folder: &Path, skill: &Skill) -> io::Result<()> {
+    write_files(folder, &checked_files(skill)?)
+}
+
+fn checked_files(skill: &Skill) -> io::Result<Files> {
     let files = read_files(&skill.folder)?;
     if fingerprint(&files) != skill.stamp {
         return Err(io::Error::other(
             "A skill changed while it was being delivered.",
         ));
     }
-    write_files(folder, &files)
+    Ok(files)
 }
 
 impl SkillSet {
@@ -471,14 +472,9 @@ impl SkillSet {
         Ok((root, disabled))
     }
 
-    /// Antigravity reads the managed profile's config/skills. Only generated
-    /// copies with an ownership marker belong to us. An older bridge's `.kuvo-code`
-    /// there also lists folders it found and left, so it never says whose a folder
-    /// is, whatever is in it: neither is read, marked, moved or removed. The profile is shared by
-    /// concurrent conversations: project only the computer-wide switch, never
-    /// remove another conversation’s skills because a turn restricts its own tools.
-    /// Even after an interrupted
-    /// publication or edits to those copies. Native entries are left alone.
+    /// The profile is shared by concurrent conversations. Project only the
+    /// computer-wide switch. The older bridge's .kuvo-code list includes
+    /// native folders too, so it cannot establish ownership.
     pub(crate) fn antigravity(&self, home: &Home, profile: &Path) -> io::Result<String> {
         let folder = profile.join("config/skills");
         if self.global_enabled.is_empty() && !folder.exists() {
@@ -501,33 +497,31 @@ impl SkillSet {
             // delivery folder if the native profile already uses the name.
             let mut name = skill.delivery_name.clone();
             let mut suffix = 2;
-            while wanted.contains_key(&name)
-                || (folder.join(&name).symlink_metadata().is_ok()
-                    && generated_stamp(&folder.join(&name)).is_none())
-            {
+            let previous = loop {
+                if !wanted.contains_key(&name) {
+                    let target = folder.join(&name);
+                    match target.symlink_metadata() {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => break None,
+                        Err(e) => return Err(e),
+                        Ok(_) => {
+                            if let Some(copy) = antigravity::Manifest::load(&target) {
+                                break Some(copy);
+                            }
+                        }
+                    }
+                }
                 name = format!("{}-kuvo-{suffix}", skill.delivery_name);
                 suffix += 1;
-            }
-            let target = folder.join(&name);
-            if generated_stamp(&target).as_deref() != Some(&skill.stamp) {
-                let staging = tempfile::Builder::new()
-                    .prefix(".kuvo-skill-")
-                    .tempdir_in(&folder)?;
-                files::write_new(&staging.path().join(COPY_MARKER), skill.stamp.as_bytes())?;
-                write_skill(staging.path(), skill)?;
-                if generated_stamp(&target).is_some() {
-                    fs::remove_dir_all(&target)?;
-                }
-                fs::rename(staging.path(), &target)?;
-            }
+            };
+            antigravity::deliver(&folder, &name, skill, previous)?;
             wanted.insert(name, skill.stamp.clone());
         }
         for child in fs::read_dir(&folder)? {
             let child = child?;
             if !wanted.contains_key(&child.file_name().to_string_lossy().into_owned())
-                && generated_stamp(&child.path()).is_some()
+                && let Some(copy) = antigravity::Manifest::load(&child.path())
             {
-                fs::remove_dir_all(child.path())?;
+                copy.remove(&child.path())?;
             }
         }
         if wanted.is_empty() {
@@ -536,6 +530,8 @@ impl SkillSet {
         Ok(hex::encode(Sha256::digest(serde_json::to_vec(&wanted)?)))
     }
 }
+
+mod antigravity;
 
 const COPY_MARKER: &str = ".kuvo-delivered-skill";
 fn generated_stamp(path: &Path) -> Option<String> {
@@ -1024,6 +1020,78 @@ mod antigravity_tests {
             date(&native.join(file), restored);
         }
         computer.keeps("pdf");
+    }
+
+    #[test]
+    fn added_and_edited_files_survive_skill_updates_and_removal() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        fs::write(copy.join(".local"), [1]).unwrap();
+        fs::write(copy.join("scripts/mine"), [2]).unwrap();
+        fs::write(copy.join("scripts/helper.txt"), [3]).unwrap();
+        let mut expected = tree(&copy);
+        expected.retain(|path, _| path.starts_with("scripts") || path == Path::new(".local"));
+        // A later version starts shipping a file with the same name.
+        fs::write(own.join("scripts/mine"), [4]).unwrap();
+        for version in ["v2", "v3"] {
+            computer.own("notes", version);
+            computer.deliver();
+            computer.deliver();
+            assert_eq!(text(&copy), words("notes", version));
+            let actual = tree(&copy);
+            for (path, bytes) in &expected {
+                assert_eq!(actual.get(path), Some(bytes));
+            }
+        }
+        fs::remove_dir_all(own).unwrap();
+        computer.deliver();
+        computer.deliver();
+        assert_eq!(tree(&copy), expected);
+    }
+
+    #[test]
+    fn only_verified_files_are_cleaned_up_from_older_marked_copies() {
+        let computer = Computer::new();
+        for name in ["clean", "edited", "hidden"] {
+            let own = computer.own(name, "v1");
+            let copy = computer.native(name);
+            put(&copy, name, "v1");
+            let stamp = fingerprint(&read_files(&own).unwrap());
+            fs::write(copy.join(COPY_MARKER), stamp).unwrap();
+            fs::remove_dir_all(own).unwrap();
+        }
+        fs::write(computer.native("edited/SKILL.md"), [5]).unwrap();
+        fs::write(computer.native("hidden/.local"), [6]).unwrap();
+        computer.deliver();
+        assert!(!computer.native("clean").exists());
+        assert_eq!(fs::read(computer.native("edited/SKILL.md")).unwrap(), [5]);
+        assert_eq!(fs::read(computer.native("hidden/.local")).unwrap(), [6]);
+        assert!(!computer.native("hidden/SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_marker_and_a_link_in_a_delivered_skill_stay() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        let other = computer.native("notes-backup");
+        put(&other, "notes", "v1");
+        fs::copy(copy.join(COPY_MARKER), other.join(COPY_MARKER)).unwrap();
+        let before = tree(&other);
+        fs::remove_dir_all(copy.join("scripts")).unwrap();
+        std::os::unix::fs::symlink(other.join("scripts"), copy.join("scripts")).unwrap();
+        computer.own("notes", "v2");
+        computer.deliver();
+        assert_eq!(tree(&other), before);
+        assert_eq!(text(&copy), words("notes", "v2"));
+        fs::remove_dir_all(own).unwrap();
+        computer.deliver();
+        assert_eq!(tree(&other), before);
+        assert_eq!(fs::read_link(copy.join("scripts")).unwrap(), other.join("scripts"));
     }
 
     #[test]
