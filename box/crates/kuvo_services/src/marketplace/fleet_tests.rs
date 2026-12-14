@@ -3148,6 +3148,19 @@ async fn marketplace_vault_header() {
         let dispatch = routes.build(LineTiming::default());
         let count = provider.calls.lock().unwrap().len();
         let path = format!("kuvo/vault/items/{}", checked["suggestedKey"]["id"].as_str().unwrap());
+        let (status, shown) = ask_at(&a, http::Method::GET, &format!("{path}/values"), None).await;
+        assert_eq!(status, 200);
+        assert!(shown["values"]["value"] == secret);
+        for caller in [
+            Caller::Local(Transport::Ssh { internal: false }),
+            Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: true }),
+            Caller::Paired { transport: Transport::Relay, pairing: Pairing::verified([2;32], "paired".into(), "Paired".into(), true, || true) },
+        ] {
+            let req = DispatchRequest { method: http::Method::GET, path: format!("{path}/values"),
+                headers: Default::default(), caller, body: Bytes::new() };
+            let reply = dispatch.dispatch(req, tokio_util::sync::CancellationToken::new()).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        }
         for caller in [
             Caller::Local(Transport::Http { origin: LocalOrigin::Direct, internal: false }),
             Caller::Paired { transport: Transport::Relay, pairing: Pairing::verified([1;32], "old".into(), "Old".into(), true, || false) },
@@ -3272,7 +3285,7 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
     let path = format!("kuvo/vault/items/{id}/values");
     let (status, shown) = ask_at(&b, http::Method::GET, &path, None).await;
     assert_eq!(status, 200);
-    assert!(!shown.to_string().contains(key));
+    assert!(shown["values"]["value"] == key);
     b_relay.stop().await;
     a_relay.stop().await;
     server.abort();

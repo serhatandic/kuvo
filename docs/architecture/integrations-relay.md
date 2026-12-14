@@ -107,8 +107,8 @@ Only add services you trust. The service receives the key during the connection 
 on each request. Kuvo checks initialize and tools/list before saving a new key. The Vault
 keeps the value and distributes encrypted copies according to the item's location settings.
 A key that bots can read in commands needs a fresh replacement. Linked keys stay unavailable
-to commands even after removal of the integration. The Vault's local Show route omits
-the linked value. You can still replace it and view other fields on the same item.
+to commands even after removal of the integration. You can still reveal the key in the
+unlocked Vault on a computer that keeps a copy.
 Removing the integration on one computer keeps its approval. Add on This Computer
 restores access using that computer's current copy.
 

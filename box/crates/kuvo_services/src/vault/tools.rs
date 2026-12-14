@@ -564,6 +564,26 @@ mod tests {
         told.replace(id, "<id>")
     }
 
+    #[tokio::test]
+    async fn marketplace_vault_header_is_hidden_from_agent_and_bot_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let item = add(&resident, json!({
+            "kind":"key", "name":"Fixture integration", "sites":["fixture.example.test"],
+            "integrationApproval":"a".repeat(64), "values":{"value":TOKEN}
+        }), Some(&[]));
+        for caller in [scout(), Identity { bot: None, ..scout() }] {
+            let list = resident.list_tool(&caller).await.unwrap();
+            assert!(!list.text.contains(&item.name) && !list.text.contains(TOKEN));
+            for name in [item.id.clone(), format!("{}.value", item.name)] {
+                let args = json!({"command":"true","why":"fixture","variables":{"KEY":name}});
+                let result = resident.run_tool(&caller, args.as_object().unwrap(), &CancellationToken::new()).await;
+                assert_eq!(result.err().map(|e| e.status), Some(404));
+            }
+        }
+    }
+
     /// A bot that puts a value it may use into its request: shown as dots, a plain short password
     /// as much as a token, before the request is kept, shown or noticed.
     #[tokio::test(flavor = "multi_thread")]
