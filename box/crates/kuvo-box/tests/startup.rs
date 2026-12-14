@@ -1,5 +1,6 @@
-//! A real resident answers health requests even while an old Work Queue waits for its writer.
-//! The queue's actual files and lock are used; only the resident's home is disposable.
+//! A real resident answers health requests even while an old Work Queue waits for its writer, or
+//! while a deleted conversation's files are still being swept. The actual files and lock are
+//! used; only the resident's home is disposable.
 
 mod support;
 
@@ -23,13 +24,17 @@ impl Drop for Running {
 }
 
 fn answer(record: &Value, path: &str) -> (u16, Value) {
+    request(record, "GET", path, "")
+}
+
+fn request(record: &Value, method: &str, path: &str, body: &str) -> (u16, Value) {
     let port = record["port"].as_u64().unwrap() as u16;
     let token = STANDARD.encode(format!("opencode:{}", record["password"].as_str().unwrap()));
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(60)))
         .unwrap();
-    write!(socket, "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\n\r\n").unwrap();
+    write!(socket, "{method} /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     let mut reply = String::new();
     socket.read_to_string(&mut reply).unwrap();
     let (head, body) = reply.split_once("\r\n\r\n").unwrap();
@@ -46,8 +51,12 @@ fn put(home: &Path, name: &str, value: Value) {
 }
 
 fn start(home: &Path, user: &Path) -> (Running, Value) {
+    let mut command = support::box_command_with(home, user);
+    if home.join("run/sweep.pipe").exists() {
+        command.env("KUVO_TEST_HOLD_SWEEP", "1");
+    }
     let mut process = Running(
-        support::box_command_with(home, user)
+        command
             .arg("serve")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -61,14 +70,179 @@ fn start(home: &Path, user: &Path) -> (Running, Value) {
         let _ = report.send(BufReader::new(out).read_line(&mut line).map(|_| line));
     });
     let line = ready
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the resident must answer independently of the queue lock")
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the resident must answer before its slower start-up work is done")
         .unwrap();
     assert!(!line.is_empty(), "the resident exited before answering");
     let record: Value =
         serde_json::from_slice(&fs::read(home.join("run/serve.json")).unwrap()).unwrap();
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     (process, record)
+}
+
+#[cfg(all(unix, debug_assertions))]
+fn hold_reader(pipe: std::path::PathBuf) -> fs::File {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(fs::OpenOptions::new().write(true).open(pipe));
+    });
+    receive
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap()
+        .unwrap()
+}
+
+/// Hold the inventory open until a real health request returns, then verify cleanup runs.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn health_answers_before_attachments_are_swept() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    fs::create_dir_all(home.join("run")).unwrap();
+    let pipe = home.join("run/sweep.pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // A conversation can also contain a pasted reference without branch lineage.
+    let copied = home.join("attachments/ses_copied/copy/notes.txt");
+    fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    fs::write(&copied, b"linked").unwrap();
+    put(&home, "agents/sessions/ses_other/session.json", json!({"id":"ses_other"}));
+    put(&home, "agents/sessions/ses_other/messages.json",
+        json!([{"id":"msg_link","type":"user","text":copied}]));
+    let orphan = home.join("attachments/ses_deleted");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("picture.png"), b"png").unwrap();
+
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let writer = hold_reader(pipe);
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    assert!(orphan.exists());
+
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the attachments were never swept"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(copied).unwrap(), b"linked");
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+}
+
+/// The only surviving copy of a deleted parent's attachment reference moves from a
+/// branch to a new branch as the user branches and edits the first conversation.
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn a_branch_made_during_startup_keeps_its_inherited_attachment() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let chat = home.join("chats/chat_1");
+    fs::create_dir_all(&chat).unwrap();
+    put(&home, "folder-version.json", json!({"version":23}));
+    let fifo = |name: &str| {
+        let path = home.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        path
+    };
+    let start_pipe = fifo("run/sweep.pipe");
+    let file = home.join("attachments/ses_parent/copy/notes.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"kept").unwrap();
+    // A later orphan lets us observe completion even when the inherited file survives.
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    put(
+        &home,
+        "agents/sessions/ses_source/session.json",
+        json!({
+            "id":"ses_source","projectID":"fixture","agent":"build","location":{"directory":chat},
+            "model":{"providerID":"opencode","id":"fixture"},"time":{"created":1,"updated":1},
+            "metadata":{"kuvo":{"branchedFrom":"ses_parent"}}
+        }),
+    );
+    let store = kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions"));
+    assert!(store.write_messages("ses_source", vec![
+        json!({"id":"msg_first","type":"user","text":"Earlier","time":{"created":1}}),
+        json!({"id":"msg_file","type":"user","text":"Read","metadata":{"kuvo":{"parts":{"words":"Read","paths":[file]}}},"time":{"created":2}}),
+        json!({"id":"msg_last","type":"user","text":"Later","time":{"created":3}}),
+        json!({"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":4}}),
+    ]).await.unwrap());
+
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let start_writer = hold_reader(start_pipe);
+    // Pause the first transcript read after the inventory, before ses_source is read.
+    put(
+        &home,
+        "agents/sessions/ses_aaa/session.json",
+        json!({
+            "id":"ses_aaa","metadata":{"kuvo":{"branchedFrom":"ses_missing"}}
+        }),
+    );
+    let gate = fifo("agents/sessions/ses_aaa/messages.json");
+    drop(start_writer);
+    let mut reader = hold_reader(gate.clone());
+    fs::remove_file(&gate).unwrap();
+    fs::write(&gate, b"[]").unwrap();
+
+    let (status, copy) = request(
+        &record,
+        "POST",
+        "kuvo/agents/api/kuvo/branch/ses_source",
+        &json!({"before":"msg_last"}).to_string(),
+    );
+    assert_eq!(status, 200, "{copy}");
+    let branch = copy["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        copy["data"]["metadata"]["kuvo"]["branchedFrom"],
+        "ses_source"
+    );
+    let (status, edit) = request(
+        &record,
+        "POST",
+        "kuvo/agents/api/session/ses_source/edit-resend",
+        &json!({"messageID":"msg_first","id":"msg_replace","text":"Replacement"}).to_string(),
+    );
+    assert_eq!(status, 200, "{edit}");
+    assert_eq!(edit["data"]["id"], "msg_replace");
+    assert!(
+        !store
+            .retention_transcript("ses_source")
+            .await
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "msg_file")
+    );
+
+    reader.write_all(b"[]").unwrap();
+    drop(reader);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let rows = store.retention_transcript(branch).await.unwrap().unwrap();
+    assert_eq!(rows[1]["id"], "msg_file");
+    assert_eq!(
+        rows[1]["metadata"]["kuvo"]["parts"]["paths"][0],
+        json!(file)
+    );
+    assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
 }
 
 #[test]
@@ -303,4 +477,128 @@ fn a_future_item_is_not_mistaken_for_an_empty_queue() {
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 409);
     assert_eq!(fs::read(home.join(relative)).unwrap(), original);
+}
+
+/// Someone reuses an inherited file in a stopped conversation, then edits the
+/// source branch back past the message that first showed it.
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn a_file_queued_during_startup_survives_an_edit_of_the_source_branch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let chat = home.join("chats/chat_1");
+    fs::create_dir_all(&chat).unwrap();
+    put(&home, "folder-version.json", json!({"version":23}));
+    let pipe = home.join("run/sweep.pipe");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let file = home.join("attachments/ses_parent/copy/notes.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"kept").unwrap();
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    for (id, metadata) in [
+        ("ses_source", json!({"kuvo":{"branchedFrom":"ses_parent"}})),
+        ("ses_target", json!({})),
+    ] {
+        put(
+            &home,
+            &format!("agents/sessions/{id}/session.json"),
+            json!({
+                "id":id,"projectID":"fixture","agent":"build","location":{"directory":chat},
+                "model":{"providerID":"opencode","id":"fixture"},"time":{"created":1,"updated":1},
+                "metadata":metadata
+            }),
+        );
+    }
+    let store = kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions"));
+    let rows = vec![
+        json!({"id":"msg_first","type":"user","text":"Earlier","time":{"created":1}}),
+        json!({"id":"msg_file","type":"user","text":"Read","metadata":{"kuvo":{"parts":{"words":"Read","paths":[file]}}},"time":{"created":2}}),
+        json!({"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":3}}),
+    ];
+    assert!(store.write_messages("ses_source", rows).await.unwrap());
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let sweep = hold_reader(pipe);
+    let post = |path, body: Value| {
+        let (status, data) = request(&record, "POST", path, &body.to_string());
+        assert_eq!(status, 200, "{data}");
+        data
+    };
+    post("kuvo/sessions/ses_target/stop", json!({}));
+    let uri = format!("file://{}", file.display());
+    let queued = post(
+        "kuvo/sessions/ses_target/send",
+        json!({
+            "id":"msg_waiting","words":"Read this","delivery":"queue",
+            "files":[{"name":"notes.txt","uri":uri}]
+        }),
+    );
+    assert_eq!(queued["waits"], true);
+    let edit = post(
+        "kuvo/agents/api/session/ses_source/edit-resend",
+        json!({"messageID":"msg_first","id":"msg_replace","text":"Replacement"}),
+    );
+    assert_eq!(edit["data"]["id"], "msg_replace");
+    assert!(file.is_file());
+    drop(sweep);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let (status, queue) = answer(&record, "kuvo/sessions/ses_target/queue");
+    assert_eq!(status, 200);
+    assert_eq!(queue["waiting"][0]["id"], "msg_waiting");
+    let prompt: Value =
+        serde_json::from_slice(&fs::read(home.join("run/waiting/msg_waiting.json")).unwrap())
+            .unwrap();
+    assert_eq!(prompt["files"][0]["uri"], uri);
+    assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_messages() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    let pipe = home.join("run/sweep.pipe");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (_process, _record) = start(&home, &scratch.path().join("user"));
+    let writer = hold_reader(pipe);
+    put(&home, "agents/sessions/ses_target/session.json", json!({"id":"ses_target"}));
+    let keep = |id: &str| {
+        let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, id).unwrap();
+        json!({"uri":format!("file://{}",path.display()),"name":"file.txt"})
+    };
+    put(&home, "run/draft-receipts/pending.json",
+        json!({"draft":{"message":{"files":[keep("draft")]}},"outcome":null}));
+    put(&home, "agents/sessions/ses_target/agent.json",
+        json!({"inbox":[{"id":"msg_held","files":[keep("held")]}],"inboxHeld":["msg_held"]}));
+    put(&home, "run/owned-data/outbox/forward.json",
+        json!({"queuedMessage":{"body":{"message":{"files":[keep("forwarded")]}}}}));
+    put(&home, "run/waiting/msg_revision.2.json", json!({"files":[keep("revision")]}));
+    put(&home, "run/prompt-receipts/answered.json",
+        json!({"request":{"prompt":{"files":[keep("zdone")]}},"answer":{"delivered":true}}));
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while home.join("attachments/ses_zdone").exists() {
+        assert!(Instant::now() < deadline, "completed receipt prevented cleanup");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for id in ["draft","held","forwarded","revision"] {
+        let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
+        assert_eq!(fs::read_to_string(path).unwrap(), id);
+    }
 }

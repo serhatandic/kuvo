@@ -92,7 +92,7 @@ pub use agent_sessions::{
     HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
-pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
+pub use attachment_retention::{AttachmentRead, AttachmentSource};
 pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,

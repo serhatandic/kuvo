@@ -205,7 +205,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         library_limit: 5 * 1024 * 1024 * 1024,
     });
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
-    let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), updated: json!(1_794_665_520_000_u64), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
+    let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), was: json!({"updated":1_794_665_520_000_u64,"archived":true}), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
     let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
     let archived = archived::page(&groups, Some(&json!({ "title": "Delete 1 archived session?", "message": "Its conversation goes from this Mac, for good.", "label": "Delete" })));
     vec![(described("git"), git), (described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]

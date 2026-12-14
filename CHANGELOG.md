@@ -8,6 +8,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
 
+- Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
+- Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.
@@ -36,6 +38,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
+- A new usage reading from a turn stays current if the next account check fails.
+- Files attached to waiting messages and pending drafts survive cleanup even after you edit them out of the original conversation.
+- Branching a conversation and editing the original during startup keeps the new branch’s attachments intact.
+- A computer with many conversations answers sooner after a restart or update: files left by deleted conversations are cleared after it starts answering, not before.
+- Agents get the Work Queue in shorter pages and can open any item for details.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
 - When one computer prepares an update, your other computers check for it right away.

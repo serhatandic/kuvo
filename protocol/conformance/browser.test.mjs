@@ -580,6 +580,35 @@ test("relay browser pictures keep their size and frame limit alongside a local v
   }
 });
 
+test("browser_text keeps the last row of a long page in the result file", { timeout: 90000, skip: !chromeBuild }, async t => {
+  const { computer } = await bench(t);
+  const fs = await import("node:fs");
+  const { pathToFileURL } = await import("node:url");
+  const { write } = await import("./adapter.mjs");
+  const box = await computer("Chrome");
+  const work = path.join(box.home, "work");
+  const file = path.join(work, "rows.html");
+  const rows = Array.from({ length: 1200 }, (_, i) => `project-${i} 2026-12-14 account-${i}`).join("\n");
+  write(file, `<!doctype html><pre>${rows}</pre>`);
+  conversation(box, { id: "ses_browser", title: "Browser", directory: work });
+  fs.mkdirSync(path.join(box.home, "browser"), { recursive: true });
+  fs.symlinkSync(fs.realpathSync(chromeBuild), path.join(box.home, "browser", "current"), "junction");
+  const ask = box.connect(await box.start().ready());
+  assert.equal((await ask("GET", "kuvo/info")).status, 200);
+  const mcp = await browserMcp(box);
+  try {
+    said(await mcp.call("browser_navigate", { url: pathToFileURL(file).href }));
+    const text = said(await mcp.call("browser_text"));
+    assert.ok(Buffer.byteLength(text) < 6000, Buffer.byteLength(text));
+    const saved = text.split("\n").at(-1);
+    assert.ok(path.isAbsolute(saved));
+    t.diagnostic(`browser_text returned ${Buffer.byteLength(text)} bytes for ${fs.statSync(saved).size} bytes on disk`);
+    assert.equal(fs.readFileSync(saved, "utf8").trim(), rows);
+  } finally {
+    await mcp.close();
+  }
+});
+
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t);const fs=await import("node:fs");const {write,until}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);
@@ -1651,6 +1680,75 @@ function downloadStorage(ask,until) {
   },"Storage did not count both verified files");
   return {row,remove,ready};
 }
+
+test("Browser downloads distinguish Chrome's empty reservation from a replaced payload",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs");
+  const tabs=await watchTabs(record);
+  const file=name=>path.join(box.home,"browser","downloads",name);
+  const tell=(method,params)=>chrome.step("tell",{method,params});
+  try {
+    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    // Chrome's events arrive in order. Wait for the next frame event to
+    // reach the viewer before changing the file the box just observed.
+    const progress=async(guid,loading)=>{
+      await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:4});
+      await chrome.step("tell",{id,method:loading?"Page.frameStartedLoading":"Page.frameStoppedLoading",params:{frameId:id}});
+      await tabs.told(f=>tabs.page(f,id)?.loading===loading);
+    };
+    for(const [i,kind] of ["reserve","replace","newer","grew","late"].entries()){
+      const guid="12345678-1234-4123-8123-12345678900"+i;
+      const partial=file(guid+".crdownload"),name=kind+".txt";
+      await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
+      if(kind!=="newer")fs.writeFileSync(file("incoming"),"data");
+      fs.writeFileSync(partial,kind==="replace"?"mine":"");
+      await progress(guid,true);
+      if(kind==="newer")fs.writeFileSync(file("incoming"),"data");
+      if(kind==="grew")fs.appendFileSync(partial,"mine");
+      if(kind==="late")await progress(guid,false);
+      fs.renameSync(file("incoming"),partial);
+      if(kind!=="late")await progress(guid,false);
+      fs.renameSync(partial,file(guid));
+      await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
+      const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+      const kept=kind==="reserve";
+      assert.equal(event.method,kept?"Kuvo.downloaded":"Kuvo.downloadFailed");
+      assert.equal(fs.readFileSync(file(kept?name:guid),"utf8"),"data");
+      assert.equal(fs.existsSync(file(kept?guid:name)),false);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(box.home,"browser","completed-downloads-v1.json"))).length,1);
+  } finally {await tabs.close();}
+});
+
+test("Browser downloads keep each small Chrome file under the name reported to the viewer",{
+  timeout:90000,skip:!chromeBuild,
+},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs");
+  const {write}=await import("./adapter.mjs");
+  const box=await computer("Chrome");
+  const browser=path.join(box.home,"browser"),folder=path.join(browser,"downloads");
+  write(path.join(folder,"example.txt"),"existing");
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(browser,"current"),"junction");
+  const record=await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  const url=await webPage(t);
+  const tabs=await watchTabs(record);
+  try {
+    const {targetId}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    for(let i=2;i<=9;i++){
+      await tabs.ask("Kuvo.go",{targetId,input:url+"/download"});
+      const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+      assert.equal(event.method,"Kuvo.downloaded");
+      const name="example "+i+".txt";
+      assert.equal(event.params.name,name);
+      assert.equal(event.params.path,path.join(folder,name));
+      assert.equal(fs.readFileSync(event.params.path,"utf8"),"local download");
+    }
+    assert.equal(fs.readFileSync(path.join(folder,"example.txt"),"utf8"),"existing");
+    assert.equal(fs.readdirSync(folder).length,9);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(browser,"completed-downloads-v1.json"))).length,8);
+  } finally {await tabs.close();}
+});
 
 test("Browser downloads verify a real Chrome completion and remove only that file",{
   timeout:60000,skip:!chromeBuild,
@@ -2910,31 +3008,35 @@ test("two viewers send input only to their own page and stopping revokes input",
   } finally {await second.close();await first.close();}
 });
 
-test("browser_text keeps the last row of a long page in the result file", { timeout: 90000, skip: !chromeBuild }, async t => {
-  const { computer } = await bench(t);
-  const fs = await import("node:fs");
-  const { pathToFileURL } = await import("node:url");
-  const { write } = await import("./adapter.mjs");
-  const box = await computer("Chrome");
-  const work = path.join(box.home, "work");
-  const file = path.join(work, "rows.html");
-  const rows = Array.from({ length: 1200 }, (_, i) => `project-${i} 2026-12-14 account-${i}`).join("\n");
-  write(file, `<!doctype html><pre>${rows}</pre>`);
-  conversation(box, { id: "ses_browser", title: "Browser", directory: work });
-  fs.mkdirSync(path.join(box.home, "browser"), { recursive: true });
-  fs.symlinkSync(fs.realpathSync(chromeBuild), path.join(box.home, "browser", "current"), "junction");
-  const ask = box.connect(await box.start().ready());
-  assert.equal((await ask("GET", "kuvo/info")).status, 200);
-  const mcp = await browserMcp(box);
+for (const kind of ["existing-guid","empty-swap","symlink","swap-after-progress"]) test("reservation probe "+kind,tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs");
+  const tabs=await watchTabs(record);
+  const file=name=>path.join(box.home,"browser","downloads",name);
+  const tell=(method,params)=>chrome.step("tell",{method,params});
   try {
-    said(await mcp.call("browser_navigate", { url: pathToFileURL(file).href }));
-    const text = said(await mcp.call("browser_text"));
-    assert.ok(Buffer.byteLength(text) < 6000, Buffer.byteLength(text));
-    const saved = text.split("\n").at(-1);
-    assert.ok(path.isAbsolute(saved));
-    t.diagnostic(`browser_text returned ${Buffer.byteLength(text)} bytes for ${fs.statSync(saved).size} bytes on disk`);
-    assert.equal(fs.readFileSync(saved, "utf8").trim(), rows);
-  } finally {
-    await mcp.close();
-  }
+    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    const guid="12345678-1234-4123-8123-123456789006", name="probe.txt", partial=file(guid+".crdownload");
+    const progress=async(loading,receivedBytes)=>{
+      await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes});
+      await chrome.step("tell",{id,method:loading?"Page.frameStartedLoading":"Page.frameStoppedLoading",params:{frameId:id}});
+      await tabs.told(f=>tabs.page(f,id)?.loading===loading);
+    };
+    const candidate=kind==="existing-guid"?file(guid):file("candidate");
+    fs.writeFileSync(candidate,kind==="empty-swap"?"":"mine");
+    await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
+    fs.writeFileSync(partial,"");
+    await progress(true,0);
+    if(kind==="existing-guid") fs.unlinkSync(partial);
+    else if(kind==="symlink"){fs.unlinkSync(partial);fs.symlinkSync(candidate,partial);}
+    else fs.renameSync(candidate,partial);
+    await progress(false,kind==="empty-swap"?0:4);
+    if(kind==="empty-swap")fs.appendFileSync(partial,"mine");
+    if(kind==="swap-after-progress"){fs.writeFileSync(file("replacement"),"swap");fs.renameSync(file("replacement"),partial);await progress(true,4);}
+    if(kind!=="existing-guid")fs.renameSync(partial,file(guid));
+    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
+    await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+    const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
+    assert.deepEqual({guid:fs.existsSync(file(guid)),named:fs.existsSync(file(name)),receipts:fs.existsSync(ledger)?JSON.parse(fs.readFileSync(ledger)).length:0},{guid:true,named:false,receipts:0});
+  } finally {await tabs.close();}
 });

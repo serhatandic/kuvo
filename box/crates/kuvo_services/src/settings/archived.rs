@@ -13,6 +13,18 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
             "Some sessions can't be read right now. Try again in a moment.",
         ));
     }
+    let archived_groups = list["archivedGroups"].as_array().into_iter().flatten();
+    let ids: Vec<_> = archived_groups.clone()
+        .flat_map(|group| group["sessions"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    // The list's updated is last use. Only the deletion reading has the revision
+    // checked by both actions, including changes made after the last turn.
+    let all = if ids.is_empty() {
+        None
+    } else {
+        Some(ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids, "each": true}))).await?)
+    };
     let zone = ctx
         .settings
         .setup
@@ -20,9 +32,12 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
         .and_then(|(name, _)| jiff::tz::TimeZone::get(&name).ok())
         .unwrap_or_else(jiff::tz::TimeZone::system);
     let mut groups = Vec::new();
-    for group in list["archivedGroups"].as_array().into_iter().flatten() {
+    for group in archived_groups {
         let mut sessions = Vec::new();
         for id in group["sessions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let was = all.as_ref().map(|all| &all["each"][id]["was"])
+                .filter(|was| was["archived"] == true)
+                .ok_or_else(|| refused(StatusCode::CONFLICT, CHANGED_SINCE))?;
             let facts = &list["sessions"][id];
             let menu = ctx.ask(Method::GET, &format!("kuvo/sessions/{}/actions", encoded(id)), None).await?;
             let when = facts["updated"]
@@ -30,7 +45,7 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
                 .and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
                 .map(|at| at.to_zoned(zone.clone()).strftime(archived::WHEN).to_string())
                 .unwrap_or_default();
-            sessions.push(archived::Session { id: id.to_owned(), title: facts["title"].as_str().map(str::to_owned), updated: facts["updated"].clone(), when, menu });
+            sessions.push(archived::Session { id: id.to_owned(), title: facts["title"].as_str().map(str::to_owned), was: was.clone(), when, menu });
         }
         groups.push(archived::Group {
             kind: group["kind"].as_str().unwrap_or_default().to_owned(),
@@ -39,8 +54,6 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
             sessions,
         });
     }
-    let ids: Vec<&str> = groups.iter().flat_map(|group| &group.sessions).map(|session| session.id.as_str()).collect();
-    let all = if ids.is_empty() { None } else { Some(ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids}))).await?) };
     Ok(stamped(archived::page(&groups, all.as_ref())))
 }
 pub async fn read(ctx: &Context) -> Value {
