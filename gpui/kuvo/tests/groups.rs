@@ -119,6 +119,19 @@ fn a_bot_that_left_the_chat_is_still_named_and_its_wrap_up_shows_the_parts(cx: &
     assert!(shown(cx, "talking"), "the box says who talks now");
 }
 
+#[test]
+fn a_bot_has_the_same_face_and_address_in_group_and_session_mentions() {
+    let client = BoxClient::new(StandIn::at(Replies::Never, NOW));
+    let group = client.group_mentions("grp_planning", "Docs Keeper").unwrap();
+    let session = client.mentions(None, "Docs Keeper").unwrap();
+    for rows in [&group, &session] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session.as_deref(), Some("ses_docs"));
+        assert_eq!(rows[0].bot.as_ref().unwrap().id, "bot_docs");
+    }
+    assert_eq!(group[0].bot, session[0].bot);
+}
+
 #[gpui::test]
 fn writing_names_a_bot_with_and_its_list_offers_the_chats_bots(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
