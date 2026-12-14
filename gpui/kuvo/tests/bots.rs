@@ -121,12 +121,18 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     assert_eq!(title(&workspace, cx).as_deref(), Some("Mira"));
     assert!(shown(cx, "bot-head") && !shown(cx, "bot-now"), "activity stays in the sidebar");
     assert_eq!(name_and_job(&page, cx).1, "Looks after the website");
-    // Its sessions are the box's (`kuvo/work?bot=`), the latest first, each as the box says it stands.
-    assert_eq!(stand_in.seen_at("GET", "kuvo/work").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work?bot=bot_mira"));
+    assert!(!stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").is_empty());
     let order: Vec<Pixels> = ["work-ses_signup", "work-ses_cms", "work-ses_dark", "work-ses_lighthouse"].iter().map(|row| bounds(cx, row).unwrap_or_else(|| panic!("{row}")).top()).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order");
     assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "one at work spins, one waiting on you is marked");
-    assert!(shown(cx, "work-ses_signup-ago-"), "one at work says no time beside its spinner (#5071)");
+    assert!(shown(cx,"bot-section-schedule") && shown(cx,"bot-section-queue") && shown(cx,"bot-section-sources"));
+    click(cx, "bot-tab-job");
+    assert!(shown(cx,"bot-edit-job") && !shown(cx,"work-ses_signup"));
+    click(cx, "bot-tab-memory");
+    click(cx, "bot-open-memory");
+    assert!(shown(cx,"bot-memory-sheet"));
+    click(cx,"memory-close");
+    click(cx,"bot-tab-work");
 
     // A bot with nothing under way and no sessions says so, and claims nothing of now.
     click(cx, "bot-bot_release");
@@ -179,6 +185,7 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     let name = bounds(cx, "bot-name-field").unwrap();
     let jobs = bounds(cx, "bot-job-line").unwrap();
     let instructions = bounds(cx, "bot-job-details").unwrap();
@@ -199,8 +206,7 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     assert_eq!(jobs.top() - job_label.bottom(), px(6.));
     assert_eq!(instructions_label.top() - jobs.bottom(), px(24.));
     assert_eq!(instructions.top() - instructions_label.bottom(), px(6.));
-    // (The group's heading starts under the instructions: the room over its title is its own.)
-    assert_eq!(bounds(cx, "bot-group-Brain").unwrap().top() - instructions.bottom(), px(0.));
+    assert!(bounds(cx, "bot-model-menu").unwrap().top() > instructions.bottom());
     click(cx, "bot-name-field");
     cx.simulate_keystrokes("cmd-a backspace enter");
     cx.run_until_parked();
@@ -225,6 +231,7 @@ fn escape_and_cancel_close_editors_and_send_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     let (name, job) = page.read_with(cx, |page, _| (page.name_field().clone(), page.job_fields().0.clone()));
     for (selector, field) in [("bot-name-field", name), ("bot-job-line", job)] {
         let saved = field.read_with(cx, |field, _| field.text().to_owned());
@@ -257,6 +264,7 @@ fn clicking_away_saves_inline_edits_only_when_they_changed(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-name-field");
     click(cx, "bot-lives");
     assert!(shown(cx, "bot-name-field"));
@@ -282,12 +290,13 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_release");
+    click(cx, "bot-tab-settings");
     // Tab saves Job on blur and leaves Instructions focused. Escape cancels only Instructions.
     click(cx, "bot-job-line");
     assert!(!shown(cx, "bot-sheet"));
     let head = bounds(cx, "bot-head").unwrap();
     let field = bounds(cx, "bot-job-details").unwrap();
-    assert!(field.bottom() <= head.bottom());
+    assert!(field.top() >= head.bottom());
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("Ships a beta every Thursday");
     cx.simulate_keystrokes("tab");
@@ -328,6 +337,7 @@ fn changing_job_keeps_instructions_changed_elsewhere(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     BoxClient::new(stand_in.clone()).change_bot("bot_mira", &BotChange {
         job_details: Some("Updated elsewhere.".into()), ..BotChange::default()
     }).unwrap();
@@ -345,6 +355,7 @@ fn an_older_computer_keeps_the_job_draft_and_asks_for_an_update(cx: &mut TestApp
     stand_in.set_lacks(&["bots.job-fields"]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-job-line");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Keeps the website working");
@@ -363,6 +374,7 @@ fn a_bare_refusal_from_a_computer_with_the_job_fields_never_asks_for_an_update(c
     stand_in.leave_job_edits_unanswered(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-job-line");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Keeps the website working");
@@ -378,6 +390,7 @@ fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in);
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     for (index, selector, submit, limit, message) in [
         (0, "bot-job-line", "enter", 200, "Shorten Job to 200 characters or fewer."),
         (1, "bot-job-details", "cmd-enter", 8000, "Shorten Instructions to 8,000 characters or fewer."),
@@ -409,6 +422,7 @@ fn personality_and_model_are_picked_from_what_the_box_offers(cx: &mut TestAppCon
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-personality-menu");
     click(cx, "menu-item-Mentor");
     assert!(!shown(cx, "menu-item-Mentor"));
@@ -440,11 +454,11 @@ fn personality_and_model_are_picked_from_what_the_box_offers(cx: &mut TestAppCon
 fn profile_rows_share_cards_and_model_uses_the_provider_mark(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
 
     for (top, bottom) in [
         ("bot-model-menu", "bot-personality-menu"),
         ("bot-lives", "bot-works"),
-        ("work-ses_signup", "work-ses_cms"),
     ] {
         let top = bounds(cx, top).unwrap();
         let bottom = bounds(cx, bottom).unwrap();
@@ -472,6 +486,7 @@ fn profile_rows_share_cards_and_model_uses_the_provider_mark(cx: &mut TestAppCon
 fn a_long_personality_description_wraps_on_the_profile(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     let short = bounds(cx, "bot-personality-detail").unwrap();
     let row = bounds(cx, "bot-personality-menu").unwrap();
     assert!(row.size.width > px(400.), "the whole row opens the picker");
@@ -487,6 +502,7 @@ fn a_custom_personality_can_be_edited_from_the_picker(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-personality-menu");
     assert!(!shown(cx, "menu-item-Edit personality…"), "the selected preset is read-only");
     click(cx, "menu-item-Ship’s Cook");
@@ -514,6 +530,7 @@ fn a_change_the_box_turns_down_shows_a_problem_and_changes_nothing(cx: &mut Test
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     stand_in.bots_changeable(false);
     click(cx, "bot-personality-menu");
     click(cx, "menu-item-Cheerleader");
@@ -532,12 +549,13 @@ fn an_edit_for_a_bot_on_another_computer_is_held_and_says_waiting(cx: &mut TestA
     click(cx, "elsewhere-bot_scout");
     assert_eq!(page(&workspace, cx).read_with(cx, |page, _| page.shown().clone()), Shown::Elsewhere("bot_scout".into()));
     assert_eq!(title(&workspace, cx).as_deref(), Some("Scout"), "the name it's being given");
-    assert!(shown(cx, "bot-held") && shown(cx, "elsewhere-note"));
+    assert!(shown(cx, "bot-held") && !shown(cx, "bot-name-field"));
 
     // A bot that moves to another computer while its page is open: the box takes the change
     // (202) and holds it for that computer, and the app keeps nothing itself.
     click(cx, "bot-bot_docs");
     click(cx, "bot-chat-settings");
+    click(cx, "bot-tab-settings");
     stand_in.move_bot("bot_docs", "studio-mini");
     click(cx, "bot-name-field");
     cx.simulate_keystrokes("cmd-a");
@@ -959,7 +977,7 @@ fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_bots_of_your_other_computers_list_as_the_box_says_and_change_through_it(cx: &mut TestAppContext) {
+fn a_bot_without_an_owner_read_has_no_edit_controls(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
@@ -967,30 +985,45 @@ fn the_bots_of_your_other_computers_list_as_the_box_says_and_change_through_it(c
     assert!(shown(cx, "elsewhere-bot_wren") && !waiting(&workspace, cx, "bot_wren"));
     click(cx, "elsewhere-bot_wren");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Wren"));
-    assert!(shown(cx, "elsewhere-head-bot_wren") && !shown(cx, "bot-held"));
-    // What this box can't say of it is said, and isn't offered: its job, personality and model.
-    assert!(shown(cx, "elsewhere-note") && !shown(cx, "bot-personality-menu") && !shown(cx, "bot-model-menu") && !shown(cx, "bot-job-line"));
+    assert!(shown(cx,"elsewhere-head-bot_wren"));
+    assert!(!shown(cx,"bot-name-field") && !shown(cx,"bot-delete-button") && !shown(cx,"work-none"));
+    let view=page(&workspace,cx);
+    view.update(cx,|view,cx|view.act(kuvo::bots::Act::Delete,cx));
+    assert!(!shown(cx,"bot-sheet"));
+}
 
-    // Renamed from here: asked of this box, which holds it for the bot's computer (202).
-    click(cx, "bot-name-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("Wren II");
-    cx.simulate_keystrokes("enter");
+#[gpui::test]
+fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&mut TestAppContext){
+    let local=StandIn::at(Replies::Never,NOW);
+    let owner=local.peer_box("key_devbox").unwrap();
+    local.move_bot("bot_docs","devbox");
+    owner.add_bot("bot_docs","Docs",json!({"color":"mint","shape":"round","face":"calm"}));
+    owner.set_bot_wakes("bot_docs",vec![json!({"id":"wake1","due":NOW/1000.+60.,"summary":"note1","cancelKey":"abc"})],vec![]);
+    let (workspace,cx)=open(cx,local.clone());
+    click(cx,"rail-bots");
+    click(cx,"elsewhere-bot_docs");
+    click(cx,"bot-chat-settings");
+    assert!(!owner.seen_at("GET","kuvo/bots/bot_docs/page").is_empty());
+    assert!(shown(cx,"bot-tab-memory") && shown(cx,"bot-model-menu"));
+    assert!(shown(cx,"work-wake1"));
+    click(cx,"action-work-wake1");
+    assert!(shown(cx,"bot-keep"));
+    click(cx,"bot-keep");
+    assert!(owner.seen_at("POST","kuvo/wakes/ses_docs/cancel").is_empty());
+    click(cx,"bot-tab-settings");
+    assert!(shown(cx,"bot-job-line"));
+    owner.bots_readable(false);
+    local.bot_computer_away("bot_docs",Some(NOW-60000.));
+    let view=page(&workspace,cx);
+    let said=BoxClient::new(local.clone()).bots_said().unwrap();
+    view.update(cx,|view,cx|view.set_said(kuvo::areas::Reading::Ready(said),cx));
     cx.run_until_parked();
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_wren"), vec![json!({ "name": "Wren II" })]);
-    assert!(!shown(cx, "bot-sheet") && shown(cx, "bot-held") && waiting(&workspace, cx, "bot_wren"));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Wren II"), "as you left it");
-
-    // Deleting it shows what that computer's delete takes, in the box's words for it: a machine's.
-    let page = page(&workspace, cx);
-    click(cx, "bot-delete-button");
-    let lines = page.read_with(cx, |page, _| page.deletes());
-    let there = said(&stand_in)["elsewhere"].as_array().and_then(|all| all.iter().find(|bot| bot["id"] == json!("bot_wren")).cloned()).expect("listed");
-    assert_eq!(lines.iter().map(|line| json!(line.words)).collect::<Vec<_>>(), there["deletes"].as_array().unwrap().iter().map(|line| line["words"].clone()).collect::<Vec<_>>());
-    assert!(lines.iter().any(|line| line.words.contains("Kuvo Code’s trash folder on lab")));
-    click(cx, "sheet-save");
-    assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_wren").len(), 1);
-    assert!(shown(cx, "bot-held") && shown(cx, "elsewhere-bot_wren"), "held for lab: still listed until lab says it's gone");
+    assert!(!shown(cx,"bot-job-line") && !shown(cx,"bot-model-menu"));
+    click(cx,"bot-delete-button");
+    assert!(!shown(cx,"bot-sheet"));
+    click(cx,"bot-tab-memory");
+    assert!(shown(cx,"bot-open-memory"));
+    assert!(owner.seen_at("DELETE","kuvo/bots/bot_docs").is_empty());
 }
 
 #[gpui::test]
@@ -1001,8 +1034,7 @@ fn a_bot_held_for_a_computer_shows_as_itself_by_the_name_and_look_the_box_gives(
     // A delete held for a bot (no name in what's held), which its computer then refuses: both name
     // it as the box does.
     click(cx, "elsewhere-bot_wren");
-    click(cx, "bot-delete-button");
-    click(cx, "sheet-save");
+    BoxClient::new(stand_in.clone()).delete_bot("bot_wren").unwrap();
     assert_eq!(title(&workspace, cx).as_deref(), Some("Wren"));
     stand_in.refuse_bot_edit("bot_wren", "lab", "lab didn’t delete the bot.");
     stand_in.forget_bot_elsewhere("bot_wren");
@@ -1020,6 +1052,7 @@ fn its_effort_is_picked_from_its_models_own_and_sent_alone(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     let variant = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.bot().and_then(|bot| bot.model.as_ref().and_then(|model| model.variant.clone())));
     assert_eq!(variant(cx), Some("high".into()));
     click(cx, "bot-model-menu");
@@ -1045,6 +1078,7 @@ fn deleting_a_bot_is_asked_first(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_docs");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-delete-button");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::Delete));
     // The confirm shows what the box says deleting it takes with it, each line as it is.
@@ -1085,6 +1119,7 @@ fn deleting_bots_one_after_another_always_picks_the_next_in_the_sidebar(cx: &mut
         let Some(Shown::Bot(last)) = listed.iter().filter(|each| matches!(each, Shown::Bot(_))).last().cloned() else { break };
         let expected = after(&listed, &Shown::Bot(last.clone()));
         let page = bot(&workspace, cx, &last);
+        click(cx, "bot-tab-settings");
         click(cx, "bot-delete-button");
         click(cx, "sheet-save");
         assert!(!shown(cx, &format!("bot-{last}")) && !shown(cx, "elsewhere-done"), "{last} gone, its page with it");
@@ -1097,6 +1132,7 @@ fn deleting_a_bot_that_moved_away_is_held_for_its_computer(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     bot(&workspace, cx, "bot_docs");
+    click(cx, "bot-tab-settings");
     stand_in.move_bot("bot_docs", "studio-mini");
     click(cx, "bot-delete-button");
     click(cx, "sheet-save");
@@ -1137,6 +1173,7 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
 
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     cx.simulate_resize(size(px(550.), px(820.)));
     cx.run_until_parked();
     assert!(!shown(cx, "area-sidebar") && shown(cx, "bot-head") && shown(cx, "bot-chat"), "the sidebar folds away; the page and its Chat stay");
@@ -1190,6 +1227,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         click(cx, "bot-name-field");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("Mira Two");
@@ -1216,6 +1254,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         click(cx, "bot-name-field");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("Mira Two");
@@ -1236,6 +1275,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         let (_, _, instructions) = name_and_job(&page, cx);
         page.update(cx, |page, cx| {
             page.name_field().update(cx, |field, cx| field.set_text("Mira Two", cx));
@@ -1258,6 +1298,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         // Both edits and the switch happen before the first response can be dispatched.
         page.update(cx, |page, cx| {
             page.name_field().update(cx, |field, cx| field.set_text("Mira Two", cx));
@@ -1272,6 +1313,7 @@ mod live {
         ]);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         assert_eq!(name_and_job(&page, cx).2, "Keep this on the way out.");
     }
 
@@ -1281,6 +1323,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         stand_in.bots_changeable(false);
         page.update(cx, |page, cx| {
             page.name_field().update(cx, |field, cx| field.set_text("Mira Two", cx));
@@ -1292,6 +1335,7 @@ mod live {
         stand_in.bots_changeable(true);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         assert!(shown(cx, "bot-edit-error"));
         assert_eq!(page.read_with(cx, |page, cx| page.name_field().read(cx).text().to_owned()), "Mira Two");
         click(cx, "bot-name-field");
@@ -1308,6 +1352,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         page.update(cx, |page, cx| {
             page.name_field().update(cx, |field, cx| field.set_text("Mira Two", cx));
             page.save_editor(cx);
@@ -1329,6 +1374,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         let instructions = name_and_job(&page, cx).2;
         click(cx, "bot-job-details");
         page.update(cx, |page, cx| {
@@ -1351,6 +1397,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         stand_in.bots_changeable(false);
         page.update(cx, |page, cx| {
             page.act(Act::SetPersonality(None), cx);
@@ -1358,6 +1405,7 @@ mod live {
         });
         // Meanwhile Docs Keeper's rows aren't busy with Mira's change.
         cx.run_until_parked();
+        click(cx, "bot-tab-settings");
         assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira"), vec![json!({ "personality": null })]);
         assert!(!shown(cx, "bots-problem") && !shown(cx, "bot-personality-busy") && shown(cx, "bot-personality-menu"));
     }
@@ -1614,6 +1662,7 @@ fn a_bots_model_is_in_its_boxs_words_until_another_is_picked(cx: &mut TestAppCon
     stand_in.set_bot_model_words("bot_mira", "Opus, as its box says it");
     let (workspace, cx) = open(cx, stand_in);
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     assert!(shown(cx, "bot-model-value-Opus, as its box says it"));
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
@@ -1699,4 +1748,16 @@ fn flow_edit_bot_picks_model_and_thinking_together(cx: &mut TestAppContext) {
     click(cx, "model-effort-high");
     assert!(!shown(cx, "model-picker"));
     assert_eq!(bodies(&stand, "PATCH", "kuvo/bots/bot_mira"), vec![json!({"model":{"providerID":"openai","id":"gpt-6"},"effort":"high"})]);
+}
+
+#[gpui::test]
+fn a_first_queue_item_starts_assigned_to_its_bot(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    bot(&workspace, cx, "bot_release");
+    click(cx, "bot-add-item");
+    let assignee = workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.area(), Area::Queue);
+        workspace.area_view(Area::Queue).unwrap().read(cx).queue_page().unwrap().read(cx).draft().assignee.clone()
+    });
+    assert_eq!(assignee, Some(("bot".into(), "bot_release".into())));
 }

@@ -1159,6 +1159,15 @@ impl QueueView {
 
     // MARK: Changes
 
+    /// Open New Item from a bot’s own queue with that bot selected.
+    pub(crate) fn new_for_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.act(Act::New, cx);
+        if self.sheet == Some(Sheet::New) && self.return_to_draft.is_none() {
+            self.draft.assignee = Some(("bot".into(), id.to_owned()));
+            cx.notify();
+        }
+    }
+
     /// What a control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         if self.client.gate().is_held() && matches!(act, Act::New | Act::NewLabel) {

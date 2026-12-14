@@ -11,6 +11,7 @@
 
 mod new;
 mod page;
+mod overview;
 
 use std::collections::HashMap;
 
@@ -47,6 +48,8 @@ pub enum Shown {
 /// What the view asks of the window around it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotsEvent {
+    AddItem(String),
+    Item(String),
     /// Open a bot's own conversation, with `draft` in its composer where the box gave one.
     Chat { bot: String, session: String, draft: Option<String> },
     /// Open one of its sessions.
@@ -68,6 +71,7 @@ pub enum BotsEvent {
 /// What a control asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    Source(kuvo_box::bots::PageRow),
     Chat,
     /// Marketplace › Agents.
     Marketplace,
@@ -158,6 +162,12 @@ pub(crate) fn session_line(project: &str, state: WorkState) -> (String, Option<s
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
+    Profile,
+    Stale(crate::stale::Line),
+    Heading(String, String, Option<String>),
+    Prose { memory: bool, text: String },
+    WorkRow(kuvo_box::bots::PageRow, bool, bool),
+    Expand(String,String),
     Title(String),
     /// The bot’s avatar and profile fields.
     Head(Box<Bot>),
@@ -244,7 +254,8 @@ pub struct BotsView {
     live: bool,
     said: Reading<BotsSaid>,
     shown: Shown,
-    /// The sessions of the bot shown.
+    overview: overview::Overview,
+    /// Sessions from a computer that predates the full page.
     work: Reading<Work>,
     all_sessions: bool,
     templates: Reading<Templates>,
@@ -355,6 +366,7 @@ impl BotsView {
             live,
             said: Reading::NotYet,
             shown: Shown::Nothing,
+            overview: overview::Overview::default(),
             work: Reading::NotYet,
             all_sessions: false,
             templates: Reading::NotYet,
@@ -493,7 +505,12 @@ impl BotsView {
     /// The box's bots, as the sidebar read them.
     pub fn set_said(&mut self, said: Reading<BotsSaid>, cx: &mut Context<Self>) {
         if self.said != said {
+            let before = self.owner().cloned();
             self.said = said;
+            if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref()!=self.owner() {
+                self.overview.fresh=false;
+                self.read(cx);
+            }
             // A bot that disappeared from the list can no longer be edited.
             if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) && self.subject().is_none() && self.editor.is_some() && !self.saving {
                 self.editor = None;
@@ -519,6 +536,11 @@ impl BotsView {
                 self.disable_editor_fields(editor, false, cx);
                 self.wants_focus = None;
             }
+            let mut cache = std::mem::take(&mut self.overview.cache);
+            cache.retain(|(computer, _), _| !computer.is_empty());
+            self.overview=overview::Overview{cache,..Default::default()};
+            self.templates=Reading::NotYet;
+            self.offered=Reading::NotYet;
             self.shown = shown;
             self.problem = None;
             self.editor = None;
@@ -540,17 +562,8 @@ impl BotsView {
     /// Reads what the page shown is drawn from (again, each time it's shown).
     pub fn read(&mut self, cx: &mut Context<Self>) {
         match self.shown.clone() {
-            Shown::Bot(bot) => {
-                let asked = bot.clone();
-                self.run("read-work", move |client| client.bot_work(&asked), move |this, read, _| {
-                    if this.shown == Shown::Bot(bot) {
-                        this.work = reading(read, &this.work);
-                    }
-                }, cx);
-                self.read_offers(cx);
-            }
-            // (A bot elsewhere: the looks a bot can have, for its Look sheet.)
-            Shown::Elsewhere(_) => {
+            Shown::Bot(_) | Shown::Elsewhere(_) => {
+                self.read_overview(cx);
                 self.read_offers(cx);
             }
             Shown::New => {
@@ -565,7 +578,7 @@ impl BotsView {
     /// What a bot can be here: its looks and personalities, and the models offered.
     fn read_offers(&mut self, cx: &mut Context<Self>) {
         // (Read on the computer picked in Runs on: an answer from the one picked before is left.)
-        let (client, on) = (self.form_client(), self.form.on.clone());
+        let (client, on) = (self.owner_client(), self.form.on.clone());
         let mine = on.clone();
         self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine {
             // The same route supplies both the form and the computer's starting model.
@@ -644,7 +657,7 @@ impl BotsView {
 
     /// The bot shown, as the box lists it.
     pub fn bot(&self) -> Option<&Bot> {
-        let Shown::Bot(id) = &self.shown else { return None };
+        let Shown::Bot(id) = &self.shown else { return self.snapshot().map(|page|&page.bot) };
         self.bots()?.bots.iter().find(|bot| &bot.id == id)
     }
 
@@ -667,8 +680,11 @@ impl BotsView {
     /// The bot a sheet is about: the one shown, here or on another computer, where the box lists
     /// it. Its id, its name and its look.
     fn subject(&self) -> Option<(String, String, Option<Look>)> {
+        if let Some(bot) = self.bot() {
+            return Some((bot.id.clone(), bot.name.clone(), Some(bot.look.clone())));
+        }
         match &self.shown {
-            Shown::Bot(_) => self.bot().map(|bot| (bot.id.clone(), bot.name.clone(), Some(bot.look.clone()))),
+            Shown::Bot(_) => None,
             Shown::Elsewhere(id) => self.listed_there(id).map(|bot| (bot.id.clone(), There::of(bot).name, bot.look.clone())),
             Shown::Nothing | Shown::New => None,
         }
@@ -702,10 +718,6 @@ impl BotsView {
     /// The models offered, as the box last said them (the model picker's).
     pub(crate) fn offered_models(&self) -> Option<&Offered> {
         self.offered()
-    }
-
-    pub(crate) fn client(&self) -> &BoxClient {
-        &self.client
     }
 
     /// Your stars as a picker changed them, kept for the next one opened.
@@ -804,25 +816,11 @@ impl BotsView {
             let computer = bot.machine.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| self.this_box.clone());
             return self.unfinished_items(id, &bot.name, Some(bot.look.clone()), &computer);
         }
-        let mut items = vec![Item::Head(Box::new(bot.clone()))];
-        items.extend(self.notices(id));
-        // (What it can be couldn't be read: said once, with Try Again, and its rows left blank.)
-        if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
-            items.push(Item::Failed { key: "offers-failed".into(), words: "Couldn’t load models, personalities and avatars.".into() });
-        }
+        self.overview_items(bot)
+    }
 
-        items.push(Item::Group("Brain".into()));
-        let rows = self.setting_rows(bot);
-        let count = rows.len();
-        items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
-
-        items.push(Item::Group("Where".into()));
-        items.push(Item::Row { row: Box::new(Self::computer_row(id, bot.machine.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(&self.this_box), None, true)), first: true, last: false });
-        let folder = bot.project.as_deref().map(|project| self.project_name(project)).unwrap_or_else(|| "A folder of its own".into());
-        let works_in = Row { key: "bot-works".into(), title: "Works in".into(), detail: String::new(), control: Control::Text(folder) };
-        items.push(Item::Row { row: Box::new(works_in), first: false, last: true });
-
-        items.push(Item::Group("Recent Sessions".into()));
+    fn legacy_sessions(&self)->Vec<Item>{
+        let mut items=vec![Item::Group("Sessions".into())];
         match &self.work {
             Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
             Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load this bot’s sessions.".into() }),
@@ -847,9 +845,6 @@ impl BotsView {
             }
         }
 
-        items.push(Item::Group("Manage Bot".into()));
-        items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
-        items.push(Item::End);
         items
     }
 
@@ -937,7 +932,7 @@ impl BotsView {
             Some(words) => Control::Busy(words.to_owned()),
             None => control,
         };
-        let locked = self.editor.is_some() || self.change_pending(&bot.id);
+        let locked = self.read_only() || self.editor.is_some() || self.change_pending(&bot.id);
         // (In its box's words, once that has read its provider's models.)
         let model_label = bot.model_words.clone().unwrap_or_else(|| match &bot.model {
             // COMPAT(2027-03-11): a box from before `modelWords` leaves it out. Goes with the app's other old-box fallbacks.
@@ -953,7 +948,7 @@ impl BotsView {
             (Reading::NotYet, _) => Control::Busy("Loading…".into()),
             (Reading::Ready(_), _) if locked => Control::Text(model_label),
             (Reading::Ready(_), model) => Control::Model { shown: model_label, current: model.clone(), new: None },
-            (Reading::Failed(_), _) => Control::Text(String::new()),
+            (Reading::Failed(_), _) => Control::Text(bot.model_words.clone().unwrap_or_default()),
         };
         let model_line = match &self.offered {
             Reading::Failed(_) => "Couldn’t load models.".into(),
@@ -974,6 +969,7 @@ impl BotsView {
                 Reading::Ready(_) => vec![Item::Note { key: "elsewhere-done".into(), words: "None of your computers lists this bot now.".into(), busy: false }, Item::End],
             };
         };
+        if let Some(bot)=self.bot(){return self.overview_items(bot)}
         let computer = there.computer.clone();
         if there.unfinished && there.listed {
             return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
@@ -982,19 +978,18 @@ impl BotsView {
             key: id.to_owned(),
             name: there.name.clone(),
             look: there.look.clone(),
-            editable: there.listed,
+            editable: false,
             line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
         }];
         items.extend(self.notices(id));
         if there.listed {
-            let source = self.move_source(id);
-            let can_move = source.is_some();
-            items.push(Item::Group("Where".into()));
-            items.push(Item::Row { row: Box::new(Self::computer_row(id, &computer, source, can_move)), first: true, last: true });
-            items.push(Item::Group("Manage Bot".into()));
-            items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
-            // What this box can't say of it: said plainly, with where it's said.
-            items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{} shows what {computer} last told it. Its job, personality, model and sessions are on {computer}.", capitalized(&self.this_box)), busy: false });
+            if let Some(line)=&self.overview.stale {
+                items.insert(0,Item::Stale(line.clone()));
+            } else if self.overview.failed {
+                items.push(Item::Failed{key:"elsewhere-note".into(),words:format!("Couldn’t read this bot on {computer}.")});
+            } else {
+                items.push(Item::Note{key:"elsewhere-loading".into(),words:format!("Reading from {computer}…"),busy:true});
+            }
         } else {
             items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{computer} hasn’t told {} about this bot.", self.this_box), busy: false });
         }
@@ -1202,7 +1197,9 @@ impl BotsView {
                 return;
             }
         }
+        if self.read_only() && matches!(act, Act::SetModel(_) | Act::SetPersonality(_) | Act::SetEffort(_) | Act::Rename){return}
         match act {
+            Act::Source(row)=>self.page_action(row,cx),
             Act::Chat => {
                 if let Some(bot) = self.bot() {
                     cx.emit(BotsEvent::Chat { bot: bot.id.clone(), session: bot.session.clone(), draft: None });
@@ -1270,7 +1267,7 @@ impl BotsView {
             }
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
             // (Its area reads the list and this page again.)
-            Act::TryAgain => cx.emit(BotsEvent::Changed),
+            Act::TryAgain => {self.read(cx); cx.emit(BotsEvent::Changed)},
             Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
         }
         self.rebuild(cx);
@@ -1282,7 +1279,7 @@ impl BotsView {
     }
 
     fn can_open_editor(&self) -> bool {
-        self.editor.is_none() && self.subject().is_some_and(|(id, ..)| !self.change_pending(&id))
+        !self.read_only() && self.editor.is_none() && self.subject().is_some_and(|(id, ..)| !self.change_pending(&id))
     }
 
     fn change_pending(&self, id: &str) -> bool {
@@ -1402,7 +1399,7 @@ impl BotsView {
     }
 
     fn queue_profile(&mut self, fields: &[ProfileField], retry_failed: bool, cx: &mut Context<Self>) {
-        if self.sheet().is_some() {
+        if self.read_only() || self.sheet().is_some() {
             return;
         }
         self.capture_profile(cx);
@@ -1465,7 +1462,11 @@ impl BotsView {
         let key = format!("{id}/profile");
         self.set_busy(&key, "Saving…");
         let target = id.clone();
-        self.run(key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
+        let client = match self.listed_there(&id) {
+            Some(owner) => self.client.peer_for_owner(&owner.computer_key,&owner.computer),
+            None => self.client.clone(),
+        };
+        self.run_on(client,key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
             this.done(&key);
             this.capture_profile(cx);
             if let Some(state) = this.profiles.get_mut(&id).map(|draft| &mut draft[field as usize])
@@ -1539,7 +1540,7 @@ impl BotsView {
     }
 
     fn submit_editor(&mut self, restore_focus: bool, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || self.read_only() {
             return;
         }
         let Some(editor) = self.editor.clone() else { return };
@@ -1559,7 +1560,9 @@ impl BotsView {
         let key = format!("{bot}/editor");
         self.set_busy(&key, "Saving…");
         let (id, deleting, page) = (bot.clone(), change.is_none(), self.shown.clone());
-        self.run(
+        // An unfinished bot has no page on the owner. Its deletion still uses the local route.
+        let client = if self.owner().is_some_and(|bot| bot.unfinished) { self.client.clone() } else { self.owner_client() };
+        self.run_on(client,
             key.clone(),
             move |client| match &change {
                 Some(change) => client.change_bot(&id, change),
@@ -1608,7 +1611,7 @@ impl BotsView {
         self.edit_error = None;
         self.disable_editor_fields(&editor, true, cx);
         self.set_busy(&key, "Saving…");
-        self.run(
+        self.run_on(self.owner_client(),
             key.clone(),
             move |client| client.change_personality(&personality.id, &name, &description),
             move |this, result, cx| {
@@ -1660,14 +1663,14 @@ impl BotsView {
         // (Busy and its answer are this bot's row's, whatever shows by then.)
         let (key, id) = (format!("{bot}/{key}"), bot.clone());
         self.set_busy(&key, "Saving…");
-        self.run(
+        self.run_on(self.owner_client(),
             key.clone(),
             move |client| client.change_bot(&id, &change),
             move |this, outcome, cx| {
                 this.done(&key);
                 match outcome {
                     Ok(outcome) => this.took(&bot, outcome, false, cx),
-                    Err(error) if this.shown == Shown::Bot(bot) => {
+                    Err(error) if this.bot().is_some_and(|b| b.id==bot) => {
                         this.problem = Some(edit_problem(&error, "Couldn’t save the change.", "Choose an option and try again."));
                     }
                     Err(_) => {}
@@ -1680,6 +1683,11 @@ impl BotsView {
     /// What the box answered a change or a delete with, drawn: the bot as it is now, or what it
     /// holds for the computer the bot lives on.
     fn took(&mut self, bot: &str, outcome: Outcome, deleted: bool, cx: &mut Context<Self>) {
+        if let (Some(key),Outcome::Done(Some(now)))=(self.page_key(),&outcome)
+            && key.1==bot && !key.0.is_empty()
+            && let Some((page,_))=self.overview.cache.get_mut(&key) {
+            page.bot=(**now).clone();
+        }
         if let Reading::Ready(said) = &mut self.said {
             match outcome {
                 Outcome::Done(Some(mut now)) => {

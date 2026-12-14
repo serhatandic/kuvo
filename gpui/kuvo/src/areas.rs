@@ -95,6 +95,8 @@ pub struct Picked;
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
+    AddBotItem(String),
+    BotItem(String),
     PairAgain,
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
@@ -239,6 +241,8 @@ impl AreaView {
             .map(|page| {
                 vec![
                     cx.subscribe(page, |this: &mut AreaView, _, event: &BotsEvent, cx| match event {
+                        BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
+                        BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),

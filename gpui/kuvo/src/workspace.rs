@@ -600,6 +600,13 @@ impl Workspace {
 
         area_subscriptions.extend(areas.iter().map(|(_, view)| {
             cx.subscribe_in(view, window, |this: &mut Workspace, view, go: &Go, window, cx| match go {
+                Go::AddBotItem(id) => {
+                    this.show_area(Area::Queue, window, cx);
+                    if let Some(queue) = this.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) {
+                        queue.update(cx, |queue, cx| queue.new_for_bot(id, cx));
+                    }
+                }
+                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
@@ -2709,7 +2716,11 @@ impl Workspace {
         let Some(bot) = self.bot_chat().map(|(bot, _)| bot.to_owned()) else { return };
         self.restoring.bot = None;
         self.in_bot_chat = false;
-        self.record(Nav::Area(Area::Bots, Some(format!("bot:{bot}"))), cx);
+        let key = if self.elsewhere_bot(&bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+        if let Some(page) = self.area_view(Area::Bots).and_then(|area| area.read(cx).page().cloned()) {
+            page.update(cx, |page, cx| page.read(cx));
+        }
+        self.record(Nav::Area(Area::Bots, Some(key)), cx);
         self.show_composer_on_screen(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -4480,7 +4491,8 @@ impl Workspace {
                 None => {
                     self.in_bot_chat = false;
                     if let Some(view) = self.area_view(Area::Bots).cloned() {
-                        view.update(cx, |view, cx| view.select(Some(format!("bot:{bot}")), cx));
+                        let key = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+                        view.update(cx, |view, cx| view.select(Some(key), cx));
                     }
                     self.show_area(Area::Bots, window, cx);
                 }
@@ -5059,7 +5071,8 @@ impl Workspace {
     pub fn show_bot_page(&mut self, bot: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.in_bot_chat = false;
         if let Some(view) = self.area_view(Area::Bots).cloned() {
-            view.update(cx, |view, cx| view.select(Some(format!("bot:{bot}")), cx));
+            let key = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+            view.update(cx, |view, cx| view.select(Some(key), cx));
         }
         self.show_area(Area::Bots, window, cx);
     }

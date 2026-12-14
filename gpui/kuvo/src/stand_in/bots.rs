@@ -231,6 +231,19 @@ impl Bots {
                 }
                 (200, said)
             }
+            ("GET", ["kuvo", "bots", id, "page"]) => {
+                if self.down {return Some((503,json!({"message":"Offline"})));}
+                let Some(bot)=self.listed().into_iter().find(|b|b["id"]==*id) else {
+                    return Some((404,json!({"message":"Gone"})));
+                };
+                let (sessions,activity)=self.work(id,now);
+                let mut answer=kuvo_protocol::bot_page::page(&bot,&json!({"sessions":sessions,"activity":activity}),&json!({"wakes":[],"watches":[],"paused":false}),&json!({"items":[]}),now);
+                answer["sections"].as_array_mut().unwrap().extend([
+                    json!({"id":"sources","title":"Takes work from","rows":[]}),
+                    json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":"# Notes","meta":"","action":"open","label":"Open Memory"}]})
+                ]);
+                (200,answer)
+            }
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality
