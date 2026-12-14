@@ -25,6 +25,7 @@ use kuvo_wire::keys::{decode_exact, encode};
 use serde_json::{Map, Value, json};
 use tokio::{sync::watch, task::AbortHandle};
 
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use model::{Changes, Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitReason, Waiting};
 use source::Facts;
 
@@ -34,6 +35,15 @@ use super::{WorkSettings, projects};
 const FACTS_WITHIN: Duration = Duration::from_secs(20);
 /// How often waiting placements look again for the computer they wait for.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// How long the computer a project's on has to pack it (a big repository takes a while).
+const PACK_WITHIN: Duration = Duration::from_secs(15 * 60);
+/// How long one chunk of a pack may take.
+const CHUNK_WITHIN: Duration = Duration::from_secs(30);
+/// Chunks asked for at once: at most this many are on their way, well under what the relay holds
+/// for a computer before it holds back the one sending (a big copy never crowds out the rest).
+const WINDOW: usize = 8;
+/// Times a chunk is asked for again before the computer it's on is taken to be away.
+const CHUNK_TRIES: u32 = 4;
 
 /// Why a placement can't be asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -160,6 +170,16 @@ impl Placements {
         Some(changed)
     }
 
+    /// Progress is told, but not kept: it's only for now.
+    fn progress(&self, id: &str, done: u64, total: Option<u64>) {
+        if let Ok(mut kept) = self.kept.lock()
+            && let Some(placement) = kept.placements.iter_mut().find(|p| p.id == id)
+        {
+            placement.progress = Some(model::Progress { done_bytes: done, total_bytes: total });
+        }
+        self.told.send_modify(|count| *count += 1);
+    }
+
     /// `from`'s project at `source` put here: the one already asked for (synced again if it's
     /// ready), else a new one. `remote`: where it's cloned from, as listed there.
     pub fn place(&self, from: &str, source: &str, remote: Option<String>) -> Result<Placement, Refused> {
@@ -184,7 +204,7 @@ impl Placements {
                     id: placement_id(), from: from.to_owned(), source: source.to_owned(), name, remote,
                     directory: None, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
-                    error: None, placed: None, env_only: false,
+                    error: None, placed: None, env_only: false, pulling: None,
                 };
                 if let Ok(mut kept) = self.kept.lock() {
                     kept.placements.push(placement.clone());
@@ -302,7 +322,7 @@ impl Placements {
             self.update(id, |p| { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::NoRemoteAndMacAway }); });
             return;
         }
-        self.copy_here(placement, facts).await;
+        self.copy_here(placement).await;
     }
 
     async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), String> {
@@ -331,11 +351,158 @@ impl Placements {
         }
     }
 
-    /// Copied from the computer it's on (with what's unsaved or unpushed there).
-    async fn copy_here(&self, placement: &Placement, _facts: Option<&Facts>) {
-        self.update(&placement.id, |p| {
+    fn staging(&self, id: &str) -> PathBuf { self.home.join("box/placements").join(id) }
+
+    fn wait_away(&self, id: &str) {
+        self.update(id, |p| {
+            p.state = State::Waiting;
+            p.progress = None;
+            p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::NoRemoteAndMacAway });
+        });
+    }
+
+    fn copy_failed(&self, id: &str, why: String) {
+        self.update(id, |p| {
             p.state = State::Failed;
-            p.error = Some(Failure { code: FailCode::CopyFailed, message: "Copying from another computer isn't here yet.".into() });
+            p.progress = None;
+            p.error = Some(Failure { code: FailCode::CopyFailed, message: why });
+        });
+    }
+
+    async fn ask_pack(&self, link: &Link, key: ComputerKey, placement: &Placement, ask: &pack::Ask) -> Result<pack::Built, Pull> {
+        let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files}});
+        let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(Pull::from)?;
+        serde_json::from_value::<pack::Built>(answer["pack"].clone())
+            .ok().filter(|built| pack::valid_id(&built.id))
+            .ok_or_else(|| Pull::Failed("The other computer's answer wasn't a pack.".into()))
+    }
+
+    /// Pulls pack `built` from `key` into this placement's own folder, on from what's there of it
+    /// already: [`WINDOW`] chunks on their way at once, each written in order as it comes.
+    async fn pull(&self, link: &Link, key: ComputerKey, id: &str, built: &pack::Built) -> Result<PathBuf, Pull> {
+        use std::io::Write as _;
+        let staging = self.staging(id);
+        std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
+        let part = staging.join(format!("{}.part", built.id));
+        // (Parts of other packs, from before: never pulled on.)
+        if let Ok(entries) = std::fs::read_dir(&staging) {
+            for entry in entries.flatten().filter(|entry| entry.path() != part && entry.path().extension().is_some_and(|ext| ext == "part")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|error| Pull::Failed(error.to_string()))?;
+        let mut done = file.metadata().map_err(|error| Pull::Failed(error.to_string()))?.len();
+        if done > built.size {
+            file.set_len(0).map_err(|error| Pull::Failed(error.to_string()))?;
+            done = 0;
+        }
+        self.progress(id, done, Some(built.size));
+        let mut asking = FuturesOrdered::new();
+        let mut next = done;
+        loop {
+            while asking.len() < WINDOW && next < built.size {
+                let len = (built.size - next).min(u64::from(kuvo_peers::project_link::CHUNK)) as u32;
+                let (link, pack, at) = (link.clone(), built.id.clone(), next);
+                asking.push_back(async move { (len, chunk_tried(&link, key, &pack, at, len).await) });
+                next += u64::from(len);
+            }
+            let Some((len, got)) = asking.next().await else { break };
+            let bytes = got?;
+            if bytes.len() != len as usize {
+                return Err(Pull::Failed("A chunk of the copy came short.".into()));
+            }
+            file.write_all(&bytes).map_err(|error| Pull::Failed(error.to_string()))?;
+            done += u64::from(len);
+            self.progress(id, done, Some(built.size));
+        }
+        file.sync_all().map_err(|error| Pull::Failed(error.to_string()))?;
+        drop(file);
+        let (check, pack) = (part.clone(), built.id.clone());
+        let fine = tokio::task::spawn_blocking(move || pack::verified(&check, &pack)).await.ok().and_then(Result::ok).unwrap_or(false);
+        if !fine {
+            let _ = std::fs::remove_file(&part);
+            return Err(Pull::Gone);
+        }
+        Ok(part)
+    }
+
+    /// Copied from the computer it's on, with what's unsaved or unpushed there: all of it the
+    /// first time, then only what's changed since it was last placed here.
+    async fn copy_here(&self, placement: &Placement) {
+        let id = placement.id.as_str();
+        let (Some(link), Some(key)) = (self.link.get().cloned(), decode_exact::<32>(&placement.from)) else {
+            self.wait_away(id);
+            return;
+        };
+        let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
+        let first = here.is_none() || placement.placed.is_none();
+        let folder = here.unwrap_or_else(|| self.new_folder(&placement.name));
+        let made_here = !folder.exists();
+        let shown = folder.to_string_lossy().into_owned();
+        self.update(id, |p| {
+            p.state = State::Copying;
+            p.error = None;
+            p.waiting = None;
+            if first { p.how = Some(How::Copy); p.directory = Some(shown.clone()); }
+        });
+        let placed = placement.placed.clone().filter(|_| !first);
+        let ask = pack::Ask { have: placed.as_ref().and_then(|p| p.head.clone()), files: placed.as_ref().map(|p| p.files.clone()).unwrap_or_default() };
+        let mut pulling = placement.pulling.clone();
+        let mut pulled = Err(Pull::Gone);
+        // (A pack gone from there, a day old say, is made again: once.)
+        for _ in 0..2 {
+            let built = match pulling.take() {
+                Some(built) => built,
+                None => match self.ask_pack(&link, key, placement, &ask).await {
+                    Ok(built) => built,
+                    Err(fail) => { pulled = Err(fail); break; }
+                },
+            };
+            let kept = built.clone();
+            self.update(id, |p| p.pulling = Some(kept));
+            pulled = self.pull(&link, key, id, &built).await;
+            if !matches!(pulled, Err(Pull::Gone)) { break; }
+            self.update(id, |p| p.pulling = None);
+        }
+        let part = match pulled {
+            Ok(part) => part,
+            Err(Pull::Away) => return self.wait_away(id),
+            Err(Pull::Gone) => return self.copy_failed(id, "The copy came damaged twice.".into()),
+            Err(Pull::Failed(why)) => {
+                self.update(id, |p| p.pulling = None);
+                return self.copy_failed(id, why);
+            }
+        };
+        let staging = self.staging(id);
+        let applied = pack::apply(&part, &staging, &folder, placed.as_ref().map(|p| &p.files), placement.remote.as_deref()).await;
+        let applied = match applied {
+            Ok(applied) => applied,
+            Err(why) => {
+                if first && made_here { let _ = std::fs::remove_dir_all(&folder); }
+                let _ = std::fs::remove_dir_all(&staging);
+                self.update(id, |p| { p.pulling = None; if first { p.directory = None; p.how = None; } });
+                return self.copy_failed(id, why);
+            }
+        };
+        let _ = std::fs::remove_dir_all(&staging);
+        if first {
+            let mut given = Map::new();
+            given.insert("name".into(), json!(placement.name));
+            given.insert("folder".into(), json!(shown));
+            if let Err((_, why)) = projects::make_project(&given, None, &self.settings, &self.home).await {
+                return self.copy_failed(id, why);
+            }
+            self.placed_from(&folder, placement);
+        }
+        self.update(id, |p| {
+            p.state = State::Ready;
+            p.progress = None;
+            p.pulling = None;
+            p.env_only = false;
+            p.current = Some(true);
+            p.behind_reason = None;
+            p.env.copied |= applied.env_copied;
+            p.placed = Some(Placed { head: applied.head.clone(), files: applied.files.clone() });
         });
     }
 
@@ -347,19 +514,23 @@ impl Placements {
             self.update(id, |p| { p.state = State::Ready; p.current = None; });
             return;
         };
-        let head = projects::git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
-        let dirty = projects::git(folder, &["status", "--porcelain", "--untracked-files=normal"], &[]).await.is_none_or(|s| !s.is_empty());
-        if head.is_some() && head == facts.head && !facts.dirty {
-            self.update(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
-            return;
-        }
-        let placed = placement.placed.as_ref().and_then(|placed| placed.head.clone());
-        let moved_here = head.is_some() && head != placed;
-        if dirty || moved_here {
+        let placed = placement.placed.clone().unwrap_or_default();
+        let is_git = folder.join(".git").exists();
+        let head = if is_git { projects::git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
+        let own = match pack::working(folder, is_git).await {
+            Ok((files, _)) => files != placed.files || head != placed.head,
+            Err(_) => true,
+        };
+        if own {
             self.update(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
             return;
         }
-        if facts.remote.is_some() && !facts.unpushed && !facts.dirty && let Some(target) = &facts.head {
+        if !placement.env_only && placement.pulling.is_none() && head.is_some() && head == facts.head && !facts.dirty && placed.files.is_empty() {
+            self.update(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
+            return;
+        }
+        let quick = !placement.env_only && placement.pulling.is_none() && placed.files.is_empty() && facts.remote.is_some() && !facts.unpushed && !facts.dirty;
+        if quick && let Some(target) = &facts.head {
             self.update(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
             let merged = fetched.is_none() && projects::git(folder, &["merge", "--ff-only", "--quiet", target], &[]).await.is_some();
@@ -368,7 +539,7 @@ impl Placements {
                 return;
             }
         }
-        self.copy_here(placement, Some(facts)).await;
+        self.copy_here(placement).await;
     }
 
     /// Notes in this computer's projects where `folder` came from.
@@ -381,15 +552,22 @@ impl Placements {
         });
     }
 
-    /// What changed here since `placement` was placed.
+    /// What changed here since `placement` was placed: its commits since, and the files that
+    /// differ from what was placed (committed or not).
     pub async fn changes(&self, placement: &Placement) -> Option<Changes> {
         if placement.state != State::Ready { return None; }
         let folder = PathBuf::from(placement.directory.as_deref()?);
-        let since = placement.placed.as_ref()?.head.clone()?;
-        let commits = projects::git(&folder, &["rev-list", "--count", &format!("{since}..HEAD")], &[]).await?.parse().ok()?;
-        let mut files: std::collections::BTreeSet<String> = projects::git(&folder, &["diff", "--name-only", &since, "HEAD"], &[]).await.unwrap_or_default().lines().map(str::to_owned).collect();
-        let status = projects::git(&folder, &["status", "--porcelain", "--untracked-files=normal"], &[]).await.unwrap_or_default();
-        files.extend(status.lines().filter_map(|line| line.get(3..)).map(str::to_owned));
+        let placed = placement.placed.as_ref()?;
+        let is_git = folder.join(".git").exists();
+        let (now, _) = pack::working(&folder, is_git).await.ok()?;
+        let mut files: std::collections::BTreeSet<String> = now.iter().filter(|(path, digest)| placed.files.get(*path) != Some(*digest)).map(|(path, _)| path.clone()).collect();
+        files.extend(placed.files.keys().filter(|path| !now.contains_key(*path)).cloned());
+        let mut commits = 0;
+        if let Some(since) = placed.head.as_deref().filter(|_| is_git) {
+            commits = projects::git(&folder, &["rev-list", "--count", &format!("{since}..HEAD")], &[]).await?.parse().ok()?;
+            let committed = projects::git(&folder, &["diff", "--name-only", "-z", "--no-renames", since, "HEAD"], &[]).await.unwrap_or_default();
+            files.extend(committed.split('\0').filter(|path| !path.is_empty()).map(str::to_owned));
+        }
         Some(Changes { commits, files: files.len() as u64 })
     }
 
@@ -436,6 +614,12 @@ impl Placements {
             let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
             let facts = source::facts(&self.home, directory).await;
             return Ok(json!({"facts": facts}));
+        }
+        if let Some(asked) = ask.get("pack") {
+            let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
+            let have: pack::Ask = serde_json::from_value(asked.clone()).map_err(|_| "That isn't what a pack is asked with.")?;
+            let built = pack::build(&self.home, directory, &from, &have).await?;
+            return Ok(json!({"pack": built}));
         }
         if let Some(decided) = ask.get("envDecided") {
             let directory = decided["directory"].as_str().ok_or("Name the folder.")?;
@@ -508,6 +692,42 @@ impl Placements {
     }
 }
 
+/// Why a pack wasn't pulled.
+enum Pull {
+    /// The computer it's on is away (what's pulled of it is kept, to go on from).
+    Away,
+    /// It's gone from there, or came damaged: made again.
+    Gone,
+    Failed(String),
+}
+
+impl From<Unanswered> for Pull {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Away | Unanswered::Unknown => Self::Away,
+            Unanswered::Older => Self::Failed("The other computer needs a newer Kuvo Code.".into()),
+            Unanswered::Refused(why) => Self::Failed(why),
+        }
+    }
+}
+
+/// One chunk, asked for again (a while later each time) while no answer comes.
+async fn chunk_tried(link: &Link, key: ComputerKey, pack: &str, at: u64, len: u32) -> Result<Vec<u8>, Pull> {
+    let mut wait = Duration::from_secs(1);
+    for tried in 1..=CHUNK_TRIES {
+        match link.chunk(key, pack, at, len, CHUNK_WITHIN).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(Unanswered::Refused(why)) if why.contains("no such pack") => return Err(Pull::Gone),
+            Err(Unanswered::Away) if tried < CHUNK_TRIES => {
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    Err(Pull::Away)
+}
+
 /// This computer's projects as others ask for them.
 pub struct Given(pub Placements);
 
@@ -523,8 +743,11 @@ impl kuvo_peers::project_link::Source for Given {
         })
     }
 
-    fn chunk(&self, _from: ComputerKey, _pack: String, _offset: u64, _len: u32) -> Answering<'_, std::io::Result<Vec<u8>>> {
-        Box::pin(async { Err(std::io::Error::other("There's no such pack here.")) })
+    fn chunk(&self, from: ComputerKey, pack: String, offset: u64, len: u32) -> Answering<'_, std::io::Result<Vec<u8>>> {
+        let (home, from) = (self.0.home.clone(), encode(&from));
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || pack::chunk(&home, &from, &pack, offset, len)).await.map_err(std::io::Error::other)?
+        })
     }
 }
 

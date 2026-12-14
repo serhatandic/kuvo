@@ -31,6 +31,8 @@ const FIELD: &str = "projectLink";
 pub const CHUNK: u32 = 46_000;
 /// Questions answered at once here, from all computers together.
 const ANSWERING: usize = 16;
+/// Chunks answered at once here, apart from questions so a big copy never keeps one waiting.
+const CHUNKS: usize = 8;
 
 pub type Answering<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -93,7 +95,7 @@ impl Link {
         let link = Self { reader, relay, waiting: Arc::default() };
         let serving = link.clone();
         let task = tokio::spawn(async move {
-            let limit = Arc::new(Semaphore::new(ANSWERING));
+            let (limit, chunks) = (Arc::new(Semaphore::new(ANSWERING)), Arc::new(Semaphore::new(CHUNKS)));
             loop {
                 let event = match events.recv().await {
                     Ok(event) => event,
@@ -107,7 +109,8 @@ impl Link {
                     continue;
                 }
                 if said.contains_key("ask") || said.contains_key("chunk") {
-                    let Ok(permit) = limit.clone().acquire_owned().await else { return };
+                    let lane = if said.contains_key("chunk") { &chunks } else { &limit };
+                    let Ok(permit) = lane.clone().acquire_owned().await else { return };
                     let (link, source, key, id, said) = (serving.clone(), source.clone(), *key, id.to_owned(), said.clone());
                     tokio::spawn(async move {
                         link.reply(&*source, key, id, &said).await;
@@ -136,7 +139,11 @@ impl Link {
             }
         };
         let Some(host) = self.reader.view().roster.member(&from).and_then(|member| member.host()) else { return };
-        let _ = self.relay.sender.mail(host, envelope(answer)).await;
+        let _ = if said.contains_key("chunk") {
+            self.relay.sender.bulk_mail(host, envelope(answer)).await
+        } else {
+            self.relay.sender.mail(host, envelope(answer)).await
+        };
     }
 
     fn answered(&self, id: &str, said: &Map<String, Value>) {

@@ -130,6 +130,9 @@ pub struct Placement {
     /// Asked to send only the env files next.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub env_only: bool,
+    /// The pack being pulled from the computer it comes from, pulled on from where it stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulling: Option<super::pack::Built>,
 }
 
 /// What's kept: `<home>/box/placements.json`.
@@ -198,6 +201,7 @@ impl Placement {
         if let Some(fields) = told.as_object_mut() {
             fields.remove("placed");
             fields.remove("envOnly");
+            fields.remove("pulling");
             fields.insert("changes".into(), serde_json::to_value(changes).unwrap_or_default());
             fields.insert("shown".into(), serde_json::to_value(super::project_shown::shown(self, changes.as_ref(), brought_current, names)).unwrap_or_default());
             if let Some(env) = fields.get_mut("env").and_then(Value::as_object_mut) {

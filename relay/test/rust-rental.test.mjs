@@ -363,7 +363,7 @@ async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}) {
     const key=(await guest.ask('GET','kuvo/setup')).json.you.key;
     const row=async()=> (await main.ask('GET','kuvo/computers')).json?.computers?.find(row=>row.key===key);
     await until(async()=> (await row())?.sandbox?.state==='ready','the sandbox joined',30000,100);
-    return {root,relayRoot,leases,custody,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id};
+    return {root,relayRoot,leases,custody,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id,relayBytes:()=>relayService.takeCapacity()};
   } catch(error) { await cleanup(); throw error; }
 }
 
@@ -702,6 +702,86 @@ test('the sandbox puts a Mac project there by itself, cloned from its remote, an
     assert.equal(placement.current,true);
     const placements=(await guest.ask('GET','kuvo/projects/placements')).json.placements;
     assert.equal(placements.length,1);
+  } finally { await pair.cleanup(); }
+});
+
+test('a Mac project with no remote and unsaved work is copied to the sandbox over the relay, leaving out what git ignores, and later sends only what changed', {timeout:600000}, async () => {
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  // A sample project: 240 source files over three commits (about 600 KB), unsaved edits, a new
+  // file, and what git ignores (a 2 MB dependency folder and a .env).
+  const source=i=>`// module ${i}\n`+Array.from({length:60},(_,line)=>`export function f${i}_${line}(value) { return value * ${line} + ${i}; }\n`).join('');
+  let made={};
+  const pair=await grantedPair('copy-to-sandbox',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},main=>{
+    const folder=path.join(path.dirname(main.home),'Projects','site');fs.mkdirSync(path.join(folder,'src'),{recursive:true});
+    run(folder,'init','-q');
+    write(path.join(folder,'.gitignore'),'node_modules/\n.env\n');
+    for(let batch=0;batch<3;batch++){
+      for(let i=batch*80;i<(batch+1)*80;i++) write(path.join(folder,'src',`m${i}.js`),source(i));
+      run(folder,'add','.');run(folder,'commit','-qm',`batch ${batch}`);
+    }
+    write(path.join(folder,'README.md'),'site, edited and not committed\n');
+    write(path.join(folder,'notes.md'),'a new file\n');
+    fs.mkdirSync(path.join(folder,'node_modules','dep'),{recursive:true});
+    write(path.join(folder,'node_modules','dep','index.js'),'x'.repeat(2<<20));
+    write(path.join(folder,'.env'),'SECRET=only-on-the-mac\n');
+    made={folder};
+  });
+  const {main,guest,mainKey,key}=pair;
+  try {
+    const added=await main.ask('POST','kuvo/projects/new',{name:'site',folder:made.folder});assert.equal(added.status,201,added.text);
+    let placement;
+    const settled=async id=>{await until(async()=>{
+      placement=(await guest.ask('GET','kuvo/projects/placements')).json?.placements?.find(each=>each.id===id);
+      return placement&&['ready','waiting','failed','cancelled'].includes(placement.state);
+    },()=>`the placement settled: ${JSON.stringify(placement)}`,180000,300);return placement;};
+    const same=(file)=>assert.equal(fs.readFileSync(path.join(placement.directory,file),'utf8'),fs.readFileSync(path.join(made.folder,file),'utf8'),file);
+
+    pair.relayBytes();
+    const placed=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    assert.equal(placed.status,202,placed.text);
+    const id=placed.json.placement.id;
+    await settled(id);
+    const first=pair.relayBytes();
+    assert.equal(placement.state,'ready',JSON.stringify(placement));
+    assert.equal(placement.how,'copy');
+    assert.equal(placement.current,true);
+    assert.deepEqual(placement.env.found,['.env']);
+    assert.equal(placement.env.copied,false);
+    assert.equal(run(placement.directory,'rev-parse','HEAD'),run(made.folder,'rev-parse','HEAD'));
+    for(const file of ['README.md','notes.md','src/m0.js','src/m239.js']) same(file);
+    assert.equal(fs.existsSync(path.join(placement.directory,'node_modules')),false);
+    assert.equal(fs.existsSync(path.join(placement.directory,'.env')),false);
+    assert.equal(run(placement.directory,'status','--porcelain'),run(made.folder,'status','--porcelain'));
+    const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+
+    // A commit and an edit on the Mac: asked again, only those go.
+    write(path.join(made.folder,'src','m7.js'),source(7)+'// changed\n');run(made.folder,'commit','-qam','change m7');
+    write(path.join(made.folder,'notes.md'),'a new file, edited\n');
+    const again=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    assert.equal(again.json.placement.id,id);
+    await until(async()=>(await settled(id)).state==='ready'&&run(placement.directory,'rev-parse','HEAD')===run(made.folder,'rev-parse','HEAD'),'the sandbox caught up',120000,300);
+    const delta=pair.relayBytes();
+    for(const file of ['README.md','notes.md','src/m7.js']) same(file);
+    assert.equal(run(placement.directory,'status','--porcelain'),run(made.folder,'status','--porcelain'));
+
+    // The .env files: only once the person says, and remembered on the Mac.
+    const env=await main.ask('POST',`kuvo/projects/placements/${id}/action`,{computer:key,action:'copy_env',copy:true});
+    assert.equal(env.status,200,env.text);
+    await until(async()=>(await settled(id)).state==='ready'&&placement.env.copied===true,'the .env files came',120000,300);
+    same('.env');
+    assert.equal((await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder).copyEnv,true);
+
+    // An edit made on the sandbox is its own: never written over.
+    write(path.join(placement.directory,'src','m1.js'),'// the sandbox changed this\n');
+    write(path.join(made.folder,'src','m2.js'),'// the mac changed this\n');
+    await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    await until(async()=>(await settled(id)).state==='ready'&&placement.current===false,'the sandbox kept its own change',60000,300);
+    assert.equal(placement.behindReason,'has_own_changes');
+    assert.equal(placement.changes.files,1);
+    assert.equal(fs.readFileSync(path.join(placement.directory,'src','m1.js'),'utf8'),'// the sandbox changed this\n');
+
+    console.log(`relay bytes for the sample project: first copy in ${first.bytes_in} out ${first.bytes_out}; after a commit and an edit in ${delta.bytes_in} out ${delta.bytes_out}`);
   } finally { await pair.cleanup(); }
 });
 
