@@ -101,7 +101,23 @@ pub(crate) fn redact(text: &str) -> String {
             if m.get(6).is_some() {
                 return format!("{}{}…", &m[6], &m[7]);
             }
+            // Only the complete diagnostic phrase is safe. A token field on
+            // its own or a longer value starting with "expired" stays hidden.
+            if m[0].eq_ignore_ascii_case("token: expired")
+                && filtered[..m.get(0).unwrap().start()].ends_with("Invalid ")
+            {
+                return m[0].to_owned();
+            }
             format!("{}{}…", &m[8], &m[9])
         })
         .into_owned()
+}
+
+#[test]
+fn invalid_token_reason_survives_credential_redaction() {
+    assert_eq!(
+        redact("Invalid token: expired; token: private-value"),
+        "Invalid token: expired; token: …"
+    );
+    assert_eq!(redact("Invalid token: expired-123"), "Invalid token: …");
 }
