@@ -175,7 +175,7 @@ impl Index {
         self.advance(&root)?;
         let indexing = || {
             io::Error::other(
-                "Receipt evidence is still being indexed or cannot be read. Finish indexing or update the Box before moving this work.",
+                "Kuvo Code is still indexing the receipts or can’t read them. Try the move again in a moment.",
             )
         };
         if !self.current(&root)? {

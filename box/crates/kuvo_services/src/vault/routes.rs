@@ -227,6 +227,10 @@ impl Resident {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
             return fleet.edit(self, by, super::copies::Edit::Add(given, chosen)).await;
         }
+        self.add_local(by, given, chosen).await
+    }
+
+    pub(super) async fn add_local(self: &Arc<Self>, by: String, given: Map<String, Value>, chosen: Option<Vec<Choice>>) -> Result<Value> {
         let value = self.block(move |local| {
             if !local.vault.made() {
                 local.activity.check(&[])?;
@@ -245,13 +249,21 @@ impl Resident {
     }
 
     pub(super) async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
-        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed())
-            && let Some(catalogue) = fleet.catalogue()?
-            && catalogue.items.iter().any(|item| item.id == id) {
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
             return fleet.grant(self, id, who, how, now, activity, replace_scope).await;
         }
+        self.grant_local(id, who, how, now, activity, replace_scope).await
+    }
+
+    pub(super) async fn grant_local(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
         let id = id.to_owned();
-        let grants = self.block(move |local| local.vault.set_grant_with_scope(&id, who, how, now, activity, replace_scope)).await?;
+        let grants = self.block(move |local| {
+            // A pending migration already carries the grants it will publish on reconnect.
+            if local.vault.fleet_pending()?.iter().any(|change| change.migrated_from.as_ref() == Some(&id)) {
+                return Err(Error::refused(409, "Kuvo Code is adding this item to the Vault list. Try again once it’s listed."));
+            }
+            local.vault.set_grant_with_scope(&id, who, how, now, activity, replace_scope)
+        }).await?;
         self.vault_changed();
         Ok(grants)
     }

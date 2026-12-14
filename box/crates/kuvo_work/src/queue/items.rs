@@ -667,8 +667,9 @@ impl Writer {
             let answer = if took {
                 json!({"id":id,"ok":true})
             } else {
-                let here = self.peers.view().roster.name.clone();
-                let why = format!("{here} has a newer Kuvo Code, where the main computer keeps the Work Queue: update this computer to hand items to conversations there.");
+                let view = self.peers.view();
+                let sender = view.roster.member(key).map_or("This computer", |member| member.name.as_str());
+                let why = kuvo_peers::needs_newer_kuvo(sender, &format!("hand items to conversations on {}", view.roster.name));
                 json!({"id":id,"ok":false,"why":why})
             };
             send(relay, peer.clone(), json!({"handed":answer}), now).await;
