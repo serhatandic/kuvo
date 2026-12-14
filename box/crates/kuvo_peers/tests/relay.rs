@@ -2556,3 +2556,88 @@ async fn polling_marketplace_connections_does_not_exhaust_the_sign_in_lane() {
     task.abort();
     let _ = task.await;
 }
+
+#[tokio::test]
+async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
+    use kuvo_peers::{directory::{Member, Roster}, lists::Local, setup_lists::ResidentPeers};
+    use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+
+    let now = Arc::new(AtomicI64::new(1_000_000));
+    let start = |name: &'static str, other: &'static str| {
+        let now = now.clone();
+        async move {
+            let home = tempfile::tempdir().unwrap();
+            let (relay, wire, _) = TestRelay::welcome(|_| {}).await;
+            let resident = ResidentPeers::start(home.path(), Roster {
+                here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: name.into(),
+                members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: other.into(), kind: ComputerKind::Machine }],
+            }, Some(relay), None, Arc::new(move || now.load(Ordering::SeqCst))).await.unwrap();
+            (home, resident, wire)
+        }
+    };
+    let edit = |id: &str| Local {
+        list: Some(serde_json::from_value(json!({
+            "epoch":"e","seq":2,"projects":{},"gone":{},"needsYou":[],
+            "sessions":{(id):{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":1},"place":"bridge"}}
+        })).unwrap()),
+        bots: Some(Default::default()),
+        ..Local::default()
+    };
+    // Each fixture uses the same independent key pair. Re-seal the other resident's mail.
+    let deliver = |fields: serde_json::Value| frames::relay_send(&PEER_ADDRESS,
+        &Envelope(fields.as_object().unwrap().clone()).seal(&PEER_KEY, &public(RUST_KEY)).unwrap());
+    async fn until_probe(wire: &mut TestRelay) -> usize {
+        let mut copies = 0;
+        loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            if mail.0.contains_key("agents") && mail.0.contains_key("ask") { return copies; }
+            if mail.0.contains_key("setupLists") || mail.0.contains_key("setupListsDelta") {
+                copies += 1;
+            }
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (_ha, a, mut wa) = start("A", "B").await;
+        let (_hb, b, mut wb) = start("B", "A").await;
+        let first_a = wa.mailed("agents").await;
+        let first_b = wb.mailed("agents").await;
+        for (resident, wire, other, old) in [
+            (&a, &mut wa, first_b, "ses_a"), (&b, &mut wb, first_a, "ses_b")
+        ] {
+            let mut reader = resident.reader();
+            wire.send(deliver(json!({"agents":other,"ask":"agents","at":1000000}))).await;
+            wire.mailed("agents").await;
+            resident.local(edit(old)).await;
+            wire.mailed("setupLists").await;
+            // The relay couldn't deliver this copy. Its acknowledgement will never arrive.
+            wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
+            while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
+        }
+        for minute in 1..=3 {
+            now.fetch_add(60_001, Ordering::SeqCst);
+            for (resident, wire, id) in [(&a, &mut wa, "ses_left"), (&b, &mut wb, "ses_right")] {
+                resident.local(edit(id)).await;
+                resident.refresh_after_wake().await;
+                assert_eq!(until_probe(wire).await, 0, "minute {minute}");
+            }
+        }
+        for wire in [&mut wa, &mut wb] {
+            wire.send(deliver(json!({"at":1200000,"ask":"agents"}))).await;
+        }
+        let left = wa.mailed("setupLists").await;
+        let right = wb.mailed("setupLists").await;
+        for (wire, resident, copy, expected) in [
+            (&mut wa, &a, right, "ses_right"), (&mut wb, &b, left, "ses_left")
+        ] {
+            let mut reader = resident.reader();
+            wire.send(deliver(json!({"at":1200000,"setupLists":copy}))).await;
+            assert_eq!(wire.mailed("setupListsAck").await, copy["at"]);
+            while reader.view().peer_sessions(&public(PEER_KEY)).is_none() { reader.changed().await.unwrap(); }
+            let view = reader.view();
+            let rows = view.peer_sessions(&public(PEER_KEY)).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, expected);
+        }
+    }).await.unwrap();
+}
