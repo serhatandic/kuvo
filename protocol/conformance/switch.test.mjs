@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agentsOn } from "./acp.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, startBox, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, queueReady, readJSON, request, scratch, startBox, typescriptRuntime, until, write } from "./adapter.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { standInEngine } from "./engine.mjs";
@@ -29,13 +29,14 @@ const turnID = "ses_switchturn";
 
 /** What the app reads of a computer: every list it opens, without what moves by itself. */
 async function seen(listener) {
+  const call = (method, route) => request(listener, method, route, undefined, app, 20000);
   const get = async route => {
-    const reply = await request(listener, "GET", route, undefined, app, 20000);
+    const reply = await call("GET", route);
     assert.equal(reply.status, 200, `${route}: ${reply.text}`);
     return reply.json;
   };
   const sessions = (await get("kuvo/sessions/list")).sessions;
-  const queue = await get("kuvo/work-queue?owner=all");
+  const { json: queue } = await queueReady(call, "kuvo/work-queue?owner=all");
   const items = (queue.items ?? []).map(({ id, number, title, status }) => ({ id, number, title, status }))
     .sort((a, b) => a.id.localeCompare(b.id));
   const setup = await get("kuvo/setup");

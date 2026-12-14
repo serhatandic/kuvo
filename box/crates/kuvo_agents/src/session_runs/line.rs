@@ -461,6 +461,7 @@ impl Service {
     /// What a Stop takes back from the line: Send Now, and the answer to a card its turn asked
     /// (taken out, or kept until its agent says whether it took it if it's being handed over).
     pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
+        state.conversation(session).routine_stopped = true;
         let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
         let stopped = self.store.edit_line(session, move |line| {
             let mut changed = false;
@@ -936,6 +937,7 @@ impl Service {
             input: Box::new(input.clone()),
         });
         if routine {
+            state.conversation(session).routine_stopped = false;
             if let Some(at) = input.routine_at() {
                 self.arm_routine(state, session, at);
             }
@@ -1902,6 +1904,7 @@ impl Service {
             return Ok(());
         }
         if input.is_routine() {
+            state.conversation(session).routine_stopped = false;
             // The box releasing its queue is not a person's Send Now. A routine
             // input still uses its own deadline (or rides a later prompt).
             if let Some(at) = input.routine_at() {
@@ -2524,7 +2527,7 @@ impl Service {
             return;
         }
         let routine_selected = input.is_routine();
-        if routine_selected && !input.routine_approved() {
+        if routine_selected && !input.routine_approved() && !input.routine_deferred() {
             // Routine-only turns need the small pass. No conversation writer
             // or actor is held while the account answers; a user message can go immediately.
             if conversation.routine_judging.is_none() {
@@ -2945,7 +2948,8 @@ pub(super) fn with_yours(home: &std::path::Path, conversation: String) -> String
     };
     let yours = kuvo_store::your_instructions::told(&given);
     let skills = crate::skills::told(home).unwrap_or_default();
-    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue]
+    let commands = "Run commands that may take more than about a minute in the background, including builds, test batches and scenario runs. Never wait for them in the foreground or in a sleep loop. You can read steered messages only between steps.";
+    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue, commands]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()

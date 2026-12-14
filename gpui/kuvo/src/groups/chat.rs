@@ -148,7 +148,10 @@ impl GroupChatView {
             composer.update(cx, |composer, cx| composer.set_members(members, cx));
         }
         let subscription = cx.subscribe(&composer, |this: &mut GroupChatView, _, event: &ComposerEvent, cx| {
-            if matches!(event, ComposerEvent::Wrote) {
+            if matches!(event, ComposerEvent::Submitted) {
+                this.list.jump_to_latest();
+                cx.notify();
+            } else if matches!(event, ComposerEvent::Wrote) {
                 this.act_failed = None;
                 this.refresh(cx);
             }
@@ -211,16 +214,17 @@ impl GroupChatView {
     fn follow_asks(&mut self, cx: &mut Context<Self>) {
         let Some(group) = self.group.clone().filter(|_| self.asking.is_empty()) else { return };
         for member in group.members.iter().filter(|member| !member.session.is_empty()) {
-            let answers = match &member.computer {
-                Some(key) => match self.client.peer(key) {
-                    Some(client) => client,
-                    None => continue,
-                },
+            // A bot on another computer: asked through this one's box, and answered on its own
+            // computer, reached by its key (one that's away says so when an answer can't go).
+            let owner = member.key.as_deref();
+            let answers = match owner {
+                Some(key) => self.client.peer_for_owner(key, member.computer.as_deref().unwrap_or(key)),
+                None if member.computer.is_some() => continue, // Waiting for the bot list to name the key.
                 None => self.client.clone(),
             };
-            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), member.computer.as_deref(), cx));
+            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), owner, cx).beside(format!("group-ask-{}", member.id)));
             let (follow, task) = if self.live {
-                let follow = match &member.computer {
+                let follow = match owner {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
                     None => self.client.follow_asks(&member.session),
                 };
@@ -345,7 +349,7 @@ impl GroupChatView {
             self.take(read, cx);
         }
         let redraw = authors(self.group.as_ref(), &self.bots) != authors(group.as_ref(), &bots);
-        let sessions = |group: Option<&Group>| group.map(|group| group.members.iter().map(|member| (member.session.clone(), member.computer.clone())).collect::<Vec<_>>());
+        let sessions = |group: Option<&Group>| group.map(|group| group.members.iter().map(|member| (member.session.clone(), member.key.clone(), member.computer.clone())).collect::<Vec<_>>());
         let refollow = sessions(self.group.as_ref()) != sessions(group.as_ref());
         self.group = group;
         self.bots = bots;
@@ -427,29 +431,7 @@ impl GroupChatView {
         }
         let old = std::mem::replace(&mut self.rows, rows);
         self.selection.set_rows(self.rows.iter().map(Row::key));
-        let kept = old.iter().filter(|row| matches!(row, Row::Message { .. })).count();
-        let same_start = kept <= self.messages.len() && old.iter().zip(&self.rows).take(kept).all(|(was, now)| was.key() == now.key());
-        if old.is_empty() || !same_start {
-            self.list.reset(self.rows.len());
-            return;
-        }
-        let state = self.list.list_state().clone();
-        // Who's talking goes from the end before what's new is added after the rest.
-        let mut count = old.len();
-        if matches!(old.last(), Some(Row::Talking)) {
-            state.splice(count - 1..count, 0);
-            count -= 1;
-        }
-        for (ix, (was, now)) in old.iter().zip(&self.rows).take(count).enumerate() {
-            if was != now {
-                self.list.changed(ix);
-            }
-        }
-        let added = self.rows.len() - count;
-        if added > 0 {
-            self.list.push(added);
-        }
-        debug_assert_eq!(state.item_count(), self.rows.len());
+        self.list.sync_rows(&old, &self.rows, Row::key, |before, after| old[before] != self.rows[after]);
     }
 
     /// Says it's been read, once for each message come while it's on screen.

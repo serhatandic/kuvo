@@ -8,19 +8,19 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, AppContext as _, Entity, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, AppContext as _, Entity, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Styled, Window, div};
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Computer, ComputerRemoval, Removals};
 use kuvo_box::setup::{SetupLeadershipReply, SetupOffer, SetupView};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
-    button::{Button, ButtonSize},
+    button::Button,
     text_field::{TextField, TextFieldEvent},
     theme::space,
 };
 
-use super::{ComputersEvent, ComputersView, Tone, What, standing, tile};
+use super::{ComputersEvent, ComputersView, Tone, What, standing};
 use crate::remove_kuvo::{RemoveKuvo, RemoveKuvoEvent, Removes, sheet_parts};
 
 /// A sheet over the page.
@@ -100,7 +100,7 @@ impl ComputersView {
     }
 
     /// A computer of yours by key, as the list has it (the one this window shows, named as it is).
-    fn listed(&self, key: &str) -> Option<Computer> {
+    pub(crate) fn listed(&self, key: &str) -> Option<Computer> {
         let this = self.this();
         if this.key == key {
             return Some(this);
@@ -153,7 +153,7 @@ impl ComputersView {
     // MARK: Renaming
 
     /// Its name, as a field in its page's head, all of it picked.
-    pub(super) fn start_rename(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn start_rename(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(computer) = self.listed(key) else { return };
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx).placeholder("Name").submits_on_enter(true);
@@ -173,7 +173,7 @@ impl ComputersView {
         self.rebuild(cx);
     }
 
-    pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
         self.renaming = None;
         self.rename_busy = None;
         self._rename_typed = None;
@@ -182,7 +182,7 @@ impl ComputersView {
 
     /// Asks the box to name it so (it hands it to the box that writes its record); a refusal is
     /// shown in its words, the field left as typed.
-    pub(super) fn save_rename(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_rename(&mut self, cx: &mut Context<Self>) {
         let Some((key, field)) = self.renaming.clone() else { return };
         if self.rename_busy.is_some() {
             return;
@@ -553,55 +553,6 @@ impl ComputersView {
         self.sheet_foot(sheet, words.button.clone(), true, true, cx)
     }
 
-    // MARK: Drawing on the page
-
-    /// A computer's page head: its tile, its name (or the field editing it), and its one line.
-    pub(super) fn head(&mut self, computer: &Computer, line: String, urgent: bool, renaming: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let field = self.renaming.as_ref().filter(|_| renaming).map(|(_, field)| field.clone());
-        let top: AnyElement = match field {
-            Some(field) => {
-                let busy = self.rename_busy.is_some();
-                div()
-                    .debug_selector(|| "rename-editor".into())
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(div().w(px(280.)).child(field))
-                    .child(div().debug_selector(|| "rename-save".into()).child(Button::new("rename-save", "Save").primary().size(ButtonSize::Small).loading(busy).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.save_rename(cx)))))
-                    .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx)))))
-                    .into_any_element()
-            }
-            None => div().debug_selector(|| "computer-head-name".into()).truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(computer.name.clone()).into_any_element(),
-        };
-        let under: AnyElement = if renaming {
-            div()
-                .debug_selector(|| "computer-head-line".into())
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .child(Icon::new(IconName::Globe).size(IconSize::XSmall).color(c.text_faint))
-                .child("Shown on every app in your setup")
-                .into_any_element()
-        } else if line.is_empty() {
-            div().into_any_element()
-        } else {
-            // (A sandbox's last days in red, as its row says them.)
-            div().debug_selector(|| "computer-head-line".into()).text_ui(TypeSize::Body).text_color(if urgent { c.danger } else { c.text_muted }).child(line).into_any_element()
-        };
-        div()
-            .debug_selector(|| "computer-head".into())
-            .pt(space::S8)
-            .pb(space::S2)
-            .flex()
-            .items_center()
-            .gap(space::S4)
-            .child(tile(computer, px(56.), cx))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(if renaming { space::S1_5 } else { space::S1 }).child(top).child(under))
-            .into_any_element()
-    }
 }
 
 /// What tests and shots read and open.

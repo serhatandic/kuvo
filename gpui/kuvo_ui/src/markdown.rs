@@ -345,7 +345,7 @@ pub struct Markdown {
 
 /// What draws an item named in the text (its [`item_label`]) as a chip where it's written, by its
 /// number: none for one it doesn't know, which shows as the words it is.
-pub type InlineItems = std::rc::Rc<dyn Fn(u64, &App) -> Option<ItemOverlay>>;
+pub type InlineItems = std::rc::Rc<dyn Fn(&ItemLabel, &App) -> Option<ItemOverlay>>;
 
 /// How an item named in a message reads in the text, where its chip is drawn: room for its status
 /// mark (two figure spaces and a narrow one), its number, its title (shortened), and a narrow space at its end. Its
@@ -373,6 +373,13 @@ pub struct ItemLabel {
     pub range: Range<usize>,
     pub number: u64,
     pub number_range: Range<usize>,
+}
+
+impl ItemLabel {
+    /// A compact label ends immediately after the number and its trailing space.
+    pub fn compact(&self) -> bool {
+        self.number_range.end + ITEM_END.len_utf8() == self.range.end
+    }
 }
 
 /// The items' labels in `text` ([`item_label`]'s), in order.
@@ -497,10 +504,27 @@ pub fn plain_text(source: &str) -> String {
 
 /// Markdown ranges where literal markers are part of another element.
 pub fn protected_ranges(source: &str) -> Vec<Range<usize>> {
-    Parser::new(source).into_offset_iter().filter_map(|(event, range)| match event {
-        Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) | Event::Code(_) => Some(range),
-        _ => None,
-    }).collect()
+    item_regions(source).protected
+}
+
+/// Offsets in the original message, before inserting any labels. Tight lists have
+/// item events without paragraph events. Soft breaks stay in the same paragraph.
+#[derive(Default)]
+pub struct ItemRegions {
+    pub protected: Vec<Range<usize>>,
+    pub starts: Vec<usize>,
+}
+
+pub fn item_regions(source: &str) -> ItemRegions {
+    let mut regions = ItemRegions::default();
+    for (event, range) in Parser::new(source).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) | Event::Code(_) => regions.protected.push(range),
+            Event::Start(Tag::Paragraph | Tag::Item | Tag::Heading { .. }) => regions.starts.push(range.start),
+            _ => {}
+        }
+    }
+    regions
 }
 
 /// Where a markdown's text sits in its transcript's selection: the state, the row, and the path
@@ -960,7 +984,7 @@ fn inline_text(d: &Draw, path: &[u32], inline: &Inline, color: Hsla, weight: Fon
     let mut items = Vec::new();
     if let Some(draw) = d.inline_items {
         for label in item_labels(&inline.text) {
-            if let Some(overlay) = draw(label.number, d.cx) {
+            if let Some(overlay) = draw(&label, d.cx) {
                 runs = recolor(runs, label.number_range.clone(), d.c.text_muted);
                 items.push((label.range, overlay));
             }

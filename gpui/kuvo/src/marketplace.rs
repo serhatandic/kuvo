@@ -4,9 +4,7 @@
 //! action and form. This view draws what it says, by area (the sidebar: Integrations, Bots,
 //! Skills) as a calm two-column list narrowed by filter chips over it (#5311), and sends what you do
 //! from sheets over it: Connect, Add Integration from one field, Add an agent, a skill's preview,
-//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-//! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
-//! categories in the sidebar, grouped, and Apps › Your Servers.
+//! and the box's forms.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -29,7 +27,7 @@ use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::small::{FilterChip, Switch};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{MONO_FONT, radius, space};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, ListHeader, ListRow, NavRow, Notice, RowSpacing, SectionHeader, StyledType, TextRole, Tone, TypeSize};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, ListHeader, ListRow, NavRow, Notice, RowSpacing, StyledType, TextRole, Tone, TypeSize};
 
 use crate::areas::{Reachability, Reading};
 
@@ -60,7 +58,7 @@ impl Section {
 
     pub fn label(self) -> &'static str {
         match self {
-            Section::Apps => "Apps",
+            Section::Apps => "Integrations",
             Section::Agents => "Bots",
             Section::Skills => "Skills",
         }
@@ -101,7 +99,6 @@ enum Logo {
 /// What a form the box describes does when it's sent.
 #[derive(Clone, Debug, PartialEq)]
 enum FormFor {
-    Custom,
     Create,
     Edit { id: String, was: Option<String> },
     Preview,
@@ -171,8 +168,7 @@ struct AddSheet {
     /// Whether the name suggested is taken, as the last check without a name of your own said for
     /// what's typed and where (none: not asked since either changed).
     suggested_taken: Option<bool>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The sheet's words, as the box advertised its Add Integration (an older box: the app's own).
+    /// The sheet's words for Add Integration.
     words: AddWords,
     /// Where a command runs (a computer's key): this one until another is picked.
     computer: Option<String>,
@@ -200,32 +196,6 @@ struct AddWords {
     submit: String,
 }
 
-impl Default for AddWords {
-    fn default() -> Self {
-        AddWords { title: "Add Integration".into(), label: "Link or command".into(), submit: "Add".into() }
-    }
-}
-
-impl AddWords {
-    /// In the advertised action's words, where it says them.
-    fn from(action: Option<&MarketAction>) -> Self {
-        let mut words = AddWords::default();
-        if let Some(form) = action.and_then(|action| action.form.as_ref()) {
-            let said = |said: &str, own: &mut String| {
-                if !said.trim().is_empty() {
-                    *own = said.to_owned();
-                }
-            };
-            said(&form.title, &mut words.title);
-            said(&form.submit, &mut words.submit);
-            if let Some(field) = form.fields.first() {
-                said(&field.title, &mut words.label);
-            }
-        }
-        words
-    }
-}
-
 enum Sheet {
     Add(AddSheet),
     App(AppSheet),
@@ -250,8 +220,6 @@ fn row_lines(item: &MarketItem) -> (String, Option<String>) {
 /// The catalog's widest; two columns down to this width, one below it.
 const MAX_W: f32 = 880.;
 const TWO_COLUMNS: f32 = 620.;
-/// How many of a category's items "All" shows before "See all".
-const FIRST: usize = 6;
 
 pub struct MarketplaceView {
     client: BoxClient,
@@ -263,7 +231,6 @@ pub struct MarketplaceView {
     visible: bool,
     section: Section,
     category: Option<String>,
-    origin: Option<String>,
     /// Integrations: only those added (the Added chip).
     added: bool,
     /// Integrations: only those still to sign in on some computer (the Not Signed In chip).
@@ -300,13 +267,8 @@ pub struct MarketplaceView {
     confirm_focus: FocusHandle,
     /// Where its page and its categories are scrolled: kept while it's hidden.
     page_scroll: gpui::ScrollHandle,
-    categories_scroll: gpui::ScrollHandle,
     /// Whether this app's reads wait for the box (not in tests and shots).
     live: bool,
-    /// Your Servers (under Apps) open: the window's computer's own servers, as its box describes
-    /// them (`kuvo/settings/mcp`), drawn as Settings draws a section; made as it's first opened.
-    servers_open: bool,
-    servers: Option<Entity<crate::settings::SettingsView>>,
     /// New Skill or Edit, on its own page in place of the list (a box with
     /// `marketplace.skills.editor`); the sidebar stays.
     editor: Option<(Entity<SkillEditorView>, [gpui::Subscription; 2])>,
@@ -336,13 +298,11 @@ impl MarketplaceView {
         .detach();
         Self {
             page_scroll: gpui::ScrollHandle::new(),
-            categories_scroll: gpui::ScrollHandle::new(),
             client,
             model_menu: Default::default(),
             visible: false,
             section: Section::Apps,
             category: None,
-            origin: None,
             added: false,
             missing: false,
             search,
@@ -367,8 +327,6 @@ impl MarketplaceView {
             confirming: None,
             confirm_focus: cx.focus_handle(),
             live,
-            servers_open: false,
-            servers: None,
             editor: None,
             editor_title: None,
             stale: HashMap::new(),
@@ -387,48 +345,9 @@ impl MarketplaceView {
             return;
         }
         self.visible = visible;
-        if !visible {
-            // (Not followed while hidden: made again as it's shown.)
-            self.servers = None;
-        }
         if visible {
             self.read_now(cx);
-            if self.servers_open {
-                self.read_servers(cx);
-            }
         }
-    }
-
-    /// Apps › Your Servers: the window's computer's own servers.
-    pub fn show_servers(&mut self, cx: &mut Context<Self>) {
-        // (Every computer's own are in the one Integrations list, as added.)
-        if self.integrations() {
-            self.pick_section(Section::Apps, cx);
-            self.category = None;
-            self.pick_added(true, cx);
-            return;
-        }
-        self.pick_section(Section::Apps, cx);
-        self.servers_open = true;
-        self.read_servers(cx);
-        cx.notify();
-    }
-
-    pub fn servers_open(&self) -> bool {
-        self.servers_open && self.section == Section::Apps
-    }
-
-    /// Your Servers' page, once it's been opened.
-    pub fn servers(&self) -> Option<&Entity<crate::settings::SettingsView>> {
-        self.servers.as_ref()
-    }
-
-    /// Your Servers' page (made as it's first opened), read again as it's shown.
-    fn read_servers(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let live = self.live;
-        let view = self.servers.get_or_insert_with(|| cx.new(|cx| crate::settings::SettingsView::one_section(client, live, "mcp", cx))).clone();
-        view.update(cx, |view, cx| view.shown(cx));
     }
 
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
@@ -492,27 +411,19 @@ impl MarketplaceView {
         }
     }
 
-    /// Whether the box draws one list with filter chips (`marketplace.integrations`), or is older.
-    pub fn integrations(&self) -> bool {
-        match &self.market {
-            Reading::Ready(market) => market.integrations,
-            _ => self.client.advertises(kuvo_box::marketplace::INTEGRATIONS),
-        }
-    }
-
     /// The main computer didn't answer: the page's line says so, with Try Again. (Never for Bots:
     /// they come from the catalog, not from the list it keeps.)
     fn unanswered(&self) -> bool {
         self.section != Section::Agents && matches!(&self.market, Reading::Ready(market) if market.unanswered())
     }
 
-    /// An area's name: Apps are Integrations where the box lists them as one.
+    /// Use the catalog's own Bots heading when available.
     fn section_label(&self, section: Section) -> &str {
         if section == Section::Agents && let Reading::Ready(market) = &self.market
             && let Some(area) = market.area(section.id()) {
             return &area.title;
         }
-        if section == Section::Apps && self.integrations() { "Integrations" } else { section.label() }
+        section.label()
     }
 
     /// Whether only added integrations are shown (the Added chip).
@@ -524,14 +435,12 @@ impl MarketplaceView {
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref()
     }
-
-    /// Add Integration's button, in the box's words where it advertises it.
-    pub fn add_button_title(&self) -> String {
-        self.area().and_then(MarketArea::add_integration).map(|action| action.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| AddWords::default().title)
+    fn add_action(&self) -> Option<&MarketAction> {
+        self.area()?.add_integration()
     }
 
-    fn add_words(&self) -> AddWords {
-        AddWords::from(self.area().and_then(MarketArea::add_integration))
+    pub fn add_button_title(&self) -> Option<&str> {
+        self.add_action().map(|action| action.title.as_str())
     }
 
     /// The open Add Integration sheet's title, field label and button.
@@ -602,7 +511,7 @@ impl MarketplaceView {
         let words = if self.section == Section::Skills && is_link(&self.words) { String::new() } else { self.words.clone() };
         let added = self.added && self.section == Section::Apps;
         let missing = self.missing && self.section == Section::Apps;
-        MarketQuery { words, category: self.category.clone(), origin: self.origin.clone(), added, missing }
+        MarketQuery { words, category: self.category.clone(), added, missing }
     }
 
     fn read_now(&mut self, cx: &mut Context<Self>) {
@@ -715,15 +624,7 @@ impl MarketplaceView {
 
     fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.leave_skill_editor(cx);
-        let was_servers = std::mem::replace(&mut self.servers_open, false);
-        if was_servers {
-            // (Left: no longer followed.)
-            self.servers = None;
-        }
         if self.section == section && self.category.is_none() && !self.added && !self.missing {
-            if was_servers {
-                cx.notify();
-            }
             return;
         }
         self.bots_answered = false;
@@ -733,7 +634,6 @@ impl MarketplaceView {
         }
         self.section = section;
         self.category = None;
-        self.origin = None;
         self.added = false;
         self.missing = false;
         self.problem = None;
@@ -745,15 +645,7 @@ impl MarketplaceView {
 
     fn pick_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
         self.leave_skill_editor(cx);
-        let was_servers = std::mem::replace(&mut self.servers_open, false);
-        if was_servers {
-            // (Left: no longer followed.)
-            self.servers = None;
-        }
         if self.category == category {
-            if was_servers {
-                cx.notify();
-            }
             return;
         }
         self.category = category;
@@ -798,15 +690,6 @@ impl MarketplaceView {
         self.category = None;
         self.added = false;
         self.missing = false;
-        self.read_now(cx);
-        cx.notify();
-    }
-
-    fn pick_origin(&mut self, origin: Option<String>, cx: &mut Context<Self>) {
-        if self.origin == origin {
-            return;
-        }
-        self.origin = origin;
         self.read_now(cx);
         cx.notify();
     }
@@ -950,6 +833,9 @@ impl MarketplaceView {
 
     /// Add Integration: one field for a link or a command.
     pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.add_action().filter(|action| action.enabled).and_then(|action| action.form.as_ref()) else { return };
+        let Some(input_field) = form.fields.first() else { return };
+        let words = AddWords { title: form.title.clone(), label: input_field.title.clone(), submit: form.submit.clone() };
         let input = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("https://… or npx …"));
         let name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
@@ -986,7 +872,6 @@ impl MarketplaceView {
         })
         .detach();
         let computer = self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key);
-        let words = self.add_words();
         self.sheet = Some(Sheet::Add(AddSheet {
             input: input.clone(),
             name,
@@ -1728,7 +1613,6 @@ impl MarketplaceView {
         }
         let text = |id: &str| values.get(id).and_then(|value| value.as_str()).unwrap_or_default().to_owned();
         match sheet.target.clone() {
-            FormFor::Custom => self.run(move |client| client.add_custom_app(&values), |this, done, _, cx| this.after_skill(done, cx), window, cx),
             FormFor::Create => {
                 let (name, description, instructions) = (text("name"), text("description"), text("instructions"));
                 self.run(move |client| client.create_skill(&name, &description, &instructions), |this, done, _, cx| this.after_skill(done, cx), window, cx);
@@ -1756,53 +1640,16 @@ impl MarketplaceView {
 
     // ---- The sidebar ----
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The sidebar beside the rail while the Marketplace is open: its areas (an older box's: then
-    /// the area's categories, once it has said them).
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let chips = self.integrations();
         let c = cx.theme().colors.clone();
-        // (Each found by its id's words, in a wrapper: a row's id isn't a selector.)
-        let row = |id: SharedString, icon: Option<IconName>, label: String, count: Option<usize>, selected: bool, on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-            let row = NavRow::new(id.clone(), label)
-                .selected(selected)
-                .when_some(count, |row, count| row.trailing(div().text_role(TextRole::Meta).text_color(c.text_faint).child(count.to_string())))
-                .on_click(on_click);
-            let row = match icon {
-                Some(icon) => row.icon(icon),
-                None => row,
-            };
-            div().debug_selector(move || id.to_string()).child(row)
-        };
-        let sections: Vec<AnyElement> = Section::ALL
-            .into_iter()
-            .map(|section| {
-                let selected = self.section == section;
-                row(format!("market-section-{}", section.id()).into(), Some(section.icon()), self.section_label(section).into(), None, selected, Box::new(cx.listener(move |this, _, _, cx| this.pick_section(section, cx))))
-                    .into_any_element()
-            })
-            .collect();
-        // (Where the box lists each area as one, its categories are filters over the list.)
-        let categories: Vec<(String, usize)> =
-            if chips { Vec::new() } else { self.area().map(|area| area.categories.iter().map(|category| (category.title.clone(), category.count)).collect()).unwrap_or_default() };
-        let total = self.area().map(|area| area.count);
-        let servers = self.servers_open();
-        let mut picks: Vec<AnyElement> = Vec::new();
-        if let Some(total) = total.filter(|_| !categories.is_empty()) {
-            picks.push(row("market-category-all".into(), None, "All".into(), Some(total), self.category.is_none() && !servers, Box::new(cx.listener(|this, _, _, cx| this.pick_category(None, cx)))).into_any_element());
-            for (title, count) in categories {
-                let selected = self.category.as_deref() == Some(title.as_str()) && !servers;
-                let picked = title.clone();
-                picks.push(
-                    row(format!("market-category-{}", slug(&title)).into(), None, title, Some(count), selected, Box::new(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx))))
-                        .into_any_element(),
-                );
-            }
-        }
-        // Apps' own: the servers this computer runs for its agents (each computer has its own).
-        if self.section == Section::Apps && !chips {
-            picks.push(row("market-servers".into(), Some(IconName::Terminal), "Your Servers".into(), None, servers, Box::new(cx.listener(|this, _, _, cx| this.show_servers(cx)))).into_any_element());
-        }
+        let sections = Section::ALL.into_iter().map(|section| {
+            let id = format!("market-section-{}", section.id());
+            let row = NavRow::new(SharedString::from(id.clone()), self.section_label(section).to_owned())
+                .selected(self.section == section)
+                .icon(section.icon())
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_section(section, cx)));
+            div().debug_selector(move || id.clone()).child(row)
+        });
         div()
             .id("market-sidebar")
             .size_full()
@@ -1813,13 +1660,6 @@ impl MarketplaceView {
             .gap(px(2.))
             .child(div().pl(px(8.)).h(px(34.)).mb(space::S1).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Marketplace"))
             .children(sections)
-            .when(!picks.is_empty(), |d| {
-                d.child(Divider::horizontal().inset().my(space::S2))
-                    .child(SectionHeader::new("market-categories-header", "Categories"))
-                    // (Room round the rows inside the scroll, so the picked one's edge isn't cut by
-                    // it; the rows stay lined up with those above.)
-                    .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.categories_scroll).mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks))
-            })
             .into_any_element()
     }
 
@@ -1837,65 +1677,13 @@ impl MarketplaceView {
                 .child(start("market-import-bots", "Bring Your Bots Over", "Import bots from another app on this computer.", BotStart::Import)))
     }
 
-    fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.integrations() {
-            return self.chips_header(cx);
-        }
-        let c = cx.theme().colors.clone();
-        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
-        let (title, line, failed) = match (&self.market, self.area()) {
-            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
-            (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
-            (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
-            _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
-        };
-        let stale = failed || self.unanswered();
-        let filters = self.area().map(|area| area.filters.clone()).unwrap_or_default();
-        let actions = self.area().map(|area| area.actions.clone()).unwrap_or_default();
-        let searchable = self.searchable();
-        let top = div()
-            .flex()
-            .items_end()
-            .justify_between()
-            .gap(space::S4)
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    // (One that couldn't be read, or that the main computer didn't answer for,
-                    // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
-            )
-            .when(!filters.is_empty(), |d| d.child(self.filters(filters, cx)));
-        let search = self.search_box(cx);
-        let buttons = self.action_buttons(actions, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .child(top)
-            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
-            .when(searchable, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
-            .into_any_element()
-    }
-
-    /// The area's buttons, as the box says them (Integrations: Add Integration, from one field: the
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// box's own where it advertises it, the app's where an older box advertises Add Custom; never
-    /// both).
     fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.section == Section::Apps && self.integrations() {
-            let title = self.add_button_title();
-            // (Off where the box says adding waits: its line says why.)
-            let enabled = self.area().and_then(MarketArea::add_integration).is_none_or(|action| action.enabled);
+        if self.section == Section::Apps {
+            let Some(action) = self.add_action() else { return Vec::new() };
             return vec![
-                Button::new("market-add-integration", title)
+                Button::new("market-add-integration", action.title.clone())
                     .primary()
-                    .disabled(!enabled)
+                    .disabled(!action.enabled)
                     .icon(IconName::Plus)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_add(window, cx)))
                     .into_any_element(),
@@ -1906,13 +1694,12 @@ impl MarketplaceView {
             .map(|action| {
                 let id = action.id.clone();
                 Button::new(SharedString::from(format!("market-action-{id}")), action.title.clone())
-                    .icon(if id == "create" || id == "custom" { IconName::Plus } else { IconName::Link })
+                    .icon(if id == "create" { IconName::Plus } else { IconName::Link })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if action.id == "create" && this.writes_skills_on_a_page() {
                             this.open_skill_editor(None, window, cx);
                         } else if let Some(form) = action.form.clone() {
                             let target = match action.id.as_str() {
-                                "custom" => FormFor::Custom,
                                 "create" => FormFor::Create,
                                 _ => FormFor::Preview,
                             };
@@ -1935,7 +1722,7 @@ impl MarketplaceView {
 
     /// The page's top where the box lists each area as one: its title and line with its buttons on
     /// the right, Search, then the filter chips.
-    fn chips_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
@@ -2004,22 +1791,6 @@ impl MarketplaceView {
             chips.push(chip(slug(&category.title), category.title.clone(), Some(category.count), on).on_click(cx.listener(move |this, _, _, cx| this.pick_category(picked.clone(), cx))).into_any_element());
         }
         div().debug_selector(|| "market-chips".into()).flex().flex_wrap().items_center().gap(space::S1_5).children(chips).into_any_element()
-    }
-
-    /// All, then the box's own filters (Kuvo, Yours), as a flat segmented control.
-    fn filters(&self, filters: Vec<MarketAction>, cx: &mut Context<Self>) -> AnyElement {
-        let chip = |id: Option<String>, label: String, this: &Self, cx: &mut Context<Self>| {
-            let key = id.clone().unwrap_or_else(|| "all".into());
-            kuvo_ui::Segment::new(label)
-                .id(format!("market-filter-{key}"))
-                .selected(this.origin == id)
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_origin(id.clone(), cx)))
-        };
-        let mut chips = vec![chip(None, "All".into(), self, cx)];
-        for filter in filters {
-            chips.push(chip(Some(filter.id.clone()), filter.title.clone(), self, cx));
-        }
-        kuvo_ui::Segmented::new("market-filters").small().segments(chips).into_any_element()
     }
 
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -2108,9 +1879,6 @@ impl MarketplaceView {
         } else {
             div().into_any_element()
         };
-        // ("Yours" beside a name only where it's among Kuvo's: its own group says so already.)
-        let chips = self.integrations();
-        let yours = !chips && section != Section::Agents && item.is_yours() && item.origin.as_deref() != Some("found") && !item.category.starts_with("Your");
         // A local integration says its computer, in place of the words it hasn't.
         let address = item.address.clone().filter(|address| !address.is_empty());
         let (summary, detail) = row_lines(item);
@@ -2131,7 +1899,6 @@ impl MarketplaceView {
             .inset()
             .spacing(RowSpacing::Dense)
             .start_slot(tile)
-            .when(yours, |row| row.title_extra(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("· Yours")))
             .when_some(summary_line, |row, line| row.description_element(line))
             .when_some(detail, |row, detail| row.below(div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)))
             .end_slot(trailing)
@@ -2156,30 +1923,10 @@ impl MarketplaceView {
         div().flex().flex_col().children(lines).into_any_element()
     }
 
-    /// A group of the catalog under its header: its title, how many, and See all where more are
-    /// in it than shown; `note`, a line under it.
-    fn group(&mut self, title: String, count: Option<usize>, more: bool, note: Option<String>, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let picked = title.clone();
+    fn group(&self, title: String, note: String, body: AnyElement) -> AnyElement {
         let key = slug(&title);
-        let see_all = more.then(|| {
-            div()
-                .id(SharedString::from(format!("market-see-all-{}", slug(&picked))))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .hover(|s| s.text_color(c.text))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx)))
-                .child("See all")
-                .child(kuvo_ui::OpensMark::new().small())
-        });
         let header = ListHeader::new(SharedString::from(format!("market-group-header-{key}")), title)
-            .when_some(count, |header, count| header.count(count.to_string()))
-            .when_some(note, |header, note| header.meta(note))
-            .when_some(see_all, |header, see_all| header.end_slot(see_all));
+            .meta(note);
         div().debug_selector(move || format!("market-group-{key}")).flex().flex_col().child(header).child(body).into_any_element()
     }
 
@@ -2188,38 +1935,17 @@ impl MarketplaceView {
         let section = self.section;
         let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
         let mut out = Vec::new();
-        let chips = self.integrations();
         if section == Section::Agents && area.count == 0 {
             return out;
         }
-        if chips {
-            // One list, narrowed by the chips over it: what's shown, and the way back to all.
-            let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
-            let list = if area.items.is_empty() {
-                kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element()
-            } else {
-                self.rows(section, &area.items, &switch_title, cx)
-            };
-            out.push(div().pt(space::S6).flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
-        } else if area.items.is_empty() {
-            out.push(div().pt(space::S6).child(kuvo_ui::Empty::new("market-empty", area.empty.clone())).into_any_element());
-        } else if let Some(category) = self.category.clone() {
-            let body = self.rows(section, &area.items, &switch_title, cx);
-            out.push(self.group(category, None, false, None, body, cx));
+        // One list, narrowed by the chips over it: what's shown, and the way back to all.
+        let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
+        let list = if area.items.is_empty() {
+            kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element()
         } else {
-            let searching = !self.words.trim().is_empty();
-            // (In the box's order.)
-            for category in &area.categories {
-                let items: Vec<MarketItem> = area.items.iter().filter(|item| item.category == category.title).cloned().collect();
-                if items.is_empty() {
-                    continue;
-                }
-                let more = !searching && items.len() > FIRST;
-                let shown = if more { &items[..FIRST] } else { &items[..] };
-                let body = self.rows(section, shown, &switch_title, cx);
-                out.push(self.group(category.title.clone(), Some(items.len()), more, None, body, cx));
-            }
-        }
+            self.rows(section, &area.items, &switch_title, cx)
+        };
+        out.push(div().pt(space::S6).flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
         // This computer's own skills: Recently Deleted. (Other Places is gone: #5474.)
         let yours = self.category.as_deref().is_none_or(|category| category == "Your skills");
         if section == Section::Skills && yours && self.words.trim().is_empty() && let Some(here) = &area.here {
@@ -2248,51 +1974,27 @@ impl MarketplaceView {
                     })
                     .collect();
                 let body = div().flex().flex_col().children(rows).into_any_element();
-                out.push(self.group(deleted.title.clone(), None, false, Some(deleted.note.clone()), body, cx));
+                out.push(self.group(deleted.title.clone(), deleted.note.clone(), body));
             }
         }
         out
     }
 
-    /// The app's own words for what a filter shows, for a box that doesn't say them.
-    fn own_filtered_line(&self, count: usize) -> String {
-        let noun = match (self.section, count == 1) {
-            (Section::Apps, true) => "integration",
-            (Section::Apps, false) => "integrations",
-            (Section::Agents, true) => "bot",
-            (Section::Agents, false) => "bots",
-            (Section::Skills, true) => "skill",
-            (Section::Skills, false) => "skills",
-        };
-        let added = if self.added { "added " } else { "" };
-        match &self.category {
-            Some(category) => format!("{count} {added}{noun} in {category}"),
-            None => format!("{count} {added}{noun}"),
-        }
-    }
-
-    /// "3 integrations in Code", "7 added integrations", with Clear Filter: in the box's words, or
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// the app's where an older box doesn't say them.
-    fn filtered_words(&self, area: &MarketArea) -> String {
-        area.filtered_line.clone().filter(|line| !line.trim().is_empty()).unwrap_or_else(|| self.own_filtered_line(area.filtered_count.unwrap_or(area.items.len())))
-    }
-
     /// What the filtered line says now, where a filter is on.
     pub fn filtered_line_words(&self) -> Option<String> {
-        let area = self.area().filter(|_| self.integrations() && (self.category.is_some() || self.added || self.missing))?;
-        Some(self.filtered_words(area))
+        let area = self.area().filter(|_| self.category.is_some() || self.added || self.missing)?;
+        area.filtered_line.clone()
     }
 
     fn filtered_line(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let words = self.filtered_words(area);
+        let words = area.filtered_line.clone();
         div()
             .debug_selector(|| "market-filtered".into())
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words))
+            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).children(words))
             .child(
                 div()
                     .id("market-clear-filter")
@@ -2487,8 +2189,6 @@ impl MarketplaceView {
                         let mut menu = Menu::new(cx).width(px(240.));
                         for each in computers {
                             let (view, key) = (view.clone(), each.key.clone());
-                            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                            // (An older computer can't take one; one away can't now.)
                             let can = each.available && (each.here || each.integrations);
                             menu = menu.entry(MenuEntry::new(each.name.clone()).icon(IconName::Computer).disabled(!can).on_select(move |_, cx| {
                                 view.update(cx, |this, cx| this.pick_computer(key.clone(), cx)).ok();
@@ -3138,7 +2838,7 @@ impl MarketplaceView {
                 };
                 self.type_add(typed, cx);
             }
-            "market-custom" | "market-new-skill" => {
+            "market-new-skill" => {
                 // (Opened once the box has said its form.)
             }
             slug if slug.starts_with("market-skill-editor") => {
@@ -3160,13 +2860,12 @@ impl MarketplaceView {
     /// A shot's form, once the box has said it.
     pub fn open_sample_form(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = match slug {
-            "market-custom" => "custom",
             "market-new-skill" => "create",
             _ => return,
         };
         let Some(action) = self.area().and_then(|area| area.action(wanted)).cloned() else { return };
         if let Some(form) = action.form {
-            self.open_form(form, if wanted == "custom" { FormFor::Custom } else { FormFor::Create }, window, cx);
+            self.open_form(form, FormFor::Create, window, cx);
         }
     }
 
@@ -3189,18 +2888,6 @@ impl Render for MarketplaceView {
         let c = cx.theme().colors.clone();
         if let Some((editor, _)) = &self.editor {
             return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).child(editor.clone());
-        }
-        if let Some(servers) = self.servers.clone().filter(|_| self.servers_open()) {
-            return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).flex().flex_col()
-                .child(
-                    // (In the settings page's own column, so the title and its card line up.)
-                    div().flex_none().flex().justify_center().px(space::S8).pt(space::S6).child(
-                        div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).flex().flex_col().gap(space::S1)
-                            .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child("Your Servers"))
-                            .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Programs and web services that give this computer’s agents more tools. Each computer has its own.")),
-                    ),
-                )
-                .child(div().flex_1().min_h_0().child(servers));
         }
         let header = self.header(cx);
         let problem = self.problem.clone();

@@ -84,7 +84,7 @@ fn own_name(path: &Path) -> String {
 impl Composer {
     /// The box that has the files attached here: this computer's.
     pub(super) fn preview_client(&self) -> kuvo_box::BoxClient {
-        self.delivery_box.as_ref().map_or(&self.home, |delivery| &delivery.client).clone()
+        self.delivery_box.client.clone()
     }
 
     /// Every name written now, for the next one to be named past.

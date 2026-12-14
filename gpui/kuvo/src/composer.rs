@@ -24,7 +24,7 @@ use crate::unsent::Written;
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
 use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_title};
-use kuvo_box::typed::{self, Answer, ModelRef};
+use kuvo_box::typed::ModelRef;
 use kuvo_box::groups::GroupMember;
 use kuvo_box::mentions::{For, Mention};
 use kuvo_box::session_context::{ContextSize, short_tokens};
@@ -156,13 +156,13 @@ impl Unavailable {
 /// What the composer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
-    /// A new conversation was started on the box (in `folder`, filed under `project`), and what
-    /// was written (`written`) and its attached `files` sent to it: what the box said of it, or
-    /// why it couldn't go, is for the conversation's own composer.
-    Started { session: String, folder: Option<String>, project: Option<String>, written: String, files: Vec<PathBuf>, sent: Option<Result<Sent, String>>, first: Draft, computer: Option<String> },
+    /// Give the first draft to the new conversation's composer for delivery.
+    Started { session: String, folder: Option<String>, project: Option<String>, files: Vec<PathBuf>, first: Draft, computer: Option<String> },
     /// Another computer was picked in Runs on (none: this one): where a new one starts is that
     /// computer's to offer.
     RunsOn(Option<String>),
+    /// The user sent a new message here, before any delivery updates.
+    Submitted,
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
     /// The accounts of the computer `session` runs on, where its model's agent is signed in to
@@ -189,7 +189,7 @@ pub struct Outgoing {
     pub taken: bool,
     /// The conversation has its copy, which came without its files: they show under it.
     pub arrived: bool,
-    owner_receipt: Option<OwnerReceipt>,
+    receipt_pending: bool,
     /// Where its box's queue has it (`queue_has`): the box's row stands for it while it waits.
     pub at_box: AtBox,
     /// Sent for after the run while there was something to wait for (a run, a queue): it goes to
@@ -211,10 +211,7 @@ pub struct Outgoing {
 struct Going {
     session: String,
     draft: Draft,
-    text: String,
     files: Vec<PathBuf>,
-    quotes: Vec<Quote>,
-    shows: bool,
     carried: std::sync::Arc<std::sync::OnceLock<Vec<File>>>,
     /// Each file's name as the words write it.
     names: Vec<(PathBuf, String)>,
@@ -241,12 +238,6 @@ pub enum AtBox {
     Handed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum OwnerReceipt {
-    Pending,
-    Interrupted(String),
-}
-
 impl Outgoing {
     /// Sent for after the run and not handed to the agent yet: it's drawn in the queue over the
     /// composer from the moment it's sent, not in the conversation.
@@ -262,13 +253,6 @@ impl Outgoing {
     /// What was pasted in what was typed, where it is in the words it shows: after what it replies to.
     pub fn pasted(&self) -> Vec<kuvo_box::parts::Pasted> {
         kuvo_box::parts::pasted_for(&self.draft.text, &self.words, &self.draft.pasted)
-    }
-
-    pub fn interruption(&self) -> Option<&str> {
-        match &self.owner_receipt {
-            Some(OwnerReceipt::Interrupted(message)) => Some(message),
-            _ => None,
-        }
     }
 }
 
@@ -313,7 +297,7 @@ pub struct Offer {
 
 pub struct Composer {
     client: BoxClient,
-    delivery_box: Option<kuvo_box::queue::DeliveryBox>,
+    delivery_box: kuvo_box::queue::DeliveryBox,
     delivery_line: Option<String>,
     /// Its conversation's computer not answering (its last copy shown), said while no line about
     /// its messages is.
@@ -585,10 +569,9 @@ impl Composer {
             now.names.extend(self.sent_names(&reply.attached));
         }
         // (One its box turned down, or whose answer was lost, is shown here alone too.)
-        let here_only = |outgoing: &&Outgoing| !outgoing.taken && !outgoing.arrived && outgoing.at_box == AtBox::Unseen && !matches!(outgoing.owner_receipt, Some(OwnerReceipt::Pending));
+        let here_only = |outgoing: &&Outgoing| !outgoing.taken && !outgoing.arrived && outgoing.at_box == AtBox::Unseen && !outgoing.receipt_pending;
         let mut parts: Vec<Written> = self.starting.iter().cloned().collect();
         parts.extend(self.outgoing.iter().filter(here_only).map(|outgoing| Written { words: outgoing.words.clone(), files: outgoing.files.clone(), names: outgoing.names.clone(), ..Written::default() }));
-        parts.extend(self.to_go.iter().filter(|going| !going.shows).map(|going| Written { words: going.text.clone(), pasted: Vec::new(), files: going.files.clone(), names: going.names.clone(), quotes: pairs(&going.quotes) }));
         let (before, unchanged) = match (&self.editing, &self.browsing) {
             (Some(editing), _) => editing.before(&now.words),
             (None, Some(browsing)) => browsing.before(&now.words),
@@ -712,8 +695,8 @@ impl Composer {
             item_keys: Vec::new(),
             item_key: 0,
             home: client.clone(),
+            delivery_box: kuvo_box::queue::DeliveryBox::new(client.clone(), None),
             client,
-            delivery_box: None,
             delivery_line: None,
             away_line: None,
             runs_on: Vec::new(),
@@ -1054,31 +1037,6 @@ impl Composer {
             .centered()
             .into_any_element(),
         )
-    }
-
-    /// What became of `written` and its attached `files`, sent from the landing view to the
-    /// conversation this composer is for: the box's answer (what goes back, its note), or, where it
-    /// couldn't go, both and why.
-    pub fn take_sent(&mut self, written: &str, files: Vec<PathBuf>, sent: Result<Sent, String>, cx: &mut Context<Self>) {
-        match sent {
-            // Shown in it at once, until its read has it.
-            Ok(Sent::Message { id }) => {
-                let draft = Draft::new(id.clone(), written.to_owned());
-                self.outgoing.push(Outgoing { id, words: written.to_owned(), files, failed: None, taken: true, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: false, draft, held: false, names: Vec::new() });
-                cx.emit(ComposerEvent::Outgoing);
-            }
-            Ok(Sent::Pending { id, receipt }) => {
-                self.keep_owner_draft(Draft::new(id.clone(), written), files, OwnerReceipt::Pending, cx);
-                self.watch_draft_receipt(id, receipt.operation, cx);
-            }
-            Ok(sent) => self.sent(sent, files, Vec::new(), cx),
-            Err(error) => {
-                self.leave_history(cx);
-                self.attach(files, cx);
-                self.put_back(written, Some(error), cx);
-            }
-        }
-        cx.notify();
     }
 
     /// The run under way, as its box names it.
@@ -1710,6 +1668,9 @@ impl Composer {
         });
         cx.notify();
         let client = self.client.clone();
+        if matches!(self.target, Target::Session { .. } | Target::Group { .. }) {
+            cx.emit(ComposerEvent::Submitted);
+        }
         match self.target.clone() {
             Target::Group { id } => {
                 self.attached = files;
@@ -1736,8 +1697,7 @@ impl Composer {
                 });
             }
             Target::Session { id, .. } => {
-                // What it replies to goes ahead of its words: now (so it shows so at once), and
-                // with the draft as its box sends it (`send_draft`'s `quote`).
+                // Keep the quote with the draft for display and delivery.
                 let quotes = std::mem::take(&mut self.quotes);
                 self.queue_draft(id, draft, text, files, quotes, cx);
                 // (Should it not go, it comes back ahead of the draft, as any that can't go comes
@@ -1771,27 +1731,20 @@ impl Composer {
                         // (Its files read first: one that can't go starts nothing.)
                         draft.files = message_files(&paths, &names, here, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
-                        let sent = (!client.advertises(kuvo_box::queue::DELIVERY_FEATURE))
-                            .then(|| client.send_draft(&started.session, &draft, None).map_err(|error| error.to_string()));
-                        Ok::<_, String>((started, sent, draft))
+                        Ok::<_, String>((started, draft))
                     },
                     move |this, result, cx| {
                         this.sending = false;
                         this.starting = None;
                         match result {
-                            // Started: what was written, its attached files, and what the box said
-                            // of it go with the conversation; this composer is left empty for the
-                            // next one.
-                            Ok((started, sent, first)) => {
+                            Ok((started, first)) => {
                                 // (The box keeps the mode picked as the next one's to start in.)
                                 this.picked_approval = None;
                                 cx.emit(ComposerEvent::Started {
                                     session: started.session,
                                     folder: started.folder,
                                     project: started.project,
-                                    written: text.clone(),
                                     files,
-                                    sent,
                                     first,
                                     computer: on,
                                 })
@@ -1815,39 +1768,33 @@ impl Composer {
     }
 
     fn queue_draft(&mut self, session: String, mut draft: Draft, text: String, files: Vec<PathBuf>, quotes: Vec<Quote>, cx: &mut Context<Self>) {
-        // It shows in the conversation at once, as you wrote it (one kept for a model that
-        // can't run goes back to the composer, saying why).
-        let shows = self.delivery_box.is_some() || typed::plain_answer(&text, draft.refusal.as_deref()).is_none();
         if !quotes.is_empty() {
             draft.capture_quote(&|words| quoting::message(&quotes, words));
         }
-        if shows {
-            let words = if quotes.is_empty() { text.clone() } else { quoting::message(&quotes, &text) };
-            let names = self.sent_names(&files);
-            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false, names });
-            cx.emit(ComposerEvent::Outgoing);
-        }
+        let words = draft.quote.clone().unwrap_or(text);
+        let names = self.sent_names(&files);
+        self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, receipt_pending: false, at_box: AtBox::Unseen, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false, names: names.clone() });
+        cx.emit(ComposerEvent::Outgoing);
         let carried = std::sync::Arc::new(std::sync::OnceLock::new());
         if !draft.files.is_empty() {
             let _ = carried.set(draft.files.clone());
         }
-        let names = self.sent_names(&files);
-        self.to_go.push_back(Going { session, draft, text, files, quotes, shows, carried, names });
+        self.to_go.push_back(Going { session, draft, files, carried, names });
         self.next_to_go(cx);
     }
 
-    pub(crate) fn set_session_client(&mut self, client: BoxClient, delivery: Option<kuvo_box::queue::DeliveryBox>) {
+    pub(crate) fn set_session_client(&mut self, client: BoxClient, delivery: kuvo_box::queue::DeliveryBox) {
         self.home = client.clone();
         self.client = client;
         self.set_delivery_box(delivery);
     }
 
-    pub(crate) fn set_delivery_box(&mut self, delivery: Option<kuvo_box::queue::DeliveryBox>) {
+    pub(crate) fn set_delivery_box(&mut self, delivery: kuvo_box::queue::DeliveryBox) {
         self.delivery_box = delivery;
     }
 
-    pub(crate) fn delivery_box(&self) -> Option<&kuvo_box::queue::DeliveryBox> {
-        self.delivery_box.as_ref()
+    pub(crate) fn delivery_box(&self) -> &kuvo_box::queue::DeliveryBox {
+        &self.delivery_box
     }
 
     pub(crate) fn take_delivery_line(&mut self, line: Option<String>, cx: &mut Context<Self>) {
@@ -1898,7 +1845,7 @@ impl Composer {
         }
         // (One removed or edited while it waited doesn't go.)
         while let Some(going) = self.to_go.pop_front() {
-            if going.shows && !self.outgoing.iter().any(|outgoing| outgoing.id == going.draft.id) {
+            if !self.outgoing.iter().any(|outgoing| outgoing.id == going.draft.id) {
                 continue;
             }
             self.go(going, cx);
@@ -1910,8 +1857,7 @@ impl Composer {
     /// why, with Edit; its box not answering, it's offered again under its id once that box is
     /// heard from (or until it's removed), and the ones after it wait (`not_answered`).
     fn go(&mut self, going: Going, cx: &mut Context<Self>) {
-        let Going { session, draft, text, files, quotes, shows, carried, names } = going.clone();
-        let kept_names = names.clone();
+        let Going { session, draft, files, carried, names } = going.clone();
         let client = self.client.clone();
         let delivery = self.delivery_box.clone();
         let id = draft.id.clone();
@@ -1919,8 +1865,6 @@ impl Composer {
         // Its files as its box takes them: where they are, for this computer's; with their bytes,
         // for another's, which keeps them there (`parts::carried`). One that can't be read: not sent.
         let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
-        let kept_quotes = quotes.clone();
-        let kept_draft = draft.clone();
         let work = move || {
             let mut draft = draft;
             if carried.get().is_none() {
@@ -1928,12 +1872,7 @@ impl Composer {
                 let _ = carried.set(files);
             }
             draft.files = carried.get().cloned().unwrap_or_default();
-            let quote = |words: &str| quoting::message(&quotes, words);
-            let quote: Option<&dyn Fn(&str) -> String> = if quotes.is_empty() { None } else { Some(&quote) };
-            let sent = match &delivery {
-                Some(boxed) => boxed.send(&session, &draft, quote),
-                None => client.send_draft(&session, &draft, quote),
-            };
+            let sent = delivery.send(&session, &draft, None);
             sent.map_err(|error| match &error {
                 // (Its box said no, in its words: asking again gives the same answer.)
                 kuvo_box::Error::Refused(refusal) if (400..500).contains(&refusal.status) && !matches!(refusal.status, 408 | 425 | 429) && !refusal.older_box => NotNow::Refused(error.to_string()),
@@ -1942,64 +1881,21 @@ impl Composer {
             })
         };
         self.spawn(cx, work, move |this, result, cx| {
-            match &result {
-                Err(NotNow::Unanswered) if shows => {
+            match result {
+                Err(NotNow::Unanswered) => {
                     this.not_answered(going, cx);
                     cx.notify();
                     return;
                 }
-                // Its answer didn't come (its computer restarting, the connection lost): asked
-                // again under its id, which its box takes once and settles.
-                Ok(Sent::Typed { answer, .. }) if answer.ambiguous == Some(true) && shows => {
-                    if this.outgoing.iter().any(|outgoing| outgoing.id == id && outgoing.at_box == AtBox::Unseen) {
-                        this.not_answered(going, cx);
-                        cx.notify();
-                        return;
-                    }
+                Ok(Sent::Pending { receipt, .. }) => {
+                    this.mark(&id, |outgoing| outgoing.receipt_pending = true, cx);
+                    this.watch_draft_receipt(id, receipt.operation, cx);
                 }
-                _ => {}
+                Ok(_) => this.mark(&id, |outgoing| outgoing.taken = true, cx),
+                Err(NotNow::Refused(why)) => this.mark(&id, |outgoing| if outgoing.at_box == AtBox::Unseen { outgoing.failed = Some(why) }, cx),
             }
             this.on_its_way = None;
             this.answered(cx);
-            match result {
-                Ok(Sent::Pending { receipt, .. }) => {
-                    this.keep_owner_draft(kept_draft, files, OwnerReceipt::Pending, cx);
-                    this.watch_draft_receipt(id, receipt.operation, cx);
-                }
-                Ok(Sent::Typed { answer, .. }) if answer.ambiguous == Some(true) => {
-                    if shows {
-                        this.mark(&id, |outgoing| outgoing.taken = true, cx);
-                    } else {
-                        let warning = answer.error.unwrap_or_else(|| "Check the conversation before sending this draft again.".into());
-                        this.keep_owner_draft(kept_draft, files, OwnerReceipt::Interrupted(warning), cx);
-                    }
-                }
-                Ok(Sent::Message { .. }) if shows => this.mark(&id, |outgoing| outgoing.taken = true, cx),
-                Ok(sent) => {
-                    this.forget(&id, cx);
-                    if matches!(&sent, Sent::Typed { answer, .. } if !answer.send.as_ref().is_some_and(|send| send.quoted == Some(true))) {
-                        let mut quotes = kept_quotes.clone();
-                        quotes.append(&mut this.quotes);
-                        this.set_quotes(quotes, cx);
-                    }
-                    this.sent(sent, files, kept_names, cx);
-                }
-                // Its box won't take it: why, with Edit to change it.
-                Err(NotNow::Refused(why)) if shows => this.mark(&id, |outgoing| if outgoing.at_box == AtBox::Unseen { outgoing.failed = Some(why) }, cx),
-                Err(why) => {
-                    let why = match why {
-                        NotNow::Refused(why) => why,
-                        NotNow::Unanswered => this.unanswered_words(),
-                    };
-                    this.leave_history(cx);
-                    this.attach_as(files, kept_names, cx);
-                    // (What it replied to goes back with it.)
-                    let mut quotes = kept_quotes;
-                    quotes.append(&mut this.quotes);
-                    this.set_quotes(quotes, cx);
-                    this.put_back(&text, Some(why), cx)
-                }
-            }
             this.next_to_go(cx);
             cx.notify();
         });
@@ -2012,7 +1908,7 @@ impl Composer {
 
     /// The computer a draft goes to, as a sentence starts with it ("This Mac", or its name).
     fn delivery_place(&self) -> String {
-        place_words(&self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).describe())
+        place_words(&self.delivery_box.client.describe())
     }
 
     /// Its box didn't answer (it's restarting, or the way to it is down): it stays on its way (Edit
@@ -2027,7 +1923,7 @@ impl Composer {
             self.unanswered = true;
             self.quiet_line_changed(cx);
         }
-        let heard = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).line().next_heard();
+        let heard = self.delivery_box.client.line().next_heard();
         self.tasks.push(cx.spawn(async move |this, cx| {
             let _ = heard.recv().await;
             this.update(cx, |this, cx| {
@@ -2058,26 +1954,10 @@ impl Composer {
         }
     }
 
-    fn keep_owner_draft(&mut self, draft: Draft, files: Vec<PathBuf>, receipt: OwnerReceipt, cx: &mut Context<Self>) {
-        if let Some(outgoing) = self.outgoing.iter_mut().find(|outgoing| outgoing.id == draft.id) {
-            // (One its box's queue has listed went: an answer lost on the way doesn't say otherwise.)
-            if outgoing.at_box != AtBox::Unseen {
-                outgoing.taken = true;
-                return;
-            }
-            outgoing.owner_receipt = Some(receipt);
-        } else {
-            let words = draft.quote.as_ref().unwrap_or(&draft.text).clone();
-            let names = self.sent_names(&files);
-            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files, failed: None, taken: false, arrived: false, owner_receipt: Some(receipt), at_box: AtBox::Unseen, for_queue: false, draft, held: false, names });
-        }
-        cx.emit(ComposerEvent::Outgoing);
-    }
-
     /// Follow the durable receipt while the composer is showing this outgoing draft.
     fn watch_draft_receipt(&mut self, id: String, operation: String, cx: &mut Context<Self>) {
-        if self.live && let Some(delivery) = self.delivery_box.as_ref() {
-            let follow = delivery.follow_receipt(&operation);
+        if self.live {
+            let follow = self.delivery_box.follow_receipt(&operation);
             let updates = follow.updates().clone();
             self.tasks.push(cx.spawn(async move |this, cx| {
                 let _follow = follow;
@@ -2088,50 +1968,13 @@ impl Composer {
                     break;
                 }
             }));
-            return;
         }
-        // COMPAT(2027-03-11): a box before `typed.delivery` has no receipt events. Its receipt is
-        // read now, and again each time that box is heard from (its line's hello or heartbeat),
-        // never on a timer of the app's own. (Tests and shots, which follow nothing, read it here
-        // too.) Kept while the app's stand-in plays that box by default and most send tests go
-        // through it; goes with the send path once they run on `typed.delivery`.
-        let client = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).clone();
-        let place = self.delivery_place();
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            loop {
-                if !this.update(cx, |this, _| this.outgoing.iter().any(|outgoing| outgoing.id == id)).unwrap_or(false) {
-                    break;
-                }
-                let heard = client.line().next_heard();
-                let (reader, operation) = (client.clone(), operation.clone());
-                let result = executor.spawn(async move { reader.draft_receipt(&operation) }).await;
-                let warning = match result {
-                    Ok(receipt) if receipt.status == DraftReceiptStatus::Committed => None,
-                    Ok(receipt) if receipt.status == DraftReceiptStatus::Interrupted =>
-                        Some(receipt.message.unwrap_or_else(|| "Check the conversation before sending this draft again.".into())),
-                    Err(error) if error.status() == Some(404) => Some(receipt_gone_words(&place)),
-                    _ => {
-                        let _ = heard.recv().await;
-                        continue;
-                    }
-                };
-                this.update(cx, |this, cx| {
-                    this.mark(&id, |outgoing| {
-                        outgoing.taken = warning.is_none();
-                        outgoing.owner_receipt = warning.map(OwnerReceipt::Interrupted);
-                    }, cx);
-                    cx.notify();
-                }).ok();
-                break;
-            }
-        }));
     }
 
     fn take_delivery_receipt(&mut self, id: &str, receipt: kuvo_box::client::DraftReceipt, cx: &mut Context<Self>) {
         self.mark(id, |outgoing| {
             outgoing.taken = receipt.status == DraftReceiptStatus::Committed;
-            outgoing.owner_receipt = None;
+            outgoing.receipt_pending = false;
             if receipt.status == DraftReceiptStatus::Interrupted {
                 outgoing.failed = receipt.message;
             }
@@ -2185,7 +2028,7 @@ impl Composer {
                 // (Its box has had it: it went, whatever its answer said on the way.)
                 outgoing.taken = true;
                 outgoing.failed = None;
-                outgoing.owner_receipt = None;
+                outgoing.receipt_pending = false;
                 changed = true;
             }
         }
@@ -2222,7 +2065,7 @@ impl Composer {
         if self.on_its_way.as_deref() == Some(id) && self.outgoing.iter().all(|outgoing| outgoing.id != id) {
             // (Waiting to be asked again: not asked. One that reached its box meanwhile its box
             // takes once, as it would any.)
-            self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).take_back(&[id.to_owned()]);
+            self.delivery_box.client.take_back(&[id.to_owned()]);
             self.on_its_way = None;
             self.next_to_go(cx);
         }
@@ -2246,22 +2089,6 @@ impl Composer {
         if self.outgoing.len() != before {
             cx.emit(ComposerEvent::Outgoing);
         }
-    }
-
-    /// What goes back to the composer, put back, with why. Files stay attached unless the answer
-    /// took them (`send`).
-    fn sent(&mut self, sent: Sent, files: Vec<PathBuf>, names: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
-        let Sent::Typed { answer, .. } = sent else { return };
-        if !answer.takes_files() {
-            self.attach_as(files, names, cx);
-        }
-        let Answer { restore, error, .. } = *answer;
-        if let Some(restore) = restore {
-            let now = self.text(cx);
-            let joined = ahead_of(restore.text_beside(&now), &now);
-            self.field.update(cx, |field, cx| field.set_text(joined, cx));
-        }
-        self.field.update(cx, |field, cx| field.set_error(error.map(SharedString::from), cx));
     }
 
     /// Shows `note` under the composer, until what's written changes.
@@ -3223,7 +3050,7 @@ impl Composer {
                 .bg(c.sunken)
                 .border_1()
                 .border_color(c.border)
-                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(IconName::Bolt).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
+                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(crate::model_picker::approval_icon(&Approval::FullAccess)).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(FULL_ACCESS_CONFIRMATION))
                 .child(
                     div()
@@ -3758,27 +3585,9 @@ fn place_words(described: &str) -> String {
     }
 }
 
-/// A draft's receipt its computer no longer keeps, naming that computer (`place`, as a sentence
-/// starts with it).
-fn receipt_gone_words(place: &str) -> String {
-    format!("{place} no longer has this draft’s receipt. Check the conversation before sending again.")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A lost receipt names the computer in plain words, never "the Box" (#5196).
-    #[test]
-    fn a_lost_receipt_names_its_computer() {
-        let words = receipt_gone_words(&place_words("this Mac"));
-        assert!(words.starts_with("This Mac no longer has this draft’s receipt."), "{words}");
-        let here = crate::launch::HERE;
-        let words = receipt_gone_words(&place_words(&crate::launch::in_words(here)));
-        assert!(words.starts_with(&format!("{here} no longer has this draft’s receipt.")), "{words}");
-        let there = receipt_gone_words(&place_words("Studio"));
-        assert!(there.starts_with("Studio no longer has") && !there.to_lowercase().contains("box"), "{there}");
-    }
 
     #[test]
     fn full_access_confirmation_describes_what_runs_and_when_it_asks() {

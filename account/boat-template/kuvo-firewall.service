@@ -1,0 +1,19 @@
+# A rented computer's outbound rules (firewall.nft), applied by root on every boot, before the
+# network comes up and before Kuvo starts. A provider's snapshot doesn't keep firewall rules, so a
+# resumed computer gets them here again; kuvo-rental.service needs this and applies them once more
+# each time Kuvo starts. If they can't be applied, Kuvo doesn't start.
+[Unit]
+Description=Outbound rules for Kuvo on this rented computer
+DefaultDependencies=no
+Before=network-pre.target kuvo-rental.service
+Wants=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /opt/kuvo-rental/firewall.nft
+ExecReload=/usr/sbin/nft -f /opt/kuvo-rental/firewall.nft
+
+[Install]
+WantedBy=multi-user.target

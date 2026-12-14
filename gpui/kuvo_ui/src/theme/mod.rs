@@ -110,6 +110,32 @@ impl TypeSize {
     }
 }
 
+/// Type a step past [`TypeSize::Title`], only where a page sells (Plans and its offers): the
+/// headline that says what's for sale, and a price. Semibold, tight, in the UI font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    /// 32 px: a selling page's one headline.
+    Headline,
+    /// 28 px: a price on a plan's card.
+    Price,
+}
+
+impl Display {
+    pub fn size(self) -> Pixels {
+        scaled(match self {
+            Self::Headline => px(32.),
+            Self::Price => px(28.),
+        })
+    }
+
+    pub fn line_height(self) -> Pixels {
+        scaled(match self {
+            Self::Headline => px(38.),
+            Self::Price => px(32.),
+        })
+    }
+}
+
 /// How big all text is, as picked in Your settings › Appearance: four steps around the brief's
 /// sizes, each a scale of every size and line height, rounded to whole pixels so text stays
 /// crisp. Icons, spacing and radii stay as they are.
@@ -497,6 +523,27 @@ pub trait StyledType: Styled + Sized {
             .text_size(role.size())
             .line_height(role.line_height())
             .font_weight(role.weight())
+    }
+
+    /// A selling page's display type ([`Display`]): size, line height, semibold; a price with
+    /// even-width numerals, so side-by-side cards line up.
+    fn text_display(self, display: Display) -> Self {
+        let this = self.font_family(UI_FONT).text_size(display.size()).line_height(display.line_height()).font_weight(gpui::FontWeight::SEMIBOLD);
+        match display {
+            Display::Headline => this,
+            Display::Price => this.tabular(),
+        }
+    }
+
+    /// Even-width numerals: figures that are compared down a column or across cards (a plan's
+    /// specs) line up digit under digit.
+    fn tabular(self) -> Self {
+        self.font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+    }
+
+    /// A value or label that has to stand out in a small size (a plan's specs, a card's band).
+    fn semibold(self) -> Self {
+        self.font_weight(gpui::FontWeight::SEMIBOLD)
     }
 
     fn medium(self) -> Self {

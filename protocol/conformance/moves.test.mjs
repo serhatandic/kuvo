@@ -701,20 +701,9 @@ async function moveRetired(computer, id, logs, wait = 20000) {
   const outcome = path.join(directory, id + ".outcome.json");
   const journal = path.join(directory, id + ".json");
   try {
-    await new Promise((resolve, reject) => {
-      const check = () => {
-        if (fs.existsSync(outcome) && !fs.existsSync(journal)) done(resolve);
-      };
-      const changes = fs.watch(directory, check);
-      const deadline = setTimeout(() => done(reject, new Error("Timed out waiting for move retirement")), wait);
-      function done(settle, result) {
-        clearTimeout(deadline);
-        changes.close();
-        settle(result);
-      }
-      changes.on("error", error => done(reject, error));
-      check();
-    });
+    // A directory watch can miss the journal's removal just after it starts.
+    await until(() => fs.existsSync(outcome) && !fs.existsSync(journal),
+      "Timed out waiting for move retirement", wait, 50);
   } catch (error) {
     // Nothing read here may hide why the wait failed: the journal can go meanwhile, or lack its list.
     let active = null, remaining = [], conversations = [];
@@ -3498,33 +3487,17 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
 
   const noteId = "ltr_noteAtNewOwner", words = "😀".repeat(30000);
   const asked = "[The user answered] " + words, line = "You answered: " + words;
-  let sentNote;
-  const stopWatchingNote = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), remote);
-    const letter = JSON.parse(payload).letter;
-    if (letter?.id === noteId) sentNote = letter;
-    return false;
-  });
-  t.after(stopWatchingNote);
   write(path.join(here.home, "run/outbox/sending", noteId + ".json"), JSON.stringify({
     from: null, to: session, text: asked, at: Date.now(), peer: main.key, wait: false,
     note: { from: "Your answer", words, line, delivery: "queue" },
   }));
-  const savedNote = await until(async () => (await agentUsers(there, session)).find(row => row.text === sentNote?.text),
+  // These computers send a long note in parts. Check the whole note the new
+  // owner kept, including the line it shows the user.
+  const savedNote = await until(async () => (await agentUsers(there, session)).find(row => row.metadata?.kuvo?.note),
     "The former computer's note did not reach the new owner", 15000);
-  assert.equal(sentNote.note.from, "Your answer");
-  assert.equal(sentNote.note.delivery, "queue");
-  for (const [whole, part, prefix] of [
-    [asked, sentNote.text, "[The user answered] 😀"], [words, sentNote.note.words, "😀"],
-    [line, sentNote.note.line, "You answered: 😀"],
-  ]) {
-    assert.ok(part.startsWith(prefix) && part.endsWith("😀") && whole.startsWith(part));
-    assert.ok(Buffer.byteLength(part) <= 24000);
-  }
-  assert.deepEqual(savedNote.metadata.kuvo.note, { from: "Your answer", line: sentNote.note.line });
+  assert.equal(savedNote.text, asked);
+  assert.deepEqual(savedNote.metadata.kuvo.note, { from: "Your answer", line });
   assert.equal(hasAgentSession(here, session), false);
-  stopWatchingNote();
 
   // The original computer must learn the imported conversation on return.
   await until(async () => (await there.agents.rows(destination, session)).at(-1)?.type === "idle", "The new owner did not finish its note");

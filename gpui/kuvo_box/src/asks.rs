@@ -38,6 +38,7 @@ impl<'de> Deserialize<'de> for Asks {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Ask {
     Permission(Permission),
+    #[serde(alias = "browser")]
     Question(Question),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
@@ -61,8 +62,7 @@ impl Ask {
     }
 
     /// Where it is among the conversation's asks, in its box's words ("2 of 3", #5617): none
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// where it's alone, and from a box before.
+    /// where it's alone.
     pub fn of(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.of.as_deref(),
@@ -73,8 +73,7 @@ impl Ask {
         }
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The group chat whose turn asks it, where one does (its id): a box from before says none.
+    /// The group chat whose turn asks it, if any.
     pub fn group(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.group.as_deref(),
@@ -85,8 +84,7 @@ impl Ask {
         }
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The answers its keys give, as its box marks them (#5617); none from a box before, and
+    /// The answers its keys give, as its box marks them (#5617); none
     /// for an ask that has none.
     pub fn keys(&self) -> Option<&Keys> {
         match self {
@@ -236,6 +234,9 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Asked {
     pub key: String,
+    /// Only browser fields specify masking. Neither kind is saved as a draft.
+    #[serde(default)]
+    pub masked: Option<bool>,
     pub title: Option<String>,
     pub question: String,
     #[serde(default)]
@@ -244,8 +245,7 @@ pub struct Asked {
     pub custom: bool,
     pub required: bool,
     /// Where it is among its ask's questions, in its box's words ("Question 2 of 3", #5617): none
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// where it's alone, and from a box before.
+    /// where it's alone.
     #[serde(default)]
     pub of: Option<String>,
 }

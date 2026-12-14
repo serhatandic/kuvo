@@ -272,7 +272,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
       stopped.add(identity.pid);
     }
     await Promise.all(liveKeepers.map(each => each.exited));
-    if (env.KUVO_TEST_MAC_APP_FOLDER && process.platform === "darwin") {
+    if (process.platform === "darwin") {
       // SIGKILL is asynchronous. The keeper can exit before its resident and
       // updater. Simulate power returning only once those processes are gone.
       const gone = pid => {

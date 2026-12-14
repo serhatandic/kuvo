@@ -66,11 +66,9 @@ The area and settings tables and important parent controls are read from source.
 The drawing-module topology in `help_map.rs` describes the remaining contexts
 (for example, a file preview is below Files in the side panel). When a new
 view is added or moved, keep this table and its question fixtures in step.
-The current Marketplace name is Integrations; Apps is the legacy name shown
-by older computers. What only an older computer shows is left out, as every
-computer runs its own current Kuvo: Marketplace's Your Servers and its servers'
-page (Add Server), and the box's own Skills and Archived Sessions pages, which
-the app draws in Marketplace and the sessions list instead (`ELSEWHERE`). The generated platform sets describe controls present in
+Marketplace lists connected apps under Integrations. The map skips the
+server, skill and archived session pages in Settings (`ELSEWHERE`). The app
+draws those in Marketplace and the sessions list. The generated platform sets describe controls present in
 the compiled source, not whether a particular account, computer, permission
 or feature makes a control available right now.
 

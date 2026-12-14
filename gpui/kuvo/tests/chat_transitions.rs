@@ -13,7 +13,6 @@ const SESSION: &str = "ses_releases";
 fn remote() -> (BoxClient, Conversation) {
     let here = StandIn::at(Replies::Never, NOW);
     here.share_setup_lists();
-    here.enable_delivery();
     here.move_bot("bot_release", "devbox");
     here.set_elsewhere_session("bot_release", SESSION);
     let there = here.peer_box("key_devbox").unwrap();
@@ -54,7 +53,7 @@ fn tools(chat: &mut Conversation, status: &str) {
 }
 
 fn wake(held: bool) -> Queue {
-    serde_json::from_value(json!({"paused":false,"items":[{"id":"wake","words":"Watch the merges",
+    serde_json::from_value(json!({"paused": false, "bar": { "idle": {}, "running": {} }, "items":[{"id":"wake","words":"Watch the merges",
         "from":"Wake-up","delivery":"steer","on":"engine","shownIn":"composer","held":held}]})).unwrap()
 }
 
@@ -93,15 +92,7 @@ fn the_transcript_replaces_even_a_late_queue_copy(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reading_earlier_survives_work_and_queue_changes(cx: &mut TestAppContext) {
-    let (cx, view, mut chat) = open(cx);
-    tools(&mut chat, "completed");
-    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
-    cx.run_until_parked();
-    view.update(cx, |v, cx| {
-        v.list().scroll_by(px(-340.));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    let (cx, view, mut chat) = reading_up(cx);
     let anchor = cx.debug_bounds("entry-question-10").unwrap().top();
     for status in ["running", "completed"] {
         tools(&mut chat, status);
@@ -160,4 +151,90 @@ fn a_late_queue_update_cannot_bring_back_an_invisible_wake(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(cx.debug_bounds("entry-wake").is_none());
     assert!(cx.debug_bounds("queued-wake").is_none());
+}
+
+fn reading_up(cx: &mut TestAppContext) -> (&mut VisualTestContext, Entity<ConversationView>, Conversation) {
+    let (cx, view, mut chat) = open(cx);
+    tools(&mut chat, "completed");
+    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        v.list().scroll_by(px(-340.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.list().is_following()));
+    (cx, view, chat)
+}
+
+#[gpui::test]
+fn late_report_commands_and_remeasurement_keep_the_same_line_in_view(cx: &mut TestAppContext) {
+    let (cx, view, mut chat) = reading_up(cx);
+    let top = cx.debug_bounds("entry-question-10").unwrap().top();
+    let check = |chat: &Conversation, cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("entry-question-10").map(|row| row.top()), Some(top));
+        assert!(!view.read_with(cx, |v, _| v.list().is_following()));
+    };
+    // A refresh fills in the report between the previous reply and the command already shown.
+    chat.messages.insert(21, serde_json::from_value(json!({
+        "type":"user","id":"report","time":{"created":NOW-4500.},"text":"[Session finished] Checks",
+        "metadata":{"kuvo":{"note":{"from":"Its sessions","line":"Checks"},
+            "news":[{"session":"ses_signup","title":"Checks","status":"finished","said":"Both failures fixed."}]}}
+    })).unwrap());
+    check(&chat, cx);
+    assert!(view.read_with(cx, |v, _| v.entries().iter().any(|row| row.key() == "report")));
+    chat.messages.insert(22, serde_json::from_value(json!({
+        "type":"assistant","id":"command","time":{"created":NOW-4100.},
+        "content":[{"type":"tool","id":"run","name":"shell","state":{"status":"completed","input":{"command":"git status"}}}]
+    })).unwrap());
+    check(&chat, cx);
+    chat.apply(&json!({"type":"session.text.delta","data":{"sessionID":SESSION,"assistantMessageID":"answer","ordinal":0,"delta":"\n\nNo new failures."}}));
+    check(&chat, cx);
+    // One refresh changes both sides of the viewport and grows a row above it.
+    chat.messages.insert(3, serde_json::from_value(json!({"type":"user","id":"late","time":{"created":NOW-59997.5},
+        "text":"One more thing."})).unwrap());
+    delivered(&mut chat);
+    chat.messages[2] = serde_json::from_value(json!({"type":"user","id":"question-2","time":{"created":NOW-59998.},
+        "text":"More details.\n".repeat(16)})).unwrap();
+    chat.catch_up(chat.messages.iter().rev().cloned().collect(), None, &[], Some(true));
+    check(&chat, cx);
+}
+
+#[gpui::test]
+fn sending_while_reading_above_returns_to_live_replies(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let (cx, view, mut chat) = reading_up(cx);
+    let field = view.read_with(cx, |v, cx| v.composer().read(cx).field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("Check again");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.list().is_following()));
+    delivered(&mut chat);
+    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("entry-wake").unwrap().bottom() <= cx.debug_bounds("composer-card").unwrap().top());
+    assert!(view.read_with(cx, |v, _| v.list().is_following()));
+}
+
+#[gpui::test]
+fn jumping_to_latest_supersedes_a_saved_position_still_loading(cx: &mut TestAppContext) {
+    let (cx, view, mut chat) = reading_up(cx);
+    view.update(cx, |v, cx| v.read_from(&kuvo::yours::ReadAt { row: "older".into(), offset: 0. }, cx));
+    cx.run_until_parked();
+    let jump = cx.debug_bounds("jump-to-latest").unwrap().center();
+    cx.simulate_click(jump, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.list().is_following()));
+
+    chat.messages.insert(0, serde_json::from_value(json!({
+        "type":"user","id":"older","time":{"created":NOW-70000.},"text":"Back in the previous page."
+    })).unwrap());
+    delivered(&mut chat);
+    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.list().is_following()));
+    assert!(cx.debug_bounds("entry-wake").unwrap().bottom() <= cx.debug_bounds("composer-card").unwrap().top());
 }

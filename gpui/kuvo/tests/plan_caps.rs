@@ -122,6 +122,16 @@ fn a_sessions_own_cap_is_typed_as_any_percentage_and_follows_settings_again(cx: 
     cx.run_until_parked();
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-caps"), "Pause At shows from a box with caps");
+    click(cx, "activity-customize");
+    click(cx, "activity-switch-pause-at");
+    click(cx, "activity-customize-back");
+    assert!(!shown(cx, "activity-caps"));
+    assert_eq!(stand_in.activity_card().get("pause-at"), Some(&false));
+    click(cx, "activity-customize");
+    click(cx, "activity-switch-pause-at");
+    click(cx, "activity-switch-context");
+    click(cx, "activity-customize-back");
+    assert!(shown(cx, "activity-cap-field-weekly"));
     // Empty: it follows Settings, which the placeholder says.
     assert_eq!(field(&workspace, cx, "session"), (String::new(), "Off".into()));
     assert_eq!(field(&workspace, cx, "weekly"), (String::new(), "80%".into()));
@@ -154,7 +164,7 @@ fn a_sessions_own_cap_is_typed_as_any_percentage_and_follows_settings_again(cx: 
 }
 
 #[gpui::test]
-fn a_bots_caps_are_kept_by_its_bot_and_read_only_off_the_main_computer(cx: &mut TestAppContext) {
+fn a_bots_caps_are_kept_by_its_bot_and_read_only_when_an_older_computer_refuses_edits(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_caps(Some(Caps::new((Some(90), None))));
     let (workspace, cx) = open(cx, stand_in.clone());
@@ -176,9 +186,9 @@ fn a_bots_caps_are_kept_by_its_bot_and_read_only_off_the_main_computer(cx: &mut 
         assert!(!seen.is_empty() && seen.iter().filter(|seen| seen.path.contains("conversation=")).all(|seen| seen.path.ends_with("conversation=bot_mira&session=ses_mira")), "{method}");
     }
 
-    // Off the main computer: shown as they are, not changed from here.
+    // An older computer may still return a read-only card.
     let mut caps = stand_in.caps().unwrap();
-    caps.why_not = Some("Change caps on studio-mini, your main computer.".into());
+    caps.why_not = Some("read-only".into());
     stand_in.set_caps(Some(caps));
     read_again(&workspace, cx);
     assert!(!shown(cx, "activity-caps-follow"), "nothing to follow Settings from here");

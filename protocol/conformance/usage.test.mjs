@@ -2539,7 +2539,7 @@ test('accepted pace and available accounts determine cards and rail, even after 
     const response=await request(listener,'GET','kuvo/agents/api/kuvo/limits');assert.equal(response.status,200,response.text);
     const data=response.json.data;const [fast,slow,empty]=['codex-cli','codex-cli@a1','codex-cli@a2'].map(id=>data.rows.find(r=>r.provider===id));
     assert.ok(fast&&slow&&empty);
-    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.title,'Codex · Fast · Terminal account');
+    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.name,fast.plan);
     assert.deepEqual(unsaid(fast.card.lines[0].words),[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
     assert.equal(empty.card.dot,'danger');assert.deepEqual(unsaid(empty.card.lines[0].words),[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
@@ -3942,13 +3942,25 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   // A malformed non-null meter is a failed snapshot, not evidence the
   // account no longer has a weekly allowance.
   write(path.join(other,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:70,resets_at:reset},seven_day:{utilization:'malformed',resets_at:reset}}}));
-  const malformed=byProvider(await ask())['claude-code@a1'];
+  const firstFailure=await ask();
+  const malformed=byProvider(firstFailure)['claude-code@a1'];
   assert.equal(malformed.problem?.kind,'failed');
   assert.deepEqual(malformed.windows,accounts['claude-code@a1'].windows);
+  // One failed refresh leaves the last successful reading current, with its original deadline.
+  const stillCurrent=firstFailure.rows.find(r=>r.provider==='claude-code@a1');
+  assert.equal(stillCurrent.rings.short.state,'fresh');
+  assert.ok(workBefore.card.lines.every(line=>line.freshUntil>line.age.at));
+  assert.deepEqual(unsaid(stillCurrent.card.lines),unsaid(workBefore.card.lines));
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);
-  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(unsaid(workAfter.card.lines.map(({stale,...line})=>line)),unsaid(workBefore.card.lines));assert.ok(workAfter.card.lines.every(line=>line.stale===true));assert.equal(workAfter.rings.short.state,'stale');
+  // After two failed reads the card keeps the numbers but no longer promises freshness.
+  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');
+  assert.equal(workAfter.rings.short.used,.71);
+  assert.equal(workAfter.rings.short.state,'stale');
+  assert.equal(workAfter.rings.short.freshUntil,undefined);
+  const staleLines=workBefore.card.lines.map(({freshUntil,...line})=>({...line,stale:true}));
+  assert.deepEqual(unsaid(workAfter.card.lines),unsaid(staleLines));
   const readTimes=r=>r.usage.meters.map(m=>m.readAt);
   assert.deepEqual(readTimes(workAfter),readTimes(workBefore));
   assert.equal(workAfter.usage.meters.find(m=>m.title==='Extra Usage').freshForMs,0);
@@ -4274,7 +4286,7 @@ test('an accepted quota expires on the open limits feed without starting another
   const reply=await request(listener,'POST',base+'/refresh',{});assert.equal(reply.status,200,reply.text);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
   const before=await until(async()=>{const r=await get();return r?.rings?.short?.used===.95&&r;},'The first short window did not arrive');
-  assert.equal(before.bar,'short');assert.equal(before.title,'Claude Code · Pro · Terminal account');
+  assert.equal(before.bar,'short');assert.equal(before.shortName,before.plan);
   assert.notEqual(before.extras,null,'An absent extra must not turn into a null array');
   const known=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(known.status,200,known.text);assert.match(known.json.text,/5-hour window: 95% used/);
   const line=await openLine(listener,'',base+'/events',{},12000);t.after(()=>line.close());

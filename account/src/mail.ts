@@ -1,7 +1,7 @@
 // Sending mail: one small interface, the messages the service sends, and the senders.
 
 import type { Config } from "./config.ts";
-import { LICENCE, PLANS, type PlanId } from "./plans.ts";
+import { EXPORT_DAYS, LICENCE, PLANS, type PlanId } from "./plans.ts";
 import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
 
 export interface Mail {
@@ -135,7 +135,7 @@ export function paymentFailedMail(to: string, plan: PlanId | null, portalLink: s
 
 export function planEndedMail(to: string, plan: PlanId | null): Mail {
   const name = subscriptionName(plan);
-  const data = plan ? "\n\nThe sandbox is stopped. Its files are kept for 14 days: renew in that time and it comes back as it was.\n" : "\n";
+  const data = plan ? `\n\nThe sandbox is stopped. Its files are kept for ${EXPORT_DAYS} days: renew in that time and it comes back as it was.\n` : "\n";
   return { to, subject: `Your ${name} has ended`, text: `Your ${name} has ended.${data}` };
 }
 
@@ -143,6 +143,15 @@ export function rentalExportReminderMail(to: string, plan: PlanId, remaining: nu
   const name = subscriptionName(plan);
   return { to, subject: `${remaining} day${remaining === 1 ? "" : "s"} left to export your ${name}`,
     text: `Your ${name} is stopped. Its data window ends in ${remaining} day${remaining === 1 ? "" : "s"}. Renew or export your files before it ends.\n` };
+}
+
+/** Its export window is over, but it was still the owner's main computer: its erase waits until another takes over, or `erasesAt`. */
+export function mainComputerHeldMail(to: string, plan: PlanId, erasesAt: number): Mail {
+  const name = subscriptionName(plan);
+  const day = new Date(erasesAt).toISOString().slice(0, 10);
+  return { to, subject: `Your ${name} is still your main computer`,
+    text: `Your sandbox was still your main computer when its plan ended. Open Kuvo on your Mac and it takes over; the sandbox is then deleted. ` +
+      `If not, it's deleted on ${day}.\n` };
 }
 
 export function adminAlertMail(to: string, subject: string, text: string): Mail {

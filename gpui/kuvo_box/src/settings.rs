@@ -91,17 +91,11 @@ pub struct Analytics {
     #[serde(default)]
     pub setup_wide: bool,
     /// Whether the app shows the first-launch note now, as the box decides it (`noteDue`): once
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// for the setup, and only where something would be sent. An older box doesn't say: no note.
-    #[serde(default)]
+    /// for the setup, and only where something would be sent.
     pub note_due: bool,
     /// The published list of everything sent, as the box gives its address: the note's link.
-    #[serde(default)]
-    pub list: Option<String>,
-    /// The note's words and how long it stays while looked at (none from a box that doesn't say
-    /// them: then there's no note).
-    #[serde(default)]
-    pub note: Option<UsageNote>,
+    pub list: String,
+    pub note: UsageNote,
 }
 
 /// The first-launch usage note's words, as the box says them (`note` in `kuvo/analytics`).

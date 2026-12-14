@@ -32,7 +32,7 @@ use super::{
     },
 };
 
-/// How many of each lead's sessions its computer is told of.
+/// How many of each lead's sessions its computer is told of unasked (and an earlier Kuvo, asking).
 const ROWS_EACH: usize = 40;
 /// Retry a failed read of a running engine, not a healthy or parked engine.
 const RETRY_READ: Duration = Duration::from_secs(5);
@@ -144,6 +144,22 @@ impl RemoteWork for Elsewhere {
             let engine = engine.ok_or_else(|| not_now("The coding agents on this computer aren't ready yet."))?;
             let (lead, args) = (call.from.as_str(), &call.request.args);
             let said = match call.request.tool {
+                // (A page of them, for a list its computer lays out across every computer.)
+                Tool::ListSessions if args.contains_key("page") => {
+                    let page = work.page_for_lead(&engine, lead, args).await;
+                    let page = page.ok_or_else(|| not_now("Its sessions can't be read now."))?;
+                    let text = match page {
+                        Ok(text) => text,
+                        Err(why) => return Ok(Answer::refused(why)),
+                    };
+                    return Ok(Answer {
+                        text,
+                        refused: false,
+                        started_session: None,
+                        answered_session: None,
+                    });
+                }
+                // (From an earlier Kuvo, which takes only the latest.)
                 Tool::ListSessions => {
                     // (Searched before they're cut to the latest: an old one is found here too.)
                     let search = args.get("search").and_then(Value::as_str).unwrap_or_default();

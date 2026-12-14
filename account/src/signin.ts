@@ -7,7 +7,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError, secondsUntil } from "./errors.ts";
 import { signInCodeMail } from "./mail.ts";
 import { spend } from "./rate-limits.ts";
-import { createSession } from "./sessions.ts";
+import { createSession, type SessionInput } from "./sessions.ts";
 
 export const SIGNIN_RULES = {
   codeLifetimeMs: 10 * 60_000,
@@ -30,10 +30,9 @@ export interface StartAnswer {
   resendAt: string;
 }
 
-export interface VerifyInput {
+export interface VerifyInput extends SessionInput {
   challengeId: string;
   code: string;
-  label: string;
   ip: string;
 }
 
@@ -193,9 +192,26 @@ export function verifySignIn(deps: Deps, input: VerifyInput): VerifyAnswer {
     throw new ApiError(whyClosed(deps, input.challengeId, now));
   }
 
-  const account = accountFor(deps, used.email, now);
-  const session = createSession(deps, account.id, input.label);
-  return { ...session, account: { ...account, email: used.email } };
+  return deps.db.transaction(() => {
+    const { setupId, replacement } = input;
+    const previous = setupId && deps.db.get<{ id: string; account_id: string; email: string }>(
+      `SELECT s.id, s.account_id, a.email FROM sessions s JOIN accounts a ON s.account_id = a.id
+       WHERE s.setup_id = ?1 AND s.revoked_at IS NULL`, setupId,
+    );
+    let account: { id: string; created: boolean };
+    if (replacement) {
+      // The code proves mailbox access, never which setup a legacy session
+      // belongs to. Only an authenticated holder can register that binding.
+      if (!previous || previous.email !== used.email) throw new ApiError("account_mismatch");
+      account = { id: previous.account_id, created: false };
+      deps.db.run("UPDATE sessions SET revoked_at = ?1 WHERE id = ?2", now, previous.id);
+    } else {
+      if (previous) throw new ApiError("account_mismatch");
+      account = accountFor(deps, used.email, now);
+    }
+    const session = createSession(deps, account.id, input);
+    return { ...session, account: { ...account, email: used.email } };
+  });
 }
 
 function accountFor(deps: Deps, email: string, now: number): { id: string; created: boolean } {

@@ -73,7 +73,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 /// The settings on screen: your own in Settings, or a computer's under Computers › that computer.
 fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
     workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == Area::Computers { Area::Computers } else { Area::Settings };
+        let area = Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().cloned())
     }).expect("Settings")
 }
@@ -1551,18 +1551,6 @@ fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut Test
     assert!(stand_in.uses_work_queue());
 }
 
-/// A computer that keeps no Work Queue choices has no Use the Work Queue switch.
-#[gpui::test]
-fn use_the_work_queue_is_hidden_where_the_computer_doesnt_say_it(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-agents");
-    assert!(!shown(cx, "row-use-work-queue"), "no switch");
-}
-
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
 /// hint under it.
 #[gpui::test]
@@ -1676,25 +1664,6 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
 }
 
-#[test]
-fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
-    let (_folder, path) = kept();
-    let items: Vec<kuvo_box::work_queue::Item> = serde_json::from_value(json!([
-        {"id":"a", "status":"needs-you", "updated":{"at":10}},
-        {"id":"b", "status":"needs-you", "updated":{"at":20}},
-        {"id":"c", "status":"todo", "updated":{"at":30}}
-    ])).unwrap();
-    let mut store = Store::read(Some(path.clone()));
-    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items, None), yours::queue_badge(&items, None, None)));
-    let restarted = Store::read(Some(path));
-    let opened = restarted.now().queue_opened_count.get("nearest").copied();
-    assert_eq!(restarted.now().queue_last_opened.get("nearest"), Some(&30.));
-    assert_eq!(yours::queue_count_badge(2, opened), 0);
-    assert_eq!(yours::queue_count_badge(3, opened), 1);
-    assert_eq!(yours::queue_count_badge(1, opened), 0);
-    assert_eq!(yours::queue_count_badge(2, restarted.now().queue_opened_count.get("other").copied()), 2);
-}
-
 /// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
 /// order: whether it shows, as each is sent.
 fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {
@@ -1735,19 +1704,6 @@ fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
-    assert!(queue_told(&stand_in).is_empty());
-}
-
-/// A box from before it kept the choice (no `work-queue.preferences`) is told nothing.
-#[gpui::test]
-fn a_box_without_the_choice_is_told_nothing(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "setting-appearance");

@@ -1,7 +1,6 @@
-//! Resolves numbered references in chat against the conversation's own queue, and draws them as
-//! the user decided (11-22, in a compact style): an item named in the text is a chip where it's
-//! written (its status mark, its muted number, its title), and a Work Queue step's row carries its
-//! item's chip. A chip opens its item in the Work Queue, and shows its card on hover.
+//! Draws the items resolved against the conversation's queue. Each mention keeps its status
+//! and number. A paragraph or bullet with one or two mentions also shows their titles.
+//! Work Queue steps always show the full chip. Hover for the card, click to open the item.
 use std::{borrow::Cow, cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
 
 use gpui::{AnyElement, App, Context, Entity, Task, Window};
@@ -118,19 +117,30 @@ impl Items {
     /// as its chip ([`markdown::item_label`]); escaped for Markdown when it's `markdown`.
     pub fn labeled<'a>(&self, text: &'a str, markdown: bool) -> Cow<'a, str> {
         let Some(mentions) = self.mentions.get(text) else { return Cow::Borrowed(text) };
-        let kept = if markdown { markdown::protected_ranges(text) } else { Vec::new() };
+        const COMPACT_AT: usize = 3;
+        if mentions.is_empty() { return Cow::Borrowed(text); }
+        let regions = if markdown || mentions.len() >= COMPACT_AT { markdown::item_regions(text) } else { Default::default() };
         let edits: Vec<_> = super::references::ranges(text, mentions).into_iter()
-            .filter(|(range, _)| !kept.iter().any(|kept| kept.start < range.end && range.start < kept.end))
+            .filter(|(range, _)| !markdown || !regions.protected.iter().any(|kept| kept.start < range.end && range.start < kept.end))
             .filter_map(|(range, mention)| {
                 let item = self.mentioned(mention)?;
-                let label = markdown::item_label(item.number.unwrap_or(mention.number), &item.title);
-                Some((super::references::with_parentheses(text, range), if markdown { escaped(&label) } else { label }))
+                let block = regions.starts.partition_point(|&start| start <= range.start);
+                let range = super::references::with_parentheses(text, range);
+                Some((block, range, item.number.unwrap_or(mention.number), item.title.as_str()))
             }).collect();
         if edits.is_empty() { return Cow::Borrowed(text); }
-        let mut out = text.to_owned();
-        for (range, label) in edits.into_iter().rev() {
-            out.replace_range(range, &label);
+        // Count only chips that will actually draw. Selection and painting both use these labels.
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for block in edits.chunk_by(|a, b| a.0 == b.0) {
+            for (_, range, number, title) in block {
+                let label = markdown::item_label(*number, if block.len() >= COMPACT_AT { "" } else { title });
+                out.push_str(&text[at..range.start]);
+                if markdown { out.push_str(&escaped(&label)); } else { out.push_str(&label); }
+                at = range.end;
+            }
         }
+        out.push_str(&text[at..]);
         Cow::Owned(out)
     }
 
@@ -141,10 +151,11 @@ impl Items {
     /// What draws the chips of the items named in Markdown or plain text, by their numbers.
     pub fn inline(self: &Rc<Self>) -> InlineItems {
         let items = self.clone();
-        Rc::new(move |number: u64, _: &App| {
-            let reference = items.reference(number)?;
+        Rc::new(move |label, _: &App| {
+            let reference = items.reference(label.number)?;
+            let compact = label.compact();
             let open = open_item(reference.item.id.clone());
-            let overlay: ItemOverlay = Rc::new(move |bounds: gpui::Bounds<gpui::Pixels>, part: ItemPart, _: &mut Window, cx: &mut App| reference.inline_chip(bounds.size, part, open.clone(), cx));
+            let overlay: ItemOverlay = Rc::new(move |bounds: gpui::Bounds<gpui::Pixels>, part: ItemPart, _: &mut Window, cx: &mut App| reference.inline_chip(bounds.size, part, compact, open.clone(), cx));
             Some(overlay)
         })
     }

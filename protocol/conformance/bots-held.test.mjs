@@ -8,21 +8,23 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
-const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+// Studio can run beta.64, which requires a templates array before it will edit
+// any bot. Its own release carries that field. This fixture creates no bots from templates.
+const words = JSON.stringify({ templates: [], ...JSON.parse(fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url))) });
 
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
 
 function bot({ home, engine, agents }, id, name) {
   const folder = path.join(home, "bots", id);
   const at = "2026-10-01T09:00:00Z";
-  write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
+  write(path.join(home, "bin", "bot-words.json"), words);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
@@ -115,11 +117,12 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   await until(async () => (await listed(main)).held?.length === 0, "Studio still held the delete.", 60000, 500);
 });
 
-async function heldPair(t) {
-  const { computer, leases } = await bench(t, { agents: true });
+async function heldPair(t, second = false) {
+  const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   bot(studio, "bot_far1", "Far");
+  if (second) bot(studio, "bot_far2", "Second");
   let studioBox = studio.start();
   const studioAsk = studio.connect(await studioBox.ready());
   const setup = await studioAsk("GET", "kuvo/setup");
@@ -132,7 +135,7 @@ async function heldPair(t) {
   const ask = asApp(lab.connect(await labBox.ready()));
   await until(async () => (await listed(ask)).elsewhere?.some(each => each.id === "bot_far1"), "Lab never listed Studio's bot.", 30000);
   await studioBox.stop();
-  return { studio, lab, labBox, ask };
+  return { studio, lab, labBox, ask, relay };
 }
 
 test("a held bot edit waits when its recipient can't read its edit receipts", { timeout: 180000 }, async t => {
@@ -170,4 +173,86 @@ test("a refused held bot edit isn't discarded before its refusal can be kept", {
   await until(() => labBox.log().includes("could not keep a refused bot edit") || !fs.existsSync(held), "Lab never received the refusal.", 30000);
   assert.ok(fs.existsSync(held), "Lab discarded the held change before it could keep the refusal.");
   assert.equal((await listed(ask)).held[0].bot, "bot_far1");
+});
+
+test("a held delete survives an unreadable bot on the other computer", { timeout: 150000 }, async t => {
+  const { studio, ask } = await heldPair(t, true);
+  const folder = path.join(studio.home, "bots", "bot_far1");
+  const description = path.join(folder, "bot.json");
+  const original = fs.readFileSync(description);
+  write(description, "{");
+  for (const id of ["bot_far1", "bot_far2"]) {
+    const deleting = await ask("DELETE", "kuvo/bots/" + id);
+    assert.equal(deleting.status, 202);
+    assert.equal(deleting.json.held.bot, id);
+  }
+  const first = studio.start();
+  await first.ready();
+  // The second delete, sent after the first, can complete on this start.
+  await until(async () => !(await listed(ask)).held.some(row => row.bot === "bot_far2"),
+    "The second request never completed", 30000);
+  await first.stop();
+  assert.deepEqual((await listed(ask)).held.map(row => row.bot), ["bot_far1"]);
+
+  write(description, original);
+  await studio.start().ready();
+  await until(async () => !(await listed(ask)).held.length, "Delete did not finish", 90000);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test("a bot with a held delete does not run overdue work on reconnect", { timeout: 150000 }, async t => {
+  const { studio, ask } = await heldPair(t, true);
+  const id = "bot_far1";
+  const folder = path.join(studio.home, "bots", id);
+  const scheduled = path.join("wakes", "1700000000-Wake1");
+  const watch = path.join("watches", "Watch1");
+  write(path.join(folder, scheduled), "Due");
+  write(path.join(folder, watch, "every"), "5m");
+  write(path.join(folder, watch, "check"), "echo 1");
+  write(path.join(folder, watch, "note"), "Notify");
+  const live = path.join(studio.home, "bots", "bot_far2");
+  write(path.join(live, scheduled), "Due");
+  const deleting = await ask("DELETE", "kuvo/bots/" + id);
+  assert.equal(deleting.status, 202);
+  assert.equal(deleting.json.held.bot, id);
+
+  const owner = studio.start();
+  await owner.ready();
+  await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 90000);
+  const liveReceipt = path.join(live, ".occurrences", "Wake1");
+  await until(() => fs.existsSync(liveReceipt), "The other bot did not wake", 20000);
+  assert.equal(readJSON(liveReceipt).delivery_session, session("bot_far2"));
+  const trash = path.join(studio.home, "trash");
+  const moved = fs.readdirSync(trash).map(name => path.join(trash, name, id)).find(file => fs.existsSync(file));
+  assert.equal(readJSON(path.join(moved, "bot.json")).id, id);
+  const receipt = path.join(moved, ".occurrences", "Wake1");
+  assert.deepEqual({
+    deliveredTo: fs.existsSync(receipt) ? readJSON(receipt).delivery_session : null,
+    wakePending: fs.existsSync(path.join(moved, scheduled)),
+    watchRan: fs.existsSync(path.join(moved, watch, "last")),
+  }, { deliveredTo: null, wakePending: true, watchRan: false });
+});
+
+for (const offline of [true, false])
+test(`a live bot wakes and checks its watch on the first round with ${offline ? "the relay down" : "a silent peer"}`, { timeout: 60000 }, async t => {
+  const { studio, lab, relay } = await heldPair(t);
+  const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
+  const resume = offline ? relay.disconnect(address(studio)) : relay.pause(address(lab), address(studio));
+  const id = "bot_far1";
+  const folder = path.join(studio.home, "bots", id);
+  const receipt = path.join(folder, ".occurrences", "Wake1");
+  const watch = path.join(folder, "watches", "Watch1");
+  write(path.join(folder, "wakes/1700000000-Wake1"), "Due");
+  write(path.join(watch, "every"), "5m");
+  write(path.join(watch, "check"), "echo 1");
+  write(path.join(watch, "note"), "Notify");
+  try {
+    await studio.start().ready();
+    await until(() => fs.existsSync(receipt) && fs.existsSync(path.join(watch, "last")),
+      "The first round missed the live bot", 4000, 50);
+    assert.equal(relay.has(address(studio)), !offline);
+    assert.equal(readJSON(receipt).delivery_session, session(id));
+  } finally {
+    resume();
+  }
 });

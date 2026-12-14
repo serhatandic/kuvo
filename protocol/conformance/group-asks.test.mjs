@@ -79,6 +79,9 @@ async function team(t, steps, otherSteps = []) {
   const made = await ask("POST", "kuvo/groups", { name: "Team", members: ["bot_ada", "bot_ben"] });
   assert.equal(made.status, 201, made.text);
   const group = made.json.group.id, route = `kuvo/groups/${group}`;
+  const remote = made.json.group.members.find(member => member.id === "bot_ben");
+  assert.equal(remote.box, labKey);
+  assert.equal(remote.session, ben);
   assert.equal((await ask("POST", route, { text: "Check the release before Friday." })).status, 200);
   const cards = `kuvo/sessions/${ben}/asks`;
 
@@ -92,6 +95,15 @@ async function team(t, steps, otherSteps = []) {
       throw error;
     });
     assert.equal(card.group, group, JSON.stringify(card));
+    // The app on Studio follows Ben's cards through Studio, using the key from the group.
+    const peer = await openLine(studioRecord, "", `kuvo/peer-session/${remote.box}/${remote.session}/asks/events`, headers, 30000);
+    try {
+      assert.equal(peer.status, 200);
+      const first = await peer.frames().next();
+      assert.equal(first.value.asks.find(ask => ask.id === card.id)?.group, group);
+    } finally {
+      peer.close();
+    }
     for (const [record, name] of [[labRecord, "Lab"], [studioRecord, "Studio"]]) {
       const entry = await until(async () => told(await bell(record), card.id), `Ben's ${kind} never reached ${name}'s bell.`, 30000);
       assert.equal(entry.notice.data.group, group);

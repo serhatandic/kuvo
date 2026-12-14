@@ -42,7 +42,6 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
 fn working_there(cx: &mut TestAppContext) -> (StandIn, StandIn, &mut VisualTestContext, Entity<ConversationView>, Entity<Composer>) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let there = stand_in.peer_box(THERE).expect("the other computer");
     there.set_running(SESSION, true);
     let (workspace, cx) = open(cx, stand_in.clone());
@@ -120,6 +119,8 @@ fn a_message_queued_for_a_conversation_on_another_computer_waits_in_the_queue_no
     assert_eq!(in_queue(&view, cx), vec!["Okay, it's not only that"], "it waits in the queue, on the other computer now");
 
     // The run ends and the agent has it: in the conversation, after the one it got first.
+    let steered = there.queue_of(SESSION).into_iter().find(|item| item["delivery"] == "steer").unwrap();
+    there.deliver_waiting(SESSION, steered["id"].as_str().unwrap());
     let queued = there.queue_of(SESSION).first().and_then(|item| item["id"].as_str().map(str::to_owned)).expect("it waits there");
     there.set_running(SESSION, false);
     there.deliver_waiting(SESSION, &queued);

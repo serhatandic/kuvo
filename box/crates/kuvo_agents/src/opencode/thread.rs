@@ -33,6 +33,7 @@ use crate::{
 use super::{
     carried::{Carried, Under},
     events::{Ended, Projection, model_ref},
+    own_runs::OwnRuns,
     rewind::{self, LEGACY_SESSION, SESSION},
     server::{self, Event, Kind, Server, ThreadUse, Use},
     shell_output::{Followers, Printed},
@@ -58,6 +59,7 @@ struct Inner {
     active: Mutex<Weak<Live>>,
     after: AfterTurn,
     carried: Arc<Carried>,
+    own: Arc<OwnRuns>,
     /// Cold recovery may need one native read. Don't repeatedly start an idle server
     /// for a message whose outcome remains unknown.
     read_receipt_attempts: AtomicU8,
@@ -77,6 +79,7 @@ impl Conversation {
         context: crate::session::SessionContext,
         after: AfterTurn,
         carried: Arc<Carried>,
+        own: Arc<OwnRuns>,
     ) -> Self {
         Self(Arc::new(Inner {
             server,
@@ -87,6 +90,7 @@ impl Conversation {
             active: Mutex::new(Weak::new()),
             after,
             carried,
+            own,
             read_receipt_attempts: AtomicU8::new(0),
         }))
     }
@@ -162,6 +166,16 @@ impl Thread for Conversation {
             answer.await.unwrap_or(Ok(false))
         })
     }
+
+    fn discard_own(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async move {
+            Ok(match self.0.kept().await {
+                Some(native) => self.0.own.discard(&native).await,
+                None => false,
+            })
+        })
+    }
+
     fn takes_steers(&self) -> bool {
         true
     }
@@ -209,11 +223,7 @@ impl Inner {
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         match &input.kind {
-            TurnKind::AgentStarted => {
-                return Err(io::Error::other(
-                    "OpenCode begins no turns of its own here.",
-                ));
-            }
+            TurnKind::AgentStarted => return self.take_own(input, sink).await,
             TurnKind::Recover { note } => {
                 let note = note.clone();
                 return self.take_up(input, &note, sink).await;
@@ -241,8 +251,10 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
+            own: Some(self.own.clone()),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
+        self.own.listens(&native, turn.control.clone());
         let mut listener = Listener {
             session: self.session.clone(),
             carried: self.carried.clone(),
@@ -352,6 +364,103 @@ impl Inner {
         Ok(())
     }
 
+    /// A run OpenCode began by itself, followed from its beginning as any turn is. Nothing is sent
+    /// to it, and its model, its rules and what it was told stay as it began with them.
+    async fn take_own(
+        self: Arc<Self>,
+        input: TurnInput,
+        sink: Arc<dyn TurnSink>,
+    ) -> io::Result<Arc<dyn ActiveTurn>> {
+        let gone = || io::Error::other("The turn OpenCode began by itself is over.");
+        let native = self.kept().await.ok_or_else(gone)?;
+        if input.start_cancel.is_cancelled() {
+            self.own.discard(&native).await;
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "OpenCode's turn was stopped.",
+            ));
+        }
+        // (Never started for it: only the server that runs it has it.)
+        let Some(used) = self.server.use_running().await else {
+            self.own.discard(&native).await;
+            return Err(gone());
+        };
+        {
+            let mut held = self.held.lock().await;
+            if held.is_none() {
+                *held = Some(used.keep_thread().await);
+            }
+        }
+        let (control, controls) = mpsc::unbounded_channel();
+        let run = self.own.take(&native, control.clone()).ok_or_else(gone)?;
+        let turn = Arc::new(Live {
+            caller: used.caller(),
+            native: native.clone(),
+            directory: self.directory.clone(),
+            control,
+            own: None,
+        });
+        *self.active.lock().await = Arc::downgrade(&turn);
+        // (Its row's place in OpenCode's transcript, for going back to before it.)
+        let saved = {
+            let mut state = self.state.lock().await;
+            rewind::remember_attempt(&mut state, &input.id, &run.report);
+            sink.save_state(state.clone()).await
+        };
+        if let Err(error) = saved {
+            // (Nothing would show what it does.)
+            let _ = turn.interrupt_native(&native).await;
+            return Err(error);
+        }
+        self.carried.begun(&Under {
+            session: self.session.clone(),
+            turn: input.id.clone(),
+            native: native.clone(),
+            directory: self.directory.to_string_lossy().into_owned(),
+            first: run.report.clone(),
+            sent: vec![run.report.clone()],
+            compact: false,
+            children: vec![],
+        });
+        let after = (self.after)(&used);
+        let listener = Listener {
+            session: self.session.clone(),
+            carried: self.carried.clone(),
+            _used: used,
+            after,
+            sink,
+            native,
+            model: input.model,
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::from([run.report.clone()]),
+            sent: HashSet::from([run.report.clone()]),
+            submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
+            pending_success: false,
+            first: run.report,
+            compact: false,
+            asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            turn: turn.clone(),
+        };
+        tokio::spawn(listener.run(run.events, controls));
+        Ok(turn)
+    }
+
+    /// The session OpenCode has it as, if it has one yet.
+    async fn kept(&self) -> Option<String> {
+        let state = self.state.lock().await;
+        let native = state.get(SESSION).or_else(|| state.get(LEGACY_SESSION))?;
+        native.as_str().map(str::to_owned)
+    }
+
     /// A turn the resident before this one left under way: what OpenCode has of it so far told
     /// again from its start (the resident writes the same rows over its own), then heard on as it
     /// goes; what it was asking asked again, with the same asks.
@@ -386,8 +495,10 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
+            own: Some(self.own.clone()),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
+        self.own.listens(&native, turn.control.clone());
         // (A message it took is in its rows.)
         let delivered = under
             .sent
@@ -718,9 +829,12 @@ struct Live {
     native: String,
     directory: PathBuf,
     control: mpsc::UnboundedSender<Control>,
+    /// Told of the messages it sends, whose runs are its own (one that follows a run OpenCode
+    /// began has them in that run).
+    own: Option<Arc<OwnRuns>>,
 }
 
-enum Control {
+pub(super) enum Control {
     /// Told to stop, and it didn't say it has.
     Stopped,
     StopRoot(oneshot::Sender<io::Result<()>>),
@@ -728,6 +842,8 @@ enum Control {
     Sent(String, oneshot::Sender<()>),
     Submitted(String, bool),
     StopChild(String, oneshot::Sender<io::Result<bool>>),
+    /// Whether it follows the run this report began, so no other turn needs to.
+    Hears(String, oneshot::Sender<bool>),
     Freeze {
         ready: oneshot::Sender<()>,
         decided: oneshot::Receiver<bool>,
@@ -772,6 +888,9 @@ impl Live {
         let files: Vec<Value> = prompt.files.iter().filter_map(file).collect();
         if !files.is_empty() {
             body["files"] = files.into();
+        }
+        if let Some(own) = &self.own {
+            own.prompted(&self.native, &prompt.id);
         }
         self.caller
             .call(
@@ -1017,7 +1136,15 @@ impl Listener {
         for session in sessions {
             self.sync_shells(&session);
         }
+        let mut asked: Vec<(String, oneshot::Sender<bool>)> = Vec::new();
         let outcome = loop {
+            // (Said once it heard the report taken, so after every event before it.)
+            for at in (0..asked.len()).rev() {
+                if self.delivered.contains(&asked[at].0) {
+                    let (_, hears) = asked.swap_remove(at);
+                    let _ = hears.send(!self.waiting_for_first());
+                }
+            }
             tokio::select! {
                 Some(output) = async { printed.as_mut()?.recv().await } => {
                     if let Err(error) = self.printed(output).await {
@@ -1082,6 +1209,7 @@ impl Listener {
                         }
                     }
                     Some(Control::StopChild(id, reply)) => { let _ = reply.send(self.stop_child(&id).await); }
+                    Some(Control::Hears(report, hears)) => asked.push((report, hears)),
                     Some(Control::StopRoot(reply)) => { let _ = reply.send(self.stop_root().await); }
                     Some(Control::AbortStart(reply)) => {
                         // The ordinary Stop leaves admitted user inputs in
@@ -1112,6 +1240,9 @@ impl Listener {
                 },
             }
         };
+        // (A run it's asked about from here on isn't this turn's.)
+        drop(controls);
+        drop(asked);
         self.finish(outcome).await;
     }
 
@@ -2153,11 +2284,13 @@ mod tests {
         let used = Use::test_http(server.clone(), port);
         let context = store.context(id, "opencode-agent").await.unwrap().unwrap();
         let carried = Arc::new(Carried::load(home));
+        let own = OwnRuns::follow(server.clone(), store.clone());
         let conversation = Conversation::new(
             server,
             context,
             Box::new(|_| Box::pin(async {})),
             carried.clone(),
+            own,
         );
         let policy = Arc::new(TurnRules {
             settings: Settings {
@@ -2196,6 +2329,7 @@ mod tests {
             native: native.clone(),
             directory: project,
             control,
+            own: None,
         });
         let mut reader = Listener {
             session: id.into(),
@@ -2394,7 +2528,8 @@ mod tests {
                 "model": {"providerID": "opencode-agent", "id": "default"}, "time": {"created": now, "updated": now},
             }).to_string()).unwrap();
             let context = store.context(id, "opencode-agent").await.unwrap().unwrap();
-            Conversation::new(server.clone(), context, Box::new(|_| Box::pin(async {})), Arc::new(Carried::load(home)))
+            let own = OwnRuns::follow(server.clone(), store.clone());
+            Conversation::new(server.clone(), context, Box::new(|_| Box::pin(async {})), Arc::new(Carried::load(home)), own)
         };
         let turn = TurnInput {
             id: "turn".into(),
@@ -2541,7 +2676,7 @@ mod tests {
         );
         let used = Use::test_http(server, port);
         let (control, controls) = mpsc::unbounded_channel();
-        let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: project, control });
+        let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: project, control, own: None });
         let told = Arc::new(Plain::new(Vec::new()));
         let reader = Listener {
             session: "ses_run".into(),

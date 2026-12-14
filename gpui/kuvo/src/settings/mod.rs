@@ -64,7 +64,6 @@ pub(crate) fn not_confirmed() -> kuvo_box::Error {
 use sign_in::SignIn;
 
 /// The widest a page's cards grow.
-/// The width of a page's column (Marketplace's Your Servers heads its own with it).
 pub(crate) const PAGE_WIDTH: f32 = 720.;
 
 
@@ -75,13 +74,26 @@ pub struct Pick {
     pub record: bool,
 }
 
-/// Add a Computer… was picked under your computers: the window goes to the Computers area's.
-pub struct AddMachine;
-
-/// A place in Computers was asked for from Settings: Plans (`plans`), a sandbox's page
+/// A place among your computers was asked for from Settings: Plans (`plans`), a computer's page
 /// (`computer:<key>`), or from a computer's Advanced tab Remove Kuvo (`remove:<key>`) or a
 /// rented sandbox's Cancel Sandbox (`cancel-sandbox:<key>`).
 pub struct ShowInComputers(pub String);
+
+/// Settings' own place for a place in your computers' view: Add a Computer and Plans are pages of
+/// your own (`yours/add`, `yours/plans[:<subscription>]`), a computer's page is its Overview. None:
+/// not one of those.
+pub fn computers_place(key: &str) -> Option<String> {
+    match key {
+        "add" => Some(yours_key("add")),
+        "plans" => Some(yours_key("plans")),
+        "this" | "" => Some(box_key("", OVERVIEW)),
+        _ if key.starts_with("plans:") => Some(yours_key(key)),
+        _ => key.strip_prefix("computer:").map(|computer| box_key(computer, OVERVIEW)),
+    }
+}
+
+/// A computer's first tab, which is its page.
+pub(crate) const OVERVIEW: &str = "overview";
 
 /// An integration's sheet in Marketplace › Integrations was asked for (a token's row in the Vault,
 /// #5638), by its id: integrations are the same on all your computers.
@@ -167,11 +179,13 @@ struct Confirm {
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
+    /// pages of your own.
+    computers_page: Option<Entity<crate::computers::ComputersView>>,
+    _computers_page_observed: Option<Subscription>,
     /// Settings › Account (#5112), drawn from the setup's account.
     account: Option<Entity<crate::plans::account::AccountView>>,
     _subscriptions_account: Option<gpui::Subscription>,
-    /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
-    /// computer's settings live with it). Settings itself has your own alone.
     /// The window's box: your computers are its list, and other boxes are reached from it.
     home: BoxClient,
     live: bool,
@@ -313,9 +327,6 @@ pub struct SettingsView {
     /// Where its sidebar's sections are scrolled: kept while it's hidden.
     sections_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
-    /// The one section drawn, where this view draws a section of the window's computer alone,
-    /// elsewhere in the app (its servers, in Marketplace): no sidebar, no head, no tabs.
-    only: Option<String>,
 }
 
 /// A computer's settings as they were left, by its key (`""`: the window's own).
@@ -414,6 +425,11 @@ enum Item {
     /// A tab its computer didn't answer for (or refused): what, why, and Try Again.
     Unanswered { title: String, words: String },
     Nothing(String),
+    /// A computer's own page, on its Overview (your computers' view draws it): how it stands,
+    /// its plan, Backup and Details.
+    ComputerPage,
+    /// What can be done with it, at its Overview's foot (your computers' view draws it).
+    ComputerManage,
     End,
 }
 
@@ -427,7 +443,6 @@ impl Item {
 }
 
 impl EventEmitter<Pick> for SettingsView {}
-impl EventEmitter<AddMachine> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
@@ -462,6 +477,8 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            computers_page: None,
+            _computers_page_observed: None,
             account: None,
             _subscriptions_account: None,
             client: Some(client.clone()),
@@ -542,7 +559,6 @@ impl SettingsView {
             editors_asked: false,
             _editors: None,
             sections_scroll: gpui::ScrollHandle::new(),
-            only: None,
             // (Your settings changed, here or by a key: their pages show it.)
             _subscriptions: vec![subscription, cx.observe_global::<crate::yours::Store>(|this: &mut SettingsView, cx| this.rebuild(cx))],
         };
@@ -561,17 +577,6 @@ impl SettingsView {
         view.rebuild(cx);
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
-        view
-    }
-
-    /// One section of the window's computer drawn alone (`id`, as its box names it), elsewhere in
-    /// the app: read and followed as Settings reads it, its rows, forms and flows as they are there.
-    pub fn one_section(client: BoxClient, live: bool, id: &str, cx: &mut Context<Self>) -> SettingsView {
-        let mut view = SettingsView::new(client, live, cx);
-        view.side = Side::Computer;
-        view.section = id.to_owned();
-        view.only = Some(id.to_owned());
-        view.rebuild(cx);
         view
     }
 
@@ -601,11 +606,55 @@ impl SettingsView {
     pub fn set_account(&mut self, account: Entity<crate::plans::Account>, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::plans::account::AccountView::new(account, cx));
         self._subscriptions_account = Some(cx.subscribe(&view, |_: &mut SettingsView, _, event: &crate::plans::account::AccountEvent, cx| match event {
-            crate::plans::account::AccountEvent::SeePlans => cx.emit(ShowInComputers("plans".into())),
-            crate::plans::account::AccountEvent::Show(key) => cx.emit(ShowInComputers(format!("computer:{key}"))),
+            crate::plans::account::AccountEvent::SeePlans => cx.emit(Pick { place: yours_key("plans"), record: true }),
+            crate::plans::account::AccountEvent::Show(key) => cx.emit(Pick { place: box_key(key, OVERVIEW), record: true }),
         }));
         self.account = Some(view);
         cx.notify();
+    }
+
+    /// Your computers' view, drawn here (its area hands it over as it makes both).
+    pub fn set_computers_page(&mut self, page: Entity<crate::computers::ComputersView>, cx: &mut Context<Self>) {
+        // (What it draws in this list is laid out again as it changes.)
+        self._computers_page_observed = Some(cx.observe(&page, |this: &mut SettingsView, _, cx| {
+            for (ix, item) in this.items.iter().enumerate() {
+                if matches!(item, Item::ComputerPage | Item::ComputerManage) {
+                    this.list.splice(ix..ix + 1, 1);
+                }
+            }
+            cx.notify();
+        }));
+        self.computers_page = Some(page);
+        self.show_on_computers_page(cx);
+        self.rebuild(cx);
+    }
+
+    /// A computer's Overview, drawn with its page from your computers' view.
+    fn embeds_computer_page(&self) -> bool {
+        self.side == Side::Computer && self.section == OVERVIEW && self.computers_page.is_some()
+    }
+
+    /// Your computers' view, where it's the page open: Add a Computer, Plans, or a computer's
+    /// Overview (its page, wherever it stands: its page says how).
+    pub fn computers_page(&self) -> Option<&Entity<crate::computers::ComputersView>> {
+        let shown = match self.side {
+            Side::Yours => self.yours == "add" || self.yours == "plans" || self.yours.starts_with("plans:"),
+            Side::Computer => self.section == OVERVIEW,
+        };
+        self.computers_page.as_ref().filter(|_| shown && !self.is_searching())
+    }
+
+    /// Your computers' view shows the place open, where it's one of its own.
+    fn show_on_computers_page(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.computers_page.clone() else { return };
+        let key = match self.side {
+            Side::Yours if self.yours == "add" || self.yours == "plans" || self.yours.starts_with("plans:") => self.yours.clone(),
+            Side::Computer if self.section == OVERVIEW => self.computer.as_ref().map_or_else(|| "this".to_owned(), |key| format!("computer:{key}")),
+            _ => return,
+        };
+        if page.read(cx).shown_key() != key {
+            page.update(cx, |page, cx| page.show(Some(&key), cx));
+        }
     }
 
     /// Settings › Account, where it's the page open.
@@ -626,6 +675,8 @@ impl SettingsView {
         match (self.side, title) {
             (Side::Computer, Some(title)) => format!("{} · {title}", self.computer_name()).into(),
             (Side::Computer, None) => self.computer_name().into(),
+            (Side::Yours, _) if id == "add" => "Add a Computer".into(),
+            (Side::Yours, _) if id == "plans" || id.starts_with("plans:") => "Plans".into(),
             (Side::Yours, title) => title.map_or_else(|| "Settings".into(), Into::into),
         }
     }
@@ -733,7 +784,18 @@ impl SettingsView {
     pub(crate) fn listed_computers(&self) -> Vec<Computer> {
         match &self.computers {
             Reading::Ready(computers) => computers.clone(),
-            _ => Vec::new(),
+            // (The window's own computer is known without the list: nothing claimed of its reach.)
+            _ => vec![Computer { name: self.this_box().to_owned(), here: true, ..Default::default() }],
+        }
+    }
+
+    /// How the list of your computers stands where it isn't read: still being read, or why it
+    /// couldn't be.
+    pub(crate) fn computers_unread(&self) -> Option<Result<(), String>> {
+        match &self.computers {
+            Reading::Ready(_) => None,
+            Reading::NotYet => Some(Ok(())),
+            Reading::Failed(why) => Some(Err(why.clone())),
         }
     }
 
@@ -954,6 +1016,7 @@ impl SettingsView {
             self.ask_line(cx);
         }
         self.read_open(cx);
+        self.show_on_computers_page(cx);
         self.rebuild(cx);
     }
 
@@ -1020,10 +1083,6 @@ impl SettingsView {
             sections: Vec::new(),
         };
         let sections = self.listed().unwrap_or_default();
-        if let Some(only) = self.only.as_ref().filter(|_| side == Side::Computer) {
-            let section = Entry { id: only.clone(), title: String::new(), icon: IconName::Sliders, group: String::new(), words: String::new(), drawn: Drawn::Described, sections: Vec::new() };
-            return vec![Entry { drawn: Drawn::Tab, sections: vec![section.clone()], ..section }];
-        }
         if side == Side::Yours {
             return rows::YOURS
                 .iter()
@@ -1276,12 +1335,15 @@ impl SettingsView {
         let mut items = Vec::new();
         let open = self.section().to_owned();
         let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open);
-        let searching = self.is_searching() && self.only.is_none();
+        let searching = self.is_searching();
         let line = self.fresh.line().filter(|_| self.elsewhere()).cloned();
         let unreached = line.clone().filter(crate::stale::Line::unreached);
-        let head = (self.side == Side::Computer && self.shows_page() && self.only.is_none() && !searching).then(|| Head {
+        // (Its Overview is its page, whatever it stands: its head is always there.)
+        let embed = self.embeds_computer_page() && !searching;
+        let head = (self.side == Side::Computer && (self.shows_page() || embed) && !searching).then(|| Head {
             name: name.clone(),
-            kind: self.computer_kind().to_owned(),
+            // (What it runs, beside its name; a computer from Kuvo says nothing more.)
+            kind: if self.shown_computer().is_some_and(|computer| computer.sandbox.is_some()) { String::new() } else { self.computer_kind().to_owned() },
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
             open: open.clone(),
             line: line.clone().filter(|line| !line.unreached()).map(|line| (line, self.fresh.is_retrying())),
@@ -1289,9 +1351,14 @@ impl SettingsView {
         if head != self.head {
             self.head = head;
         }
+        if embed {
+            items.push(Item::ComputerPage);
+        }
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
+            // A computer's Overview says how it stands on its page: its own rows only once read.
+            (standing, _) if embed && (unreached.is_some() || *standing != Standing::Reached && !self.shows_page()) => {}
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // Nothing kept of it to show: the box's empty state, with Try Again (an older box's
             // words otherwise).
@@ -1374,6 +1441,9 @@ impl SettingsView {
                     _ => Item::Note { key: "note-sections".into(), words: format!("Reading {name}’s settings…"), busy: true, warning: false },
                 });
             }
+        }
+        if embed {
+            items.push(Item::ComputerManage);
         }
         items.push(Item::End);
         self.sync_fields(&items, cx);
@@ -1568,7 +1638,7 @@ impl SettingsView {
 
     /// Another computer's settings are shown (the window's own box always answers this app).
     fn elsewhere(&self) -> bool {
-        self.side == Side::Computer && self.computer.is_some() && self.only.is_none()
+        self.side == Side::Computer && self.computer.is_some()
     }
 
     /// The computer shown is away or being reached: what was read from it before is still shown.
@@ -1590,11 +1660,7 @@ impl SettingsView {
 
     /// The open tab has something read to show.
     fn open_has_data(&self) -> bool {
-        if self.reads_whole_tabs() {
-            return self.tabs_read.contains(&self.section);
-        }
-        let Some(entry) = self.entries(Side::Computer).into_iter().find(|entry| entry.id == self.section) else { return false };
-        entry.sections.iter().any(|section| section.drawn == Drawn::Described && matches!(self.pages.get(&section.id), Some(Reading::Ready(_))))
+        self.tabs_read.contains(&self.section)
     }
 
     /// What a read of the computer shown came to: an answer makes what's shown new and the line
@@ -1919,8 +1985,6 @@ impl SettingsView {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
         if self.reads_whole_tabs() {
-            // (The Vault's tab: where Kuvo 0.7's passwords stand is read with it, as with its
-            // section alone.)
             if layout::tab_of("vault", None).id == open {
                 self.read_old_sign_ins(cx);
             }
@@ -1988,7 +2052,7 @@ impl SettingsView {
 
     /// The page open is a computer's tab, answered whole by its box.
     fn reads_whole_tabs(&self) -> bool {
-        self.side == Side::Computer && self.only.is_none()
+        self.side == Side::Computer
     }
 
     /// A change to `section` is drawn once its whole tab is read again.

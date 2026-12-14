@@ -347,9 +347,8 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Projects whose whole list shows (a box before it paged them).
-    showing_all: HashSet<String>,
+    /// COMPAT(2027-03-11): Chats had no page in the first releases.
+    all_chats: bool,
     /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
     /// with the cursor asked with, asked again as the list changes (`kuvo/sessions/page`).
     pages: HashMap<String, ProjectPage>,
@@ -435,6 +434,8 @@ pub struct Workspace {
     /// The release Help was read again for, once all your computers were on it.
     help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
+    /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
+    pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
     whats_new_focus: FocusHandle,
     focus_whats_new: bool,
@@ -456,12 +457,6 @@ pub struct Workspace {
     waiting_unconfirmed: bool,
     queue_badge_open_pending: bool,
     queue_waiting: Option<usize>,
-    queue_badge_loaded: bool,
-    queue_badge_items: Vec<kuvo_box::work_queue::Item>,
-    /// Every Needs you item's last change, as the box counted them (not only the listed ones).
-    queue_badge_needs_you: Option<Vec<i64>>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The rail's count as the box keeps it (`counts.badge`, #5622); none from a box from before it.
     queue_badge_said: Option<usize>,
     /// How many times the box is being told the Work Queue was opened: no count until it's read
     /// again after the last.
@@ -597,15 +592,6 @@ impl Workspace {
                 bots.update(cx, |bots, cx| bots.refresh_after_move(cx));
             }
         }));
-        for (_, view) in &areas {
-            area_subscriptions.push(cx.subscribe(view, |this: &mut Workspace, _, said: &areas::QueueDelivered, cx| {
-                match &said.0 {
-                    Some(said) => this.take_queue_badge(said.clone(), false, cx),
-                    None if this.queue_seen_telling == 0 => { this.queue_badge_open_pending = false; cx.notify(); }
-                    None => {}
-                }
-            }));
-        }
         if let Some(view) = areas.iter().find(|(area, _)| *area == Area::Queue).map(|(_, view)| view) {
             area_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
         }
@@ -656,12 +642,6 @@ impl Workspace {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
-                Go::AddMachine => {
-                    if let Some(view) = this.area_view(Area::Computers).cloned() {
-                        view.update(cx, |view, cx| view.select(Some("add".into()), cx));
-                    }
-                    this.show_area(Area::Computers, window, cx);
-                }
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
@@ -737,7 +717,7 @@ impl Workspace {
             _runs_on_follow: None,
             unsent: HashSet::new(),
             collapsed: HashSet::new(),
-            showing_all: HashSet::new(),
+            all_chats: false,
             pages: HashMap::new(),
             now: None,
             focus: cx.focus_handle(),
@@ -789,6 +769,7 @@ impl Workspace {
             help_asking: false,
             help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
+            kuvo_card: Default::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),
             focus_whats_new: false,
@@ -801,9 +782,6 @@ impl Workspace {
             waiting_unconfirmed: false,
             queue_badge_open_pending: false,
             queue_waiting: None,
-            queue_badge_loaded: false,
-            queue_badge_items: Vec::new(),
-            queue_badge_needs_you: None,
             queue_badge_said: None,
             queue_seen_telling: 0,
             queue_badge_task: None,
@@ -997,7 +975,7 @@ impl Workspace {
                 Err(error) => kuvo_box::ConversationUpdate::Failed(error),
             };
             let asks = client.asks(session).unwrap_or_default();
-            let queue = view.read(cx).composer().read(cx).delivery_box().map_or_else(|| client.queue(session), |delivery| delivery.queue(session)).unwrap_or_default();
+            let queue = view.read(cx).composer().read(cx).delivery_box().queue(session).unwrap_or_default();
             view.update(cx, |view, cx| {
                 view.take(update, cx);
                 view.take_asks(asks, cx);
@@ -1063,7 +1041,6 @@ impl Workspace {
                             view.update(cx, |view, cx| view.read_list(cx));
                         }
                     }
-                    Area::Computers => self.read_computers(cx),
                     Area::Insights => self.insights.update(cx, |view, cx| view.read_again(cx)),
                     Area::Library => self.library.update(cx, |view, cx| view.read_again(cx)),
                     Area::Marketplace => self.marketplace.update(cx, |view, cx| view.read_again(cx)),
@@ -1090,7 +1067,7 @@ impl Workspace {
         let client = self.client.clone();
         // (Not told: told again as it's next reached, or the choice next changes. Told, and the
         // choice changed meanwhile: told that too.)
-        let done = move |this: &mut Self, told: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+        let done = move |this: &mut Self, told: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             this.queue_telling = false;
             if told.is_err() {
                 this.queue_told = None;
@@ -1511,7 +1488,7 @@ impl Workspace {
     /// Hands the Computers area what brings each of your other computers up to date from here
     /// (`update_offer`), and the box that does it.
     fn sync_offers(&self, cx: &mut Context<Self>) {
-        let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
+        let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
         let offers: HashMap<String, HeldUpdate> = self
             .switching
             .iter()
@@ -1530,9 +1507,9 @@ impl Workspace {
         });
     }
 
-    /// Shows a computer in Computers: Add a Machine with `add_at` typed in, else its page.
+    /// Shows a computer in Settings: Add a Computer with `add_at` typed in, else its Overview.
     pub fn show_computer(&mut self, key: &str, add_at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             if let Some(address) = add_at
                 && let Some(page) = view.read(cx).computers_page().cloned()
             {
@@ -1541,9 +1518,10 @@ impl Workspace {
             if let Some(page) = view.read(cx).computers_page().cloned() {
                 page.update(cx, |page, cx| page.tries_changed(cx));
             }
-            view.update(cx, |view, cx| view.select(Some(if add_at.is_some() { "add".into() } else { format!("computer:{key}") }), cx));
+            let place = if add_at.is_some() { "add".into() } else if key.is_empty() { "this".into() } else { format!("computer:{key}") };
+            view.update(cx, |view, cx| view.select(Some(place), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The box that lists your computers, which Update Now asks.
@@ -1656,10 +1634,10 @@ impl Workspace {
         if let Some(key) = key {
             return self.show_computer(key, None, window, cx);
         }
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
-            view.update(cx, |view, cx| view.select(None, cx));
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
+            view.update(cx, |view, cx| view.select(Some("this".into()), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     pub fn notifications_open(&self) -> bool {
@@ -1801,7 +1779,6 @@ impl Workspace {
         let reachability = match self.area {
             Area::Bots | Area::Queue => self.area_view(self.area)
                 .map_or(Reachability::Unanswered, |view| view.read(cx).reachability()),
-            Area::Computers => self.computers_reachability,
             Area::Insights => self.insights.read(cx).reachability(),
             Area::Library => self.library.read(cx).reachability(),
             Area::Marketplace => self.marketplace.read(cx).reachability(),
@@ -2009,18 +1986,16 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn shows_all(&self, project: &str) -> bool {
-        self.showing_all.contains(project)
+    pub fn shows_all_chats(&self) -> bool {
+        self.all_chats
     }
 
     /// "Show more" under a project's list, or "Show fewer" where it's opened.
     pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
-        if self.pages_list(project) {
+        if project != crate::sidebar::CHATS || self.listing.chats().is_some() {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
-        if !self.showing_all.remove(project) {
-            self.showing_all.insert(project.to_owned());
-        }
+        self.all_chats = !self.all_chats;
         self.prune_session_popover(cx);
         cx.notify();
     }
@@ -2041,18 +2016,7 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_refuses(refuses, cx));
     }
 
-    /// COMPAT(2027-03-11): an older box pages neither, or its projects' alone.
-    /// Whether its box pages a project's list (it says each one's first sessions), or Chats.
-    fn pages_list(&self, key: &str) -> bool {
-        if key == crate::sidebar::CHATS {
-            return self.listing.chats().is_some();
-        }
-        self.listing.projects().values().any(|project| project.shown.is_some())
-    }
-
-    /// A project's list, or Chats by its key, as it shows now, in the box's order: as far as "Show more" opened it, else
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// its first sessions; none from a box before it paged them.
+    /// The current page of a project or Chats. A project row can still be in flight.
     pub fn project_list(&self, project: &str) -> Option<&[String]> {
         if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
             return Some(&page.sessions);
@@ -2060,7 +2024,7 @@ impl Workspace {
         if project == crate::sidebar::CHATS {
             return self.listing.chats().map(|list| list.shown.as_slice());
         }
-        self.listing.projects().get(project).and_then(|listed| listed.shown.as_deref())
+        self.listing.projects().get(project).map(|listed| listed.shown.as_slice())
     }
 
     /// What "Show more" under a project adds next, as its box says; none once all show.
@@ -2072,13 +2036,12 @@ impl Workspace {
         }
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// How many sessions a project's list has in all, as its box says (none from a box before it said).
+    /// The size of the whole list, once its row has arrived.
     pub fn total_of(&self, project: &str) -> Option<u64> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {
             Some(page) => Some(page.total).filter(|total| *total > 0),
             None if project == crate::sidebar::CHATS => self.listing.chats().map(|list| list.total),
-            None => self.listing.projects().get(project).and_then(|listed| listed.total),
+            None => self.listing.projects().get(project).map(|listed| listed.total),
         }
     }
 
@@ -2949,9 +2912,7 @@ impl Workspace {
 
     fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ComposerEvent::Started { session, project, written, files, sent, first, computer, .. } => {
-                // What the box said of what was written (or why it didn't go) goes to the new
-                // conversation's own composer; the landing one is left empty.
+            ComposerEvent::Started { session, project, files, first, computer, .. } => {
                 self.started.insert(session.clone(), project.clone());
                 if let Some(computer) = computer {
                     self.started_on.insert(session.clone(), computer.clone());
@@ -2959,11 +2920,7 @@ impl Workspace {
                 let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
                 let composer = self.composer_on(session, client, computer.clone(), window, cx);
                 composer.update(cx, |composer, cx| {
-                    if let Some(sent) = sent {
-                        composer.take_sent(written, files.clone(), sent.clone(), cx);
-                    } else {
-                        composer.queue_first(session, first.clone(), files.clone(), cx);
-                    }
+                    composer.queue_first(session, first.clone(), files.clone(), cx);
                 });
                 // Opened, unless you've gone to another conversation meanwhile, or started
                 // writing the next one.
@@ -3009,7 +2966,7 @@ impl Workspace {
             // (Its composer knows its computer, a bot's on another before any list has it too.)
             ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
-            ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
+            ComposerEvent::Submitted | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }
     }
 
@@ -3529,7 +3486,7 @@ impl Workspace {
             }
             // (Chats fold as a project does, from their header.)
             Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
-            Some(Line::More(directory)) if self.pages_list(&directory) => self.show_more(&directory, cx),
+            Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
@@ -3614,7 +3571,7 @@ impl Workspace {
                     state => Some(state.clone()),
                 }
             });
-            if let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) {
+            if let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) {
                 page.update(cx, |page, cx| page.set_pairing(pairing, cx));
             }
             self.switching = switching;
@@ -3649,24 +3606,8 @@ impl Workspace {
         &self.sidebar_toggle_focus
     }
 
-    /// Opens `area`, its sidebar shown; Sessions comes back to the conversation (or landing view)
-    /// it showed.
-    fn queue_computer(&self) -> String {
-        if self.client.here() { return "nearest".into(); }
-        self.switching.as_ref().and_then(|switching| switching.shown.clone()).unwrap_or_else(|| "nearest".into())
-    }
-
-    fn queue_needs_you_count(&self) -> usize {
-        if self.queue_badge_loaded { crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), None) }
-        else { self.queue_waiting.unwrap_or(0) }
-    }
-
-    /// The Work Queue opened: the box that keeps its count is told (#5622), and its count is read
-    /// again once it's been told. False where the box doesn't keep it.
-    fn queue_seen(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.client.advertises("work-queue.badge") {
-            return false;
-        }
+    /// Tell the box the queue opened, then read its count again.
+    fn queue_opened(&mut self, cx: &mut Context<Self>) {
         self.queue_badge_open_pending = true;
         self.queue_seen_telling += 1;
         let client = self.client.clone();
@@ -3674,7 +3615,7 @@ impl Workspace {
             client.work_queue_seen().ok();
             self.queue_seen_telling -= 1;
             self.read_queue_badge(cx);
-            return true;
+            return;
         }
         cx.spawn(async move |this, cx| {
             let told = client.clone();
@@ -3686,54 +3627,21 @@ impl Workspace {
             .ok();
         })
         .detach();
-        true
     }
 
-    fn queue_opened(&mut self, cx: &mut Context<Self>) {
-        if self.queue_seen(cx) {
-            return;
-        }
-        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't keep the rail's count: this app keeps when the Work
-        // Queue was opened, and counts. Goes once every box says `work-queue.badge`.
-        let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-        crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
-        self.queue_badge_open_pending = true;
-    }
-
-    /// A view of the queue, read by the rail (`own`: the latest of its own reads, which takes the
-    /// place of any before it) or by the Work Queue's list.
-    fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, own: bool, cx: &mut Context<Self>) {
+    fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, cx: &mut Context<Self>) {
         // The box's count, from the rail's own reads alone: a list read from before the box was told
         // the Work Queue was opened would bring back what it no longer counts.
-        if said.counts.badge.is_some() {
-            if own && self.queue_seen_telling == 0 {
-                self.queue_badge_said = said.counts.badge;
-                self.queue_badge_open_pending = false;
-                cx.notify();
-            }
-            return;
-        }
-        self.queue_badge_said = None;
-        self.queue_badge_loaded = true;
-        self.queue_badge_items = said.items;
-        self.queue_badge_needs_you = said.counts.needs_you_at;
-        if self.queue_badge_open_pending {
+        if self.queue_seen_telling == 0 {
+            self.queue_badge_said = said.counts.badge;
             self.queue_badge_open_pending = false;
-            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-            crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
-    pub fn queue_badge(&self, cx: &App) -> usize {
+    pub fn queue_badge(&self) -> usize {
         if self.queue_badge_open_pending { return 0; }
-        if let Some(badge) = self.queue_badge_said { return badge; }
-        let yours = crate::yours::now(cx);
-        if !self.queue_badge_loaded {
-            return crate::yours::queue_count_badge(self.queue_waiting.unwrap_or(0), yours.queue_opened_count.get(&self.queue_computer()).copied());
-        }
-        let opened = yours.queue_last_opened.get(&self.queue_computer()).copied();
-        crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), opened)
+        self.queue_badge_said.unwrap_or_default()
     }
 
     pub(crate) fn open_queue_reference(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3862,8 +3770,8 @@ impl Workspace {
                     }
                     view.update(cx, |view, cx| view.shown(cx));
                 }
-                // Computers opens on the list as it is now, where it isn't followed.
-                if area == Area::Computers && self._computers_follow.is_none() {
+                // Settings opens on your computers as they are now, where they aren't followed.
+                if area == Area::Settings && self._computers_follow.is_none() {
                     self.read_computers(cx);
                 }
                 // The keyboard stays in the window, where the areas' keys are (in a bot's
@@ -3884,7 +3792,7 @@ impl Workspace {
         }
         self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
-        if matches!(area, Area::Settings | Area::Computers) {
+        if area == Area::Settings {
             self.note_settings_place(cx);
         }
         cx.notify();
@@ -3956,15 +3864,12 @@ impl Workspace {
             self.show_area(area, window, cx);
             return;
         }
-        if area == Area::Queue && !self.queue_seen(cx) {
-            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
-            crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
-        }
+        if area == Area::Queue { self.queue_opened(cx); }
         self.toggle_sidebar(window, cx);
     }
 
     fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(targets) = self.listing.unread_sessions() else { return false };
+        let targets = self.listing.unread_sessions();
         let Some(first) = targets.first().cloned() else { return false };
         if self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
             sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
@@ -4118,7 +4023,7 @@ impl Workspace {
         let client = self.client.clone();
         if !self.live {
             match client.work_queue_view() {
-                Ok(said) => self.take_queue_badge(said, true, cx),
+                Ok(said) => self.take_queue_badge(said, cx),
                 Err(_) => self.queue_badge_open_pending = false,
             }
         } else {
@@ -4126,7 +4031,7 @@ impl Workspace {
                 let read = cx.background_executor().spawn(async move { client.work_queue_view() }).await;
                 this.update(cx, |this, cx| {
                     match read {
-                        Ok(said) => this.take_queue_badge(said, true, cx),
+                        Ok(said) => this.take_queue_badge(said, cx),
                         Err(_) => this.queue_badge_open_pending = false,
                     }
                 }).ok();
@@ -4153,12 +4058,8 @@ impl Workspace {
             cx.notify();
         }
         if let Ok(waiting) = &read {
-            // Waiting has counts, not item stamps. The first delivery is a baseline;
-            // only a changed queue count warrants an off-screen read for new items.
             let previous = self.queue_waiting.replace(waiting.queue);
-            // (Where the box keeps the rail's count, it's read at once too; and again once the box
-            // answers after it couldn't, as what it kept may have changed meanwhile.)
-            if previous.is_some_and(|count| count != waiting.queue) || ((previous.is_none() || recovered) && self.client.advertises("work-queue.badge")) {
+            if previous != Some(waiting.queue) || recovered {
                 self.read_queue_badge(cx);
             }
         }
@@ -4190,7 +4091,7 @@ impl Workspace {
         // Machines still joining, beside them in the Computers area (kept while a read fails), and
         // what the box said with them: the setup's one update, its main, the quiet offer.
         let read = read.map(|said| {
-            if let Some(view) = self.area_view(Area::Computers).cloned() {
+            if let Some(view) = self.area_view(Area::Settings).cloned() {
                 view.update(cx, |view, cx| {
                     view.set_joining(said.joining, cx);
                     view.set_said(said.setup_update, said.main_computer, said.offer_sandbox, cx);
@@ -4210,7 +4111,7 @@ impl Workspace {
                 run.update(cx, |run, cx| run.set_computers(computers, cx));
             }
             // (Bots: a bot on a computer that's away is drawn offline.)
-            for area in [Area::Computers, Area::Settings, Area::Bots] {
+            for area in [Area::Settings, Area::Bots] {
                 if let Some(view) = self.area_view(area).cloned() {
                     let computers = computers.clone();
                     view.update(cx, |view, cx| view.set_computers(computers, cx));
@@ -4246,7 +4147,7 @@ impl Workspace {
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
             view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
@@ -4412,7 +4313,7 @@ impl Workspace {
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | "new-group") && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
                 picked.insert(area.slug().to_owned(), selected.to_owned());
             }
@@ -4645,8 +4546,7 @@ impl Workspace {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
             let area = self.area.name();
-            // (Computers names its place once: Computers, Plans or Add a Computer, no crumb.)
-            let beside = (title.as_ref() != area && self.area != Area::Computers).then(|| SharedString::from(area));
+            let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);
         }
         match self.opened() {
@@ -4661,9 +4561,10 @@ impl Workspace {
         }
     }
 
-    /// A place in Computers: Plans (`plans`, `plans:<subscription>`) or a computer's page.
+    /// A place of your computers', in Settings: Plans (`plans`, `plans:<subscription>`), Add a
+    /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`).
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             // (Remove Kuvo or a sandbox's Cancel, asked from a computer's Advanced tab: its page,
             // what was asked open on it.)
             let asked = key.strip_prefix("remove:").map(|computer| (computer, false)).or_else(|| key.strip_prefix("cancel-sandbox:").map(|computer| (computer, true)));
@@ -4679,10 +4580,15 @@ impl Workspace {
                 None => view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx)),
             }
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The setup's account, as the box holds it.
+    /// Your computers, as the box last listed them.
+    pub(crate) fn computers_read(&self) -> &Reading<Vec<Computer>> {
+        &self.computers
+    }
+
     pub fn account(&self) -> &Entity<crate::plans::Account> {
         &self.account
     }
@@ -5800,15 +5706,26 @@ impl Render for Workspace {
             };
             view.update(cx, |view, cx| view.set_sidebar_mode(mode, cx));
         }
-        // The quiet sandbox offer at the sidebar's foot, while nothing's rented (#5112): not in
-        // Computers or Settings, which list your sandboxes and plans already.
-        let any_sandbox = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.sandbox.is_some()));
-        let offer = (!compact && !matches!(sidebar_area, Area::Computers | Area::Settings) && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
-            let workspace = cx.entity().downgrade();
-            crate::plans::card::card(self.account.read(cx), move |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
-            }, cx)
-        });
+        // The offer of a computer from Kuvo at the sidebar's foot, while nothing's rented and until
+        // it's closed: not in Settings, which lists your computers and plans already.
+        let closed = crate::yours::now(cx).offer_closed;
+        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
+            .then(|| self.account.read(cx).from_price())
+            .flatten()
+            .map(|from| {
+                let (plans, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::plans::promo::foot_card(
+                    &from,
+                    move |_, window, cx| {
+                        plans.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+                    },
+                    move |_, _, cx| {
+                        crate::yours::change(crate::yours::Change::OfferClosed, cx);
+                        close.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                    cx,
+                )
+            });
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
@@ -5869,7 +5786,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| this.show_area(Area::Sessions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_area(Area::Computers, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
@@ -6007,7 +5924,7 @@ impl Workspace {
     /// release, so a box that still says another keeps what it said.
     fn help_for_release(&mut self, cx: &mut Context<Self>) {
         let Some(summary) = self.fleet_header() else { return };
-        if crate::fleet::setup_phase(summary) != crate::fleet::SetupPhase::Done {
+        if crate::fleet::setup_phase(summary) != Some(crate::fleet::SetupPhase::Done) {
             return;
         }
         let target = summary.target.clone();

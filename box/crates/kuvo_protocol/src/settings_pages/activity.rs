@@ -6,8 +6,9 @@ use super::titled;
 
 /// Each section's id, in the order the card draws them, and whether it shows before any choice:
 /// what's live, and Outputs.
-pub const SECTIONS: [(&str, bool); 8] = [
+pub const SECTIONS: [(&str, bool); 9] = [
     ("context", true),
+    ("pause-at", true),
     ("wake-ups", true),
     ("outputs", true),
     ("pictures", true),
@@ -24,6 +25,7 @@ pub const PREFIX: &str = "activity-";
 fn words(id: &str) -> (&'static str, &'static str) {
     match id {
         "context" => ("Context", "How full the conversation's context is, and when it's summarized."),
+        "pause-at" => ("Pause At", "How much of the plan this bot or session can use before it pauses."),
         "wake-ups" => ("Wake-ups & Watches", "Its wake-ups and watches."),
         "outputs" => ("Outputs", "The images and files it made."),
         "pictures" => ("Pictures", "The pictures shown in the conversation."),

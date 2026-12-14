@@ -86,11 +86,21 @@ test('Codex provenance: a reading on a named account keeps its name even if anot
   const listener=await codex.start();
   const data=await read((method,route)=>request(listener,method,route));
   assert.equal(rows(data).length,2);
-  // (Only the read account is on the rail: a ring of its own, not one shared with the unread.)
+  const personal=rows(data).find(r=>r.identity===identity('fixture-personal'));
+  const unread=rows(data).find(r=>r.identity===identity('fixture-work'));
+  assert.equal(personal.provider,'codex-cli');
+  assert.equal(personal.card.name,personal.plan);
+  assert.equal(personal.rings.long.used,.78);
+  assert.equal(unread.windows.length,0);
+  assert.equal(unread.card.left,undefined);
+  // Both sign-ins are choices, but only the one with a reading supplies the ring.
   const railed=data.rail.filter(r=>r.key==='codex');
   assert.equal(railed.length,1);
-  assert.deepEqual([railed[0].count,railed[0].rows.length],[undefined,1]);
-  assert.equal(rows(data).find(r=>r.provider==='codex-cli').card.title,'Codex · Prolite · Terminal account');
+  const [rail]=railed;
+  assert.deepEqual(rail.rows,[personal.id,unread.id]);
+  assert.equal(rail.count,undefined);
+  assert.equal(rail.ring,personal.id);
+  assert.equal(rail.selected,personal.id);
 });
 
 test('Codex provenance: old peer mail without a maker identity cannot add a 100% circle', {timeout:90000}, async t => {

@@ -94,8 +94,8 @@ pub struct Facts {
     pub running: Option<bool>,
     /// Whether it's at work by its box's one rule, the Activity card's and the Subagents tab's
     /// (#5606, #5751): never only for a command it left running.
-    #[serde(default, rename = "atWork", skip_serializing_if = "Option::is_none")]
-    pub at_work: Option<bool>,
+    #[serde(default, rename = "atWork")]
+    pub at_work: bool,
     /// Since when it's waited on you (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<f64>,
@@ -265,10 +265,9 @@ impl Facts {
         self.is_at_work() || self.asked.is_some()
     }
     /// Whether its row shows it at work, by its box's one rule (`atWork`): never only for a command
-    /// it left running. (COMPAT(2027-03-11): a row from a box before `atWork` goes by `running`,
-    /// as the app's stand-in's rows do. Goes once every box and the stand-in say `atWork`.)
+    /// it left running.
     pub fn is_at_work(&self) -> bool {
-        self.at_work.unwrap_or_else(|| self.is_running())
+        self.at_work
     }
     /// What to call it, as its box says.
     pub fn shown_title(&self) -> &str {
@@ -306,16 +305,13 @@ pub struct Project {
     pub asking: usize,
     #[serde(default, deserialize_with = "count")]
     pub working: usize,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its list's first sessions, in the order its box shows them; none from a box before it said.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown: Option<Vec<String>>,
-    /// How many sessions its list has in all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total: Option<u64>,
+    /// The first page in display order, and the size of the whole list.
+    pub shown: Vec<String>,
+    pub total: u64,
     /// What "Show more" adds next; none once all show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub more: Option<ShowMore>,    /// Another of your computers' project, as the setup's list says (none: this computer's own).
+    pub more: Option<ShowMore>,
+    /// Another of your computers' project, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
 }
@@ -424,10 +420,9 @@ pub struct Line {
     /// What the box couldn't read yet (`bridge`): its sessions are as last read.
     #[serde(default)]
     pub pending: Option<Vec<String>>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Whole projection from the box, even on delta lines (none from an older box).
-    #[serde(default, rename = "unreadSessions")]
-    pub unread_sessions: Option<Vec<UnreadTarget>>,
+    /// The complete unread list, even on a delta.
+    #[serde(rename = "unreadSessions")]
+    pub unread_sessions: Vec<UnreadTarget>,
     /// Chats as the box cuts it: whole in every line; none from a box before it did.
     #[serde(default)]
     pub chats: Option<CutList>,
@@ -486,7 +481,7 @@ pub struct Listing {
     former: HashMap<String, Facts>,
     pending: Vec<String>,
     pending_computers: Vec<crate::areas::SetupComputer>,
-    unread_sessions: Option<Vec<UnreadTarget>>,
+    unread_sessions: Vec<UnreadTarget>,
     chats: Option<CutList>,
 }
 
@@ -555,34 +550,23 @@ impl Listing {
         self.sessions.get(id).or_else(|| self.former.get(id))
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Which unread marks belong in Sessions, ordered by the box. Older boxes omit it.
-    pub fn unread_sessions(&self) -> Option<&[UnreadTarget]> {
-        self.unread_sessions.as_deref()
+    /// The unread targets in the order supplied by the box.
+    pub fn unread_sessions(&self) -> &[UnreadTarget] {
+        &self.unread_sessions
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The rail follows the box's projection; fall back to the previous contract on older boxes.
     pub fn has_unread_sessions(&self) -> bool {
-        self.unread_sessions.as_ref().map_or_else(
-            || self.sessions.values().any(|facts| (facts.kind.is_project() || facts.kind.is_chat())
-                && !facts.is_archived() && facts.unread.is_some()),
-            |targets| !targets.is_empty(),
-        )
+        !self.unread_sessions.is_empty()
     }
 
-    /// The row's mark follows the same projection as the rail.
     pub fn session_unread(&self, id: &str) -> bool {
-        self.unread_sessions.as_ref().map_or_else(
-            || self.facts(id).is_some_and(|facts| facts.unread.is_some()),
-            |targets| targets.iter().any(|target| target.session == id),
-        )
+        self.unread_sessions.iter().any(|target| target.session == id)
     }
 
     /// The unread target ids under a project (or Chats, with no project key), for folded rows
     /// and the Show more row to draw against the current visible root ids.
     pub fn unread_under<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a UnreadTarget> {
-        self.unread_sessions.iter().flatten().filter(move |target| target.project.as_deref() == project)
+        self.unread_sessions.iter().filter(move |target| target.project.as_deref() == project)
     }
 
     /// COMPAT(2027-03-11): none from an older box, whose chats [`Listing::sidebar`] puts in order.
@@ -848,9 +832,9 @@ mod shown_tests {
 
     fn line(more: serde_json::Value) -> Line {
         let mut line = json!({
-            "at": "1", "full": true, "archivedGroups": [],
+            "at": "1", "full": true, "archivedGroups": [], "unreadSessions": [],
             "sessions": { "ses_a": { "kind": "chat", "directory": "/chats", "updated": 1 }, "ses_b": { "kind": "chat", "directory": "/chats", "updated": 2, "title": "Plan" } },
-            "projects": { "/work/garden": { "asking": 0, "working": 0 } },
+            "projects": { "/work/garden": { "shown": [], "total": 0, "asking": 0, "working": 0 } },
         });
         for (field, value) in more.as_object().unwrap() {
             line[field] = value.clone();
@@ -864,7 +848,7 @@ mod shown_tests {
         let mut listing = Listing::new();
         listing.take(line(json!({
             "sessions": { "ses_a": { "kind": "chat", "directory": "/chats", "updated": 1, "displayTitle": "Untitled there" } },
-            "projects": { "/work/garden": { "asking": 0, "working": 0, "displayName": "The garden" } },
+            "projects": { "/work/garden": { "shown": [], "total": 0, "asking": 0, "working": 0, "displayName": "The garden" } },
         })));
         let facts = listing.facts("ses_a").unwrap();
         assert_eq!((facts.shown_title(), facts.title.as_deref()), ("Untitled there", None));

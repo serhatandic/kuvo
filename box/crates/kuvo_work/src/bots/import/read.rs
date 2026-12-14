@@ -94,7 +94,8 @@ impl Files {
         let mut total = 0u64;
         for i in 0..z.len() {
             let f = z.by_index(i).map_err(|_| "That ZIP cannot be read.")?;
-            let name = f.name().trim_end_matches('/');
+            let name = f.name().map_err(|_| "That ZIP cannot be read.")?;
+            let name = name.trim_end_matches('/');
             if !safe(name) || f.is_symlink() || !names.insert(name.to_ascii_lowercase()) {
                 return Err("That ZIP contains an unsafe or repeated path.".into());
             }
@@ -217,7 +218,8 @@ impl Files {
                 } else {
                     format!("{rel}/")
                 };
-                for n in z.file_names() {
+                // Every name was decoded and checked when the ZIP was opened.
+                for n in z.file_names().flatten() {
                     if let Some(n) = n.strip_prefix(&prefix).and_then(|n| n.split('/').next()) {
                         if !n.is_empty() && !n.starts_with('.') {
                             out.insert(n.into());

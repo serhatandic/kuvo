@@ -42,6 +42,9 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   assert.deepEqual(fs.readFileSync(path.join(carried, windows ? "kuvo-box.exe" : "kuvo-install-bin")), boxPack("0.8.1").files[`bin/kuvo-box${exe}`]);
   // Its time comes (the same release, signed for now, reaches no keeper: the clock is moved on).
   await pc.powerGoes();
+  if (process.platform === "darwin") {
+    assert.throws(() => process.kill(box.pid, 0), { code: "ESRCH" }, "power loss must stop the resident before restart");
+  }
   const clocked = { ...pc.env };
   pc.env.KUVO_TEST_KEEPER_CLOCK = "1";
   write(path.join(pc.run, "test-keeper-clock.json"), String(3_700_000));
@@ -429,6 +432,7 @@ for (const step of ["before it stays", "after it stays", "before going back", "b
     if (between) write(path.join(pc.app.folder, "current"), "v_0.8.0\n");
     pc.start();
     const again = await pc.on("0.8.1");
+    assert.notEqual(again.generation, box.generation, "a new resident should finish the update");
     await pc.becomes(stays ? "0.8.1" : "0.8.0");
     await settled(pc, "it's finished");
     await until(() => pc.app.versions().length === 1, () => pc.app.versions().join(" "));
@@ -490,8 +494,31 @@ test("an older version a person puts there stays until there's a newer release t
   pc.say(opened);
   await settled(pc, "it opened");
   await opened.close();
-  pc.app.put("0.8.0");
-  await until(() => pc.app.journal().refused?.byHand, () => pc.log());
+  const setup = launch(process.env.KUVO_CONFORMANCE_APP_BIN, ["--hold", pc.app.folder], pc.env, pc.home);
+  t.after(() => setup.stop());
+  await until(() => setup.log().includes("held"), () => setup.log());
+  // On Unix, pause the updater as it checks for a previous version after reading current.
+  // Setup selects the older version and releases the app lock during that check.
+  let writer;
+  if (!windows) {
+    const previous = path.join(pc.app.folder, "previous");
+    const made = spawnSync("mkfifo", [previous], { encoding: "utf8", timeout: 5000 });
+    assert.equal(made.status, 0, made.stderr);
+    pc.look();
+    writer = await until(() => {
+      try { return fs.openSync(previous, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK); }
+      catch (error) { if (error.code !== "ENXIO") throw error; }
+    }, "the updater should check for a previous version");
+  }
+  try {
+    pc.app.put("0.8.0");
+    setup.child.stdin.end();
+    assert.equal((await setup.exited).code, 0);
+  } finally {
+    if (writer !== undefined) fs.closeSync(writer);
+  }
+  await until(() => pc.app.journal().refused?.byHand || pc.app.current() === "v_0.8.1", () => pc.log());
+  assert.equal(pc.app.current(), "v_0.8.0");
   await request(box, "POST", "kuvo/update", { now: true });
   const said = await pc.app_(box);
   assert.deepEqual([pc.app.current(), said.said], ["v_0.8.0", undefined]);

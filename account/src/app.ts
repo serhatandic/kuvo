@@ -13,13 +13,12 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
-import { BoatClient } from "./boat.ts";
-import { Rentals } from "./rentals.ts";
+import { mainComputerSeen, Rentals } from "./rentals.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { checkBoatAlarms, endPause, openPause } from "./pauses.ts";
+import { checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
 import {
@@ -94,7 +93,9 @@ class Ctx {
   }
 
   signedIn(): Signedin {
-    return authenticate(this.deps, this.header("authorization"));
+    const who = authenticate(this.deps, this.header("authorization"));
+    mainComputerSeen(this.deps, who.accountId, this.header("kuvo-main-computer"));
+    return who;
   }
 
   requireAdmin(): void {
@@ -174,14 +175,14 @@ function safeDecode(part: string): string | null {
 export interface Service {
   /** Answers one request; `clientIp` is null when the address it should come from is missing. */
   handle(request: Request, clientIp: string | null): Promise<Response>;
-  /** The minute job: holds that ran out, subscriptions to read back, boat's alarms, old rows. */
+  /** The minute job: holds that ran out, subscriptions to read back, providers' alarms, old rows. */
   everyMinute(): Promise<void>;
   pendingRentalWakes(): Promise<void>;
 }
 
 export function createService(deps: Deps): Service {
   const routes: Route[] = [];
-  const rentals = deps.boat instanceof BoatClient ? new Rentals(deps, deps.boat) : null;
+  const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
@@ -229,10 +230,27 @@ export function createService(deps: Deps): Service {
     return json(answer, 202);
   });
 
-  route("POST", "/v1/signin/verify", async (c) => {
+  // A setup can recognise its own computer without learning any account details.
+  route("POST", "/v1/signin/holder", async (c) => {
+    const setupId = text((await c.body()).setupId, 26);
+    if (!/^set_[A-Za-z0-9_-]{22}$/.test(setupId)) invalid();
+    const session = deps.db.get<{ holder: string }>(
+      "SELECT holder FROM sessions WHERE setup_id = ?1 AND revoked_at IS NULL", setupId,
+    );
+    return json({ holder: session?.holder ?? null });
+  });
+
+  for (const recover of [false, true]) route("POST", recover ? "/v1/signin/recover" : "/v1/signin/verify", async (c) => {
     const input = await c.body();
+    const setupId = recover || input.setupId !== undefined ? text(input.setupId, 26) : null;
+    const holder = setupId ? text(input.holder, 43) : null;
+    const replacement = recover ? text(input.token, 47) : null;
+    if (setupId !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setupId)) invalid();
+    if (holder !== null && !/^[A-Za-z0-9_-]{43}$/.test(holder)) invalid();
+    if (replacement !== null && !/^kas_[A-Za-z0-9_-]{43}$/.test(replacement)) invalid();
     return json(
       verifySignIn(deps, {
+        setupId, holder, replacement,
         challengeId: text(input.challengeId, 100),
         code: text(input.code, 40),
         label: optionalText(input.label, 100) ?? "Kuvo",
@@ -314,6 +332,13 @@ export function createService(deps: Deps): Service {
   // Signed in.
   route("GET", "/v1/me", (c) => {
     const who = c.signedIn();
+    // Bind a pre-upgrade session, or refresh the routing hint after an online handover.
+    const info = c.header("kuvo-account-holder")?.match(/^(set_[A-Za-z0-9_-]{22}) ([A-Za-z0-9_-]{43})$/);
+    if (info) deps.db.run(
+      `UPDATE OR IGNORE sessions SET setup_id = ?1, holder = ?2
+       WHERE id = ?3 AND (setup_id IS NULL OR setup_id = ?1) AND holder IS NOT ?2`,
+      info[1]!, info[2]!, who.sessionId,
+    );
     return json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
   });
 
@@ -326,11 +351,16 @@ export function createService(deps: Deps): Service {
 
   // Holding a plan opens its checkout: the answer carries Creem's link for the browser.
   route("POST", "/v1/holds", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     const setup = input.setupId === undefined ? null : text(input.setupId, 26);
     if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
-    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup), 201);
+    // An ended sandbox of the account's to bring back, with its machine, instead of a new one.
+    const resubscribe = input.resubscribe === undefined ? null : text(input.resubscribe, 100);
+    // Several sandboxes of the plan in one checkout (1 to 10).
+    const count = input.count === undefined ? 1 : input.count;
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 10) invalid();
+    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe, count), 201);
   });
 
   // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.
@@ -351,8 +381,8 @@ export function createService(deps: Deps): Service {
   route("POST", "/v1/subscriptions/:id/cancel", async (c) => json(await cancelSubscription(deps, c.signedIn(), c.param("id"))));
 
   route("POST", "/v1/subscriptions/:id/change", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     const wanted = input.plan === undefined ? null : plan(input.plan);
     return json(await changeSubscription(deps, who, c.param("id"), wanted, billing(input.billing)));
   });
@@ -362,8 +392,8 @@ export function createService(deps: Deps): Service {
   route("GET", "/v1/licence", (c) => json(licenceStatus(deps, c.signedIn().accountId)));
 
   route("POST", "/v1/licence/checkout", async (c) => {
-    const who = c.signedIn();
     const input = await c.body();
+    const who = c.signedIn();
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
@@ -377,11 +407,11 @@ export function createService(deps: Deps): Service {
     return json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202);
   });
   route("POST", "/v1/rentals/:id/wake", async c => json(await requireRentals().wake(c.signedIn(), c.param("id")), 202));
-  // A rented computer's own two routes: exactly these paths, and with a real boat only on the
+  // A rented computer's own two routes: exactly these paths, and with a real provider only on the
   // broker's host (the account API's name never answers them).
   const guestRoute = (c: Ctx) => {
     const host = c.header("host")?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
-    if (!BROKER_ROUTE.test(c.url.pathname) || (deps.config.boat?.live && host !== deps.config.boat.brokerUrl.hostname)) throw new ApiError("not_found");
+    if (!BROKER_ROUTE.test(c.url.pathname) || (deps.config.rentals?.hostOnly && host !== deps.config.rentals.brokerUrl.hostname)) throw new ApiError("not_found");
   };
   route("POST", "/v1/rentals/:id/claim", async c => { guestRoute(c); return json(requireRentals().register(c.param("id"), await c.body())); });
   route("POST", "/v1/rentals/:id/heartbeat", async c => { guestRoute(c); return json(requireRentals().heartbeat(c.param("id"), await c.body())); });
@@ -401,6 +431,14 @@ export function createService(deps: Deps): Service {
     return json(overview(deps), 201);
   });
 
+  // Pauses one provider: new rentals go to another, or wait if none is left.
+  admin("POST", "/providers/:id/pauses", async (c) => {
+    const reason = text((await c.body()).reason, 500);
+    if (!deps.providers.get(c.param("id"))) throw new ApiError("not_found");
+    openProviderPause(deps, c.param("id"), "admin", reason);
+    return json(overview(deps), 201);
+  });
+
   admin("POST", "/pauses/:id/end", async (c) => {
     await endPause(deps, c.param("id"));
     return json(overview(deps));
@@ -416,7 +454,7 @@ export function createService(deps: Deps): Service {
 
   admin("GET", "/grants", () => json({ grants: listGrants(deps) }));
 
-  // `{erase: true}` deletes its machines now instead of after the 14-day export window.
+  // `{erase: true}` deletes its machines now instead of after the export window.
   admin("POST", "/grants/:id/revoke", async (c) => {
     const input = c.header("content-type") ? await c.body() : {};
     if (input.erase !== undefined && typeof input.erase !== "boolean") invalid();
@@ -464,7 +502,7 @@ export function createService(deps: Deps): Service {
   }
 
   // The broker's host, as nginx passes it on (Host: sandbox-broker.kuvo.run).
-  const brokerHost = deps.config.boat?.brokerUrl.hostname.toLowerCase() ?? null;
+  const brokerHost = deps.config.rentals?.brokerUrl.hostname.toLowerCase() ?? null;
 
   return {
     async handle(request, clientIp) {
@@ -498,10 +536,10 @@ export function createService(deps: Deps): Service {
     async everyMinute() {
       analytics?.prune();
       await expireHolds(deps);
-      renewGrants(deps);
+      await renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
-      await checkBoatAlarms(deps);
+      await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);
       pruneSignIn(deps);

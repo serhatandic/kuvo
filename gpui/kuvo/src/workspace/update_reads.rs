@@ -325,7 +325,7 @@ fn menu_row(key: &str, name: String, status: &Status, update: Option<&FleetUpdat
             .detail
             .clone()
             .unwrap_or_else(|| status.label.clone()),
-        brief: Some(status.label.clone()),
+        brief: status.label.clone(),
         short: None,
     };
     let standing = Standing {

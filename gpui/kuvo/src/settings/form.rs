@@ -1388,8 +1388,7 @@ impl FormSheet {
                         .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(words.as_ref().and_then(|words| words.drop.clone()).unwrap_or_default()))
                         .children(button)
                         .into_any_element(),
-                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                    // (A box from before drops: its field as it was.)
+                    // A file field without a drop target.
                     _ => {
                         let name = chosen.clone().or_else(|| words.as_ref().map(|words| words.none.clone())).unwrap_or_default();
                         div()

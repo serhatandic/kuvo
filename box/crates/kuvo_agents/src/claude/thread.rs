@@ -3746,7 +3746,8 @@ impl Actor {
             let program = self.program.clone();
             tokio::task::spawn_blocking(move || program.turn_away()).await?;
         }
-        let keep = missed.is_empty() && !turned_away;
+        let plan_refused = matches!(&outcome, Outcome::Failed(error) if error.kind == kuvo_store::plan_refusal::KIND);
+        let keep = missed.is_empty() && !turned_away && !plan_refused;
         // What changed in its instructions was said with its message: told, once it took it.
         if let Some(told) = &turn.told
             && (turn.took_prompt
@@ -3860,7 +3861,11 @@ impl Actor {
             .as_ref()
             .and_then(|turn| turn.stop.outcome())
             .unwrap_or_else(|| {
-                if exited {
+                if let Some(error) = self.running.as_ref()
+                    .and_then(|turn| turn.projection.billing(None, last.as_deref().unwrap_or_default()))
+                {
+                    Outcome::Failed(error)
+                } else if exited {
                     Outcome::AgentExited(last.map(|line| TurnError {
                         kind: "agent".into(),
                         message: format!("Claude Code stopped: {line}"),

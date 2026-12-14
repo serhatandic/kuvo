@@ -381,7 +381,7 @@ fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_older_box_has_no_row_for_items_without_a_label(cx: &mut TestAppContext) {
     let older = StandIn::at(Replies::Never, NOW);
-    older.queue_before_open_counts();
+    older.queue_before_no_label();
     let (_workspace, _page, cx) = queue(cx, &older);
     assert!(shown(cx, "label-lbl_design") && !shown(cx, "label-none"));
 }
@@ -396,52 +396,6 @@ fn the_sidebar_shows_open_counts_from_a_current_box(cx: &mut TestAppContext) {
     click(cx, "label-lbl_design");
     click(cx, "queue-chip-done");
     assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
-}
-
-/// A beta.57 box omits only the sidebar counts if an older peer's last summary is incomplete.
-#[gpui::test]
-fn a_mixed_version_queue_keeps_its_sidebar_open_counts(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.queue_old_peer_untold(54);
-    stand_in.work_item_fixture("wqi_243", json!({ "computer": { "key": "key_old", "name": "old-mini", "kind": "mac" } }), None);
-    paged_design(&stand_in);
-    let raw = said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
-    assert!(raw["counts"].get("labels_open").is_none());
-    assert!(raw["computers"].as_array().unwrap().iter().any(|computer| computer["untold"] == 54));
-    let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
-    click(cx, "label-lbl_design");
-    click(cx, "queue-chip-done");
-    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
-}
-
-/// A box from before open counts and statuses narrowing: show known open items, not closed ones,
-/// and keep narrowing by the statuses it lists.
-#[gpui::test]
-fn an_older_box_without_the_open_counts_still_shows_open_counts_and_narrows_by_status(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.queue_before_open_counts();
-    stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
-    let (_workspace, page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
-    // The chips: the box's counts of each status, and its open count.
-    assert!(shown(cx, "queue-chip-todo-count-6") && shown(cx, "queue-chip-open-count-19"));
-    // A status with a label: it lists every status, and only the one picked is drawn.
-    click(cx, "label-lbl_design");
-    click(cx, "queue-chip-todo");
-    assert_eq!(page.read_with(cx, |page, _| page.statuses().to_vec()), vec!["todo".to_owned()]);
-    assert!(shown(cx, "item-wqi_233") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_235") && !shown(cx, "group-in-review"));
-    let counts = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=todo");
-    assert!(counts.get("selected_statuses").is_none() && counts["statuses"]["in-review"].as_u64() == Some(1), "an older box's whole view");
-    let todo = counts["statuses"]["todo"].as_u64().unwrap();
-    assert!(shown(cx, &format!("queue-narrowed-{todo} items")) && shown(cx, &format!("queue-chip-todo-count-{todo}")));
-    // A search's open count is its open count.
-    click(cx, "queue-chip-open");
-    click(cx, "queue-all");
-    click(cx, "queue-search");
-    cx.simulate_input("docs");
-    let open = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&q=docs")["open"].as_u64().unwrap();
-    assert!(shown(cx, &format!("queue-narrowed-{open} open items match “docs”")), "{open}");
 }
 
 #[gpui::test]
@@ -827,7 +781,7 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     keys(cx, "cmd-enter");
     assert_eq!(sent(&stand_in), vec![json!({ "noteEdit": { "id": second, "text": "The email field keeps its value now." } })]);
     assert!(!shown(cx, "note-editing"));
-    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone().unwrap_or_default(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
+    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
     assert_eq!(notes(&page, cx)[1].2, "The email field keeps its value now.");
     // Cancel leaves one as it was.
     point_at(cx, "item-note-0");
@@ -849,7 +803,7 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     assert!(page.read_with(cx, |page, _| page.sheet().is_none()));
     // The others keep the numbers the box gave them.
     let left = notes(&page, cx);
-    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, Some(2)), (third, Some(3))]);
+    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, 2), (third, 3)]);
     let activity = page.read_with(cx, |page, _| page.activity());
     for words in ["You edited a comment", "You deleted a comment"] {
         assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words: said, .. } if said == words)), "{words}: {activity:?}");
@@ -2897,7 +2851,7 @@ fn the_box_words_an_items_history_its_main_button_and_an_empty_list(cx: &mut Tes
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_says("Nothing here, as the box says it.", 0);
     stand_in.work_item_fixture("wqi_234", json!({
-        "notes": [{ "id": "nte_a", "at": NOW - 2000.0, "by": { "user": true }, "text": "A comment." }, { "id": "nte_b", "at": NOW - 1000.0, "by": { "user": true }, "text": "Its reply.", "replyTo": NOW - 2000.0 }],
+        "notes": [{ "id": "nte_a", "number": 1, "at": NOW - 2000.0, "by": { "user": true }, "text": "A comment." }, { "id": "nte_b", "number": 2, "at": NOW - 1000.0, "by": { "user": true }, "text": "Its reply.", "replyTo": NOW - 2000.0 }],
         "activity": [
             { "at": NOW - 3000.0, "words": "Someone started this, as the box says it" },
             { "at": NOW - 2000.0, "note": "nte_a", "replies": ["nte_b"] },

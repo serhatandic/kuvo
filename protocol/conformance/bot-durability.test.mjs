@@ -107,3 +107,57 @@ test("an unreadable personality library leaves a custom bot's instructions and d
   assert.equal(added.status,503,added.text);
   assert.equal(fs.readFileSync(library,"utf8"),broken);
 });
+
+test("a delayed schedule request cannot restart a bot awaiting trash", opts, async t => {
+  const { here, id, session } = await bot(t, "delete-schedule");
+  const control = "ses_zControl";
+  here.agents.seed(control, { directory: here.home });
+  const child = here.start();
+  const record = await child.ready();
+  // Interrupt cleanup after the deletion was committed, before moving the folder.
+  write(path.join(here.home, "bots", "deleted.json"), "{");
+  const deleted = await request(record, "DELETE", `kuvo/bots/${id}`, undefined, headers);
+  assert.equal(deleted.status, 503);
+  assert.equal(readJSON(path.join(here.home, "run", "bots-deleting", id + ".json")).id, id);
+  await child.stop();
+
+  const back = await here.start().ready();
+  const route = `kuvo/wakes/${session}`;
+  const wake = await request(back, "POST", route, { due: Math.floor(Date.now() / 1000) + 3600, note: "Check" }, headers);
+  const watch = await request(back, "POST", route + "/watch", { every: "5m", check: "echo 1", note: "Check" }, headers);
+  // A live conversation with a due wake drives a round. Its watch sorts after the deleted bot's.
+  const live = path.join(here.home, "wakes", control);
+  write(path.join(live, "session"), control);
+  write(path.join(live, "watches/Live1/every"), "5m");
+  write(path.join(live, "watches/Live1/check"), "echo 1");
+  write(path.join(live, "wakes/1700000000-Live2"), "Due");
+  await until(() => fs.existsSync(path.join(live, "watches/Live1/last")), "No control reading", 20000);
+
+  assert.equal(wake.status, 404);
+  assert.equal(watch.status, 404);
+  const own = path.join(here.home, "wakes", session);
+  const readings = (watch.json?.watches ?? []).filter(row => fs.existsSync(path.join(own, "watches", row.letters, "last")));
+  assert.deepEqual({
+    wakes: wake.json?.wakes?.map(row => row.id) ?? [],
+    watches: watch.json?.watches?.map(row => row.letters) ?? [],
+    ran: readings.map(row => row.letters),
+    sessionSchedule: fs.existsSync(own),
+  }, { wakes: [], watches: [], ran: [], sessionSchedule: false });
+});
+
+test("deleting a bot retires an existing session schedule with it", opts, async t => {
+  const {here,id,session}=await bot(t,"delete-extra-schedule");
+  const own = path.join(here.home,"wakes",session);
+  const sibling = own + "2";
+  for (const folder of [own,sibling]) {
+    write(path.join(folder,"session"),path.basename(folder));
+    write(path.join(folder,"watches/Check1/every"),"5m");
+    write(path.join(folder,"watches/Check1/check"),"echo 1");
+    write(path.join(folder,"watches/Check1/note"),"Check");
+  }
+  const record=await here.start().ready();
+  write(path.join(here.home, "bots", "deleted.json"), "{");
+  assert.equal((await request(record,"DELETE",`kuvo/bots/${id}`,undefined,headers)).status,503);
+  assert.equal(fs.existsSync(own),false);
+  assert.equal(fs.existsSync(path.join(sibling,"watches/Check1/check")),true);
+});

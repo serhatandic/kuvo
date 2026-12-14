@@ -569,8 +569,8 @@ where
         async move {
             let body = call.body;
             let agent = body["agent"].as_str()
-                .filter(|name| view::ring_agent(name))
-                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Choose a coding agent."))?;
+                .filter(|name| view::ring_provider(name))
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Choose a provider."))?;
             let based = body.get("based").filter(|v| v.is_string() || v.is_null())
                 .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Read the usage card before changing its ring."))?;
             let row = match body.get("row") {
@@ -582,7 +582,7 @@ where
             if let Some(row) = row {
                 let limits = read_limits(service.clone()).await?;
                 let allowed = limits["data"]["rows"].as_array().is_some_and(|rows| {
-                    rows.iter().any(|r| r["agent"] == agent && r["id"] == row && view::pin_allowed(r))
+                    rows.iter().any(|r| view::rail_key(r) == agent && r["id"] == row && view::pin_allowed(r))
                 });
                 if !allowed {
                     return Err(Refusal::new(StatusCode::NOT_FOUND, "This account is no longer available. Read the usage card and choose again."));

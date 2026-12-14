@@ -1,8 +1,7 @@
 //! What a box says for when it can't be asked yet, drawn by the app as said, against the stand-in
 //! box (nothing real is reached): what's offered on a message on its way, before a list has it;
 //! what to do with a change whose message went first; and an answer to an ask that never reached
-//! its box. The words here are none the app would pick itself. A box from before says none of
-//! them, and is drawn as it was.
+//! its box. The words here are none the app would pick itself.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::composer::Composer;
@@ -56,7 +55,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 
 /// The queue as its follow would hand it over.
 fn take(view: &Entity<ConversationView>, items: Vec<Value>, cx: &mut VisualTestContext) {
-    let queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": items })).unwrap();
+    let queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": items })).unwrap();
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
 }
@@ -127,22 +126,8 @@ fn the_offer_on_a_message_on_its_way_acts_on_that_message(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_message_on_its_way_to_a_box_from_before_is_offered_as_it_was(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let (view, _) = open_session(&workspace, SESSION, cx);
-    let id = queue_one(&stand_in, "Then write the changelog line", cx);
-    assert_eq!(rows(&view, &id, cx), [None], "its box says nothing of it");
-    click(cx, &format!("queue-more-{id}"));
-    for item in ["Steer", "Send Now", "Edit", "Remove"] {
-        assert!(bounds(cx, &format!("menu-item-{item}")).is_some(), "{item}");
-    }
-}
-
-#[gpui::test]
 fn a_change_whose_message_went_first_is_kept_and_says_what_its_box_says(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_edits_in_place(true);
     stand_in.note_refused_edits("The agent has it. Send this one after it.");
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, composer) = open_session(&workspace, SESSION, cx);

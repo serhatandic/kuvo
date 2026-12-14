@@ -49,6 +49,7 @@ enum Steering {
 }
 
 struct Script {
+    sink: Option<std::sync::Weak<dyn TurnSink>>,
     mode: Mode,
     steering: Steering,
     receipts: bool,
@@ -57,6 +58,7 @@ struct Script {
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
     resolve: Option<bool>,
+    signed_out: bool,
     fails_to_open: bool,
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
@@ -83,11 +85,13 @@ type Shared = Arc<Mutex<Script>>;
 fn script() -> Shared {
     Arc::new(Mutex::new(Script {
         mode: Mode::Replies,
+        sink: None,
         steering: Steering::Never,
         receipts: false,
         gate: None,
         opening: None,
         resolve: None,
+        signed_out: false,
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
@@ -136,6 +140,12 @@ impl Agent for StandAgent {
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        if self.0.lock().unwrap().signed_out {
+            return Box::pin(async { Ok(AccountStatus {
+                installed: true, signed_in: false, label: None, identity: None,
+                label_describes_method: false, message: None, ended: false, unchecked: false,
+            }) });
+        }
         Box::pin(async { Err(CheckFailure::TimedOut) })
     }
 
@@ -211,6 +221,7 @@ impl Thread for StandThread {
             let (release, released) = oneshot::channel();
             let mode = {
                 let mut script = script.lock().unwrap();
+                script.sink = Some(Arc::downgrade(&sink));
                 script.runs.push(text.clone());
                 script.turns.push((input.id.clone(), input.model.id.clone()));
                 script.instructions.push(input.instructions.clone());
@@ -355,6 +366,7 @@ struct Case {
     store: SessionStore,
     script: Shared,
     runs: SessionRuns,
+    events: tokio::sync::broadcast::Receiver<InboxEvent>,
     sent: u32,
 }
 
@@ -374,6 +386,7 @@ impl Case {
             root,
             store,
             script,
+            events: runs.events(),
             runs,
             sent: 0,
         }
@@ -382,6 +395,7 @@ impl Case {
     /// The resident starting again on the same conversations.
     async fn restart(&mut self) {
         self.runs = start(&self.root, &self.store, &self.script).await;
+        self.events = self.runs.events();
     }
 
     /// The resident making way: what it leaves, read back as the next one reads it.
@@ -399,6 +413,7 @@ impl Case {
         self.store = SessionStore::new(self.root.join("agents/sessions"));
         let update = Update { handover: Some(handover), ..Default::default() };
         let next = start_after(&self.root, &self.store, &self.script, AgentKind::Codex, update).await;
+        self.events = next.events();
         std::mem::replace(&mut self.runs, next)
     }
 
@@ -428,6 +443,10 @@ impl Case {
     }
 
     fn create(&self, id: &str) -> String {
+        self.create_on(id, "codex-cli")
+    }
+
+    fn create_on(&self, id: &str, provider: &str) -> String {
         let folder = self.root.join("agents/sessions").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -435,7 +454,7 @@ impl Case {
             json!({
                 "id": id, "projectID": "stand", "agent": "build",
                 "location": {"directory": self.root},
-                "model": {"providerID": "codex-cli", "id": "one"},
+                "model": {"providerID": provider, "id": "one"},
                 "time": {"created": 1, "updated": 1},
             })
             .to_string(),
@@ -499,21 +518,12 @@ impl Case {
             .collect()
     }
 
-    /// `count` turns over, and nothing running.
-    async fn settled(&self, id: &str, count: usize) {
-        let mut tries = 0;
-        loop {
-            if self.idles(id).await.len() >= count && !self.runs.running().contains(id) {
-                // A moment for what the end starts.
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                if self.idles(id).await.len() >= count && !self.runs.running().contains(id) {
-                    return;
-                }
-            }
-            tries += 1;
-            assert!(tries < 500, "{id} didn't settle at {count} turns");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    /// The transcript can show a finished turn before the inbox has decided
+    /// what goes next. Wait for the resident's decision, even on a retry that
+    /// replaces a failed row and leaves the count unchanged.
+    async fn settled(&mut self, id: &str, count: usize) {
+        turn_idle(&mut self.events, id).await;
+        assert_eq!(self.idles(id).await.len(), count, "{id} went idle");
     }
 
     async fn inbox(&self, id: &str) -> Vec<Input> {
@@ -1158,7 +1168,7 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
 // agent eventually producing an event, and doesn't resend an uncertain input.
 #[tokio::test]
 async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::NeverStarts);
     let session = case.create("ses_never_starts");
     let mut input = Input::new("msg_neverStarts".into(), "Wake up".into(), vec![], Delivery::Steer);
@@ -1196,7 +1206,7 @@ async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
 
 #[tokio::test]
 async fn send_now_of_another_message_waits_for_a_silent_handoffs_deadline() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::NeverStarts);
     let session = case.create("ses_next_after_stall");
     let mut input = Input::new("msg_stall".into(), "Wake up".into(), vec![], Delivery::Steer);
@@ -1219,7 +1229,7 @@ async fn send_now_of_another_message_waits_for_a_silent_handoffs_deadline() {
 
 #[tokio::test]
 async fn a_handoff_deadline_never_stops_a_turn_that_has_started() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     case.with(|script| script.mode = Mode::Works);
     let session = case.create("ses_long_started_turn");
     let mut input = Input::new("msg_started".into(), "Long work".into(), vec![], Delivery::Steer);
@@ -1317,30 +1327,61 @@ async fn after_an_error_nothing_more_starts_on_its_own() {
 
 // "an agent that couldn't start fails the message, and the next starts it again"
 #[tokio::test]
+async fn a_signed_out_letter_has_its_refusal_when_delivery_is_reported() {
+    let case = Case::new_on(AgentKind::Claude).await;
+    case.with(|script| script.signed_out = true);
+    let id = case.create_on("ses_helper", "claude-code");
+    let mut events = case.runs.events();
+    let mut input = Input::new("msg_letter".into(), "work".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"parts":{"mail":{"session":"ses_sender","name":"sender"},"words":"work"}}}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    answered(async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let InboxEvent::Delivered { .. } = &event {
+                let (_, _, data) = event.engine_words();
+                assert_eq!(data["message"]["metadata"]["kuvo"]["parts"]["mail"]["session"], "ses_sender");
+                let after = data["inboxID"].as_str().unwrap().to_owned();
+                let page = case.store.message_page(&id, Some(after), 1, MessageOrder::OldestFirst).await.unwrap().unwrap();
+                assert_eq!(page.messages[0]["error"]["type"], "signin");
+                break;
+            }
+        }
+    }).await;
+    assert!(case.runs().is_empty());
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_start_fails_the_message_and_the_next_starts_again() {
     let mut case = Case::new().await;
     case.with(|script| script.fails_to_open = true);
     let id = case.create("ses_broken");
+    let mut events = case.runs.events();
     let first = case.send(&id, "first", Delivery::Steer).await;
-    case.settled(&id, 1).await;
+    // The failure row can be visible while the inbox is still starting the turn.
+    // A message queued then would wait for an explicit resume after the error.
+    turn_idle(&mut events, &id).await;
     let rows = case.rows(&id).await;
     assert_eq!(rows[0]["id"], first.as_str());
-    assert_eq!(rows[0]["text"], "first");
-    assert_eq!(rows.last().unwrap()["outcome"], "failed");
-    assert_eq!(
-        rows.last().unwrap()["error"]["message"],
-        "It couldn't start."
-    );
+    let failed = rows.last().unwrap();
+    assert_eq!(failed["outcome"], "failed");
+    assert_eq!(failed["error"]["type"], "agent");
+
     case.with(|script| script.fails_to_open = false);
-    case.send(&id, "second", Delivery::Steer).await;
-    case.settled(&id, 2).await;
-    assert_eq!(case.runs(), ["second"]);
+    let second = case.send(&id, "second", Delivery::Steer).await;
+    turn_idle(&mut events, &id).await;
+    let turns = case.with(|script| script.turns.clone());
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].0, second);
+    let ends = case.idles(&id).await;
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[1]["outcome"], "succeeded");
 }
 
 // "a message sent twice goes once"
 #[tokio::test]
 async fn a_message_sent_twice_goes_once() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     let id = case.create("ses_twice");
     for _ in 0..2 {
         case.runs
@@ -1905,20 +1946,9 @@ async fn an_uncertain_handoff_is_settled_by_its_receipt_never_sent_again() {
     });
     let id = case.create("ses_doubt");
     case.send(&id, "first", Delivery::Steer).await;
-    until("the first turn", || case.runs().len() == 1).await;
+    turn_started(&mut case.events, &id).await;
     let doubtful = case.send(&id, "maybe", Delivery::Steer).await;
-    let mut tries = 0;
-    while case
-        .inbox(&id)
-        .await
-        .first()
-        .and_then(|input| input.steer_receipt.clone())
-        .is_none()
-    {
-        tries += 1;
-        assert!(tries < 100, "the receipt wasn't saved");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
     let saved = case.inbox(&id).await[0].steer_receipt.clone().unwrap();
     assert_eq!(saved.provider, "codex-cli");
     assert_eq!(saved.receipt.message, doubtful);
@@ -1942,7 +1972,6 @@ async fn an_uncertain_handoff_is_settled_by_its_receipt_never_sent_again() {
     case.with(|script| script.mode = Mode::Replies);
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(case.runs(), ["first"]);
     // The agent's conversation shows it took it.
     case.with(|script| script.resolve = Some(true));
@@ -1988,27 +2017,31 @@ async fn an_uncertain_handoff_the_agent_never_took_goes_next_also_after_a_restar
         script.receipts = true;
     });
     let id = case.create("ses_missed");
-    case.send(&id, "first", Delivery::Steer).await;
-    until("the first turn", || case.runs().len() == 1).await;
-    case.send(&id, "maybe", Delivery::Steer).await;
-    let mut tries = 0;
-    while case
-        .inbox(&id)
-        .await
-        .first()
-        .and_then(|input| input.steer_receipt.clone())
-        .is_none()
-    {
-        tries += 1;
-        assert!(tries < 100);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let first = case.send(&id, "first", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let missed = case.send(&id, "maybe", Delivery::Steer).await;
+    // The receipt is saved before the agent is asked.
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
     case.with(|script| script.mode = Mode::Replies);
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    let waiting = case.inbox(&id).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].steer_receipt.as_ref().unwrap().receipt.message, missed);
+
+    // A receipt check already in flight can outlive the old SessionRuns.
+    // Only the new resident should hear the agent's answer.
+    let mut previous = case.runs.events();
     case.restart().await;
+    answered(async {
+        while !matches!(previous.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {}
+    }).await;
     case.with(|script| script.resolve = Some(false));
     case.settled(&id, 2).await;
+    let turns = case.with(|script| script.turns.clone());
+    assert_eq!(turns.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &missed]);
+    assert!(case.idles(&id).await.iter().all(|row| row["outcome"] == "succeeded"));
     assert_eq!(case.runs(), ["first", "maybe"]);
     assert!(case.inbox(&id).await.is_empty());
 }
@@ -2017,7 +2050,7 @@ async fn an_uncertain_handoff_the_agent_never_took_goes_next_also_after_a_restar
 // a cancelled handoff refuses its message; a new token (Undo) goes.
 #[tokio::test]
 async fn a_cancelled_handoff_refuses_its_late_message() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     let id = case.create("ses_handoff");
     let token = "6f9619ff-8b86-d011-b42d-00cf4fc964ff".to_owned();
     assert!(
@@ -2831,9 +2864,10 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     });
     let script = script();
     let runs = start(&root, &store, &script).await;
+    let events = runs.events();
     assert!(tokio::time::timeout(Duration::from_secs(5), offering).await.unwrap().unwrap(),
         "a restored idle agent never reached the resident's own-turn endpoint");
-    let case = Case { _scratch:scratch, root, store, script, runs, sent:0 };
+    let mut case = Case { _scratch:scratch, root, store, script, runs, events, sent:0 };
     case.settled(id, 1).await;
     // Its reply shows as any other: nothing is said before it.
     let rows = case.rows(id).await;
@@ -2967,7 +3001,7 @@ async fn a_small_pass_can_defer_but_the_next_turn_still_sees_every_result() {
 #[tokio::test]
 async fn an_uncertain_or_failed_small_pass_wakes_the_agent_with_the_whole_result() {
     for response in ["I am not sure", "ERROR"] {
-        let case = Case::new().await;
+        let mut case = Case::new().await;
         let session = case.create("ses_uncertain_result");
         case.with(|script| script.judgment = Some(response.into()));
         let mut input = Input::new("msg_uncertain_result".into(), "New result".into(), vec![], Delivery::Queue);
@@ -3033,7 +3067,7 @@ async fn a_small_pass_timeout_fails_open_and_user_messages_never_wait_for_it() {
 // the ordinary batch (the routine_news_due_together case covers that fallback).
 #[tokio::test]
 async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
-    let case = Case::new_on(AgentKind::Claude).await;
+    let mut case = Case::new_on(AgentKind::Claude).await;
     let session = case.create("ses_haiku_result");
     let header = case.root.join("agents/sessions").join(&session).join("session.json");
     let mut fields: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
@@ -3156,4 +3190,120 @@ async fn the_line_waits_for_the_boxs_answer_after_a_turn_and_holds_no_other_conv
     assert_eq!(case.runs(), ["first", "beside", "second", "third"]);
     let left: Vec<_> = case.inbox(&id).await.into_iter().map(|input| input.id).collect();
     assert_eq!(left, waiting[2..]);
+}
+
+async fn busy_mail(kind: AgentKind, initially: Steering) {
+    let mut case = Case::new_on(kind).await;
+    let id = case.create_on("ses_mail", kind.provider());
+    case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = initially;
+    });
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let turn = case.runs.current_turn(id.clone()).await.unwrap().unwrap();
+    let created = case.store.message_created(&id, &turn).await.unwrap().unwrap();
+    assert_eq!(case.rows(&id).await[0]["time"]["created"], created);
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    if initially == Steering::Takes {
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    if initially == Steering::Never {
+        let sink = case.with(|s| {
+            s.steering = Steering::Takes;
+            s.sink.take().unwrap().upgrade().unwrap()
+        });
+        sink.event(EventEnvelope {
+            position: None,
+            delivery: kuvo_agents::session::Delivery::Live,
+            event: TurnEvent::StepBoundary,
+        }).await.unwrap();
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    assert_eq!(case.runs().len(), 1);
+    let line = case.inbox(&id).await;
+    assert_eq!(deliveries(&line), [Delivery::Queue]);
+    assert_eq!(line[0].id, queued);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+}
+
+#[tokio::test]
+async fn busy_mail_claude() {
+    busy_mail(AgentKind::Claude, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_codex() {
+    busy_mail(AgentKind::Codex, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_acp_when_steering_opens() {
+    busy_mail(AgentKind::Antigravity, Steering::Never).await;
+}
+
+#[tokio::test]
+async fn busy_mail_cursor_waits_for_the_end_without_interrupting() {
+    let mut case = Case::new_on(AgentKind::Cursor).await;
+    let id = case.create_on("ses_cursor", AgentKind::Cursor.provider());
+    case.with(|s| s.mode = Mode::Works);
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Steer, Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert_eq!(case.with(|s| (s.asked, s.stops)), (0, 0));
+}
+
+#[tokio::test]
+async fn busy_mail_opencode_interrupted_shell_followup_releases_the_queue() {
+    let mut case = Case::new_on(AgentKind::OpenCode).await;
+    let id = case.create_on("ses_shell", "opencode-go");
+    case.send(&id, "work", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = Steering::Takes;
+        s.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    assert!(case.runs.running().contains(&id));
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    let queued = "msg_report";
+    let mut input = Input::new(queued.into(), "report".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{
+        "note":{"sessions":["ses_worker"]}, "routineAt":kuvo_store::now_ms_u64(), "routineApproved":true
+    }}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Interrupted);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert!(case.inbox(&id).await.is_empty());
+    assert!(!case.runs.running().contains(&id));
+
+    // A real Stop on a later follow-up must still hold the line.
+    case.with(|s| s.mode = Mode::Works);
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    let held = case.send(&id, "later", Delivery::Queue).await;
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 4).await;
+    assert!(!case.runs.running().contains(&id));
+    assert_eq!(case.inbox(&id).await[0].id, held);
 }

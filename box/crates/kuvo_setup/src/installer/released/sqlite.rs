@@ -122,7 +122,8 @@ fn stamp_database(
     db.busy_timeout(Duration::ZERO).map_err(sqlite_error)?;
     db.pragma_update(None, "trusted_schema", false)
         .map_err(sqlite_error)?;
-    db.progress_handler(1000, Some(move || Instant::now() >= deadline));
+    db.progress_handler(1000, Some(move || Instant::now() >= deadline))
+        .map_err(sqlite_error)?;
     let version =
         |db: &Connection| db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
     let before = version(&db).map_err(sqlite_error)?;

@@ -86,12 +86,15 @@ impl Pipe {
         size: Size,
     ) -> io::Result<()> {
         let d = self.desktop.fit(size);
-        // Each Kuvo tab opens in its own window. A popup doesn't always have
-        // bounds we can set, so keep the viewport working independently.
+        // Chrome clamps a narrow native window to its minimum width and can
+        // resize the surface again after the metrics override. Grow the window
+        // only when needed. The compositor surface follows the panel below.
         if let Ok(window) = self
             .call("Browser.getWindowForTarget", json!({}), Some(session))
             .await
             && let Some(id) = window["windowId"].as_i64()
+            && (window["bounds"]["width"].as_u64().unwrap_or_default() < u64::from(size.width)
+                || window["bounds"]["height"].as_u64().unwrap_or_default() < u64::from(size.height + FRAME))
         {
             let bounds =
                 json!({"width":size.width,"height":size.height+FRAME,"left":d.left,"top":d.top});
@@ -103,7 +106,16 @@ impl Pipe {
                 )
                 .await;
         }
+        // The screencast cannot exceed the surface at Chrome's launch scale.
+        // Keep the CSS viewport unchanged on displays denser than that.
+        let ratio = (size.scale / f64::from(SCALE)).max(1.);
+        let surface = json!({
+            "width": (f64::from(size.width) * ratio).ceil() as u32,
+            "height": (f64::from(size.height) * ratio).ceil() as u32,
+        });
+        let sized = self.call("Emulation.setVisibleSize", surface, Some(session)).await.is_ok();
         self.call("Emulation.setDeviceMetricsOverride",json!({
+            "dontSetVisibleSize": sized,
             "width":size.width,"height":size.height,"deviceScaleFactor":size.scale,"mobile":false,
             "screenWidth":d.width,"screenHeight":d.height,
         }),Some(session)).await?;

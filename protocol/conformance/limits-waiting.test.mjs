@@ -290,8 +290,16 @@ for (const [name, agent] of Object.entries(agents)) {
       const held = await until(async () => { const shown = await queue(id); return shown.limit && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.ok((held.limit.resetsAt ?? held.limit.checkAt ?? Infinity) > Date.now(), JSON.stringify(held.limit));
-      assert.deepEqual(await send(id, "msg_pastCarryOn", "Carry on with the notes."), { waits: true, line: held.line });
-      assert.deepEqual((await listing(id, 1)).items.map(item => item.words), ["Carry on with the notes."]);
+      // Usage can supply a future reset between the first read and the send.
+      // The same stop must still hold the message, even if its next check changed.
+      const sent = await send(id, "msg_pastCarryOn", "Carry on with the notes.");
+      assert.equal(sent.waits, true);
+      const waiting = await listing(id, 1);
+      assert.equal(waiting.paused, true);
+      waitsAWhile(waiting);
+      assert.equal(waiting.limit.since, held.limit.since);
+      assert.deepEqual(waiting.items.map(item => item.id), ["msg_pastCarryOn"]);
+      assert.equal(waiting.items[0].words, "Carry on with the notes.");
       assert.equal(await told(id, "Carry on with the notes."), 0);
     });
 

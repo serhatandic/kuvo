@@ -53,7 +53,7 @@ export interface NotifyResult {
 export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
   const result: NotifyResult = { notified: 0, failed: 0 };
   const state = salesState(deps);
-  if (state.paused) return result;
+  if (state.paused || state.providersPaused) return result;
   let free = state.freeUnits;
   if (free < SMALLEST_PLAN_UNITS) return result;
 

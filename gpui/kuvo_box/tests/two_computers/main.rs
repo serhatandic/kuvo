@@ -179,7 +179,7 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
         take(&mut shown);
         shown.is_some().then_some(())
     });
-    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone()));
     let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "write slowly from B"), None).expect("sent from A");
     assert!(matches!(sent, Sent::Pending { .. } | Sent::Message { .. }), "{sent:?}");
 
@@ -208,7 +208,7 @@ fn a_conversation_on_b_opens_in_the_app_on_a_in_one_answer_from_as_box() {
     two.agents("B", "agents.script", json!(["say hello from B", [words("Hello from B.")]]));
     let app = two.app();
     until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
-    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone()));
     delivery.send(session, &Draft::new(BoxClient::new_id(), "say hello from B"), None).expect("sent from A");
     let on_b = two.on_b();
     until("B's reply, on B", Duration::from_secs(60), || {
@@ -300,7 +300,7 @@ fn watched_on_a(two: &TwoComputers, id: &str, session: &str) -> Watched {
 /// A turn started on `client`'s own computer in `session`, as a wake-up or an app there starts one.
 fn start_turn(client: &BoxClient, session: &str, text: &str) {
     client.connect().expect("its kuvo/info");
-    let delivery = DeliveryBox::new(client.clone(), None).expect("it delivers to its own conversations");
+    let delivery = DeliveryBox::new(client.clone(), None);
     delivery.send(session, &Draft::new(BoxClient::new_id(), text), None).expect("sent");
 }
 
@@ -743,7 +743,7 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
     two.agents("B", "agents.script", json!(["Look at my zones", [{ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Looking" } } }]]));
     until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
-    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone()));
     delivery.send(session, &Draft::new(BoxClient::new_id(), "Look at my zones"), None).expect("sent from A");
     let given = until("B's agent to be given the server", Duration::from_secs(60), || {
         let heard = two.agents("B", "agents.heard", json!([]));
@@ -841,7 +841,7 @@ fn a_conversation_on_b_open_in_the_app_on_a_says_b_is_away_as_the_list_does_and_
     assert_eq!(away.computer.name, "B", "{away:?}");
 
     // Sent meanwhile: it waits on A, said not sent yet (#5281).
-    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone()));
     let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "sent while B was off"), None).expect("kept on A");
     assert!(matches!(sent, Sent::Pending { .. }), "it can't reach B yet: {sent:?}");
     let line = until("the queue to say it's not sent yet", Duration::from_secs(30), || delivery.queue(session).ok()?.delivery_line);
@@ -876,7 +876,7 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
     two.agents("B", "agents.script", json!(["Before B went", [words("On it")]]));
     let b = two.b_from_a();
     until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
-    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone()));
     // (One sent while B answers, so A knows where the conversation is.)
     delivery.send(session, &Draft::new(BoxClient::new_id(), "Before B went"), None).expect("sent from A");
     until("the first message to reach B", Duration::from_secs(30), || {
@@ -927,7 +927,7 @@ fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running()
         }
     };
     let says = |shown: &Option<Conversation>, text: &str| shown.as_ref().is_some_and(|now| now.running && last_words(now).as_deref() == Some(text));
-    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone()));
     let first = BoxClient::new_id();
     delivery.send(session, &Draft::new(first.clone(), "the first"), None).expect("sent from A");
     until("the first turn in the app on A", Duration::from_secs(30), || {
@@ -1305,14 +1305,16 @@ fn box_settled(home: &std::path::Path, limit: Duration) {
     }
 }
 
-/// B's conversation made 50,000 outputs. The app on A lists every one of them, a page at a time,
+/// B's conversation made more outputs than fit in a whole copy. The app on A lists every one of them, a page at a time,
 /// each page asked of B as it's shown (filtered and ordered there), never a copy of them all (too
 /// large for any mail, so A showed none of them); and B stays quiet meanwhile. A search reaches
 /// both computers, and names B when it's away (#5206).
 #[test]
-fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
+fn bs_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
     use std::collections::HashSet;
-    const MADE: usize = 50_000;
+    // Still larger than the 6 MB multipart mail limit, with a partial last page.
+    // Each page counts the whole selection, so doubling this quadruples the work.
+    const MADE: usize = 25_001;
     let two = TwoComputers::start();
     let session = "ses_manyOutputsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
@@ -1327,9 +1329,24 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
 
     let app = two.app();
     let from_b = |row: &kuvo_box::artifacts::Artifact| row.computer.as_ref().is_some_and(|computer| computer.id == two.b.key);
-    let first = until("A to list B's outputs", Duration::from_secs(120), || {
-        app.session_outputs(session, None).ok().filter(|page| page.artifacts.iter().any(from_b))
-    });
+    // An unanswered computer has no rows or cursor. Wait for its answer to this
+    // same page before treating a missing cursor as the end of the conversation.
+    let read_page = |before: Option<&str>| {
+        use kuvo_box::artifacts::OutputsState;
+        until("B to answer the outputs page", Duration::from_secs(120), || {
+            let page = match app.session_outputs(session, before) {
+                Ok(page) => page,
+                Err(_) if before.is_none() => return None, // A is restarting too.
+                Err(error) => panic!("the next page of B's outputs: {error:?}"),
+            };
+            let b = page.computers.iter().find(|computer| computer.id == two.b.key)?;
+            if b.state == OutputsState::Away { return None; }
+            assert_eq!(b.state, OutputsState::There, "{b:?}");
+            assert_eq!(page.total, Some(MADE), "{:?}", page.computers);
+            Some(page)
+        })
+    };
+    let first = read_page(None);
     assert_eq!(first.artifacts.len(), 200, "a page");
 
     // Every one, a page at a time, newest first.
@@ -1343,8 +1360,8 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
             assert!(seen.insert(row.path.clone()), "{} twice", row.path);
         }
         let Some(next) = page.next.clone() else { break };
-        page = app.session_outputs(session, Some(&next)).expect("the next page, asked of B");
         two.went_on("a page of B's outputs");
+        page = read_page(Some(&next));
     }
     eprintln!("{} outputs paged in {:?}", seen.len(), started.elapsed());
     assert_eq!(seen.len(), MADE, "every output of B's conversation, listed on A");
@@ -1523,7 +1540,7 @@ fn a_message_sent_to_b_with_a_picture_and_a_file_says_where_each_opens_from_a() 
         kuvo_box::parts::File { uri: data("image/png", picture), name: Some("shot.png".into()) },
         kuvo_box::parts::File { uri: data("application/zip", bundle), name: Some("bundle.zip".into()) },
     ];
-    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone()));
     delivery.send(session, &draft, None).expect("sent from A");
 
     let user = until("the message on B, read through A", Duration::from_secs(60), || {
@@ -1798,7 +1815,6 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     let cache = two.b.home.join("box/marketplace");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("catalog-v1.json"), catalog.to_string()).unwrap();
-    two.start_box("B");
 
     let local = two.app();
     let market = local.marketplace(&Default::default()).unwrap();
@@ -1807,12 +1823,23 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     assert!(bots.items.is_empty() && local.bot_templates().unwrap().templates.is_empty());
     assert_eq!(bots.empty, "No ready-made bots yet.");
 
+    // Ask as soon as B restarts. Its relay can be connected before its routes are ready.
     let remote = two.b_from_a();
-    let market = until("B’s catalog after restart", Duration::from_secs(30), || remote.marketplace(&Default::default()).ok());
+    two.start_box("B");
+    let market = until("B’s catalog after restart", Duration::from_secs(30), || {
+        match remote.marketplace(&Default::default()) {
+            Ok(market) if market.area("agents").is_none() && market.read_again_in.is_some() => None,
+            Ok(market) => Some(market),
+            Err(kuvo_box::Error::Unreachable(_)) => None,
+            Err(kuvo_box::Error::Refused(reply)) if reply.status == 503 => None,
+            Err(error) => panic!("B's catalog: {error:?}"),
+        }
+    });
     let items = &market.area("agents").unwrap().items;
     let offered = remote.bot_templates().unwrap();
     assert_eq!((items.len(), offered.templates.len()), (1, 1));
     let template = &offered.templates[0];
+    assert_eq!(template.id, fixture["id"]);
     assert_eq!(template.id, items[0].id);
     assert_eq!(template.name, items[0].title);
     assert_eq!(template.job, items[0].summary);
@@ -1844,7 +1871,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     b.refresh_offered_models(Some(&model), None, None).unwrap();
     two.agents("B", "agents.script", json!(["Hello", [words("Hello from B.")]]));
     let how = StartHow { computer: Some(two.b.key.clone()), ..Default::default() };
-    let delivery = DeliveryBox::new(app.clone(), how.computer.clone()).unwrap();
+    let delivery = DeliveryBox::new(app.clone(), how.computer.clone());
     two.pause_b_to_a(true);
     let session = b.start_session(&there, Some(&model), &how).unwrap().session;
     let owner = two.on_b();
@@ -1978,7 +2005,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     two.pause_b_to_a(true);
     let side = b.start_session(&StartIn::Side(main.clone()), Some(&model), &StartHow::default()).unwrap().session;
     assert_eq!(app.where_is(&side).unwrap_err().status(), Some(404), "A hasn't heard of it yet");
-    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).unwrap();
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone()));
     let open = || app.follow_conversation_on(&side, Some(&two.b.key), FollowTiming::default());
     let follow = open();
     delivery.send(&side, &Draft::new(BoxClient::new_id(), "Why?"), None).unwrap();

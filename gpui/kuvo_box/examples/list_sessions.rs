@@ -121,7 +121,7 @@ impl StandIn {
                     (false, _) => (401, String::new()),
                     (true, "/kuvo/info") => (200, serde_json::json!({ "kind": "mac", "name": "Stand-in Mac", "app": "0.0.0", "engine": "0.0.0", "features": kuvo_box::gate::REQUIRED, "agents": false, "started": null, "chats": "/Users/me/.kuvo-code/chats" }).to_string()),
                     (true, "/kuvo/sessions/list") => (200, serde_json::json!({
-                        "at": "1", "full": true,
+                        "at": "1", "full": true, "unreadSessions": [], "archivedGroups": [],
                         "sessions": {
                             "ses_1": { "kind": "project", "project": "/Users/me/website", "directory": "/Users/me/website", "title": "Fix the navigation bar", "created": 1, "updated": 3000, "running": true },
                             "ses_2": { "kind": "project", "project": "/Users/me/website", "directory": "/Users/me/website", "title": "Dark mode", "created": 1, "updated": 2000, "pinned": true },
@@ -129,7 +129,7 @@ impl StandIn {
                             "ses_4": { "kind": "chat", "directory": "/Users/me/.kuvo-code/chats", "title": "Recipe ideas", "created": 1, "updated": 500 },
                             "ses_5": { "kind": "subagent", "directory": "/Users/me/website", "created": 1, "updated": 3001, "parent": "ses_1" }
                         },
-                        "projects": { "/Users/me/website": { "name": "Website", "updated": 3000 }, "/Users/me/api": { "updated": 1000 }, "/Users/me/notes": {} }
+                        "projects": { "/Users/me/website": { "name": "Website", "updated": 3000, "shown": ["ses_2", "ses_1"], "total": 2 }, "/Users/me/api": { "updated": 1000, "shown": ["ses_3"], "total": 1 }, "/Users/me/notes": { "shown": [], "total": 0 } }
                     }).to_string()),
                     (true, _) => (404, "{}".into()),
                 };

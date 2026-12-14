@@ -309,6 +309,39 @@ async fn legacy(home: &Path, given: Value) -> Value {
 }
 
 #[tokio::test]
+async fn the_resident_answers_an_older_desktops_noise_handshake() {
+    // First message captured from kuvo_wire with x25519-dalek 2 and ephemeral [7; 32].
+    let hello = concat!(
+        "E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe22aAvQVDgnt4fiuVEwccCJRBQDGjlrMHa1V",
+        "f10E_Tl6iC399mfIgGcKyyqGrb-LLisLo7rayL01Zi_pvQ582aWEda3cqhaC93aLu-3SbP5z_gOQ",
+        "A3lnVBbMKb0",
+    );
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(home.path(), Registry::new(), Arc::new(Grants::default())).await;
+    let mut entry = Entry::start(home.path(), Command::RouteTo);
+    let mut peer =
+        desktop_noise::Initiator::with_ephemeral(DEVICE, public(BOX), b"kuvo-ssh v1", [7; 32]);
+    let first = peer
+        .write_message_1(br#"{"v":1,"client":"desktop"}"#)
+        .unwrap();
+    assert_eq!(URL_SAFE_NO_PAD.encode(first), hello);
+    entry
+        .send(json!({"computer":URL_SAFE_NO_PAD.encode(public(BOX)), "hello":hello}))
+        .await;
+    let reply = entry.read().await;
+    let answer = URL_SAFE_NO_PAD
+        .decode(reply["hello"].as_str().unwrap())
+        .unwrap();
+    let (payload, _) = peer.read_message_2(&answer).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap()["allowed"],
+        true
+    );
+    drop(entry);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn addressed_ssh_checks_computer_and_pairing_and_preserves_large_binary_requests() {
     let home = tempfile::tempdir().unwrap();
     let mut routes = Registry::new();

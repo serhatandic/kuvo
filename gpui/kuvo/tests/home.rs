@@ -71,19 +71,18 @@ fn one_window_shows_every_computers_sessions_and_a_message_to_another_goes_to_it
     window.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_releases", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "entry-msg_d2"), "its conversation, from its own box");
-    // What's written there goes to devbox's box, never this computer's.
+    // This computer takes the draft and delivers it to devbox.
     let field = window.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Ship the rounding fix first.");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    stand_in.delivery_round();
     let sent = devbox.seen_at("POST", "kuvo/sessions/ses_releases/send");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body.clone().unwrap()["words"], json!("Ship the rounding fix first."));
-    // This computer's box only said where it runs and passed devbox's answers on (`location`,
-    // `peer-session`): nothing written there went to it.
-    let asked_here: Vec<_> = stand_in.seen().into_iter().filter(|seen| seen.path.contains("ses_releases")).collect();
-    assert!(asked_here.iter().all(|seen| seen.method == "GET" && (seen.path == "kuvo/sessions/ses_releases/location" || seen.path.starts_with("kuvo/peer-session/key_devbox/ses_releases/"))), "nothing of it was sent to this computer's box: {:?}", asked_here.iter().map(|seen| format!("{} {}", seen.method, seen.path)).collect::<Vec<_>>());
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_releases/delivery").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_releases/send").is_empty());
 }
 
 #[gpui::test]
@@ -96,7 +95,7 @@ fn computers_shows_a_quiet_pairing_check_then_the_boxs_readd_action(cx: &mut Tes
             let mut switching = workspace.switching().cloned().expect("the switcher's computers");
             switching.pairing = state;
             workspace.set_switching(Some(switching), cx);
-            workspace.show_area(kuvo::area::Area::Computers, window, cx);
+            workspace.show_in_computers("this", window, cx);
         });
         cx.run_until_parked();
     };
@@ -107,7 +106,7 @@ fn computers_shows_a_quiet_pairing_check_then_the_boxs_readd_action(cx: &mut Tes
     assert!(!shown(cx, "pairing-check"));
     let body = br#"{"reason":"pairing-readd","title":"Title from the box","message":"Message from the box","action":{"label":"Pair Again","route":"kuvo/devices/pair"}}"#;
     show(Pairing::Readd(Refusal::from_answer(409, body)), cx);
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
     assert_eq!(page.read_with(cx, |page, _| page.said("notice-pairing")), Some(("Title from the box".into(), "Message from the box".into())));
     assert!(shown(cx, "notice-pairing"));
     assert!(shown(cx, "notice-pairing-action"));
@@ -128,10 +127,10 @@ fn when_this_apps_computer_was_blocked_the_boxs_words_show_whole_on_computers(cx
         let mut switching = workspace.switching().cloned().expect("the switcher's computers");
         switching.pairing = kuvo_box::boxes::Pairing::Refused(words.into());
         workspace.set_switching(Some(switching), cx);
-        workspace.show_area(kuvo::area::Area::Computers, window, cx);
+        workspace.show_in_computers("this", window, cx);
     });
     cx.run_until_parked();
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()).expect("Computers"));
     assert_eq!(page.read_with(cx, |page, _| page.said("notice-pairing")), Some(("This app doesn’t reach your other computers yet".to_owned(), words.to_owned())));
     assert!(shown(cx, "notice-pairing"));
 }

@@ -39,7 +39,6 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
 /// A box that edits in place, `ses_signup` at work with `msg_q1` (yours) waiting for the run.
 fn in_place(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTestContext, Entity<ConversationView>, Entity<Composer>) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_edits_in_place(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(SESSION, window, cx));
     cx.run_until_parked();
@@ -231,21 +230,4 @@ fn editing_another_message_while_one_is_open_asks_to_save_or_discard_it_first(cx
     assert_eq!(text(&composer, cx), "Then write the changelog line", "the other one open");
     assert!(stand_in.queue_asked().is_empty(), "the first let go unsaved");
     assert!(bounds(cx, &format!("editing-{second}")).is_some());
-}
-
-#[gpui::test]
-fn on_a_box_from_before_return_and_edit_work_as_they_did(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(SESSION, window, cx));
-    cx.run_until_parked();
-    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
-    let composer = view.read_with(cx, |view, _| view.composer().clone());
-    focus(&composer, cx);
-    click(cx, "queue-more-msg_q1");
-    click(cx, "menu-item-Edit");
-    // Taken out of the queue to send again, as before: no strip, no edit route.
-    assert!(bounds(cx, "editing-strip").is_none());
-    assert!(stand_in.seen().iter().any(|seen| seen.method == "DELETE" && seen.path.contains("queue/msg_q1")));
-    assert!(!stand_in.queue_of(SESSION).iter().any(|item| item["id"] == "msg_q1"));
 }

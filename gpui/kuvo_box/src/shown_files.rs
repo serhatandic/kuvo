@@ -180,8 +180,7 @@ impl BoxClient {
     }
 
     /// Downloads the bytes and whether the source had execute bits at the time it was opened.
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// An older box may send the bytes without the source mode.
+    /// An unrecognised content type leaves the source mode unknown.
     pub fn file_for_open(&self, uri: &str) -> Result<(Vec<u8>, Option<bool>)> {
         self.transport().open_intent();
         let (bytes, content_type) = self.download_file(uri, FILE_MOST, "&withMode=1")?;
@@ -324,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn downloads_read_the_source_mode_and_distinguish_an_older_box() {
+    fn downloads_read_the_source_mode_only_when_reported() {
         const URI: &str = "file:///report.pdf";
         for (content_type, mode) in [
             ("application/vnd.kuvo.file; executable=1", Some(true)),
@@ -342,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_an_older_route_and_a_lost_connection_are_distinct() {
+    fn a_missing_file_an_unanswered_route_and_a_lost_connection_are_distinct() {
         const URI: &str = "file:///report.pdf";
         let missing = BoxClient::new(BoxAnswer(Ok(response(
             404,

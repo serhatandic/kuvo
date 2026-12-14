@@ -34,7 +34,7 @@ const boxModules = process.env.KUVO_CONFORMANCE_CLAUDE_MODULES;
 
 /** The stand-in in `root`'s `.local/bin`, and the SDK in the bridge's `agents` folder: the folder to
  * put first on the bridge's PATH. */
-export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false, nativeHistory = false }) {
+export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false, nativeHistory = false, routineVerdict }) {
   if (agents && (!boxModules || !fs.existsSync(path.join(boxModules, "@anthropic-ai", "claude-agent-sdk", "package.json")))) {
     throw new Error("The released Claude bridge fixture needs its SDK: set KUVO_CONFORMANCE_CLAUDE_MODULES to its installed node_modules.");
   }
@@ -95,6 +95,11 @@ if (args[0] === "auth") {
     console.log(JSON.stringify({ loggedIn, authMethod: loggedIn ? ${JSON.stringify(authMethod)} : "none" }));
     process.exit(loggedIn ? 0 : 1);
   }
+  return;
+}
+if (${!!routineVerdict} && args.includes("--print") && !args.includes("stream-json")) {
+  fs.readFileSync(0);
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: ${JSON.stringify(routineVerdict)} }));
   return;
 }
 if (!args.includes("stream-json")) process.exit(1);

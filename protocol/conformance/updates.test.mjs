@@ -17,6 +17,7 @@ import { gzipSync } from "node:zlib";
 
 import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { agentsOn } from "./acp.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -83,7 +84,7 @@ function box(t) {
   return { binary, home, release, key, body, update, env: { ...env, KUVO_HOME: home } };
 }
 
-test("publishing signs one switch time fifteen minutes after publication without changing packs", t => {
+test("publishing signs the publication time as the switch time without changing packs", t => {
   const { release, key, body } = box(t);
   const signed = signEnvelope({ ...body, released: "2020-01-01T00:00:00Z" }, key);
   const file = path.join(release, "boxes.json");
@@ -100,7 +101,7 @@ test("publishing signs one switch time fifteen minutes after publication without
   assert.equal(published.signature, signEnvelope(manifest, key).signature);
   assert.deepEqual(manifest.pack, body.pack);
   assert.ok(Date.parse(manifest.released) >= started && Date.parse(manifest.released) <= Date.now());
-  assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 15 * 60_000);
+  assert.equal(manifest.switchAt, manifest.released);
 });
 
 test("an update from a stranger or with a changed signature cannot stage code", t => {
@@ -462,9 +463,14 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   const native = fs.readFileSync(releaseProgram(binary));
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
+  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
   const writeTree = (folder, version, program = native) => {
-    const files = { "bin/kuvo-box": program,
-      "bin/bot-words.json": fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)), "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+    // Beta.64 requires the templates array even for a bot made without a template.
+    // Only its starting installation needs it. Sign the new release with its own words.
+    const botWords = predecessor && version === current
+      ? Buffer.from(JSON.stringify({ templates: [], ...JSON.parse(words) })) : words;
+    const files = { "bin/kuvo-box": program, "bin/bot-words.json": botWords,
+      "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
     if (version === next && changedPlugin) files["config/opencode/plugins/rehearsal.js"] = Buffer.from("// updated compatibility plugin\n");
     if (version === next && process.env.KUVO_CONFORMANCE_KEEPER_BIN)
       files["bin/kuvo-keeper"] = fs.readFileSync(process.env.KUVO_CONFORMANCE_KEEPER_BIN);
@@ -1238,6 +1244,87 @@ async function pairedUpdateComputers(t, { agents = false } = {}) {
   await old.stop();
   return { main, member, relay };
 }
+
+test("a member preparing a release prompts the main to check its own signed feed", { timeout: 240000 }, async t => {
+  const { main, member } = await pairedUpdateComputers(t);
+  const binary = boxBinary();
+  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
+  // Keep both releases staged so we can observe each preparation independently of the switch.
+  const offer = await fixtureReleaseFeed(t, boxPack("0.8.0").bytes, {
+    engines: { switchAt: new Date(Date.now() + 3_600_000).toISOString() },
+  });
+  const key = keypair();
+  const body = JSON.parse(Buffer.from(JSON.parse(offer.signed).manifest, "base64"));
+  const own = signEnvelope(body, key);
+  let checks = 0;
+  const channel = createServer((_req, res) => {
+    if (++checks === 1) return res.writeHead(404).end();
+    res.end(encode(own));
+  });
+  channel.listen(0, "127.0.0.1");
+  await once(channel, "listening");
+  t.after(() => { channel.closeAllConnections(); channel.close(); });
+  const first = main.start(binary, { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${channel.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
+  await first.ready();
+  const run = name => path.join(main.home, "run", name);
+  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "current", () => first.log());
+  assert.equal(checks, 1);
+  const second = member.start(binary, offer.updateEnv);
+  await second.ready();
+  const ready = peer => {
+    const file = path.join(peer.home, "run/fleet-ready.json");
+    return fs.existsSync(file) && readJSON(file);
+  };
+  await until(() => ready(member), () => second.log(), firstPreparationMs);
+  const prepared = performance.now();
+  await until(() => checks === 2 && offer.downloaded() === 2, () => `main feed checks: ${checks}\n${first.log()}`, 15000);
+  t.diagnostic(`the main started downloading within ${Math.ceil(performance.now() - prepared)} ms of observing the member ready`);
+  await until(() => ready(main), () => first.log(), firstPreparationMs);
+  for (const peer of [main, member]) assert.deepEqual(ready(peer), { version: offer.version, sha256: offer.hash });
+  assert.deepEqual(JSON.parse(readJSON(run("keeper-feed.json")).envelope), own);
+  assert.equal(offer.downloaded(), 2);
+  assert.equal(checks, 2);
+});
+
+test("newer peer announcements share one early feed check per minute and cannot install a release", { timeout: 90000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const here = await computer("Receiving updates");
+  const { main, member } = seedPeerSetup(here.home, relay.url, 1);
+  const peer = await releaseMailPeer(t, relay, main, 2);
+  const run = name => path.join(here.home, "run", name);
+  write(path.join(here.home, "bin/box-version"), "0.8.0\n");
+  let checks = 0;
+  const channel = createServer((_req, res) => { checks++; res.writeHead(404).end(); });
+  channel.listen(0, "127.0.0.1");
+  await once(channel, "listening");
+  t.after(() => { channel.closeAllConnections(); channel.close(); });
+  const child = here.start(boxBinary(), {
+    KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${channel.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: keypair().key,
+  });
+  const resident = await child.ready();
+  await peer.ready();
+  await until(() => checks === 1 && fs.existsSync(run("update.json")), () => child.log());
+  const announce = async version => {
+    peer.announce({ kuvo: version });
+    await until(async () => {
+      const reply = await request(resident, "GET", "kuvo/computers");
+      return reply.json.computers.find(row => row.key === member.key)?.kuvo === version;
+    }, () => `missing ${version}\n${child.log()}`);
+  };
+  await announce("0.8.1");
+  await until(() => checks === 2 && !fs.existsSync(run("keeper-checking")), () => child.log());
+  for (let i = 2; i <= 12; i++) await announce(`0.8.${i}`);
+  await until(() => fs.existsSync(run("keeper-check-peer")), () => child.log());
+  assert.equal(fs.statSync(run("keeper-check-peer")).size, 0);
+  assert.equal(checks, 2);
+  // A person can still check immediately.
+  write(run("keeper-check-now"), "");
+  await until(() => checks >= 3 && !fs.existsSync(run("keeper-checking")), () => child.log());
+  assert.equal(checks, 3);
+  assert.equal(fs.existsSync(run("keeper-feed.json")), false);
+  assert.equal(fs.existsSync(run("fleet-ready.json")), false);
+  assert.equal((await request(resident, "GET", "kuvo/update")).json.version, "0.8.0");
+});
 
 async function runsOn(record) {
   const line = await openLine(record, "", "kuvo/setup/runs-on/events");
@@ -2298,6 +2385,9 @@ for (const legacy of [true, false]) test(legacy
     assert.equal(active(member), initial);
     const initialDownloads = offer.downloaded();
     assert.ok(initialDownloads >= 1, "the main fetched its signed pack");
+    // Model the empty hint a newer resident can leave beside an older keeper.
+    const hint = path.join(member.home, "run/keeper-check-peer");
+    if (!legacy) write(hint, "");
     const back = performance.now();
     start(member);
     if (!legacy) {
@@ -2316,6 +2406,8 @@ for (const legacy of [true, false]) test(legacy
         } catch { return false; }
       }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);
       assert.equal(active(member), initial);
+      assert.equal(feedChecks, 1, "the released keeper keeps its own schedule");
+      assert.equal(fs.statSync(hint).size, 0);
       assert.equal(offer.downloaded(), initialDownloads, "the returning computer does not follow its main's offer");
       feedAvailable = true;
       write(path.join(member.home, "run/keeper-check-now"), "");
@@ -2651,9 +2743,11 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
     const judged = spawnSync("/bin/sh", [keep, "start-guard", selected, String(keeper.child.pid)], {
       cwd: home,
       env: { ...env, PATH: `${tools}:${env.PATH}`, KUVO_FIXTURE_CLOCK: path.join(root, "clock") },
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: 30000,
     });
-    assert.equal(judged.status, 1, judged.error?.message ?? judged.stdout + judged.stderr);
+    // The guard also exits 1 on SIGTERM if the test times out before it writes the refusal.
+    assert.ifError(judged.error);
+    assert.equal(judged.status, 1, judged.stdout + judged.stderr);
     assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
     assert.equal(fs.readFileSync(path.join(home, "run/update-cannot"), "utf8"), "1121 0.8.0 123456789abc\n");
     assert.match(fs.readFileSync(path.join(home, "run/update-cannot-reason"), "utf8"), /0\.8\.0 123456789abc.*120 seconds.*no resident answered/is);

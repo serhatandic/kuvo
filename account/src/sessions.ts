@@ -23,17 +23,27 @@ export interface SessionView {
   current: boolean;
 }
 
-export function createSession(deps: Deps, accountId: string, label: string): { token: string; sessionId: string } {
-  const token = randomToken("kas");
+export interface SessionInput {
+  label: string;
+  setupId: string | null;
+  holder: string | null;
+  replacement: string | null;
+}
+
+export function createSession(deps: Deps, accountId: string, input: SessionInput): { token: string; sessionId: string } {
+  const { label, setupId, holder, replacement } = input;
+  const token = replacement ?? randomToken("kas");
   const sessionId = randomId("ses");
   deps.db.run(
-    `INSERT INTO sessions (id, account_id, token_hash, label, created_at, last_used_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?5)`,
+    `INSERT INTO sessions (id, account_id, token_hash, label, created_at, last_used_at, setup_id, holder)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)`,
     sessionId,
     accountId,
     sha256Hex(token),
     label,
     deps.clock.now(),
+    setupId,
+    holder,
   );
   return { token, sessionId };
 }
@@ -53,6 +63,14 @@ export function authenticate(deps: Deps, authorization: string | null): Signedin
     deps.db.run("UPDATE sessions SET last_used_at = ?1 WHERE id = ?2", now, row.id);
   }
   return { sessionId: row.id, accountId: row.account_id, email: row.email };
+}
+
+/** A queued operation may outlive the session that requested it. */
+export function requireActiveSession(deps: Deps, who: Signedin): void {
+  if (!deps.db.get(
+    "SELECT 1 FROM sessions WHERE id = ?1 AND account_id = ?2 AND revoked_at IS NULL",
+    who.sessionId, who.accountId,
+  )) throw new ApiError("signed_out");
 }
 
 export function listSessions(deps: Deps, who: Signedin): SessionView[] {

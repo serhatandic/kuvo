@@ -42,9 +42,6 @@ pub struct Market {
     pub search_placeholder: String,
     #[serde(default)]
     pub areas: Vec<MarketArea>,
-    /// Whether the box said [`INTEGRATIONS`]: one list with filters, not categories and Your Servers.
-    #[serde(skip)]
-    pub integrations: bool,
     /// The box is still completing the page (starting, or asking the main computer): read it
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// again after this many milliseconds. Older boxes don't say.
@@ -84,9 +81,7 @@ pub struct MarketComputer {
     pub here: bool,
     #[serde(default)]
     pub available: bool,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Whether a local integration can be added there (an older box can't).
-    #[serde(default)]
+    /// Whether a local integration can be added there.
     pub integrations: bool,
 }
 
@@ -114,13 +109,9 @@ pub struct MarketArea {
     pub filters: Vec<MarketAction>,
     #[serde(default)]
     pub empty: String,
-    /// With a category or Added on: what's shown, in the box's words ("3 integrations in Code"),
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// and how many. Older boxes don't say.
+    /// The filtered list in words, where the box has confirmed it.
     #[serde(default, rename = "filteredLine")]
     pub filtered_line: Option<String>,
-    #[serde(default, rename = "filteredCount")]
-    pub filtered_count: Option<usize>,
     /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places). Bots: only
     /// its problem ([`Market::bots_problem`]).
     #[serde(default)]
@@ -133,8 +124,7 @@ impl MarketArea {
     }
 
     /// Integrations' Add Integration as the box advertises it: `custom`, one field (`input`) for a
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// link or a command. A box from before it advertises Add Custom's title, address and sign-in.
+    /// link or a command.
     pub fn add_integration(&self) -> Option<&MarketAction> {
         self.action("custom").filter(|action| action.form.as_ref().is_some_and(|form| matches!(form.fields.as_slice(), [field] if field.id == "input")))
     }
@@ -175,8 +165,7 @@ pub struct SignInRow {
     #[serde(default, rename = "removedHere")]
     pub removed_here: bool,
     /// Its checkbox on the sheet, where something's missing (#5571): ticked to start with, and
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// whether it can be changed. A box from before says none.
+    /// whether it can be changed.
     #[serde(default)]
     pub pick: Option<Tick>,
     /// The sheet was opened for this computer's sign-in (its row in the Vault, #5638).
@@ -399,10 +388,6 @@ impl MarketItem {
 
     pub fn is_local(&self) -> bool {
         self.kind.as_deref() == Some("local")
-    }
-
-    pub fn is_yours(&self) -> bool {
-        self.origin.as_deref().is_some_and(|origin| origin != "catalog")
     }
 }
 
@@ -987,13 +972,12 @@ pub enum SignInStep<'a> {
     Cancel { attempt: &'a str },
 }
 
-/// What the Marketplace is asked for: search words, a category, Kuvo's or yours, and only what's
+/// What the Marketplace is asked for: search words, a category, and only what's
 /// added (Integrations).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarketQuery {
     pub words: String,
     pub category: Option<String>,
-    pub origin: Option<String>,
     pub added: bool,
     /// Only what's still to sign in on some computer (Not Signed In).
     pub missing: bool,
@@ -1009,9 +993,6 @@ impl MarketQuery {
         if let Some(category) = &self.category {
             parts.push(format!("category={}", segment(category)));
         }
-        if let Some(origin) = &self.origin {
-            parts.push(format!("origin={}", segment(origin)));
-        }
         if self.added {
             parts.push("added=true".to_owned());
         }
@@ -1025,9 +1006,7 @@ impl MarketQuery {
 impl BoxClient {
     /// The Marketplace as it is now, narrowed as asked (the box decides what matches).
     pub fn marketplace(&self, query: &MarketQuery) -> Result<Market> {
-        let mut market: Market = self.get(&query.route())?;
-        market.integrations = self.advertised(INTEGRATIONS);
-        Ok(market)
+        self.get(&query.route())
     }
 
     /// Has the box check the catalog now. That the check failed is an answer too: the page read
@@ -1086,11 +1065,6 @@ impl BoxClient {
 
     pub fn add_marketplace_app(&self, id: &str) -> Result<Value> {
         self.value(&Request::post(format!("{ROOT}/apps/{}/add", segment(id)), json!({})))
-    }
-
-    /// Adds your own MCP server, for every computer: `values` as its form has them.
-    pub fn add_custom_app(&self, values: &serde_json::Map<String, Value>) -> Result<Value> {
-        self.value(&Request::post(format!("{ROOT}/apps/custom"), Value::Object(values.clone())))
     }
 
     pub fn connect_marketplace_app(&self, id: &str, token: Option<&str>) -> Result<Connected> {

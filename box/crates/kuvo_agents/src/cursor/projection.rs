@@ -267,7 +267,7 @@ impl Projection {
                 model_id,
                 now_ms,
             );
-            if exited {
+            if exited && te.kind != kuvo_store::plan_refusal::KIND {
                 Outcome::AgentExited(Some(te))
             } else {
                 Outcome::Failed(te)
@@ -302,6 +302,10 @@ fn parse_usage(u: &Value) -> Usage {
 
 pub fn classify_error(message: String, err: &Value, model_id: &str, now_ms: u64) -> TurnError {
     let status = err["status"].as_u64().and_then(|s| u16::try_from(s).ok());
+    let code = err["code"].as_str().or_else(|| err["name"].as_str());
+    if let Some(error) = TurnError::billing(code, status, &message) {
+        return error;
+    }
     if let Some(limit) = limit_of(&message, err, now_ms) {
         return TurnError {
             kind: "limit".into(),

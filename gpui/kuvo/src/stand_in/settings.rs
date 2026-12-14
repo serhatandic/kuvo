@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 
 pub mod agents;
-pub mod mcp;
 mod pages;
 pub mod tabs;
 pub use pages::DIAGNOSTICS;
@@ -85,24 +84,16 @@ pub struct Settings {
     pub caps: Option<Caps>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Keeps them as an older box does, on its Conversations page.
-    pub activity_older: bool,
     /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
     pub rented: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// A box from before the note (Kuvo Code beta.60): it says neither `noteDue` nor the note.
-    pub analytics_before_note: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
-    /// Its MCP servers (`kuvo/settings/mcp`), listed once it's on.
-    pub mcp: mcp::Mcp,
     /// Its Agents section (`kuvo/settings/agents`), listed once it's on.
     pub agent_settings: agents::Agents,
     /// Its Vault (`kuvo/settings/vault`), listed once it's on.
@@ -204,6 +195,13 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         trees: Some(Ok(storage::Trees { trees, ready: true })),
         archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
         logs: 47_000_000,
+        downloads: Some(Ok(storage::Downloads {
+            bytes: 42_000_000,
+            count: 2,
+            revision: "verified".into(),
+            deleted: None,
+            other: Some(12_000_000),
+        })),
         library_limit: 5 * 1024 * 1024 * 1024,
     });
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
@@ -348,14 +346,11 @@ impl Default for Settings {
             usage_groups: Vec::new(),
             caps: None,
             activity_card: BTreeMap::new(),
-            activity_older: false,
             rented: false,
             analytics_off: false,
             analytics_unnoted: false,
-            analytics_before_note: false,
             pages_down: false,
             computer: Computer::default(),
-            mcp: mcp::Mcp::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),
         }
@@ -372,11 +367,6 @@ impl Settings {
         let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "noteDue": !self.analytics_off && self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl", "list": "https://kuvo.run/privacy#usage-data", "note": { "title": "Anonymous usage data", "words": "Kuvo shares anonymous usage counts, never your prompts, code or files.", "more": "Learn more →", "keepOn": "Keep On", "turnOff": "Turn Off", "closesAfterMs": 120_000 } });
         if self.analytics_unnoted {
             said["why"] = json!("notShown");
-        }
-        if self.analytics_before_note {
-            for field in ["noteDue", "list", "note"] {
-                said.as_object_mut().expect("an object").remove(field);
-            }
         }
         said
     }

@@ -40,7 +40,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<ConversationView>, &mut VisualTestCo
 /// The conversation's queue with one message of yours handed to the agent's next step, as its box
 /// lists it.
 fn handed(item: serde_json::Value, view: &Entity<ConversationView>, cx: &mut VisualTestContext) {
-    let queue: Queue = serde_json::from_value(json!({ "paused": false, "held": [], "items": [item] })).unwrap();
+    let queue: Queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "held": [], "items": [item] })).unwrap();
     view.update(cx, |view, cx| view.take_queue(queue, cx));
     cx.run_until_parked();
 }
@@ -63,6 +63,11 @@ fn a_handed_messages_pictures_show_as_pictures_not_as_names(cx: &mut TestAppCont
     handed(json!({
         "id": "msg_handed", "words": "[Image 1] scrolling over the composer scrolls the chat; notes in notes.md",
         "files": [picture, "notes.md"], "from": null, "on": "engine", "delivery": "steer", "held": false,
+        "shownIn": "conversation",
+        "attachments": [
+            { "name": picture, "kind": "picture", "kindLabel": "PNG", "file": 0 },
+            { "name": "notes.md", "kind": "markdown", "kindLabel": "Markdown", "file": 1 },
+        ],
         "attached": [
             { "uri": "file:///box/attachments/ses_signup/Pasted%20Image%202026-11-29%20at%2010.28.42.png", "name": picture },
             { "uri": "file:///box/attachments/ses_signup/notes.md", "name": "notes.md" },

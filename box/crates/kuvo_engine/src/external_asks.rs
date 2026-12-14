@@ -4,6 +4,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use kuvo_protocol::routes::types::{
     GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard,
+    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemBrowser as SignInCard,
     GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard,
 };
 use kuvo_server::{DispatchRequest, Refusal};
@@ -16,12 +17,14 @@ pub enum ExternalCard {
     Vault(VaultCard),
     Reset(PermissionCard),
     Browser(PermissionCard),
+    SignIn(SignInCard),
 }
 
 impl ExternalCard {
     pub(crate) fn id(&self) -> &str {
         match self {
             Self::Vault(card) => &card.id,
+            Self::SignIn(card) => &card.id,
             Self::Reset(card) | Self::Browser(card) => &card.id,
         }
     }
@@ -29,6 +32,7 @@ impl ExternalCard {
     pub(crate) fn session(&self) -> &str {
         match self {
             Self::Vault(card) => &card.session,
+            Self::SignIn(card) => &card.session,
             Self::Reset(card) | Self::Browser(card) => &card.session,
         }
     }
@@ -36,6 +40,7 @@ impl ExternalCard {
     pub(crate) fn encode(&self) -> serde_json::Value {
         match self {
             Self::Vault(card) => serde_json::json!(card),
+            Self::SignIn(card) => serde_json::json!(card),
             Self::Reset(card) | Self::Browser(card) => serde_json::json!(card),
         }
     }
@@ -73,6 +78,7 @@ pub struct ExternalReply<'a> {
     pub session: &'a str,
     pub id: &'a str,
     pub decision: ExternalDecision,
+    pub sign_in: Option<&'a serde_json::Value>,
     pub item: Option<&'a str>,
     pub request: &'a DispatchRequest,
     pub cancel: &'a CancellationToken,

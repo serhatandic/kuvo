@@ -32,15 +32,16 @@ test("which conversations have a run under way: one while its turn runs, not onc
     codex.seed("ses_active");
     codex.seed("ses_resting");
   }, async (codex, ask) => {
-    await codex.prompt("ses_active", "keep working");
+    const turn = "msg_active_turn";
+    await codex.prompt("ses_active", "keep working", { id: turn });
     const busy = await until(async () => {
       const answer = await ask("GET", "kuvo/agents/api/session/active");
       assert.equal(answer.status, 200, answer.text);
       return answer.json.data.ses_active && answer.json;
     }, "Its run was never said to be under way.");
-    assert.deepEqual(busy, { data: { ses_active: { type: "busy" } } });
+    assert.deepEqual(busy, { data: { ses_active: { type: "busy", turn } } });
     const switching = await ask("GET", "kuvo/agents/api/session/active?release-switch=1");
-    assert.deepEqual(switching.json, { data: { ses_active: { type: "busy" } }, engineTurns: [] });
+    assert.deepEqual(switching.json, { data: { ses_active: { type: "busy", turn } }, engineTurns: [] });
     codex.go("turn-go");
     await codex.idles("ses_active");
     await until(async () => {
@@ -502,7 +503,18 @@ test("an earlier maker can carry on by itself without claiming messages it never
   codex.script("For Codex",[["item/completed",{item:{type:"agentMessage",id:"other-part",text:"Codex did the intervening part."}}]]);
   await codex.start();await codex.prompt(id,"For Grok");await codex.idles(id,1);
   const choose=async(providerID,model)=>{const r=await request(codex.listener,"POST",codex.route(id)+"/model",{model:{providerID,id:model}},headers);assert.equal(r.status,200,r.text);};
-  await choose(provider,"gpt-test");await codex.prompt(id,"For Codex");await codex.idles(id,2);
+  await choose(provider,"gpt-test");
+  await codex.prompt(id,"For Codex",{id:"msg_intervening"});
+  const intervening=await codex.idles(id,2);
+  assert.equal(intervening.findLast(row=>row.type==="user").id,"msg_intervening");
+  assert.equal(intervening.at(-1).outcome,"succeeded");
+  // The idle row is saved before the session releases the turn. While Codex still
+  // owns it, the session must decline a turn started by a different agent.
+  await until(async()=>{
+   const active=await request(codex.listener,"GET","kuvo/agents/api/session/active",undefined,headers);
+   assert.equal(active.status,200,active.text);
+   return !Object.hasOwn(active.json.data,id);
+  },"Codex never released the conversation.");
   grok.go("own-after-other");const own=await codex.idles(id,3);assert.equal(own.at(-1).outcome,"succeeded");assert.match(texts(own).join(""),/A background task finished/);assert.equal(codex.saved(id).model.providerID,provider);
   await choose(providers.grok,"acp-test");grok.script("Back to Grok",[words("Grok did the last part.")]);await codex.prompt(id,"Back to Grok");const final=await codex.idles(id,4);
   assert.equal(final.at(-1).outcome,"succeeded");const sent=grok.prompts().at(-1);assert.match(sent,/For Codex/);assert.match(sent,/Codex did the intervening part/);assert.match(sent,/Back to Grok/);assert.doesNotMatch(sent,/For Grok\n/);

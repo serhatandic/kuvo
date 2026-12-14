@@ -53,14 +53,11 @@ pub struct Queue {
     /// lane as it's drawn: it names a sub-item's parent alone.
     pub older: bool,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// It's a box from before it counted each label's open items and the whole queue's, and
-    /// narrowed a view by status: it says none of those counts and lists every status.
-    pub before_open_counts: bool,
-    /// A beta.57 answer with a pre-migration computer whose summary left rows out.
-    pub old_peer_untold: usize,
+    /// It predates the separate count of open items without a label.
+    pub before_no_label: bool,
     /// It words its lists and keeps the rail's count (#5622): what a list says when it lists
     /// nothing, and the count until the Work Queue's opened (`POST kuvo/work-queue/seen`).
-    pub says: Option<(String, usize)>,
+    pub says: (String, usize),
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -391,11 +388,7 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        let mut features = vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", kuvo_box::work_queue::NOTES_EDIT];
-        if self.says.is_some() {
-            features.push("work-queue.badge");
-        }
-        features
+        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit"]
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -438,9 +431,7 @@ impl Queue {
                     let (status, rows) = pair.split_once(':')?;
                     Some((status.to_owned(), rows.parse().ok()?))
                 }).collect()).unwrap_or_default();
-                // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-                // (A box from before the statuses narrowed a view doesn't take them.)
-                let statuses = list("statuses").filter(|_| !self.older && !self.before_open_counts);
+                let statuses = list("statuses");
                 let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), statuses, rows, further };
                 (200, self.view(words.as_deref(), &filters, now))
             }
@@ -455,13 +446,10 @@ impl Queue {
             ("PATCH", ["items", id]) => self.change(id, body, now),
             ("POST", ["items", id, "restore"]) => self.restore(id, now),
             ("DELETE", ["items", id]) => self.delete(id, now),
-            ("POST", ["seen"]) => match &mut self.says {
-                Some((_, badge)) => {
-                    *badge = 0;
-                    (200, json!({ "badge": 0 }))
-                }
-                None => (404, json!({ "message": "Not found." })),
-            },
+            ("POST", ["seen"]) => {
+                self.says.1 = 0;
+                (200, json!({ "badge": 0 }))
+            }
             ("GET", ["preferences"]) => (200, self.preferences()),
             ("PATCH", ["preferences"]) => {
                 let (visible, using) = (body.get("visible").and_then(Value::as_bool), body.get("useWorkQueue").and_then(Value::as_bool));
@@ -591,21 +579,19 @@ impl Queue {
             counts["lanes"] = lanes;
         }
         // The whole queue's open items and each label's, whatever narrows the view; the chips'.
-        if !self.older && !self.before_open_counts {
-            let open: Vec<&Value> = self.items.iter().filter(|item| is_open(item)).collect();
-            let labels_open: serde_json::Map<String, Value> = self.labels.iter().filter_map(|label| label["id"].as_str()).map(|id| {
-                (id.to_owned(), json!(open.iter().filter(|item| item["labels"].as_array().is_some_and(|labels| labels.iter().any(|each| each == id))).count()))
-            }).collect();
-            if self.old_peer_untold == 0 {
-                counts["labels_open"] = labels_open.into();
-                counts["open_total"] = json!(open.len());
-                counts["no_label_open"] = json!(open.iter().filter(|item| item["labels"].as_array().is_none_or(Vec::is_empty)).count());
-            }
-            counts["open_matching"] = json!(open_matching);
-            counts["selected_statuses"] = counts["statuses"].clone();
-            counts["statuses"] = chips.into();
+        let open: Vec<&Value> = self.items.iter().filter(|item| is_open(item)).collect();
+        let labels_open: serde_json::Map<String, Value> = self.labels.iter().filter_map(|label| label["id"].as_str()).map(|id| {
+            (id.to_owned(), json!(open.iter().filter(|item| item["labels"].as_array().is_some_and(|labels| labels.iter().any(|each| each == id))).count()))
+        }).collect();
+        counts["labels_open"] = labels_open.into();
+        counts["open_total"] = json!(open.len());
+        if !self.before_no_label {
+            counts["no_label_open"] = json!(open.iter().filter(|item| item["labels"].as_array().is_none_or(Vec::is_empty)).count());
         }
-        let mut computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
+        counts["open_matching"] = json!(open_matching);
+        counts["selected_statuses"] = counts["statuses"].clone();
+        counts["statuses"] = chips.into();
+        let computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
             json!([
                 { "key": DEVBOX.0, "name": DEVBOX.1, "kind": DEVBOX.2, "id": "devbox", "at": now - 2.0 * MINUTE },
                 { "key": STUDIO.0, "name": STUDIO.1, "kind": STUDIO.2, "at": now - 3.0 * HOUR, "away": now - 2.0 * HOUR },
@@ -615,11 +601,6 @@ impl Queue {
         } else {
             json!([])
         };
-        if let Some(old) = computers.as_array_mut().into_iter().flatten().find(|computer| computer["key"] == OLD.0) {
-            if self.old_peer_untold > 0 {
-                old["untold"] = json!(self.old_peer_untold);
-            }
-        }
         // Each status as far down as asked, and how many more it has.
         let mut more = serde_json::Map::new();
         if let Some(rows) = filters.rows {
@@ -664,10 +645,9 @@ impl Queue {
             let all = || self.items.iter().chain(&self.removed);
             view["ownerFilters"] = OWNER_FILTERS.iter().filter(|filter| all().any(|item| is_whose(item, filter))).map(|(kind, id, name, _)| json!({ "kind": kind, "id": id, "name": name })).collect();
         }
-        if let Some((empty, badge)) = &self.says {
-            view["empty"] = json!(empty);
-            view["counts"]["badge"] = json!(badge);
-        }
+        let (empty, badge) = &self.says;
+        view["empty"] = json!(if empty.is_empty() { "Nothing matches." } else { empty });
+        view["counts"]["badge"] = json!(badge);
         if !more.is_empty() {
             view["more"] = more.into();
         }
@@ -1315,6 +1295,50 @@ fn summary(item: &Value, today: &str) -> Value {
     said
 }
 
+/// The sample queue's history, including comments by id in the order they were posted.
+fn activity(item: &Value) -> Vec<Value> {
+    let mut entries = Vec::new();
+    let happened = |stamp: &Value, action: &str| {
+        let who = if stamp["by"]["user"] == true { "You" } else { stamp["by"]["name"].as_str().unwrap_or("Someone") };
+        json!({ "at": stamp["at"], "words": format!("{who} {action}") })
+    };
+    if item["created"]["at"].is_number() {
+        entries.push(happened(&item["created"], "created it"));
+    }
+    for event in item["events"].as_array().into_iter().flatten() {
+        let values = &event["values"];
+        let words = match event["kind"].as_str() {
+            Some("edited") => match event["fields"][0].as_str() {
+                Some("title") => "renamed it".into(),
+                Some("body") => "changed the description".into(),
+                Some("priority") if values["priority"].is_string() => {
+                    let choices = priorities();
+                    let Some(choice) = choices.as_array().unwrap().iter().find(|p| p["id"] == values["priority"]) else { continue };
+                    format!("set priority to {}", choice["name"].as_str().unwrap())
+                }
+                Some("assignee") if values["assignee"]["name"].is_string() => format!("assigned it to {}", values["assignee"]["name"].as_str().unwrap()),
+                _ => "edited it".into(),
+            },
+            Some("note-edited") => "edited a comment".into(),
+            Some("note-deleted") => "deleted a comment".into(),
+            Some("done") => "marked it Done".into(),
+            Some("moved") => "moved it".into(),
+            _ => continue,
+        };
+        entries.push(happened(event, &words));
+    }
+    let notes = item["notes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for note in notes {
+        if note["replyTo"].is_number() && notes.iter().any(|parent| parent["at"] == note["replyTo"] && parent["replyTo"].is_null()) {
+            continue;
+        }
+        let replies: Vec<_> = notes.iter().filter(|reply| reply["replyTo"] == note["at"]).map(|reply| &reply["id"]).collect();
+        entries.push(json!({ "at": note["at"], "note": note["id"], "replies": replies }));
+    }
+    entries.sort_by(|a, b| a["at"].as_f64().unwrap_or_default().total_cmp(&b["at"].as_f64().unwrap_or_default()));
+    entries
+}
+
 /// An item whole. One on a computer that answers is read there (`told: false`); one on a computer
 /// that's away is as it last told it, without what only it keeps.
 fn whole(item: &Value, today: &str) -> Value {
@@ -1330,6 +1354,12 @@ fn whole(item: &Value, today: &str) -> Value {
     }
     for field in ["body", "notes", "events", "files", "links", "handed"] {
         said[field] = if away { if field == "body" { json!("") } else { json!([]) } } else { item[field].clone() };
+    }
+    if !away && item.get("activity").is_none() {
+        said["activity"] = json!(activity(&said));
+        if said["can"]["close"] == true && said["status"] != "done" && item.get("finish").is_none() {
+            said["finish"] = json!({ "status": "done", "title": "Mark Done" });
+        }
     }
     said
 }

@@ -58,9 +58,6 @@ pub struct FirstRun {
     /// that it can't say now (`503`).
     pub ready_says: Option<bool>,
     pub ready_fails: bool,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// It says no welcome rows, as a box before #5629.
-    pub no_welcome: bool,
     /// The models that need no account are offered too.
     pub free: bool,
     /// No account's model runs: only the free ones are offered.
@@ -75,7 +72,7 @@ pub struct FirstRun {
 
 impl Default for FirstRun {
     fn default() -> FirstRun {
-        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, no_welcome: false, free: false, only_free: false, no_folders: false, folders_fail: false, made_folders: Vec::new() }
+        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, free: false, only_free: false, no_folders: false, folders_fail: false, made_folders: Vec::new() }
     }
 }
 

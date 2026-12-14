@@ -38,6 +38,8 @@ const RETIRED_ACTIVITY: &str = "activity";
 
 /// The file's key for whether the first Quit's note was seen.
 const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
+/// The card at the sidebar's foot offering computers from Kuvo, put away for good with ×.
+const OFFER_CLOSED: &str = "offerClosed";
 const WENT_BACK_SEEN: &str = "wentBackSeen";
 
 /// Light, dark, or as the system is (following it as it changes), as picked in Appearance. Each
@@ -393,8 +395,6 @@ pub struct ReadAt {
 /// All of your settings, a field a page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Yours {
-    pub queue_opened_count: std::collections::BTreeMap<String, usize>,
-    pub queue_last_opened: std::collections::BTreeMap<String, f64>,
     pub appearance: Appearance,
     pub general: General,
     pub panel: Panel,
@@ -404,6 +404,8 @@ pub struct Yours {
     pub privacy: Privacy,
     /// The first Quit's note was seen on this device (`quit_note`).
     pub quit_note_seen: bool,
+    /// The card offering computers from Kuvo at the sidebar's foot was closed (×).
+    pub offer_closed: bool,
     /// The version whose card, that it didn't open, was closed.
     pub went_back_seen: Option<String>,
     /// First run completed on this desktop device.
@@ -434,9 +436,9 @@ pub enum Change {
     /// Notifications while Kuvo is in front too, or not.
     InFront(bool),
     QuitNoteSeen,
+    OfferClosed,
     WentBackSeen(String),
     Welcomed,
-    QueueOpened(String, f64, usize),
 }
 
 /// A move of the window's, kept in [`Place`].
@@ -498,9 +500,9 @@ impl Change {
                 notifications.in_front = Some(notifications.in_front());
             }
             Change::InFront(on) => yours.notifications.in_front = Some(on),
-            Change::QueueOpened(computer, at, count) => { yours.queue_opened_count.insert(computer.clone(), count); yours.queue_last_opened.insert(computer, at); }
             Change::Welcomed => yours.welcomed = true,
             Change::QuitNoteSeen => yours.quit_note_seen = true,
+            Change::OfferClosed => yours.offer_closed = true,
             Change::WentBackSeen(version) => yours.went_back_seen = Some(version),
         }
     }
@@ -535,7 +537,7 @@ impl Store {
         let file = file.unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), queue_opened_count: page(&value, "queueOpenedCount"), queue_last_opened: page(&value, "queueLastOpened"), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen, went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
         let place: Place = page(&value, "place");
         Store { path, now, place: place.into(), file: file.into(), problem: None.into() }
     }
@@ -597,8 +599,6 @@ impl Store {
         // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
         // (The Activity card's pin, from before it floated over the conversation, is gone.)
         file.remove(RETIRED_ACTIVITY);
-        file.insert("queueOpenedCount".into(), serde_json::to_value(&self.now.queue_opened_count).unwrap());
-        file.insert("queueLastOpened".into(), serde_json::to_value(&self.now.queue_last_opened).unwrap());
         file.insert("place".into(), serde_json::to_value(&*self.place.borrow()).unwrap());
         if let Some(width) = self.now.sidebar_width {
             file.insert("sidebarWidth".into(), Value::from(width));
@@ -608,6 +608,9 @@ impl Store {
         }
         if self.now.quit_note_seen {
             file.insert(QUIT_NOTE_SEEN.into(), Value::Bool(true));
+        }
+        if self.now.offer_closed {
+            file.insert(OFFER_CLOSED.into(), Value::Bool(true));
         }
         if let Some(version) = &self.now.went_back_seen {
             file.insert(WENT_BACK_SEEN.into(), Value::from(version.as_str()));
@@ -915,66 +918,4 @@ mod tests {
         assert!(store.problem().is_some());
         assert!(!store.now().notifications.sound);
     }
-}
-
-/// The newest local item stamp is a cutoff in the queue computer's clock, not this Mac's.
-pub fn queue_watermark(items: &[kuvo_box::work_queue::Item], needs_you: Option<&[i64]>) -> f64 {
-    let listed = items.iter().filter(|item| item.computer.is_none()).map(|item| item.updated.at).fold(0.0, f64::max);
-    needs_you.into_iter().flatten().map(|at| *at as f64).fold(listed, f64::max)
-}
-
-/// No status-entry stamp is supplied by the box; updated is the closest available time. Counted
-/// from every Needs you item the box has (`needs_you`, its counts) where it says them, else from the
-/// items listed.
-pub fn queue_badge(items: &[kuvo_box::work_queue::Item], needs_you: Option<&[i64]>, opened: Option<f64>) -> usize {
-    if let Some(all) = needs_you {
-        return all.iter().filter(|at| opened.is_none_or(|opened| **at as f64 > opened)).count();
-    }
-    items.iter().filter(|item| item.computer.is_none() && item.status == "needs-you" && opened.is_none_or(|at| item.updated.at > at)).count()
-}
-
-#[cfg(test)]
-mod queue_badge_tests {
-    use super::*;
-
-    #[test]
-    fn opening_clears_only_the_badge_and_persists_per_computer() {
-        let path = std::env::temp_dir().join(format!("kuvo-queue-opened-{}.json", std::process::id()));
-        let mut store = Store::read(Some(path.clone()));
-        let mut items: Vec<kuvo_box::work_queue::Item> = serde_json::from_value(serde_json::json!([
-            {"id":"a", "status":"needs-you", "updated":{"at":10}},
-            {"id":"b", "status":"needs-you", "updated":{"at":20}}
-        ])).unwrap();
-        assert_eq!(queue_watermark(&items, None), 20.);
-        assert_eq!(queue_watermark(&[], None), 0.);
-        let before = items.clone();
-        assert_eq!(queue_badge(&items, None, None), 2);
-        store.change(Change::QueueOpened("one".into(), queue_watermark(&items, None), queue_badge(&items, None, None)));
-        let restarted = Store::read(Some(path.clone()));
-        let opened = restarted.now().queue_last_opened.get("one").copied();
-        assert_eq!(queue_badge(&items, None, opened), 0);
-        assert_eq!(items, before);
-        assert_eq!(queue_badge(&items, None, restarted.now().queue_last_opened.get("two").copied()), 2);
-        items[0].updated.at = 21.;
-        assert_eq!(queue_badge(&items, None, opened), 1);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    /// Past the 100 a lane lists, the badge counts every Needs you item the box has (#5340).
-    #[test]
-    fn the_badge_counts_every_needs_you_item_the_box_counted_not_only_those_listed() {
-        let listed: Vec<kuvo_box::work_queue::Item> = serde_json::from_value(serde_json::json!(
-            (0..100).map(|at| serde_json::json!({"id":format!("i{at}"),"status":"needs-you","updated":{"at":at}})).collect::<Vec<_>>()
-        )).unwrap();
-        let all: Vec<i64> = (0..250).collect();
-        assert_eq!(queue_badge(&listed, None, None), 100);
-        assert_eq!(queue_badge(&listed, Some(&all), None), 250);
-        assert_eq!(queue_watermark(&listed, Some(&all)), 249.);
-        assert_eq!(queue_badge(&listed, Some(&all), Some(199.)), 50);
-    }
-}
-
-/// Before item stamps arrive, only the increase since opening is known.
-pub fn queue_count_badge(waiting: usize, opened_count: Option<usize>) -> usize {
-    waiting.saturating_sub(opened_count.unwrap_or(0))
 }

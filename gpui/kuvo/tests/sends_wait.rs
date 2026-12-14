@@ -76,7 +76,6 @@ fn none_failed(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> b
 fn five_messages_written_while_its_computer_drops_every_request_all_go_once_in_order(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let remote = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, composer) = open_session(&workspace, cx);

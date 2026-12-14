@@ -3,7 +3,7 @@
     "question": "How do I add a new machine?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "Add a Computer…"
     ],
     "platforms": [
@@ -16,7 +16,7 @@
     "question": "Where do I type the SSH host for a new computer?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "Add a Computer…",
       "SSH host"
     ],
@@ -30,7 +30,7 @@
     "question": "Where do I click Add Computer after typing the SSH host?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "Add a Computer…",
       "Add Computer"
     ],
@@ -883,7 +883,7 @@
     "question": "How do I make another computer the main computer?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Make Main"
     ],
@@ -897,7 +897,7 @@
     "question": "How do I hand over the main computer after choosing another one?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Make Main",
       "Hand Over Main Computer"
@@ -912,7 +912,7 @@
     "question": "Where do I remove a computer from my setup?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Unlink…"
     ],
@@ -926,7 +926,7 @@
     "question": "Where is the Remove button on a computer in an older setup?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Remove…"
     ],
@@ -940,7 +940,7 @@
     "question": "How can I unlink a computer from my setup?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Unlink…"
     ],
@@ -954,7 +954,7 @@
     "question": "Where is Wipe This Computer after selecting my last computer?",
     "path": [
       "Sidebar",
-      "Computers",
+      "Settings",
       "{computer}",
       "Wipe…",
       "Wipe This Computer"

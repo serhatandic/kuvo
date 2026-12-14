@@ -1,4 +1,4 @@
-//! The rail's areas: the big switches (Sessions, Bots, Work Queue, Library, Marketplace, Computers,
+//! The rail's areas: the big switches (Sessions, Bots, Work Queue, Library, Marketplace, Insights,
 //! Settings), each with
 //! its own sidebar beside the rail and its own main view. ⌃1 to ⌃5 switch between them (⌘1 to ⌘8
 //! are the tabs' keys, as on the Mac).
@@ -24,7 +24,6 @@ pub enum Area {
     Sessions,
     Bots,
     Queue,
-    Computers,
     Settings,
     Insights,
     Library,
@@ -32,14 +31,13 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Area; 8] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights, Area::Settings];
+    pub const ALL: [Area; 7] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Insights, Area::Settings];
 
     pub fn name(self) -> &'static str {
         match self {
             Area::Sessions => "Sessions",
             Area::Bots => "Bots",
             Area::Queue => "Work Queue",
-            Area::Computers => "Computers",
             Area::Settings => "Settings",
             Area::Insights => "Insights",
             Area::Library => "Library",
@@ -52,7 +50,6 @@ impl Area {
             Area::Sessions => IconName::Message,
             Area::Bots => IconName::Bots,
             Area::Queue => IconName::Queue,
-            Area::Computers => IconName::Computer,
             Area::Settings => IconName::Settings,
             Area::Insights => IconName::Chart,
             Area::Library => IconName::Library,
@@ -66,7 +63,6 @@ impl Area {
             Area::Sessions => IconName::MessageFilled,
             Area::Bots => IconName::BotsFilled,
             Area::Queue => IconName::QueueFilled,
-            Area::Computers => IconName::ComputerFilled,
             Area::Settings => IconName::SettingsFilled,
             Area::Insights => IconName::ChartFilled,
             Area::Library => IconName::LibraryFilled,
@@ -80,7 +76,6 @@ impl Area {
             Area::Sessions => "⌃2",
             Area::Bots => "⌃1",
             Area::Queue => "⌃3",
-            Area::Computers => "⌃4",
             Area::Settings => "⌃5",
             Area::Insights => "⌃6",
             Area::Library => "⌃7",
@@ -89,7 +84,7 @@ impl Area {
     }
 
     /// The areas the rail may hide, in its order (Settings always shows: it's where they come back).
-    pub const HIDEABLE: [Area; 7] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights];
+    pub const HIDEABLE: [Area; 6] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Insights];
 
     /// What its sidebar's search says before anything's typed.
     pub fn slug(self) -> &'static str {
@@ -97,7 +92,6 @@ impl Area {
             Area::Sessions => "sessions",
             Area::Bots => "bots",
             Area::Queue => "queue",
-            Area::Computers => "computers",
             Area::Settings => "settings",
             Area::Insights => "insights",
             Area::Library => "library",
@@ -117,6 +111,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-1", ShowBots, workspace),
         KeyBinding::new("ctrl-2", ShowSessions, workspace),
         KeyBinding::new("ctrl-3", ShowQueue, workspace),
+        // (Your computers are in Settings: ⌃4 opens this computer's Overview there.)
         KeyBinding::new("ctrl-4", ShowComputers, workspace),
         KeyBinding::new("ctrl-5", ShowSettings, workspace),
         KeyBinding::new("ctrl-6", ShowUsage, workspace),

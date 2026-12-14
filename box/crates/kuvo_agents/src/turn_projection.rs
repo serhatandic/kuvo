@@ -901,7 +901,7 @@ impl Projection {
                 }
                 let id = self.id();
                 let at = saved_time(self.prior.get(&id), "created");
-                rows.push(idle(id, at, result));
+                rows.push(idle(id, at, result, &self.model));
                 rows
             }
             TurnEvent::Context { .. }
@@ -1560,7 +1560,7 @@ fn outputs(content: Vec<ToolOutput>) -> Vec<Value> {
         .collect()
 }
 
-fn idle(id: String, at: u64, result: &TurnResult) -> Value {
+fn idle(id: String, at: u64, result: &TurnResult, ran_on: &ModelRef) -> Value {
     let (outcome, error) = match &result.outcome {
         Outcome::Succeeded => ("succeeded", None),
         Outcome::Failed(error) => ("failed", Some(error)),
@@ -1571,6 +1571,11 @@ fn idle(id: String, at: u64, result: &TurnResult) -> Value {
     let mut row = json!({"type":"idle","id":id,"outcome":outcome,"time":{"created":at}});
     if let Some(error) = error {
         row["error"] = reason(error);
+        // The failure may precede the first step. Keep the account it ran on
+        // here, even after the conversation's model has changed.
+        if error.kind == kuvo_store::plan_refusal::KIND {
+            row["error"]["model"] = model(ran_on);
+        }
     }
     if matches!(result.outcome, Outcome::AgentExited(_)) {
         row["reason"] = json!("agent-exit");
@@ -1975,6 +1980,26 @@ mod tests {
         turn(&store, child, &input("msg_task"), "The tests are fine.", vec![], true).await;
         let agent: Value = serde_json::from_slice(&std::fs::read(home.path().join(child).join("agent.json")).unwrap_or_default()).unwrap_or(Value::Null);
         assert!(agent.pointer(&format!("/threads/{}/seen", crate::accounts::Provider::slot(&claude))).is_none(), "{agent}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_before_any_step_keeps_the_account_on_each_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        for (id, model) in [("turn_first", "default"), ("turn_next", "opus")] {
+            let mut input = input(id);
+            input.model.id = model.into();
+            let mut projection = Projection::start(store.clone(), "ses_bot".into(), "build".into(), &input, None, None).await.unwrap();
+            let rows = projection.rows(&TurnEvent::Finished(TurnResult {
+                outcome: Outcome::Failed(TurnError::billing(Some("billing_error"), None, "").unwrap()),
+                took_prompt: true,
+                missed: vec![],
+            }));
+            let end = rows.last().unwrap();
+            assert_eq!(end["error"]["type"], "provider.billing");
+            assert_eq!(end["error"]["model"]["providerID"], input.model.provider);
+            assert_eq!(end["error"]["model"]["id"], model);
+        }
     }
 
     fn input(id: &str) -> TurnInput {

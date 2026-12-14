@@ -6,8 +6,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { BoatClient, BoatError, type BoatConfig } from "../src/boat.ts";
-import { parseBoat, parseConfig } from "../src/config.ts";
+import { BoatClient, BoatError, BoatProvider, parseBoat as parseBoatOnly, type BoatConfig } from "../src/boat.ts";
+import { parseConfig, parseRentals } from "../src/config.ts";
+import { ProviderError } from "../src/providers.ts";
 import { FakeBoat } from "./fake-boat.ts";
 import { testEnv } from "./http.ts";
 
@@ -16,26 +17,30 @@ const LIVE = {
   BOAT_API_BASE: "https://boat.dev/api/v1",
   BOAT_API_KEY: "boat_placeholder_not_a_real_key_000",
   BOAT_TEMPLATE: "kuvo-rental",
-  BOAT_NETWORK_ALLOW: "sandbox-broker.kuvo.run,link.kuvo.run,github.com,*.githubusercontent.com",
   BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run",
   BOAT_BROKER_SECRET: "broker-secret-0123456789abcdefghijkl",
   BOAT_RELAY_WAKE_SECRET: "relay-wake-secret-0123456789abcdefgh",
   BOAT_EXPORT_HOSTS: "chunks.example-storage.com",
 };
 const ACCOUNT = { signinSecret: "test-signin-secret-0123456789abcdef0123", adminKey: "test-admin-key-0123456789abcdef01234567", publicBaseUrl: new URL("https://api.kuvo.run") };
+/** The rentals settings as the service reads them, with boat's own under `boat`. */
+function parseBoat(env: Record<string, string | undefined>, account = ACCOUNT) {
+  const { rentals, problem } = parseRentals(env, account);
+  return { problem, rentals, boat: (rentals?.providers.find((p) => p.adapter.id === "boat")?.config ?? null) as BoatConfig | null };
+}
 
 describe("rental settings", () => {
   it("a stray BOAT_* setting turns rentals off with one line, never the service", () => {
     const config = parseConfig(testEnv({ BOAT_API_KEY: "boat_stray_key_left_in_the_env_000" }));
-    assert.equal(config.boat, null);
-    assert.match(config.boatProblem ?? "", /^Rentals are off: /);
-    assert.doesNotMatch(config.boatProblem!, /boat_stray_key/, "the line names settings, never their values' secrets");
+    assert.equal(config.rentals, null);
+    assert.match(config.rentalsProblem ?? "", /^Rentals are off: /);
+    assert.doesNotMatch(config.rentalsProblem!, /boat_stray_key/, "the line names settings, never their values' secrets");
   });
 
   it("nothing set: rentals off and nothing to say", () => {
     const config = parseConfig(testEnv());
-    assert.equal(config.boat, null);
-    assert.equal(config.boatProblem, null);
+    assert.equal(config.rentals, null);
+    assert.equal(config.rentalsProblem, null);
   });
 
   it("a real boat needs every setting valid and BOAT_LIVE=1", () => {
@@ -51,9 +56,36 @@ describe("rental settings", () => {
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://api.kuvo.run" }, ACCOUNT).problem ?? "", /separate guest-only host/);
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run/v1" }, ACCOUNT).problem ?? "", /an origin/);
     assert.match(parseBoat({ ...LIVE, BOAT_RELAY_WAKE_SECRET: LIVE.BOAT_BROKER_SECRET }, ACCOUNT).problem ?? "", /must differ/);
-    assert.match(parseBoat({ ...LIVE, BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem ?? "", /broker's host/);
+    // Outbound is open: the old allowlist is ignored. Inbound only from boat unless BOAT_INBOUND=open.
+    assert.equal(parseBoat({ ...LIVE, BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
+    assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).boat, null, "the old allowlist alone turns nothing on");
+    assert.equal(parseBoat({ BOAT_NETWORK_ALLOW: "link.kuvo.run" }, ACCOUNT).problem, null);
+    assert.equal(on.boat?.inboundBoatOnly, true, "inbound only from boat unless a setting opens it");
+    assert.equal(parseBoat({ ...LIVE, BOAT_INBOUND: "boat-only" }, ACCOUNT).boat?.inboundBoatOnly, true);
+    assert.equal(parseBoat({ ...LIVE, BOAT_INBOUND: "open" }, ACCOUNT).boat?.inboundBoatOnly, false);
+    assert.match(parseBoat({ ...LIVE, BOAT_INBOUND: "public" }, ACCOUNT).problem ?? "", /BOAT_INBOUND/);
     // Without BOAT_EXPORT_HOSTS rentals run; exports are refused until it names boat's download host.
     assert.deepEqual(parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: undefined }, ACCOUNT).boat?.exportHosts, []);
+  });
+
+  it("the broker's own settings are read first, and boat's older names for them still work", () => {
+    const old = parseBoat(LIVE);
+    assert.equal(old.rentals?.brokerUrl.toString(), "https://sandbox-broker.kuvo.run/");
+    assert.equal(old.rentals?.brokerSecret, LIVE.BOAT_BROKER_SECRET);
+    assert.equal(old.rentals?.hostOnly, true);
+    const renamed = { ...LIVE, BOAT_BROKER_URL: undefined, BOAT_BROKER_SECRET: undefined, BOAT_RELAY_WAKE_SECRET: undefined,
+      RENTAL_BROKER_URL: "https://broker.kuvo.run", RENTAL_BROKER_SECRET: "rental-broker-secret-0123456789abcdef", RENTAL_RELAY_WAKE_SECRET: "rental-wake-secret-0123456789abcdefgh" };
+    const fresh = parseBoat(renamed);
+    assert.equal(fresh.problem, null);
+    assert.equal(fresh.rentals?.brokerUrl.hostname, "broker.kuvo.run");
+    assert.equal(fresh.rentals?.relayWakeSecret, renamed.RENTAL_RELAY_WAKE_SECRET);
+    // Both set: the new name wins.
+    assert.equal(parseBoat({ ...LIVE, RENTAL_BROKER_URL: "https://broker.kuvo.run" }).rentals?.brokerUrl.hostname, "broker.kuvo.run");
+    // A broker without any provider runs nothing.
+    const alone = parseBoat({ RENTAL_BROKER_URL: renamed.RENTAL_BROKER_URL, RENTAL_BROKER_SECRET: renamed.RENTAL_BROKER_SECRET, RENTAL_RELAY_WAKE_SECRET: renamed.RENTAL_RELAY_WAKE_SECRET });
+    assert.equal(alone.rentals, null);
+    assert.match(alone.problem ?? "", /^Rentals are off: /);
+    assert.equal(parseBoatOnly(LIVE).config?.live, true);
   });
 
   it("the service starts with a stray BOAT_* setting and says rentals are off", async () => {
@@ -89,7 +121,7 @@ describe("boat client", () => {
   before(async () => {
     await boat.start();
     const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, template: "kuvo-test",
-      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), allow: ["broker.test"], exportHosts: ["127.0.0.1"] };
+      inboundBoatOnly: true, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
   after(() => boat.stop());
@@ -101,6 +133,7 @@ describe("boat client", () => {
     assert.equal(create.headers["idempotency-key"], "sbx_one.1");
     assert.equal(create.body.from, "kuvo-test");
     assert.equal(create.body.ttlSeconds, 7200);
+    assert.deepEqual(create.body.network, { mode: "open", inbound: "boat-only" }, "open outbound (port 25 blocked by boat), inbound only from boat");
     assert.equal((await client.get(made.id)).state, "ready");
     await client.lease(made.id, 3600);
     assert.deepEqual(boat.calls.at(-1)!.body, { ttlSeconds: 3600 });
@@ -132,29 +165,50 @@ describe("boat client", () => {
     const error = await client.create("sbx_limited", "small", 60, "claim", "https://broker.test/", "sbx_limited.1").catch((e) => e);
     assert.ok(error instanceof BoatError);
     assert.deepEqual([error.status, error.code, error.retrySeconds], [429, "rate_limited", 17]);
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["boat_refused"]);
+    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
     assert.deepEqual(await client.alarms(), [], "said once");
     boat.failNext = { prefix: "/sandboxes", status: 402, code: "billing_required" };
     await client.create("sbx_broke", "small", 60, "claim", "https://broker.test/", "sbx_broke.1").catch(() => {});
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["boat_refused"]);
+    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
   });
 
   it("watches boat's limits: start windows, the wallet and a full machine count", async () => {
     boat.limits.starts.minute.used = 10;
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["boat_starts"]);
+    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["rate_limit"]);
     boat.limits.starts.unlimited = true;
     assert.deepEqual(await client.alarms(), []);
     boat.limits.starts.unlimited = false; boat.limits.starts.minute.used = 0;
     boat.limits.startWindowFull = true;
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["boat_refused"]);
+    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
     boat.limits.startWindowFull = false;
     boat.failNext = { prefix: "/limits", status: 503, code: "service_unavailable" };
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["boat_refused"]);
+    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
+  });
+
+  it("behind the seam, boat's states and errors read as every provider's", async () => {
+    const provider = new BoatProvider(client);
+    const made = await provider.provision({ rentalId: "sbx_seam", plan: "max", ttlSeconds: 600, claim: "claim", brokerUrl: "https://broker.test/", idempotencyKey: "sbx_seam.1" });
+    assert.equal(boat.calls.at(-1)!.body.type, "large", "a plan becomes boat's size here");
+    assert.equal(made.state, "provisioning");
+    assert.equal((await provider.inspect(made.id)).state, "running");
+    assert.equal((await provider.findByRental("sbx_seam"))?.id, made.id);
+    await provider.sleep(made.id);
+    assert.equal((await provider.inspect(made.id)).state, "stopped");
+    await provider.release(made.id, "expired");
+    assert.equal((await provider.inspect(made.id)).state, "gone");
+    boat.failNext = { prefix: "/sandboxes", status: 429, code: "rate_limited", retryAfter: 17 };
+    const limited = await provider.provision({ rentalId: "sbx_seam2", plan: "starter", ttlSeconds: 60, claim: "c", brokerUrl: "https://broker.test/", idempotencyKey: "k2" }).catch((e) => e);
+    assert.ok(limited instanceof ProviderError);
+    assert.deepEqual([limited.code, limited.retrySeconds, limited.createUncommitted], ["rate_limited", 17, false]);
+    boat.failNext = { prefix: "/sandboxes", status: 402, code: "billing_required" };
+    const broke = await provider.provision({ rentalId: "sbx_seam3", plan: "starter", ttlSeconds: 60, claim: "c", brokerUrl: "https://broker.test/", idempotencyKey: "k3" }).catch((e) => e);
+    assert.deepEqual([broke.code, broke.createUncommitted], ["billing_required", true], "nothing was made: the next try may use a fresh claim");
+    await client.alarms();
   });
 
   it("a transport failure is a retryable boat error that names nothing", async () => {
     const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, template: "kuvo-test",
-      brokerUrl: new URL("https://broker.test"), brokerSecret: "x".repeat(32), relayWakeSecret: "y".repeat(32), allow: ["broker.test"], exportHosts: [] };
+      inboundBoatOnly: false, exportHosts: [] };
     const error = await new BoatClient(config).get("bx_1").catch((e) => e);
     assert.ok(error instanceof BoatError);
     assert.equal(error.status, 0);

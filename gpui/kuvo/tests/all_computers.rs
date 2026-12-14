@@ -74,7 +74,7 @@ fn another_computers_sessions_show_under_its_project_and_open_through_that_compu
     // Its conversation was read on devbox, and nothing of it asked of this computer's box.
     assert!(!devbox.seen_at("GET", "api/session/ses_releases/message").is_empty(), "read where it runs: {:?} / here: {:?}", devbox.seen().iter().map(|s| s.path.clone()).collect::<Vec<_>>(), stand_in.seen()[before..].iter().map(|s| s.path.clone()).collect::<Vec<_>>());
     // (Through this computer's box, as its follow reads it: the box carries it from devbox.)
-    assert!(stand_in.seen()[before..].iter().filter(|seen| seen.path.contains("ses_releases")).all(|seen| seen.path.starts_with("kuvo/sessions/ses_releases/location") || seen.path.starts_with("kuvo/peer-session/key_devbox/ses_releases/")), "this computer's box only carries another's session");
+    assert!(stand_in.seen()[before..].iter().filter(|seen| seen.path.contains("ses_releases")).all(|seen| seen.path.starts_with("kuvo/sessions/ses_releases/location") || seen.path.starts_with("kuvo/peer-session/key_devbox/ses_releases/") || seen.path == "kuvo/sessions/ses_releases/delivery?computer=key_devbox"), "this computer's box only carries another's session");
 }
 
 #[gpui::test]
@@ -108,7 +108,6 @@ fn read_again(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestC
 fn an_away_computers_conversation_shows_its_last_messages_and_a_quiet_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = read_again(&workspace, "ses_releases", cx);

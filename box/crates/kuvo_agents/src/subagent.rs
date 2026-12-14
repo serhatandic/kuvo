@@ -789,6 +789,17 @@ impl ChildRules {
     }
 }
 impl crate::turn_sink::TurnPolicy for ChildRules {
+    fn recheck(
+        &self,
+        ask: &crate::session::PermissionAsk,
+        previous: usize,
+    ) -> crate::runtime::AdapterCall<'_, bool> {
+        let ask = ask.clone();
+        Box::pin(async move {
+            crate::turn_sink::TurnPolicy::recheck(&self.rules().await?, &ask, previous).await
+        })
+    }
+
     fn for_role(
         &self,
         rules: Vec<crate::permissions::Rule>,

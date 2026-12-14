@@ -662,7 +662,7 @@ impl Work {
                         .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
                         .filter_map(|row| row["id"].as_str().map(str::to_owned))
                         .collect::<std::collections::BTreeSet<_>>();
-                    for there in self.rows_everywhere(caller, Some(session)).await {
+                    for there in self.rows_everywhere(caller, session).await {
                         matches.extend(there.rows.iter()
                             .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
                             .filter_map(|row| row["session"].as_str().map(str::to_owned)));

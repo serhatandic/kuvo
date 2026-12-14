@@ -230,10 +230,8 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
     click(cx, "setting-appearance");
     click(cx, "settings-computer-here");
     assert!(shown(cx, "row-search-engine"), "its last tab");
-    // Another computer's page in Computers opens its settings, at the tab open here.
-    click(cx, "rail-computers");
-    click(cx, "computer-key_devbox");
-    click(cx, "computer-settings");
+    // Another computer opens at the tab open here.
+    click(cx, "settings-computer-key_devbox");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
 }
@@ -353,7 +351,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
     assert_eq!(stand_in.seen().len(), before);
     // Add a Machine… goes to the Computers area's.
     click(cx, "settings-add-machine");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "add-machine-page"));
 }
 
@@ -612,45 +610,22 @@ fn new_sessions_mode_is_changed_on_permissions_first_row(cx: &mut TestAppContext
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("default-mode"), json!("acceptEdits")));
     assert!(!shown(cx, "settings-problem"));
-    // Same saved choice in the picker.
     section(&workspace, cx, "new-sessions");
     assert!(!shown(cx, "row-default-mode"));
-    click(cx, "row-new-model-menu");
-    click(cx, "model-permissions");
-    assert!(shown(cx, "model-permission-title-Accept Edits"));
-    assert!(!shown(cx, "model-permission-fullAccess"));
 }
 
 #[gpui::test]
-fn new_sessions_agent_menu_is_short_choices_with_bare_marks_and_the_check_at_the_end(cx: &mut TestAppContext) {
+fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
+    let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "new-sessions");
-    click(cx, "row-new-model-menu");
-    click(cx, "row-agent-menu");
-    for agent in ["Automatic", "OpenCode", "Claude Code", "Codex", "Cursor", "Grok"] {
-        assert!(shown(cx, &format!("menu-item-{agent}")) && !shown(cx, &format!("menu-item-{agent}-description")), "{agent}");
+    for row in ["new-model", "title-model", "subagent-model"] {
+        click(cx, &format!("row-{row}-menu"));
+        assert!(shown(cx, "model-picker") && shown(cx, "model-rail-openai"), "{row}");
+        assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-picker-bar"));
+        cx.simulate_keystrokes("escape");
+        park(cx);
     }
-    // Each agent's mark, bare; Automatic has none.
-    assert!(shown(cx, "menu-item-Claude Code-mark") && shown(cx, "menu-item-Codex-mark") && !shown(cx, "menu-item-Automatic-mark"));
-    // The check is at the end of the chosen row, after its name; the names start together.
-    let (row, check) = (bounds(cx, "menu-item-Automatic").unwrap(), bounds(cx, "menu-item-Automatic-check").unwrap());
-    assert!(check.left() > row.center().x && check.right() <= row.right(), "{check:?} in {row:?}");
-    assert!(!shown(cx, "menu-item-Codex-check"));
-    click(cx, "menu-item-Codex");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("agent"), json!("codex-cli")));
-}
-
-#[gpui::test]
-fn every_settings_menu_has_its_check_at_the_end(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "new-sessions");
-    click(cx, "row-new-model-menu");
-    click(cx, "row-agent-menu");
-    let (row, check) = (bounds(cx, "menu-item-Automatic").unwrap(), bounds(cx, "menu-item-Automatic-check").unwrap());
-    assert!(check.left() > row.center().x, "{check:?} in {row:?}");
 }
 
 #[gpui::test]
@@ -2379,7 +2354,7 @@ fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
     assert_eq!(stand_in.with_vault(|vault| vault.shown.len()), 1);
 }
 
-/// A token shown while the page under it is read again, with its tab or by itself: it stays as long
+/// A token shown while its tab is read again stays as long
 /// as its row keeps the same token, and its sheet goes once the row is signed out elsewhere or keeps
 /// another. A sheet with nothing to show goes with its row too.
 #[gpui::test]
@@ -2391,52 +2366,48 @@ fn a_shown_token_goes_once_the_page_read_again_no_longer_keeps_it(cx: &mut TestA
         kuvo::bind_keys(cx);
     });
     const KEPT: &str = "integration-github-here-key";
-    for whole in [true, false] {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.show_vault();
-        stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
-        let client = BoxClient::new(stand_in.clone());
-        let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
-            settings: cx.new(|cx| if whole { SettingsView::new(client, false, cx) } else { SettingsView::one_section(client, false, "vault", cx) }),
-        });
-        cx.simulate_resize(size(px(1280.), px(4000.)));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        let read_again = |cx: &mut VisualTestContext| {
-            view.update(cx, |view, cx| view.shown(cx));
-            park(cx);
-        };
-        let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
-        let show = |cx: &mut VisualTestContext| {
-            click(cx, &format!("row-{KEPT}"));
-            click(cx, "settings-form-token-show");
-        };
-        if whole {
-            view.update(cx, |view, cx| view.set_place("box//vault", cx));
-        }
-        read_again(cx);
-        show(cx);
-        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
-        // Another computer's signed out: this one's row is as it was.
-        stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
-        read_again(cx);
-        assert!(!shown(cx, "row-integration-sentry-lokum-key"), "whole: {whole}");
-        assert_eq!(token(cx), Some(json!("stand-in-token-github0000")), "whole: {whole}");
-        // Kept as another now.
-        stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
-        read_again(cx);
-        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
-        show(cx);
-        assert_eq!(token(cx), Some(json!("stand-in-token-another000")), "whole: {whole}");
-        // Signed out elsewhere.
-        stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
-        read_again(cx);
-        assert!(token(cx).is_none() && !shown(cx, "settings-form"), "whole: {whole}");
-        click(cx, "row-integration-github-hetzner-key");
-        assert!(shown(cx, "settings-form"));
-        stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
-        read_again(cx);
-        assert!(!shown(cx, "settings-form"), "whole: {whole}");
-    }
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.token_sheets(Some("here-key")));
+    let client = BoxClient::new(stand_in.clone());
+    let (host, cx) = cx.add_window_view(move |_, cx| live::Host {
+        settings: cx.new(|cx| SettingsView::new(client, false, cx)),
+    });
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = host.read_with(cx, |host, _| host.settings.clone());
+    let read_again = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.shown(cx));
+        park(cx);
+    };
+    let token = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx)["token"].clone()));
+    let show = |cx: &mut VisualTestContext| {
+        click(cx, &format!("row-{KEPT}"));
+        click(cx, "settings-form-token-show");
+    };
+    view.update(cx, |view, cx| view.set_place("box//vault", cx));
+    read_again(cx);
+    show(cx);
+    assert_eq!(token(cx), Some(json!("stand-in-token-github0000")));
+    // Another computer's signed out: this one's row is as it was.
+    stand_in.with_vault(|vault| vault.token_signed_out("integration-sentry-lokum-key"));
+    read_again(cx);
+    assert!(!shown(cx, "row-integration-sentry-lokum-key"));
+    assert_eq!(token(cx), Some(json!("stand-in-token-github0000")));
+    // Kept as another now.
+    stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
+    read_again(cx);
+    assert!(token(cx).is_none() && !shown(cx, "settings-form"));
+    show(cx);
+    assert_eq!(token(cx), Some(json!("stand-in-token-another000")));
+    // Signed out elsewhere.
+    stand_in.with_vault(|vault| vault.token_signed_out(KEPT));
+    read_again(cx);
+    assert!(token(cx).is_none() && !shown(cx, "settings-form"));
+    click(cx, "row-integration-github-hetzner-key");
+    assert!(shown(cx, "settings-form"));
+    stand_in.with_vault(|vault| vault.token_signed_out("integration-github-hetzner-key"));
+    read_again(cx);
+    assert!(!shown(cx, "settings-form"));
 }
 
 /// Touch ID (or the computer's password) asked for and not given: the token isn't read.
@@ -2893,26 +2864,6 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     assert!(!shown(cx, "settings-problem"));
 }
 
-/// A computer's own defaults for new sessions (agent, thinking) are on its Agents tab, and each is
-/// sent to its box as picked.
-#[gpui::test]
-fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "new-sessions");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
-    click(cx, "row-new-model-menu");
-    click(cx, "row-agent-menu");
-    click(cx, "menu-item-Codex");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!(sent[0]["value"], "codex-cli");
-    assert!(shown(cx, "model-picker"));
-    click(cx, "model-effort-high");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!(sent[1]["value"], "high");
-    assert!(!shown(cx, "settings-problem"));
-}
-
 /// How hard the model for new sessions thinks is New Sessions' Thinking, on the same tab as the
 /// model, and said beside it in the box's words once it's picked (#5208): a model picked for new
 /// sessions, then a level, and Models says them both; the other models keep no level.
@@ -3147,6 +3098,16 @@ fn storage_shows_its_parts_and_cleans_up_worktrees_and_archived_sessions_in_plac
     assert!(body.contains("The changes kept to restore their worktrees go too."), "{body}");
     click(cx, "confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/storage/archived-sessions/delete-archived").len(), 1);
+    let downloads = "row-browser-downloads";
+    let route = "kuvo/settings/storage/browser-downloads/delete";
+    assert_eq!(view.read_with(cx, |view, _| view.row_aside(downloads)).as_deref(), Some("42 MB"));
+    assert!(view.read_with(cx, |view, _| view.row_detail(downloads)).unwrap().contains("12 MB"));
+    click(cx, "row-browser-downloads-delete");
+    let (title, _, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Downloads ask first");
+    assert_eq!((title.as_str(), button.as_str()), ("Delete completed downloads on this Mac?", "Delete Downloads"));
+    assert!(stand_in.seen_at("POST", route).is_empty());
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", route).len(), 1);
 }
 
 /// Storage described on `stand_in`'s computer with this many archived sessions and worktrees safe
@@ -3842,7 +3803,7 @@ fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn flow_new_session_picker_saves_all_defaults(cx: &mut TestAppContext) {
+fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand.clone());
     section(&workspace, cx, "permissions");
@@ -3852,8 +3813,7 @@ fn flow_new_session_picker_saves_all_defaults(cx: &mut TestAppContext) {
     assert!(!shown(cx, "row-thinking") && !shown(cx, "row-agent"));
     assert!(shown(cx, "model-chip-name-Claude Sonnet 5.5"));
     click(cx, "row-new-model-menu");
-    click(cx, "model-permissions");
-    click(cx, "model-permission-askFirst");
+    assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-permissions"));
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
     click(cx, "model-effort-high");
@@ -3863,8 +3823,8 @@ fn flow_new_session_picker_saves_all_defaults(cx: &mut TestAppContext) {
     section(&workspace, cx, "new-sessions");
     assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
     let saved = bodies(&stand, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!(saved[0]["value"], "askFirst");
-    assert_eq!(saved[1]["value"], "high");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["value"], "high");
 }
 
 #[gpui::test]

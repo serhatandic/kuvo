@@ -7,12 +7,13 @@ mod passkeys;
 mod pipe;
 mod prompts;
 mod sites;
+mod tabs;
 mod trial_profile;
 mod view;
 pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 
-use super::install::Installer;
+use super::{downloads, install::Installer};
 use access::Access;
 pub use asks::BrowserAsks;
 use kuvo_engine::Engine;
@@ -82,11 +83,21 @@ struct PanelTab {
 struct Tabs {
     targets: Vec<Target>,
     closing: HashSet<String>,
+    pinned: HashSet<String>,
+    // Chrome can create a form result without an opener or a form event.
+    // Only an address we opened or a link we saw followed can be restored.
+    restore_urls: HashMap<String, String>,
+    ready: bool,
     active: Option<String>,
     attached: HashMap<String, String>,
     frame_sessions: HashMap<String, String>,
     passkeys: HashMap<String, String>,
     claims: HashMap<String, Claim>,
+    // Using a personal page never transfers its ownership to the task.
+    borrowed: HashMap<String, String>,
+    // Viewer connection -> (conversation shown alongside the tab, target).
+    sharing: HashMap<String, (String, String)>,
+    tasks: HashSet<String>,
     // Personal panel pages, by target and conversation (empty for the landing panel).
     panel_tabs: HashMap<String, PanelTab>,
     closed_panel_tabs: HashSet<String>,
@@ -95,7 +106,8 @@ struct Tabs {
     seen: HashSet<String>,
     viewers: usize,
     hold_macs: HashMap<String, String>,
-    loading: HashSet<String>,
+    // The frames loading in each page: a page loads until its last one stops.
+    loading: HashMap<String, HashSet<String>>,
     history: HashMap<String, (bool, bool)>,
     dialogs: HashMap<String, Value>,
     choosers: HashMap<String, u64>,
@@ -107,7 +119,51 @@ struct Tabs {
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
     downloads: HashMap<String, (String, Option<String>)>,
+    partials: HashMap<String, downloads::Partial>,
     download_notes: HashMap<String, Vec<String>>,
+}
+impl Tabs {
+    fn open(&self, id: &str) -> bool {
+        !self.closing.contains(id) && self.targets.iter().any(|t| t.target_id == id)
+    }
+    /// Takes a closed tab out, and settles which page is in use without it.
+    fn forget(&mut self, id: &str) {
+        let closed = self
+            .targets
+            .iter()
+            .position(|t| t.target_id == id)
+            .map(|at| self.targets.remove(at));
+        self.attached.remove(id);
+        self.pinned.remove(id);
+        self.restore_urls.remove(id);
+        self.claims.remove(id);
+        self.borrowed.retain(|_, page| page != id);
+        self.sharing.retain(|_, (_, page)| page != id);
+        let panel = self.panel_tabs.remove(id).map(|tab| {
+            self.closed_panel_tabs.insert(tab.id);
+            tab.group
+        });
+        if self.active.as_deref() == Some(id) {
+            self.active = self.after(closed.and_then(|t| t.opener_id), panel.as_deref());
+        }
+    }
+    /// The page in use after one closed: the page that opened it, else the newest of its own kind
+    /// (its panel's, or the agents'), else any.
+    fn after(&self, opener: Option<String>, panel: Option<&str>) -> Option<String> {
+        let group = |t: &Target| self.panel_tabs.get(&t.target_id).map(|tab| tab.group.as_str());
+        let newest = |fits: &dyn Fn(&Target) -> bool| {
+            self.targets
+                .iter()
+                .rev()
+                .find(|t| fits(t) && self.open(&t.target_id))
+                .map(|t| t.target_id.clone())
+        };
+        opener
+            .filter(|id| self.open(id))
+            .or_else(|| newest(&|t| group(t) == panel))
+            .or_else(|| newest(&|t| group(t).is_none()))
+            .or_else(|| newest(&|_| true))
+    }
 }
 struct Living {
     pipe: Pipe,
@@ -118,6 +174,8 @@ struct Living {
     asks: BrowserAsks,
     tabs: AsyncMutex<Tabs>,
     last_pages: AsyncMutex<Option<Value>>,
+    saved_pages: AsyncMutex<Option<Vec<Value>>>,
+    checkpoint: Arc<Notify>,
     turn: Arc<Semaphore>,
     panel_gate: AsyncMutex<()>,
     resize_gate: AsyncMutex<()>,
@@ -127,6 +185,7 @@ struct Living {
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
     download_folder: PathBuf,
+    started: std::time::SystemTime,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
@@ -227,7 +286,7 @@ impl Living {
         profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     ) -> io::Result<Arc<Self>> {
         // Resolve fallible local setup before launching the browser.
-        let download_folder = home.join("browser").join("downloads");
+        let download_folder = downloads::folder(&home)?;
         files::create_private_dirs(&download_folder)?;
         let passkey_event = passkeys::event_name()?;
         // Chrome's sandbox refuses the superuser.
@@ -301,6 +360,8 @@ impl Living {
             asks,
             tabs: AsyncMutex::default(),
             last_pages: AsyncMutex::default(),
+            saved_pages: AsyncMutex::default(),
+            checkpoint: Arc::default(),
             turn: Arc::new(Semaphore::new(1)),
             panel_gate: AsyncMutex::new(()),
             resize_gate: AsyncMutex::new(()),
@@ -308,11 +369,38 @@ impl Living {
             events,
             file_rules: Mutex::default(),
             download_folder,
+            started: std::time::SystemTime::now(),
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
         });
         let mut events = live.pipe.events();
+        // Don't block Chrome events behind a disk sync. Coalesce changes
+        // during a write and flush once more before stopping Chrome.
+        let saving = Arc::downgrade(&live);
+        let stopped = live.pipe.stopping();
+        let checkpoint = live.checkpoint.clone();
+        tokio::spawn(async move {
+            // Chrome doesn't always announce script-only title changes.
+            // One read covers every page and viewer, including the overview.
+            let mut titles = tokio::time::interval(Duration::from_secs(2));
+            titles.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = stopped.cancelled() => break,
+                    _ = checkpoint.notified() => {
+                        let Some(live) = saving.upgrade() else { break };
+                        live.save_pages().await;
+                    }
+                    _ = titles.tick() => {
+                        let Some(live) = saving.upgrade() else { break };
+                        if live.tabs.lock().await.viewers > 0 && live.refresh_targets().await.is_ok() {
+                            live.publish().await;
+                        }
+                    }
+                }
+            }
+        });
         let follow = Arc::downgrade(&live);
         tokio::spawn(async move {
             loop {
@@ -326,7 +414,14 @@ impl Living {
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(live) = follow.upgrade() {
-                            let _ = live.refresh_targets().await;
+                            // What was missed may have opened, closed or finished loading a tab: each
+                            // is followed again, and viewers are told how the tabs stand.
+                            for target in live.refresh_targets().await.unwrap_or_default() {
+                                let _ = live.attach(&target.target_id).await;
+                            }
+                            live.tabs.lock().await.loading.clear();
+                            live.publish().await;
+                            live.changed.notify_waiters();
                             // A file request held in what was missed would wait for good: let go
                             // of what's held, and hold what comes next again.
                             let sessions: Vec<String> = live.tabs.lock().await.attached.values().cloned().collect();
@@ -364,7 +459,7 @@ impl Living {
         }
         live.clear_pending().await;
         live.reopen().await;
-        live.clear_old_downloads();
+        live.follow_tasks();
         Ok(live)
     }
     fn tell(&self, method: &str, params: Value) {
@@ -400,24 +495,26 @@ impl Living {
         // Target.getTargets may predate a concurrent panel creation. Ownership
         // ends only on an actual target destruction or a successful close.
         state.held.retain(|key, _| open.contains(key.as_str()));
-        if state.active.as_deref().is_none_or(|id| !open.contains(id)) {
-            state.active = targets.last().map(|t| t.target_id.clone());
-        }
+        // (The page in use closed: what opened it, read before its fact goes.)
+        let closed = match state.active.as_deref() {
+            Some(id) if open.contains(id) => None,
+            Some(id) => Some((
+                state
+                    .targets
+                    .iter()
+                    .find(|t| t.target_id == id)
+                    .and_then(|t| t.opener_id.clone()),
+                state.panel_tabs.get(id).map(|tab| tab.group.clone()),
+            )),
+            None => Some((None, None)),
+        };
         for target in &targets {
-            if !state.panel_tabs.contains_key(&target.target_id)
-                && let Some(parent) = target
-                    .opener_id
-                    .as_ref()
-                    .and_then(|id| state.panel_tabs.get(id))
-            {
-                let tab = PanelTab {
-                    group: parent.group.clone(),
-                    id: view::id(),
-                };
-                state.panel_tabs.insert(target.target_id.clone(), tab);
-            }
+            state.inherit(target);
         }
         state.targets = targets.clone();
+        if let Some((opener, panel)) = closed {
+            state.active = state.after(opener, panel.as_deref());
+        }
         Ok(targets)
     }
     /// Holds each `file://` request of page or frame `session` for a look (`Fetch.requestPaused`).
@@ -477,22 +574,26 @@ impl Living {
         })
     }
     async fn use_page(&self, target: &str, session: Option<&str>) -> io::Result<Page> {
+        if session.is_some() && !self.tabs.lock().await.available_to(target, session) {
+            return Err(io::Error::other("That tab isn’t available to this conversation."));
+        }
         let p = self.attach(target).await?;
         let _ = self
             .pipe
             .call("Target.activateTarget", json!({"targetId":target}), None)
             .await;
         let mut tabs = self.tabs.lock().await;
+        // It may have closed meanwhile: a closed page is never the one in use.
+        if !tabs.open(target) {
+            return Err(io::Error::other("That page is closed."));
+        }
+        if session.is_some() && !tabs.available_to(target, session) {
+            return Err(io::Error::other("That tab isn’t available to this conversation."));
+        }
         let changed = tabs.active.as_deref() != Some(target);
         tabs.active = Some(target.into());
         if let Some(session) = session {
-            tabs.claims.insert(
-                target.into(),
-                Claim {
-                    session: session.into(),
-                    used: Instant::now(),
-                },
-            );
+            tabs.use_for_session(target, session);
         }
         drop(tabs);
         self.publish().await;
@@ -526,24 +627,31 @@ impl Living {
         self.use_page(&id, session).await
     }
     async fn close_page(&self, id: &str) -> io::Result<()> {
-        self.tabs.lock().await.closing.insert(id.to_owned());
+        // Keep the browser alive when its last visible tab closes.
+        let last = {
+            let mut tabs = self.tabs.lock().await;
+            if !tabs.open(id) {
+                return Ok(());
+            }
+            tabs.closing.insert(id.to_owned());
+            !tabs.targets.iter().any(|target| tabs.open(&target.target_id))
+        };
+        if last && let Err(error) = self.create_target().await {
+            self.tabs.lock().await.closing.remove(id);
+            return Err(error);
+        }
         if let Err(error) = self
             .pipe
             .call("Target.closeTarget", json!({"targetId":id}), None)
             .await
         {
             self.tabs.lock().await.closing.remove(id);
-            return Err(error);
+            // (A page that closed itself first is closed, as asked.)
+            if self.refresh_targets().await?.iter().any(|t| t.target_id == id) {
+                return Err(error);
+            }
         }
-        let mut tabs = self.tabs.lock().await;
-        tabs.targets.retain(|t| t.target_id != id);
-        tabs.attached.remove(id);
-        tabs.claims.remove(id);
-        tabs.panel_tabs.remove(id);
-        if tabs.active.as_deref() == Some(id) {
-            tabs.active = tabs.targets.last().map(|t| t.target_id.clone());
-        }
-        drop(tabs);
+        self.tabs.lock().await.forget(id);
         self.publish().await;
         Ok(())
     }
@@ -553,7 +661,22 @@ impl Living {
         access: &Access,
         permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> io::Result<Page> {
-        let panel_gate = self.panel_gate.lock().await;
+        let until = Instant::now() + Duration::from_secs(600);
+        // (A tab that closes while it's waited for, like a sign-in window the user finished in,
+        // isn't the one to use: the choice is made again.)
+        while let Some(id) = self.pick(session, access).await? {
+            if self.given_back(&id, until, permit).await? {
+                return self.use_page(&id, session).await;
+            }
+        }
+        if permit.is_none() {
+            *permit = Some(self.turn.clone().acquire_owned().await.map_err(io::Error::other)?);
+        }
+        self.create(session).await
+    }
+    /// The open tab `session` goes on in, where there's one it may use.
+    async fn pick(&self, session: Option<&str>, access: &Access) -> io::Result<Option<String>> {
+        let _gate = self.panel_gate.lock().await;
         let targets = self.refresh_targets().await?;
         let state = self.tabs.lock().await;
         let own = session.and_then(|session| {
@@ -564,68 +687,56 @@ impl Living {
                 .max_by_key(|(_, c)| c.used)
                 .map(|(id, _)| id.clone())
         });
-        let chosen = own
-            .or_else(|| {
-                state
-                    .active
-                    .clone()
-                    .filter(|id| !state.panel_tabs.contains_key(id))
-            })
-            .or_else(|| {
-                targets
-                    .iter()
-                    .rev()
-                    .find(|t| !state.panel_tabs.contains_key(&t.target_id))
-                    .map(|t| t.target_id.clone())
-            });
-        let chosen = chosen.filter(|id| {
-            !state.panel_tabs.contains_key(id)
-                && targets
-                    .iter()
-                    .find(|t| t.target_id == *id)
+        let chosen = session
+            .and_then(|session| state.borrowed.get(session))
+            .filter(|id| state.open(id) && state.available_to(id, session))
+            .cloned()
+            .or(own)
+            .or_else(|| state.active.clone());
+        Ok(chosen.filter(|id| {
+            state.available_to(id, session)
+                && targets.iter().find(|t| t.target_id == *id)
                     .is_some_and(|t| access.outside(&t.url).is_none())
-                && session.is_none_or(|session| {
-                    state.claims.get(id).is_none_or(|claim| {
-                        claim.session == session || claim.used.elapsed() > Duration::from_secs(90)
-                    })
-                })
-        });
-        drop(state);
-        drop(panel_gate);
-        if let Some(id) = chosen {
-            let until = Instant::now() + Duration::from_secs(600);
-            loop {
-                let ready = self.changed.notified();
-                if !self.tabs.lock().await.held.contains_key(&id) {
-                    if permit.is_none() {
-                        *permit = Some(
-                            self.turn
-                                .clone()
-                                .acquire_owned()
-                                .await
-                                .map_err(io::Error::other)?,
-                        );
-                        continue;
-                    }
-                    break;
-                }
-                permit.take();
-                if tokio::time::timeout_at(until, ready).await.is_err() {
-                    return Err(io::Error::other(
-                        "The user still has this tab. Carry on without it.",
-                    ));
-                }
+        }))
+    }
+    /// Waits until the user doesn't have tab `id`, with the turn to use it: false once it's closed.
+    async fn given_back(
+        &self,
+        id: &str,
+        until: Instant,
+        permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> io::Result<bool> {
+        loop {
+            let ready = self.changed.notified();
+            let (open, held) = {
+                let tabs = self.tabs.lock().await;
+                (tabs.open(id), tabs.held.contains_key(id))
+            };
+            if !open {
+                return Ok(false);
             }
-            return self.use_page(&id, session).await;
+            if !held {
+                if permit.is_some() {
+                    return Ok(true);
+                }
+                *permit = Some(self.turn.clone().acquire_owned().await.map_err(io::Error::other)?);
+                continue;
+            }
+            permit.take();
+            if tokio::time::timeout_at(until, ready).await.is_err() {
+                return Err(io::Error::other("The user still has this tab. Carry on without it."));
+            }
         }
-        self.create(session).await
     }
     async fn page_facts(&self) -> Value {
         let state = self.tabs.lock().await;
         let pages:Vec<_>=state.targets.iter().map(|target|{
             let id=&target.target_id;
             let (back,forward)=state.history.get(id).copied().unwrap_or_default();
-            let mut seen=json!({"targetId":id,"url":target.url,"title":target.title,"opener":target.opener_id,"session":state.claims.get(id).map(|c|&c.session),"loading":state.loading.contains(id),"canGoBack":back,"canGoForward":forward,"working":state.working.contains_key(id),"held":state.held.contains_key(id)});
+            let mut seen=json!({"targetId":id,"url":target.url,"title":target.title,"opener":target.opener_id,"session":state.claims.get(id).map(|c|&c.session),"loading":state.loading.contains_key(id),"canGoBack":back,"canGoForward":forward,"working":state.working.contains_key(id),"held":state.held.contains_key(id)});
+            seen["pinned"]=json!(state.pinned.contains(id));
+            seen["placeholder"]=json!(target.url=="about:blank" && !state.claims.contains_key(id) && !state.panel_tabs.contains_key(id) && target.opener_id.is_none());
+            seen["label"]=json!(kuvo_protocol::browser::page_label(&target.title,&target.url));
             if let Some(panel)=state.panel_tabs.get(id){seen["panel"]=json!(panel.group);seen["panelTab"]=json!(panel.id);}
             if let Some(dialog)=state.dialogs.get(id){seen["dialog"]=dialog.clone();}seen
         }).collect();
@@ -638,23 +749,44 @@ impl Living {
             self.tell("Kuvo.pages", pages.clone());
             *last = Some(pages);
         }
+        self.checkpoint.notify_one();
     }
     async fn navigation_state(&self, p: &Page) {
+        self.learn_history(p).await;
+        let _ = self.refresh_targets().await;
+        self.publish().await;
+    }
+    /// Whether the page has somewhere to go back and forward to now.
+    async fn learn_history(&self, p: &Page) {
         if let Ok(history) = self
             .pipe
-            .call("Page.getNavigationHistory", json!({}), Some(&p.session))
+            .call_for(
+                "Page.getNavigationHistory",
+                json!({}),
+                Some(&p.session),
+                Duration::from_secs(2),
+            )
             .await
         {
             let index = history["currentIndex"].as_u64().unwrap_or(0);
             let length = history["entries"].as_array().map_or(1, Vec::len) as u64;
-            self.tabs
-                .lock()
-                .await
-                .history
+            let mut tabs = self.tabs.lock().await;
+            let current = &history["entries"][index as usize];
+            if current["transitionType"] == "form_submit" {
+                tabs.restore_urls.remove(&p.target);
+            }
+            // A page can leave again in its load handler. Keep the title
+            // Chrome reported at commit for that visit, even after a redirect.
+            if let Some(title) = current["title"].as_str().filter(|title| !title.is_empty())
+                && let Some(target) = tabs.targets.iter_mut().find(|tab| {
+                    tab.target_id == p.target && current["url"].as_str() == Some(tab.url.as_str())
+                })
+            {
+                target.title = title.to_owned();
+            }
+            tabs.history
                 .insert(p.target.clone(), (index > 0, index + 1 < length));
         }
-        let _ = self.refresh_targets().await;
-        self.publish().await;
     }
     async fn event(&self, event: pipe::Event) {
         let (target, frame_page) = if let Some(session) = event.session_id.as_ref() {
@@ -717,6 +849,14 @@ impl Living {
                     if tabs.closing.contains(&id) {
                         return;
                     }
+                    // A tab not kept may be closed already, its closing still to be told: an older
+                    // fact doesn't bring it back. (A Chrome too busy to say is taken at its word.)
+                    if !tabs.open(&id)
+                        && let Err(error) = self.ask_target(&id).await
+                        && error.kind() != io::ErrorKind::TimedOut
+                    {
+                        return;
+                    }
                     // A fact may be older than a title already asked for (`learn_title`,
                     // `refresh_targets`): the one sent as a page commits names the address in place
                     // of a title not read yet. For the address the tab is at, Chrome's title now,
@@ -751,16 +891,9 @@ impl Living {
                         if tabs.active.is_none() {
                             tabs.active = Some(target.target_id.clone());
                         }
-                        if let Some(parent) = target
-                            .opener_id
-                            .as_ref()
-                            .and_then(|id| tabs.panel_tabs.get(id))
-                        {
-                            let tab = PanelTab {
-                                group: parent.group.clone(),
-                                id: view::id(),
-                            };
-                            tabs.panel_tabs.insert(target.target_id.clone(), tab);
+                        tabs.inherit(&target);
+                        if target.opener_id.is_some() && target.opener_id == tabs.active {
+                            tabs.active = Some(id.clone());
                         }
                         tabs.targets.push(target);
                     }
@@ -775,14 +908,14 @@ impl Living {
             "Target.targetDestroyed" => {
                 if let Some(id) = event.params["targetId"].as_str() {
                     let mut tabs = self.tabs.lock().await;
-                    tabs.targets.retain(|t| t.target_id != id);
+                    tabs.forget(id);
                     tabs.closing.remove(id);
-                    tabs.claims.remove(id);
-                    tabs.panel_tabs.remove(id);
+                    tabs.loading.remove(id);
+                    tabs.history.remove(id);
+                    tabs.dialogs.remove(id);
                     tabs.seen.remove(id);
                     tabs.held.remove(id);
                     tabs.hold_macs.remove(id);
-                    tabs.attached.remove(id);
                     tabs.frame_sessions.retain(|_, page| page != id);
                     if tabs.passkeys.remove(id).is_some() {
                         self.tell("Kuvo.passkeyCleared", json!({"targetId":id}));
@@ -797,9 +930,6 @@ impl Living {
                     }
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
-                    if tabs.active.as_deref() == Some(id) {
-                        tabs.active = tabs.targets.last().map(|t| t.target_id.clone());
-                    }
                     drop(tabs);
                     self.publish().await;
                     self.changed.notify_waiters();
@@ -817,8 +947,33 @@ impl Living {
                     let mut tabs = self.tabs.lock().await;
                     tabs.frames.insert(frame.to_owned(), target.clone());
                     tabs.choosers.remove(&target);
+                    let whole = event.params["frame"]["parentId"].is_null();
+                    if whole && let Some(frames) = tabs.loading.get_mut(&target) {
+                        // The page before's frames went with it.
+                        frames.retain(|loading| loading == frame);
+                        if frames.is_empty() {
+                            tabs.loading.remove(&target);
+                        }
+                    }
                     drop(tabs);
+                    // A link followed in the page moves its history as an address typed does.
+                    if whole && let Some(session) = event.session_id {
+                        self.learn_history(&Page {
+                            target: target.clone(),
+                            session,
+                        })
+                        .await;
+                        self.publish().await;
+                    }
                     self.dirty(&target);
+                }
+            }
+            "Page.navigatedWithinDocument" => {
+                if let Some(target) = target
+                    && let Some(session) = event.session_id
+                {
+                    self.learn_history(&Page { target, session }).await;
+                    self.publish().await;
                 }
             }
             "Page.frameAttached" => {
@@ -835,21 +990,47 @@ impl Living {
             "Page.frameDetached" => {
                 if let Some(frame) = event.params["frameId"].as_str() {
                     self.tabs.lock().await.frames.remove(frame);
+                    if let Some(target) = target {
+                        self.stopped_loading(&target, frame).await;
+                    }
                 }
             }
             "Page.frameStartedLoading" => {
                 if let Some(target) = target {
-                    self.tabs.lock().await.loading.insert(target);
+                    let frame = event.params["frameId"].as_str().unwrap_or_default();
+                    self.tabs
+                        .lock()
+                        .await
+                        .loading
+                        .entry(target)
+                        .or_default()
+                        .insert(frame.to_owned());
                     self.publish().await;
                 }
             }
             "Page.frameStoppedLoading" => {
                 if let Some(target) = target {
-                    self.tabs.lock().await.loading.remove(&target);
-                    self.publish().await;
+                    self.stopped_loading(&target, event.params["frameId"].as_str().unwrap_or_default())
+                        .await;
                 }
             }
             "Page.frameRequestedNavigation" => {
+                if let Some(id) = &target
+                    && event.params["disposition"].as_str().is_none_or(|d| d == "currentTab")
+                {
+                    match event.params["reason"].as_str() {
+                        Some("formSubmissionGet" | "formSubmissionPost") => {
+                            self.tabs.lock().await.restore_urls.remove(id);
+                            self.save_pages().await;
+                        }
+                        Some("anchorClick") if event.params["frameId"].as_str() == Some(id.as_str()) => {
+                            if let Some(url) = event.params["url"].as_str() {
+                                self.tabs.lock().await.restore_urls.insert(id.clone(), url.into());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(target) = target
                     && let Some(url) = event.params["url"].as_str()
                     && let Ok(parsed) = url::Url::parse(url)
@@ -1016,13 +1197,26 @@ impl Living {
                 }
             }
             "Browser.downloadProgress" => {
-                if event.params["state"] != "inProgress"
-                    && let Some(guid) = event.params["guid"].as_str()
-                {
+                if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
+                    if event.params["state"] == "inProgress" {
+                        // Pin the first observation. A replacement never inherits completion.
+                        if tabs.downloads.contains_key(guid) && !tabs.partials.contains_key(guid)
+                            && let Some(partial) = downloads::Partial::observe(&self.home, guid)
+                        {
+                            tabs.partials.insert(guid.into(), partial);
+                        }
+                        return;
+                    }
+                    // A canceled progress event does not prove Chrome has abandoned
+                    // a closed partial. Only Chrome can safely discard its temporary file.
+                    let partial = tabs.partials.remove(guid);
                     if let Some((name, session)) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
-                            .then(|| finish_download(&self.download_folder, guid, &name))
+                            .then(|| finish_download(
+                                &self.home, guid, &name, self.started, partial,
+                                event.params["receivedBytes"].as_f64(),
+                            ))
                             .flatten();
                         if let Some(file) = file {
                             if let Some(session) = &session {
@@ -1056,11 +1250,25 @@ impl Living {
             _ => {}
         }
     }
-    /// A page's own title, once its document is read, kept for its tab. Chrome says a title only when
-    /// asked: the fact it sends as a page commits names its address in place of a title not read
-    /// yet, and none follows when the title is read. Asked under the tabs' lock, so an answer is
-    /// never applied over a newer one from `refresh_targets`. The tab's fact, the page whose
-    /// document was read, or nothing for a tab not kept.
+    /// A frame stopped loading, or left its page: the page loads on while another of its frames does.
+    async fn stopped_loading(&self, target: &str, frame: &str) {
+        let mut tabs = self.tabs.lock().await;
+        let Some(frames) = tabs.loading.get_mut(target) else {
+            return;
+        };
+        frames.remove(frame);
+        if frames.is_empty() {
+            tabs.loading.remove(target);
+            drop(tabs);
+            self.publish().await;
+        }
+    }
+    /// A page's own title, kept for its tab: asked once its document is read, after an agent's step
+    /// in it, and as viewers connect. Chrome says a title only
+    /// when asked: the fact it sends as a page commits names its address in place of a title not
+    /// read yet, and none follows when the title is read, or when the page changes it. Asked under
+    /// the tabs' lock, so an answer is never applied over a newer one from `refresh_targets`. The
+    /// tab's fact, the page whose document was read, or nothing for a tab not kept.
     async fn learn_title(&self, id: &str) -> Option<Target> {
         let mut tabs = self.tabs.lock().await;
         if tabs.closing.contains(id) {
@@ -1078,12 +1286,15 @@ impl Living {
     /// What Chrome says of a tab now. Asked under the tabs' lock, so a busy Chrome is waited on
     /// briefly: a title can be asked for again, and the tabs' facts can't wait long.
     async fn target_now(&self, id: &str) -> Option<Target> {
+        self.ask_target(id).await.ok()
+    }
+    /// The same, with why where Chrome didn't say: timed out, or it has no such tab.
+    async fn ask_target(&self, id: &str) -> io::Result<Target> {
         let answer = self
             .pipe
             .call_for("Target.getTargetInfo", json!({"targetId":id}), None, Duration::from_secs(2))
-            .await
-            .ok()?;
-        serde_json::from_value(answer["targetInfo"].clone()).ok()
+            .await?;
+        serde_json::from_value(answer["targetInfo"].clone()).map_err(io::Error::other)
     }
     async fn note_visit(&self, target: &Target) {
         if !target.url.starts_with("https://") && !target.url.starts_with("http://") {
@@ -1186,34 +1397,44 @@ impl Living {
         let kept: Vec<Value> = files::text_of(&file)
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let _ = files::remove_file_synced(&file);
-        let mut ordinary = 0;
-        for (i, entry) in kept
-            .into_iter()
-            .filter(|entry| {
-                entry["panelTab"].is_string() || {
-                    ordinary += 1;
-                    ordinary <= 8
-                }
-            })
-            .enumerate()
-        {
+        // Each conversation goes on in the tab it was using, and the page in use is that one again,
+        // not the last opened here. (Files from before these were kept name neither.)
+        let mut current = Vec::new();
+        let mut active = None;
+        let mut first_page = true;
+        for entry in kept {
             let panel = entry["panel"].as_str().zip(entry["panelTab"].as_str());
-            let Some(url) = entry
+            // Older records include form destinations indistinguishable from
+            // ordinary addresses. Keep personal tab identity without loading them.
+            let Some(url) = entry["url"]
                 .as_str()
-                .or_else(|| entry["url"].as_str())
                 .filter(|url| {
-                    url.starts_with("http:")
-                        || url.starts_with("https:")
-                        || url.starts_with("file:")
-                        || (url.starts_with("about:") && panel.is_some())
+                    entry["verifiedAddress"] == true
+                        && (url.starts_with("http:")
+                            || url.starts_with("https:")
+                            || url.starts_with("file:"))
                 })
                 .or_else(|| panel.map(|_| "about:blank"))
             else {
                 continue;
             };
             let session = entry["session"].as_str();
-            let opening = if i == 0 {
+            if let Some(session) = session
+                && entry["task"] == true
+            {
+                // A task which finished while the host was away owns no new pages.
+                if self
+                    .engine
+                    .recovered_queue_turns()
+                    .await
+                    .is_ok_and(|active| !active.contains(session))
+                {
+                    continue;
+                }
+                self.tabs.lock().await.tasks.insert(session.into());
+            }
+            let opening = if first_page {
+                first_page = false;
                 let first = self.tabs.lock().await.active.clone();
                 match first {
                     Some(target) => self.use_page(&target, session).await,
@@ -1223,6 +1444,15 @@ impl Living {
                 self.create(session).await
             };
             if let Ok(page) = opening {
+                if entry["pinned"] == true {
+                    self.tabs.lock().await.pinned.insert(page.target.clone());
+                }
+                if entry["current"] == true {
+                    current.push(page.target.clone());
+                }
+                if entry["active"] == true {
+                    active = Some(page.target.clone());
+                }
                 if let Some((group, id)) = panel {
                     self.tabs.lock().await.panel_tabs.insert(
                         page.target.clone(),
@@ -1232,12 +1462,24 @@ impl Living {
                         },
                     );
                 }
-                let _ = self
-                    .pipe
-                    .call("Page.navigate", json!({"url":url}), Some(&page.session))
-                    .await;
+                if url != "about:blank" {
+                    let _ = self.navigate(&page, url).await;
+                }
             }
         }
+        let mut tabs = self.tabs.lock().await;
+        for target in current {
+            if let Some(claim) = tabs.claims.get_mut(&target) {
+                claim.used = Instant::now();
+            }
+        }
+        if let Some(active) = active.filter(|id| tabs.open(id)) {
+            tabs.active = Some(active);
+        }
+        drop(tabs);
+        let _ = self.refresh_targets().await;
+        self.tabs.lock().await.ready = true;
+        self.publish().await;
     }
     async fn tidy_tabs(&self, age: Duration) {
         if self.home.join("browser/keeps-agent-tabs").exists() {
@@ -1246,6 +1488,7 @@ impl Living {
         let tabs = self.tabs.lock().await;
         let eligible = |target: &str, claim: &Claim, tabs: &Tabs| {
             claim.used.elapsed() >= age
+                && !tabs.panel_tabs.contains_key(target)
                 && tabs.active.as_deref() != Some(target)
                 && !tabs.seen.contains(target)
                 && !tabs.held.contains_key(target)
@@ -1291,52 +1534,18 @@ impl Living {
     async fn stop(&self) {
         // A panel create/close can finish after its viewer has disconnected.
         let _gate = self.panel_gate.lock().await;
-        let state = self.tabs.lock().await;
-        let mut ordinary = 0;
-        let pages: Vec<_> = state.targets.iter().filter_map(|target| {
-            let panel = state.panel_tabs.get(&target.target_id);
-            if panel.is_none() {
-                if ordinary >= 8 || !["http:", "https:", "file:"].iter().any(|prefix| target.url.starts_with(prefix)) {
-                    return None;
-                }
-                ordinary += 1;
-            }
-            let mut page = json!({"url":target.url,"session":state.claims.get(&target.target_id).map(|c|&c.session)});
-            if let Some(panel) = panel {
-                page["panel"] = json!(panel.group);
-                page["panelTab"] = json!(panel.id);
-            }
-            Some(page)
-        }).collect();
-        drop(state);
-        let _ = files::write_secret(
-            &self.home.join("run/pages.json"),
-            json!(pages).to_string().as_bytes(),
-        );
+        self.save_pages().await;
+        self.tabs.lock().await.ready = false;
         self.asks.clear();
-        let _ = tokio::time::timeout(
-            Duration::from_secs(3),
-            self.pipe.call("Browser.close", json!({}), None),
-        )
-        .await;
+        // Browser.close acknowledges before Chrome flushes the profile. Let
+        // it finish before the process group's fallback sends a signal.
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            self.pipe.call("Browser.close", json!({}), None).await?;
+            self.pipe.stopping().cancelled().await;
+            Ok::<_, io::Error>(())
+        }).await;
         self.pipe.stop_and_wait().await;
         let _ = files::remove_file_synced(&self.home.join("run/browser.pid"));
-    }
-    fn clear_old_downloads(&self) {
-        let Ok(entries) = fs::read_dir(&self.download_folder) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|at| at.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(7 * 24 * 3600))
-            {
-                let _ = files::remove_file_synced(&entry.path());
-            }
-        }
     }
 }
 async fn site_icon(pipe: &Pipe, p: &Page, address: &str) -> Option<String> {
@@ -1419,10 +1628,14 @@ fn download_params(name: &str, session: Option<&str>) -> Value {
     }
     params
 }
-fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
-    if !guid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || guid.is_empty() {
-        return None;
-    }
+fn finish_download(
+    home: &Path,
+    guid: &str,
+    name: &str,
+    started: std::time::SystemTime,
+    partial: Option<downloads::Partial>,
+    received: Option<f64>,
+) -> Option<PathBuf> {
     let name = Path::new(name)
         .file_name()?
         .to_str()?
@@ -1443,6 +1656,10 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
     while stem.len() + extension.len() > 200 {
         stem.pop();
     }
+    let folder = downloads::folder(home).ok()?;
+    let source = folder.join(guid);
+    let completion = downloads::Partial::completed(&folder, guid, started, partial, received)?;
+    files::seal_file(&source).ok()?;
     let safe = format!("{stem}{extension}");
     for n in 1..10000 {
         let target = folder.join(if n == 1 {
@@ -1450,15 +1667,21 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
         } else {
             format!("{stem} {n}{extension}")
         });
-        if !target.exists() {
-            let source = folder.join(guid);
-            if let Err(error) = kuvo_store::files::seal_file(&source)
-                .and_then(|()| kuvo_store::files::replace_synced(&source, &target))
-            {
+        kuvo_store::fence::check().ok()?;
+        match kuvo_os::files::place_exclusive(&source, &target) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
                 eprintln!("Couldn't keep a completed browser download: {error}");
                 return None;
             }
-            return Some(target);
+            Ok(()) => {
+                if let Err(error) = files::sync_parent(&target)
+                    .and_then(|()| completion.record(home, &target))
+                {
+                    eprintln!("Couldn't verify a completed browser download: {error}");
+                }
+                return Some(target);
+            }
         }
     }
     None
@@ -1614,6 +1837,7 @@ async fn manager(
         .max(Duration::from_secs(1));
     let tab_interval = (tab_idle / 2).min(Duration::from_secs(300));
     let mut tidy_at = Instant::now() + tab_interval;
+    let mut expiry = tokio::time::interval(Duration::from_secs(3600));
     let mut current: Option<Arc<Living>> = None;
     let mut generation = 0u64;
     let mut users = 0usize;
@@ -1621,6 +1845,14 @@ async fn manager(
     loop {
         tokio::select! {
             ()=stop.cancelled()=>break,
+            _=expiry.tick()=>{
+                let home=home.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error)=downloads::recovery::expire(&home,kuvo_store::now_ms()){
+                        eprintln!("Could not check deleted downloads: {error}");
+                    }
+                });
+            },
             command=inbox.recv()=>match command {
                 Some(Command::Acquire(reply))=>{
                     if reply.is_closed(){continue;}
@@ -1643,7 +1875,7 @@ async fn manager(
                 Some(Command::Release(of)) if of==generation=>{
                     users=users.saturating_sub(1);
                     if users==0 {
-                        if installer.has_trial() && let Some(live)=current.take() {
+                        if installer.has_trial() && let Some(live)=current.as_ref() && !live.busy().await && let Some(live)=current.take() {
                             live.stop().await;
                             deadline=None;
                         } else {deadline=Some(Instant::now()+idle);}
@@ -1652,7 +1884,7 @@ async fn manager(
                 Some(Command::Release(_))=>{},None=>break,
             },
             ()=installer.staged(),if current.is_some() && users==0=>{
-                if installer.has_trial() && let Some(live)=current.take(){
+                if installer.has_trial() && let Some(live)=current.as_ref() && !live.busy().await && let Some(live)=current.take(){
                     live.stop().await;
                     deadline=None;
                 }
@@ -1661,7 +1893,14 @@ async fn manager(
                 if let Some(live)=current.as_ref(){live.tidy_tabs(tab_idle).await;}
                 tidy_at=Instant::now()+tab_interval;
             },
-            ()=async{match deadline{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}}=>{if let Some(live)=current.take(){live.stop().await;}deadline=None;},
+            ()=async{match deadline{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}}=>{
+                if let Some(live)=current.as_ref() && live.busy().await {
+                    deadline=Some(Instant::now()+idle);
+                } else {
+                    if let Some(live)=current.take(){live.stop().await;}
+                    deadline=None;
+                }
+            },
         }
     }
     if let Some(live) = current {

@@ -55,6 +55,14 @@ conflict or an unreadable response does not prove refusal, so it stays unconfirm
 is never sent again automatically. `agents-opencode-rewind.test.mjs` cuts the handoff before the
 reply with the input in the inbox, in history, or absent.
 
+**Turns OpenCode starts on its own.** When a background command finishes after its parent turn,
+OpenCode can deliver a synthetic inbox item with `source: shell`. The watcher in
+`opencode/own_runs.rs` waits for the first step of a new execution before offering it to the
+resident, even if the conversation has been parked. It ignores duplicate reports and runs that
+already belong to a prompt. If the resident refuses the turn after Stop or during Undo, the
+watcher interrupts it. The watcher can miss a run that begins during a gap in the event feed or a
+resident restart. See `agents-opencode-own-turns.test.mjs`.
+
 The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
 does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on
 the computer's OpenCode server, including a tool finishing while a turn is still running.

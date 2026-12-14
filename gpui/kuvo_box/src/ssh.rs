@@ -1,7 +1,6 @@
 //! Test-only compatibility client for the old SSH routes (PROTOCOL.md, "How a client connects"). `box route-to` verifies a
 //! paired device and the expected computer via Noise IK, then sends the same request as the relay.
-//! COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-//! The legacy `box route` is used for standalone SSH aliases and polls for followed routes.
+//! The `box route` command is used for standalone SSH aliases and polls for followed routes.
 //!
 //! It runs as the Mac app runs it: with the machine's own engine runtime (the newest it has), its
 //! home `~/.kuvo-code`, and the script sent as base64 for `sh`, whatever the login shell is there.
@@ -210,8 +209,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
             // From this point on a lost answer cannot tell us if a request was delivered.
             running.write_line(sealed?)?;
         } else {
-            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-            // The legacy command reads to EOF and reports an SSH failure with its exit status.
+            // The standalone command reads to EOF and reports an SSH failure with its exit status.
             let _ = running.write(input);
         }
         if !keep_input {
@@ -337,8 +335,7 @@ impl SshBox {
         if let Some(body) = &request.body {
             asked["body"] = body.clone();
         }
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // Addressed requests carry the same headers as relay requests. Keep the legacy command's
+        // Addressed requests carry the same headers as relay requests. Keep the standalone command's
         // smaller header set for standalone aliases.
         let mut headers: serde_json::Map<String, serde_json::Value> = request
             .wire_headers()

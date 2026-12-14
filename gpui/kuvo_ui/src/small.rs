@@ -663,6 +663,19 @@ pub fn check_mark(done: bool, size: Pixels, color: Hsla, on: Hsla) -> impl IntoE
     .size(size)
 }
 
+/// A point an offer makes (a plan, a way to add a computer): a small check, then its words.
+/// `accent`: on the card to look at first, the check in the accent; else in success.
+pub fn point(words: impl Into<SharedString>, accent: bool, cx: &App) -> gpui::Div {
+    let c = &cx.theme().colors;
+    let check = if accent { c.accent_text } else { c.success };
+    div()
+        .flex()
+        .items_start()
+        .gap(space::S2)
+        .child(div().flex_none().pt(px(3.)).child(Icon::new(IconName::Check).size(IconSize::XSmall).color(check)))
+        .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(words.into()))
+}
+
 /// A spinner: a turning arc, for work in progress. Holds still when the system asks for less
 /// motion (GPUI's animations do that themselves). Tests find it by its id.
 pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl IntoElement {

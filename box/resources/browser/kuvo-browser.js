@@ -55,7 +55,7 @@ const BROWSER = path.join(K, "browser");
 const CURRENT = path.join(BROWSER, "current");
 // Website data: cookies and sign-ins stay between starts.
 const PROFILE = path.join(BROWSER, "profile");
-// What pages download, under their own names; gone after a week.
+// What pages download, under their own names; kept until deleted.
 const DOWNLOADS = path.join(BROWSER, "downloads");
 // Each page that loads (and its site's icon), noted for the box, which keeps the history from them
 // (`history.json`, in the box's link/browser/history.ts): this only adds lines.
@@ -505,21 +505,6 @@ function finishDownload(guid, name) {
     return file;
   } catch {
     return null;
-  }
-}
-
-/// Downloads more than a week old.
-function clearOldDownloads() {
-  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
-  let entries = [];
-  try {
-    entries = fs.readdirSync(DOWNLOADS, { withFileTypes: true });
-  } catch {}
-  for (const entry of entries) {
-    const file = path.join(DOWNLOADS, entry.name);
-    try {
-      if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { recursive: true, force: true });
-    } catch {}
   }
 }
 
@@ -1790,9 +1775,6 @@ async function host() {
   internal("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   // Downloads go into the browser's folder, each under a temporary name until it's done.
   fs.mkdirSync(DOWNLOADS, { recursive: true, mode: 0o700 });
-  clearOldDownloads();
-  // And every hour while it runs, which can be for days.
-  setInterval(clearOldDownloads, 3_600_000).unref?.();
   internal("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS, eventsEnabled: true });
   if (reopen.length) {
     for (const { url, session } of reopen) {

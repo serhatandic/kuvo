@@ -49,21 +49,20 @@ fn lines(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<(St
 }
 
 fn queue(items: serde_json::Value) -> Queue {
-    serde_json::from_value(json!({ "paused": false, "items": items })).unwrap()
+    serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": items })).unwrap()
 }
 
 #[gpui::test]
 fn an_unsent_message_says_so_under_it_in_its_boxs_words_and_nothing_once_it_has_left(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     // (A box that draws a message for the agent's next step in the conversation.)
-    stand_in.set_edits_in_place(true);
     let (view, cx) = open(cx, stand_in, "ses_signup");
 
     // Two of yours still here while the agent works, its computer away: one for the agent's next
     // step, one for after the run.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": "msg_next", "words": "Check the error copy too", "on": "box", "delivery": "steer", "held": false, "from": null, "deliveryLine": LINE },
-        { "id": "msg_after", "words": "Then the password field", "on": "box", "delivery": "queue", "held": false, "from": null, "deliveryLine": LINE },
+        { "id": "msg_next", "words": "Check the error copy too", "on": "box", "delivery": "steer", "shownIn": "conversation", "held": false, "from": null, "deliveryLine": LINE },
+        { "id": "msg_after", "words": "Then the password field", "on": "box", "delivery": "queue", "shownIn": "composer", "held": false, "from": null, "deliveryLine": LINE },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![("msg_next".into(), Some(LINE.into()))]);
@@ -73,8 +72,8 @@ fn an_unsent_message_says_so_under_it_in_its_boxs_words_and_nothing_once_it_has_
 
     // It's left: the box says nothing more, and it reaches the agent after this step again.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": "msg_next", "words": "Check the error copy too", "on": "engine", "delivery": "steer", "held": false, "from": null },
-        { "id": "msg_after", "words": "Then the password field", "on": "engine", "delivery": "queue", "held": false, "from": null },
+        { "id": "msg_next", "words": "Check the error copy too", "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "from": null },
+        { "id": "msg_after", "words": "Then the password field", "on": "engine", "delivery": "queue", "shownIn": "composer", "held": false, "from": null },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![("msg_next".into(), None)]);
@@ -89,10 +88,7 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
     const SESSION: &str = "ses_releases";
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
-    stand_in.set_edits_in_place(true);
     let there = stand_in.peer_box("key_devbox").unwrap();
-    there.set_edits_in_place(true);
     let (view, cx) = open(cx, stand_in.clone(), SESSION);
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
@@ -106,7 +102,7 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
         .expect("on its way from here");
     // Its box lists it for the agent's next step, still here, saying so.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": id, "words": "Sent while it's away", "on": "box", "delivery": "steer", "held": false, "from": null, "deliveryLine": LINE },
+        { "id": id, "words": "Sent while it's away", "on": "box", "delivery": "steer", "shownIn": "conversation", "held": false, "from": null, "deliveryLine": LINE },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![(id.clone(), Some(LINE.into()))]);
@@ -114,7 +110,7 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
 
     // It's left: nothing more under it.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": id, "words": "Sent while it's away", "on": "engine", "delivery": "steer", "held": false, "from": null },
+        { "id": id, "words": "Sent while it's away", "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "from": null },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![(id, None)]);
@@ -129,7 +125,6 @@ fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mu
     const SESSION: &str = "ses_releases";
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
-    stand_in.enable_delivery();
     let there = stand_in.peer_box("key_devbox").unwrap();
     let (view, cx) = open(cx, stand_in.clone(), SESSION);
     let composer = view.read_with(cx, |view, _| view.composer().clone());
@@ -143,7 +138,7 @@ fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mu
     };
 
     cx.simulate_input("Written while it's away");
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     stand_in.delivery_round();
     read_queue(cx);

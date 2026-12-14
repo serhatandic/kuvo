@@ -159,6 +159,12 @@ internally and fills the fields. Raw `POST kuvo/vault/fill` is for the authentic
 only, not an agent API. A request from another site is refused and recorded. A user decision made while
 the page changes never fills the password into the new page.
 
+A conversation’s asks include live browser sign-ins as `kind: "browser"` on the local and peer
+routes. The fields use the question card with a `masked` flag. Keep every field out of drafts,
+including the username. Submit `answers` by field key or `dismiss: true` to the session’s ask
+route on its computer. Only that live browser request can consume the answer. Older clients
+skip the separate kind so they never draw a password as an ordinary question.
+
 `vault.browser-asks`: sign-in cards in `GET kuvo/asks` carry `savedItems` (no values; the old `saved`
 field stays for earlier computers). `POST kuvo/asks/:id {answer:"signIn", savedId, savedChanged}`; a
 changed or deleted choice is refused, so refresh. `save:true` makes a website sign-in through the vault

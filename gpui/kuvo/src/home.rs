@@ -79,17 +79,10 @@ pub struct Home {
     _usage_clock: Option<Task<()>>,
     _usage_waits: Option<Subscription>,
     /// What the app asks its box once at launch, asked again as the box comes back on another
-    /// version (it updated under the app: an answer from before the update is the old box's). Its
-    /// version as last listed; the usage note's: whether the box is asked now, the version it was
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// asked on, the one its answer was given on, whether that answer was from a box before the
-    /// note (no `note`), and whether the note was drawn and ended this launch (never again then).
+    /// version. Recheck the usage note when that version changes, until the note ends.
     box_version: Option<String>,
     usage_follows: bool,
     usage_asking: bool,
-    usage_asked_on: Option<String>,
-    usage_answered_on: Option<Option<String>>,
-    usage_before_note: bool,
     usage_settled: bool,
     _notifier: Subscription,
     /// The computer the window showed last time (`yours::Place`), shown again once your
@@ -174,7 +167,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, _asks_updates: None, _follows_updates: None, restart_asks: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, _asks_updates: None, _follows_updates: None, restart_asks: None };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -324,9 +317,7 @@ impl Home {
                     this.update(cx, |this, _| this.in_menu_bar = Some(said.applies)).ok();
                     // Kuvo on this Mac is told where this app is and its version, so its menu bar's
                     // Open Kuvo opens this very app (an older copy with the same ID never), and it
-                    // says when it runs a newer Kuvo than this app (`appCheck`). What it answers is
-                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                    // no matter: an older box doesn't take it.
+                    // says when it runs a newer Kuvo than this app (`appCheck`).
                     if let Some(bundle) = std::env::current_exe().ok().and_then(|executable| own_bundle(&executable)) {
                         let client = nearest.clone();
                         cx.background_executor().spawn(async move { client.register_desktop(&bundle.to_string_lossy(), crate::updates::version()) }).await.ok();
@@ -343,7 +334,6 @@ impl Home {
     fn ask_usage_note(&mut self, cx: &mut Context<Self>) {
         let Some(nearest) = self.boxes.nearest() else { return };
         self.usage_asking = true;
-        self.usage_asked_on = self.box_version.clone();
         if !self.live {
             match nearest.analytics() {
                 Ok(said) => self.usage_note_said(said, cx),
@@ -372,13 +362,11 @@ impl Home {
         if self.usage_settled || self.usage_note_drawn {
             return;
         }
-        self.usage_answered_on = Some(self.usage_asked_on.clone());
-        self.usage_before_note = said.note.is_none();
-        let due = said.note_due && said.note.is_some();
+        let due = said.note_due;
         self.usage_note_due = due;
-        self.usage_note_left = said.note.as_ref().map_or(Duration::ZERO, |note| Duration::from_millis(note.closes_after_ms));
-        self.usage_note_words = said.note;
-        self.usage_note_list = said.list;
+        self.usage_note_left = Duration::from_millis(said.note.closes_after_ms);
+        self.usage_note_words = Some(said.note);
+        self.usage_note_list = Some(said.list);
         self._usage_waits = due.then(|| cx.observe(&self.workspace().clone(), |_, _, cx| cx.notify()));
         cx.notify();
     }
@@ -415,20 +403,11 @@ impl Home {
         if self.box_version.as_deref() == Some(version.as_str()) {
             return;
         }
-        let before = self.box_version.replace(version.clone());
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // Whether it shows in the menu bar, and where this app is (a box from before didn't take it).
-        if before.is_some() {
-            self.ask_menu_bar(cx);
+        if self.box_version.replace(version).is_none() {
+            return;
         }
-        // The usage note, where the last answer was given on another version, or by a box from
-        // before the note on one not known then.
-        let again = match &self.usage_answered_on {
-            Some(Some(on)) => on != &version,
-            Some(None) => self.usage_before_note,
-            None => false,
-        };
-        if self.usage_follows && again && !self.usage_settled && !self.usage_note_due && !self.usage_asking {
+        self.ask_menu_bar(cx);
+        if self.usage_follows && !self.usage_settled && !self.usage_note_due && !self.usage_asking {
             self.ask_usage_note(cx);
         }
     }

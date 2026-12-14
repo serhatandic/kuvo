@@ -178,8 +178,7 @@ pub struct InKuvo {
     pub said: Act,
     /// The row's words as the box says them: its second line, its button's and its progress's.
     pub words: Words,
-    /// COMPAT(2027-03-11): When it came, in the box's words ("2m ago"); none from a released box
-    /// that lists the bell's rows without their times.
+    /// When it came, where supplied.
     pub at: Option<String>,
 }
 
@@ -293,8 +292,6 @@ pub struct Notifier {
     pending_shown: std::collections::HashSet<String>,
     /// The bell as the box lists and words it (`bell`), with its count of rows and of those not
     /// seen: drawn as given.
-    /// COMPAT(2027-03-11): none from a box from before it, which says no rows: its news is still
-    /// posted, and its bell comes with its update.
     said: Option<Said>,
     /// Those told seen here, until the box marks them so.
     told_seen: HashSet<String>,
@@ -315,8 +312,7 @@ struct Said {
     rows: Vec<BellRow>,
     count: usize,
     unseen: usize,
-    /// COMPAT(2027-03-11): How many rows Clear All takes away, where the box says (a released one
-    /// that lists the rows may not); and its Update All.
+    /// How many rows Clear All takes away, where supplied.
     clearable: Option<usize>,
     update_all: Option<BellUpdateAll>,
 }
@@ -461,7 +457,6 @@ impl Notifier {
 
     /// Whether Clear All would take anything away: as the box counts it where it does (an ask and
     /// an update still at work stay); else whether the bell lists anything.
-    /// COMPAT(2027-03-11): a released box that lists the rows may not count them.
     pub fn clearable(&self) -> bool {
         match self.said.as_ref().and_then(|said| said.clearable) {
             Some(count) => count > 0,
@@ -501,10 +496,11 @@ impl Notifier {
             .collect();
         let seen = self.seen.entry(computer.to_owned()).or_default();
         seen.extend(told.notices.iter().map(|notice| (notice.id.clone(), notice.at)));
-        // (A computer lists its last ten minutes of news: what's well older than its newest is
-        // never listed again.)
+        // Keep the IDs of every notice still listed. A request can outlast the
+        // window for recent news by hours and should still be posted only once.
         if let Some(newest) = seen.values().copied().reduce(f64::max) {
-            seen.retain(|_, at| newest - *at < SEEN_FOR);
+            let listed: HashSet<&str> = told.notices.iter().map(|notice| notice.id.as_str()).collect();
+            seen.retain(|id, at| newest - *at < SEEN_FOR || listed.contains(id.as_str()));
         }
         // (A box that isn't telling its news now has none to show.)
         if !told.telling {

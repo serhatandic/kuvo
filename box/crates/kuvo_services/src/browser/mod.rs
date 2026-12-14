@@ -1,4 +1,5 @@
 //! The built-in browser's records and routes, owned by this computer.
+pub(crate) mod downloads;
 mod history;
 mod help;
 pub mod identity;

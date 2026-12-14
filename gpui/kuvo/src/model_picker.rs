@@ -457,7 +457,6 @@ pub struct Reasoning {
 
 /// Settings uses the computer's own choices even when the fallback model is automatic.
 pub(crate) struct SessionDefaults {
-    pub agent: Rc<dyn Fn(kuvo_ui::menu::PopoverMenuHandle) -> AnyElement>,
     pub levels: Vec<(String, String)>,
     pub thinking: String,
 }
@@ -500,7 +499,6 @@ pub struct ModelPicker {
     selected: Option<usize>,
     effort_highlight: Option<usize>,
     defaults: Option<SessionDefaults>,
-    agent_menu: kuvo_ui::menu::PopoverMenuHandle,
     // Save an existing conversation or bot in one request when the picker
     // closes, so two rapid picks can't race or lose the second change.
     save_together: bool,
@@ -615,7 +613,6 @@ impl ModelPicker {
             selected: None,
             effort_highlight: None,
             defaults: None,
-            agent_menu: Default::default(),
             save_together: false,
             pending_model: None,
             scroll: UniformListScrollHandle::new(),
@@ -1952,7 +1949,7 @@ pub fn approval_icon(approval: &Approval) -> IconName {
     match approval {
         Approval::AskFirst => IconName::Hand,
         Approval::AcceptEdits => IconName::Pencil,
-        Approval::FullAccess => IconName::Bolt,
+        Approval::FullAccess => IconName::Key,
         Approval::Auto | Approval::Other(_) => IconName::Shield,
     }
 }
@@ -2017,8 +2014,7 @@ impl Render for ModelPicker {
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);
         let permissions = self.permissions_button(cx);
-        let agent = self.defaults.as_ref().map(|defaults| (defaults.agent)(self.agent_menu.clone()));
-        let bar = (speed.is_some() || permissions.is_some() || agent.is_some()).then(|| {
+        let bar = (speed.is_some() || permissions.is_some()).then(|| {
             div()
                 .debug_selector(|| "model-picker-bar".into())
                 .flex()
@@ -2027,7 +2023,6 @@ impl Render for ModelPicker {
                 .px(space::S2)
                 .border_t_1()
                 .border_color(c.border)
-                .children(agent)
                 .children(speed)
                 .child(div().flex_1())
                 .children(permissions)
@@ -2056,7 +2051,7 @@ impl Render for ModelPicker {
             .on_action(cx.listener(|this, _: &Row8, window, cx| this.pick_number(7, window, cx)))
             .on_action(cx.listener(|this, _: &Row9, window, cx| this.pick_number(8, window, cx)))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                if !this.agent_menu.is_open() { this.finish(window, cx); }
+                this.finish(window, cx);
             }))
             .occlude()
             .relative()

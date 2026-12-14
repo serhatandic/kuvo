@@ -2,7 +2,6 @@
 // database, serves HTTP and runs the minute job.
 
 import { createService } from "./app.ts";
-import { BoatClient, noBoatWatch } from "./boat.ts";
 import { MINUTE, systemClock } from "./clock.ts";
 import { ConfigError, parseConfig } from "./config.ts";
 import { CREEM_BASE_URLS, CreemClient } from "./creem.ts";
@@ -12,6 +11,7 @@ import type { Deps } from "./deps.ts";
 import { createHttpServer } from "./http.ts";
 import { noHumanCheck, Turnstile } from "./human-check.ts";
 import { mailerFor } from "./mail.ts";
+import { buildProviders } from "./providers.ts";
 
 let config;
 try {
@@ -29,18 +29,18 @@ const deps: Deps = {
   mailer: mailerFor(config),
   config,
   hasher: new Hasher(config.signinSecret),
-  boat: config.boat ? new BoatClient(config.boat, () => 7 * 24 * 0.018 *
-    (db.get<{ units: number }>("SELECT COALESCE(SUM(units),0) AS units FROM sandboxes WHERE state='live'")?.units ?? 0)) : noBoatWatch,
+  providers: buildProviders(config.rentals, { db }),
   creem: new CreemClient(CREEM_BASE_URLS[config.creem.mode], config.creem.apiKey),
   humanCheck: config.turnstileSecret ? new Turnstile(config.turnstileSecret) : noHumanCheck,
 };
 const service = createService(deps);
 const server = createHttpServer(service, { trustProxy: config.trustProxy });
 server.listen(config.port, config.host, () => {
-  const rentals = config.boat ? `rentals on (${config.boat.live ? "boat" : "loopback stand-in"})` : "rentals off";
+  const on = config.rentals;
+  const rentals = on ? `rentals on (${on.providers.map((p) => p.adapter.id).join(", ")}${on.hostOnly ? "" : ", loopback stand-in"})` : "rentals off";
   console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, ${rentals}`);
-  // One line, without values: a stray or half-set BOAT_* turns rentals off, never the service.
-  if (config.boatProblem) console.error(config.boatProblem);
+  // One line, without values: a stray or half-set setting turns rentals (or a provider) off, never the service.
+  if (config.rentalsProblem) console.error(config.rentalsProblem);
 });
 
 // The minute job; a round that runs long is never overlapped by the next.

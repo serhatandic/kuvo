@@ -597,10 +597,7 @@ impl QueueView {
         // (While the box is yet to answer for what narrows it now, no count rather than another
         // view's.)
         let counts = self.view().map(|view| view.counts.clone());
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // Open: the box's open items as narrowed but for the statuses (an older box, which never
-        // narrows by status, says it as its open count).
-        let open = counts.as_ref().map(|counts| counts.open_matching.unwrap_or(counts.open));
+        let open = counts.as_ref().and_then(|counts| counts.open_matching);
         let picked = |id: &str| self.statuses.iter().any(|each| each == id);
         let chip = |status: &kuvo_box::work_queue::Status, cx: &mut Context<Self>| {
             let count = counts.as_ref().map(|counts| counts.statuses.get(&status.id).copied().unwrap_or(0));
@@ -656,15 +653,12 @@ impl QueueView {
             return None;
         }
         let c = cx.theme().colors.clone();
-        let words = self.view().map(|view| {
+        let words = self.view().and_then(|view| {
             let counts = &view.counts;
             let (n, open) = if self.statuses.is_empty() {
-                (counts.open_matching.unwrap_or(counts.open), true)
+                (counts.open_matching?, true)
             } else {
-                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                // Each picked status's, after every narrowing (an older box, which never narrows by
-                // status, counts each status after the rest).
-                let of = counts.selected_statuses.as_ref().unwrap_or(&counts.statuses);
+                let of = counts.selected_statuses.as_ref()?;
                 (self.statuses.iter().map(|id| of.get(id).copied().unwrap_or(0)).sum::<usize>(), false)
             };
             let items = match (n, open) {
@@ -673,7 +667,7 @@ impl QueueView {
                 (1, false) => "1 item".to_owned(),
                 (n, false) => format!("{n} items"),
             };
-            if self.query.is_empty() { items } else { format!("{items} {} “{}”", if n == 1 { "matches" } else { "match" }, self.query) }
+            Some(if self.query.is_empty() { items } else { format!("{items} {} “{}”", if n == 1 { "matches" } else { "match" }, self.query) })
         });
         let filters: Vec<AnyElement> = self
             .filters
@@ -846,7 +840,7 @@ impl QueueView {
         };
         let removes = match sheet {
             Sheet::DeleteNote { note, .. } => {
-                let at = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id.as_deref() == Some(note.as_str()))).map(|each| each.at);
+                let at = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id == *note)).map(|each| each.at);
                 let answered = at.is_some_and(|at| self.whole().is_some_and(|whole| whole.notes.iter().any(|each| each.reply_to == Some(at))));
                 if answered {
                     "It’s deleted on every computer; its replies stay. The item’s activity says a comment was deleted, without its words."

@@ -407,7 +407,10 @@ impl Service {
                 retried.insert(session);
             } else if matches!(self.store.open_turn_for(&session, &retry.turn).await, Ok(Some(_))) {
                 // Closed as any turn a restart cut short, so what waited behind it goes.
-                eprintln!("Kuvo could not carry on with the interrupted turn in {session}.");
+                let header = self.store.read(&session).await.ok().flatten();
+                let title = header.as_ref().and_then(|h| h.shared_fields().get("title"))
+                    .and_then(Value::as_str).unwrap_or("Untitled");
+                eprintln!("Kuvo skipped retrying turn {} in {title:?} ({session}) after the update. The turn will close as interrupted.", retry.turn);
                 self.keep_line(&session, BTreeSet::new()).await;
             }
         }

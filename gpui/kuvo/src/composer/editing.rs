@@ -149,11 +149,9 @@ impl Composer {
             let files = super::names::named_files(files, &paths, &names);
             // (A draft still waiting at this computer is edited there; one its conversation has, in
             // its queue.)
-            if let Some(delivery) = delivery.filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE)) {
-                match delivery.save_edit(&session, &id, &words, &files, revision) {
-                    Err(not) if not.elsewhere() => {}
-                    saved => return saved,
-                }
+            match delivery.save_edit(&session, &id, &words, &files, revision) {
+                Err(not) if not.elsewhere() => {}
+                saved => return saved,
             }
             client.save_queued(&session, &id, &words, &files, revision)
         };
@@ -178,7 +176,7 @@ impl Composer {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.saving = true;
                     }
-                    let heard = this.delivery_box.as_ref().map_or(&this.client, |delivery| &delivery.client).line().next_heard();
+                    let heard = this.delivery_box.client.line().next_heard();
                     this.tasks.push(cx.spawn(async move |this, cx| {
                         heard.recv().await;
                         this.update(cx, |this, cx| {
@@ -193,12 +191,11 @@ impl Composer {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.revision = now;
                     }
-                    // COMPAT(2027-03-11): a box before `note` doesn't say what to do with the change; goes with the app's other old-box fallbacks.
-                    let note = note.unwrap_or_else(|| "It was changed elsewhere meanwhile. Save again to put yours in its place.".into());
-                    this.set_note(Note { text: note.into(), warning: true }, cx);
+                    if let Some(note) = note {
+                        this.set_note(Note { text: note.into(), warning: true }, cx);
+                    }
                 }
-                Err(NotEdited::Delivered(_, note)) => this.went_meanwhile(true, note, cx),
-                Err(NotEdited::Gone(_, note)) => this.went_meanwhile(false, note, cx),
+                Err(NotEdited::Delivered(_, note) | NotEdited::Gone(_, note)) => this.went_meanwhile(note, cx),
                 Err(NotEdited::Failed(error)) => this.set_note(Note { text: format!("It couldn’t be saved: {}", kuvo_box::accounts::said(&error)).into(), warning: true }, cx),
             }
             cx.notify();
@@ -208,7 +205,7 @@ impl Composer {
     /// The agent took it (or it was taken back elsewhere) before the edit was saved: the change
     /// stays here, ahead of what was written before, to send as a new message, as its box's `note`
     /// says.
-    fn went_meanwhile(&mut self, delivered: bool, note: Option<String>, cx: &mut Context<Self>) {
+    fn went_meanwhile(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.take() else { return };
         self.next_edit = None;
         let Kept { text, attached, quotes, names } = editing.kept;
@@ -216,12 +213,7 @@ impl Composer {
         self.attach_as(attached, names, cx);
         self.set_quotes(quotes, cx);
         self.field.update(cx, |field, cx| field.set_text(ahead_of(&edited, &text), cx));
-        // COMPAT(2027-03-11): a box before `note` doesn't say what to do with the change; goes with the app's other old-box fallbacks.
-        let note = note.unwrap_or_else(|| {
-            let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };
-            format!("{said} · Send your change as a new message")
-        });
-        self.note = Some(Note { text: note.into(), warning: false });
+        self.note = note.map(|text| Note { text: text.into(), warning: false });
         self.noted = self.text(cx);
         cx.emit(ComposerEvent::Outgoing);
     }

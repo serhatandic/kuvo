@@ -1,18 +1,23 @@
 # A rented computer's Kuvo, supervised by systemd so every process it starts stays in this
 # service's cgroup (the idle check counts them). Installed and enabled by the template build
 # (account/boat-template/build.mjs); nothing in it is the computer's own until first start.
+# It runs as `kuvo`, a user without sudo who can't read boat's own `user` home (and boat's key there);
+# the outbound rules (kuvo-firewall.service) must be in place first.
 [Unit]
 Description=Kuvo on this rented computer
+Requires=kuvo-firewall.service
 Wants=network-online.target
-After=network-online.target
+After=network-online.target kuvo-firewall.service
 
 [Service]
 Type=simple
-User=user
-WorkingDirectory=/home/user
-Environment=HOME=/home/user
-Environment=KUVO_HOME=/home/user/.kuvo-code
+User=kuvo
+WorkingDirectory=/home/kuvo
+Environment=HOME=/home/kuvo
+Environment=KUVO_HOME=/home/kuvo/.kuvo-code
 #CONFINED#
+# The outbound rules once more (as root), in case anything dropped them since boot.
+ExecStartPre=+/usr/sbin/nft -f /opt/kuvo-rental/firewall.nft
 # First start: keep the rental's settings boat wrote to /tmp (as root, into /var/lib/kuvo-rental).
 ExecStartPre=+/opt/kuvo-rental/prepare
 # Install Kuvo from the verified release in the template, then join the owner's setup with the

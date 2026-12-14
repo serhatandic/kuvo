@@ -48,6 +48,16 @@ pub struct Made {
     pub low: Option<u64>,
 }
 
+/// Only unchanged files with a completion receipt go in the confirmed set.
+#[derive(Clone, Debug, Default)]
+pub struct Downloads {
+    pub revision: String,
+    pub bytes: u64,
+    pub count: usize,
+    pub other: Option<u64>,
+    pub deleted: Option<(u64, String)>,
+}
+
 /// What Storage's page is made from.
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -77,6 +87,7 @@ pub struct Read {
     pub archived: Option<Result<Archived, String>>,
     /// The size of Kuvo's logs.
     pub logs: u64,
+    pub downloads: Option<Result<Downloads, String>>,
     /// How much of the Library's pictures is kept at most.
     pub library_limit: u64,
 }
@@ -353,6 +364,32 @@ pub fn page(read: &Read) -> Value {
         Some(Ok(archived)) => clean.push(archived_row(archived, read.measuring)),
         Some(Err(words)) => clean.push(json!({"id":"archived-sessions","title":"Archived sessions","line":words,"kind":"status","tone":"warning"})),
     }
+    match &read.downloads {
+        None => clean.push(json!({"id":"browser-downloads","title":"Browser downloads","kind":"status"})),
+        Some(Err(words)) => clean.push(json!({"id":"browser-downloads","title":"Browser downloads","line":words,"kind":"status","tone":"warning"})),
+        Some(Ok(downloads)) => {
+            let size = file_size(downloads.bytes);
+            let line = match downloads.other {
+                Some(bytes) => format!("Kuvo keeps {} of files it couldn’t verify.", file_size(bytes)),
+                None => "Kuvo keeps completed downloads until you delete them.".to_owned(),
+            };
+            clean.push(json!({"id":"browser-downloads","title":"Browser downloads","line":line,"kind":"actions",
+                "aside":size,"value":downloads.revision,
+                "actions":[{"id":"delete","title":"Delete…","style":"destructive",
+                    "can":if downloads.count == 0 {json!({"why":"No verified downloads to delete."})} else {json!(true)},
+                    "confirm":{"title":format!("Delete completed downloads on {where_}?"),
+                        "body":format!("You can undo this in Storage for 7 days. The files use {size} until then. Files in use and unverified files stay."),
+                        "button":"Delete Downloads"}}]}));
+            if let Some((bytes, revision)) = &downloads.deleted {
+                clean.push(
+                    json!({"id":"deleted-downloads","title":"Deleted downloads","kind":"actions",
+                    "line":"Undo restores all downloads deleted in the last 7 days.",
+                    "aside":file_size(*bytes),"value":revision,
+                    "actions":[{"id":"undo","title":"Undo","can":true}]}),
+                );
+            }
+        }
+    }
     let logs = read.logs;
     clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,
         "actions":[{"id":"delete","title":"Delete…","style":"destructive","can":if logs > 0 {json!(true)} else {json!({"why":"None now."})},
@@ -404,6 +441,7 @@ mod tests {
                 bytes: measured.then_some(310_000_000),
             })),
             logs: 0,
+            downloads: Some(Ok(Downloads::default())),
             library_limit: 5_000_000_000,
         }
     }

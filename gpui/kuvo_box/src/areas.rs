@@ -572,6 +572,12 @@ pub struct ComputerAction {
     /// It can't be done now: why, to show beside it.
     #[serde(default)]
     pub why: Option<String>,
+    /// What its row in Manage is about, and a line saying what it does, in the box's words.
+    /// COMPAT(2027-03-11): none from an older box; the app words its row then.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
     /// The address the Box offers for an SSH setup action.
     pub address: Option<String>,
     /// On `remove`, the removals the box allows: none drawn where it doesn't say.
@@ -854,10 +860,7 @@ pub struct FleetUpdate {
     /// that lists your computers).
     pub can_retry: bool,
     pub fixable: Option<bool>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// What its row shows, in the box's words: none from a box from before it said them.
-    #[serde(default)]
-    pub line: Option<FleetLine>,
+    pub line: FleetLine,
 }
 
 /// What a computer's row in the setup's update shows, all the box's.
@@ -870,13 +873,9 @@ pub struct FleetLine {
     /// Where it's `warning`, the few words a narrow place shows.
     #[serde(default)]
     pub short: Option<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The few words of every row, at the right of a list of the computers; none from a box before.
-    #[serde(default)]
-    pub brief: Option<String>,
+    pub brief: String,
     /// How far along its way it is, as the box says: `getting-ready`, `ready`, `switching`,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// `done` or `off` (none where `tone` says it: it can't update). None from a box from before.
+    /// `done` or `off`. Absent when it can’t update.
     #[serde(default)]
     pub phase: Option<String>,
     /// Getting ready, how far, in thousandths, where the box knows.
@@ -907,19 +906,15 @@ pub struct FleetUpdateSummary {
     pub title: Option<String>,
     pub detail: Option<String>,
     /// The quiet line a list of the computers draws under `title` (where it's a warning, how the
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// rest stand); none from a box before.
+    /// rest stand).
     #[serde(default)]
     pub note: Option<String>,
     pub warning: Option<bool>,
-    /// The rest up to date, it waits on computers that are off, and from when it shows as waiting,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// still; none from a box before it.
+    /// Which computers are offline while the rest are up to date, and how long the setup has waited.
     #[serde(default, deserialize_with = "lenient")]
     pub waiting: Option<FleetWaiting>,
     /// Where the setup's update is, as the box says: `getting-ready`, `ready`, `switching`,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// `waiting` (the rest up to date, some off) or `done`. None from a box from before.
+    /// `waiting` (the rest up to date, some off) or `done`. Absent when none can update.
     #[serde(default)]
     pub phase: Option<String>,
 }
@@ -1175,10 +1170,9 @@ pub struct UsageSnapshot {
     pub pending_computers: Vec<SetupComputer>,
     #[serde(deserialize_with = "readable")]
     pub rows: Vec<Account>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The rings to draw, in order, as the box lays them out (`rail`); none from a box before cards.
-    #[serde(default, deserialize_with = "readable_list")]
-    pub rail: Option<Vec<RailItem>>,
+    /// The rings in display order.
+    #[serde(deserialize_with = "readable")]
+    pub rail: Vec<RailItem>,
     pub usage_updated_at: Option<f64>,
     pub refresh_completed_at: Option<f64>,
     #[serde(default)]
@@ -1250,15 +1244,11 @@ pub struct Account {
     pub boxes: Vec<RowBox>,
     #[serde(default, deserialize_with = "lenient")]
     pub usage: Option<LimitDisplay>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// What its card on the rail shows, in the box's words (`card`); none from a box before cards.
-    #[serde(default, deserialize_with = "lenient")]
-    pub card: Option<Card>,
+    pub card: Card,
 }
 
 /// A piece of a card's line, as the box words it, in its tone: whole (`words`) until they change
 /// (`words_change_at`, ms since 1970).
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// One sends its text alone, then the moment `at` to write in this computer's time (`as`: `time`,
 /// `date`, or `in`: how long from now).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1396,8 +1386,7 @@ pub struct Card {
     #[serde(default, deserialize_with = "readable")]
     pub as_of: Vec<CardWord>,
     /// When its current numbers were read (`updated`: "Updated 3m ago"), beside its refresh;
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// empty where `asOf` says it, and from an older box.
+    /// empty where `asOf` says it.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
     #[serde(default, deserialize_with = "readable")]
@@ -1497,8 +1486,7 @@ pub struct RailItem {
     #[serde(default, deserialize_with = "readable")]
     pub insights: Vec<CardInsight>,
     /// When its accounts' numbers were last read (`updated`), beside its refresh; empty where one
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// isn't current, and from an older box.
+    /// isn't current.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
     /// Its ring's arc (`meter`); none from a box before it, which draws the account's `rings`.
@@ -1529,13 +1517,6 @@ pub(crate) fn readable<'de, D: serde::Deserializer<'de>, T: serde::de::Deseriali
     Ok(values.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect())
 }
 
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// A list that may be missing (a box before it): its items this can read, or none.
-pub(crate) fn readable_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error> {
-    let value = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
-    Ok(value.map(|values| values.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect()))
-}
-
 /// One value, or none where it isn't one this client reads (a newer box's shape).
 pub(crate) fn readable_one<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
@@ -1558,13 +1539,13 @@ impl Account {
     /// Whether a ring's reading is old at `now`: as the box says of that ring, where it does (#5803);
     /// else as it says of the whole card (`card.stale`, a box before it).
     pub fn ring_old_at(&self, ring: &Ring, now: f64) -> bool {
-        ring.current_at(now).map_or_else(|| self.card.as_ref().is_some_and(|card| card.stale), |current| !current)
+        ring.current_at(now).map_or_else(|| self.card.stale, |current| !current)
     }
 
     /// When the next of its rings or card lines stops being current.
     pub fn next_old_at(&self, now: f64) -> Option<f64> {
         let rings = self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until);
-        let lines = self.card.iter().flat_map(|card| &card.lines).filter_map(|line| line.fresh_until);
+        let lines = self.card.lines.iter().filter_map(|line| line.fresh_until);
         rings.chain(lines).filter(|until| *until > now).min_by(f64::total_cmp)
     }
 
@@ -1926,18 +1907,18 @@ mod tests {
 
     #[test]
     fn a_window_in_a_shape_this_cant_read_is_left_out() {
-        let row: Account = serde_json::from_str(r#"{"service":"claude","label":"Work","windows":[{"id":"five_hour","used":0.4,"read":1,"source":"usage","level":"calm","span":"short"},{"id":"newer"}],"rings":{"short":{"window":"five_hour","used":0.4,"level":"calm"}}}"#).unwrap();
+        let row: Account = serde_json::from_str(r#"{"card":{},"service":"claude","label":"Work","windows":[{"id":"five_hour","used":0.4,"read":1,"source":"usage","level":"calm","span":"short"},{"id":"newer"}],"rings":{"short":{"window":"five_hour","used":0.4,"level":"calm"}}}"#).unwrap();
         assert_eq!(row.windows.len(), 1);
         assert_eq!(row.windows[0].level, Level::Calm);
         // A level a newer box names keeps its window, uncoloured.
-        let newer: Account = serde_json::from_str(r#"{"service":"claude","windows":[{"id":"w","used":0.4,"level":"dire"}],"rings":{"short":{"window":"w","used":0.4,"level":"dire"}}}"#).unwrap();
+        let newer: Account = serde_json::from_str(r#"{"card":{},"service":"claude","windows":[{"id":"w","used":0.4,"level":"dire"}],"rings":{"short":{"window":"w","used":0.4,"level":"dire"}}}"#).unwrap();
         assert_eq!((newer.windows.len(), newer.windows[0].level, newer.rings.short.map(|ring| ring.level)), (1, Level::Unknown, Some(Level::Unknown)));
     }
 
     /// Every name is the box's (`limits.titles`): drawn as it says, with no table of its own.
     #[test]
     fn accounts_and_windows_are_named_as_the_box_says() {
-        let row: Account = serde_json::from_str(r#"{"service":"claude","agent":"claude","label":"Work","title":"Claude · hetzner","windows":[{"id":"five_hour","title":"Session","used":0.4,"level":"calm"},{"id":"x","title":"Premium requests","used":0,"expired":true}]}"#).unwrap();
+        let row: Account = serde_json::from_str(r#"{"card":{},"service":"claude","agent":"claude","label":"Work","title":"Claude · hetzner","windows":[{"id":"five_hour","title":"Session","used":0.4,"level":"calm"},{"id":"x","title":"Premium requests","used":0,"expired":true}]}"#).unwrap();
         assert_eq!(row.title, "Claude · hetzner");
         assert_eq!(row.windows.iter().map(|window| (window.title.as_str(), window.expired)).collect::<Vec<_>>(), vec![("Session", false), ("Premium requests", true)]);
     }
@@ -1946,7 +1927,7 @@ mod tests {
     fn usage_display_keeps_the_box_words_and_deadline() {
         use std::time::Duration;
         let account: Account = serde_json::from_value(serde_json::json!({
-            "service": "claude",
+            "service": "claude", "card": {},
             "usage": {
                 "title": "Claude",
                 "computers": [{ "name": "Studio", "here": true }],
@@ -1968,14 +1949,14 @@ mod tests {
         assert_eq!(meter.resets_at, Some(2000.));
         assert!(!meter.old_at(Duration::from_millis(499)));
         assert!(meter.old_at(Duration::from_millis(500)));
-        let older: Account = serde_json::from_value(serde_json::json!({ "service": "claude" })).unwrap();
+        let older: Account = serde_json::from_value(serde_json::json!({ "service": "claude", "card": {} })).unwrap();
         assert!(older.usage.is_none());
     }
 
     /// A piece's finished words come with when they change; an older box's piece has neither.
     #[test]
     fn a_cards_words_come_whole_with_their_next_change() {
-        let snapshot: UsageSnapshot = serde_json::from_str(r#"{"rows":[],"wordsChangeAt":60}"#).unwrap();
+        let snapshot: UsageSnapshot = serde_json::from_str(r#"{"rows":[],"rail":[],"wordsChangeAt":60}"#).unwrap();
         assert_eq!(snapshot.words_change_at, Some(60.));
         let card: Card = serde_json::from_str(r#"{"lines":[{"window":"a","resets":{"text":"","at":90,"as":"in","words":"2h 10m","wordsChangeAt":60}},{"window":"b","resets":{"text":"","at":90,"as":"in"}}]}"#).unwrap();
         let said = |ix: usize| card.lines[ix].resets.clone().map(|word| (word.words, word.words_change_at, word.at)).unwrap();
@@ -1983,8 +1964,7 @@ mod tests {
         assert_eq!(said(1), (None, None, Some(90.)));
     }
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// A card and a line say they're old only where the box says so; an older box says nothing.
+    /// A card and a line say they're old only where the box says so.
     #[test]
     fn stale_cards_and_lines_are_the_box_word() {
         let card = |json: &str| serde_json::from_str::<Card>(json).unwrap();
@@ -2000,19 +1980,19 @@ mod tests {
     fn the_rings_are_the_ones_the_box_says() {
         let row = |json: &str| serde_json::from_str::<Account>(json).unwrap();
         // The fullest window is a model's: it's no ring, as the box didn't pick it.
-        let both = row(r#"{"service":"claude","windows":[{"id":"week","used":0.2,"level":"calm","span":"long"},{"id":"model","used":0.95,"level":"over"},{"id":"five","used":0.75,"level":"near","span":"short"}],"rings":{"short":{"window":"five","used":0.75,"level":"near"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
+        let both = row(r#"{"card":{},"service":"claude","windows":[{"id":"week","used":0.2,"level":"calm","span":"long"},{"id":"model","used":0.95,"level":"over"},{"id":"five","used":0.75,"level":"near","span":"short"}],"rings":{"short":{"window":"five","used":0.75,"level":"near"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
         assert_eq!(both.rings(), vec![(0.75, Level::Near), (0.2, Level::Calm)], "the short window outside, the long inside");
-        let one = row(r#"{"service":"grok","windows":[{"id":"week","used":0.2,"level":"calm","span":"long"}],"rings":{"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
+        let one = row(r#"{"card":{},"service":"grok","windows":[{"id":"week","used":0.2,"level":"calm","span":"long"}],"rings":{"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
         assert_eq!(one.rings(), vec![(0.2, Level::Calm)]);
-        let none = row(r#"{"service":"ollama","windows":[],"rings":{}}"#);
+        let none = row(r#"{"card":{},"service":"ollama","windows":[],"rings":{}}"#);
         assert!(none.rings().is_empty());
-        let started_over = row(r#"{"service":"codex","rings":{"short":{"window":"five","used":0,"level":"calm"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
+        let started_over = row(r#"{"card":{},"service":"codex","rings":{"short":{"window":"five","used":0,"level":"calm"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
         assert_eq!(started_over.rings(), vec![(0., Level::Calm), (0.2, Level::Calm)], "one that started over keeps its place, empty, as the box says");
         // A level a newer box names keeps its ring, uncoloured; a ring this can't read at all
         // leaves the account, with its other ring.
-        let newer = row(r#"{"service":"claude","rings":{"short":{"window":"x","used":0.3,"level":"dire"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
+        let newer = row(r#"{"card":{},"service":"claude","rings":{"short":{"window":"x","used":0.3,"level":"dire"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
         assert_eq!(newer.rings(), vec![(0.3, Level::Unknown), (0.2, Level::Calm)]);
-        let unread = row(r#"{"service":"claude","rings":{"short":{"window":"x","used":"most"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
+        let unread = row(r#"{"card":{},"service":"claude","rings":{"short":{"window":"x","used":"most"},"long":{"window":"week","used":0.2,"level":"calm"}}}"#);
         assert_eq!(unread.rings(), vec![(0.2, Level::Calm)]);
     }
 

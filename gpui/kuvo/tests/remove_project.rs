@@ -126,52 +126,6 @@ fn a_folder_that_cant_go_is_said_once_and_stays(cx: &mut TestAppContext) {
     assert_eq!(sent[0].body, Some(serde_json::json!({})));
 }
 
-/// A box that can only say the folder can't go as a choice (one from before
-/// `projects.remove.remote`): the checkbox is drawn disabled (dimmed, not picked by a click), and
-/// its reason is the muted line right under its label, not an error (#5450).
-#[gpui::test]
-fn a_disabled_choice_looks_it_and_its_reason_sits_under_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::session_actions::REMOVE_REMOTE]);
-    let why = "Its source folder isn’t available as a directory on this computer.";
-    stand_in.keep_project_folders(why);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    ask_to_remove(cx, "Website");
-    let said = workspace.read_with(cx, |workspace, _| workspace.remove_project_why_kept());
-    assert_eq!(said.as_deref(), Some(why));
-    assert!(shown(cx, "remove-project-delete-folder-disabled"), "drawn disabled");
-    let (choice, reason) = (bounds(cx, "remove-project-delete-folder").unwrap(), bounds(cx, "remove-project-delete-folder-why").unwrap());
-    let label = bounds(cx, "remove-project-delete-folder-label").unwrap();
-    assert!(reason.top() >= choice.bottom() && reason.top() - choice.bottom() <= px(6.), "right under it: {choice:?} {reason:?}");
-    assert_eq!(reason.left(), label.left(), "under its label");
-    click(cx, "remove-project-delete-folder");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm").2, "Remove", "not picked");
-    click(cx, "remove-project-go");
-    let sent = stand_in.seen_at("DELETE", "kuvo/projects");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].body, Some(serde_json::json!({})));
-}
-
-/// A box from before it worded Remove Project (no `projects.remove`): the confirm says what it does
-/// as it always did, with no folder to delete, and the box is given the project's folders.
-#[gpui::test]
-fn an_older_box_is_asked_as_before(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::session_actions::REMOVE_PREVIEW, kuvo_box::session_actions::REMOVE_REMOTE]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let folder = format!("{HOME}/Projects/website");
-    ask_to_remove(cx, "Website");
-    assert!(stand_in.seen_at("GET", "kuvo/projects/remove").is_empty());
-    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
-    assert_eq!(words, ("Remove “Website” from Kuvo?".to_owned(), format!("Its sessions are archived. The folder {folder} on This Mac and its files stay on disk."), "Remove Project".to_owned()));
-    assert!(!shown(cx, "remove-project-delete-folder"));
-    click(cx, "remove-project-go");
-    let sent = stand_in.seen_at("DELETE", "kuvo/projects");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].body, Some(serde_json::json!({ "folders": [] })));
-    assert!(!shown(cx, "project-Website"));
-}
-
 /// Another computer's project has Remove Project too (#5451): asked of this computer's box with
 /// that computer named, in the words the computer that holds it gives; it removes it there.
 #[gpui::test]

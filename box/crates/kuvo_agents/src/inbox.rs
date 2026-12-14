@@ -204,8 +204,8 @@ impl Input {
     }
 
     pub(crate) fn routine_at(&self) -> Option<u64> {
-        if !self.is_routine() || self.routine_deferred() { return None; }
-        self.metadata.as_ref()?.get("kuvo")?.get("routineAt")?.as_u64()
+        if !self.is_routine() { return None; }
+        kuvo_store::message_origin::routine_deadline(self.metadata.as_ref()?.get("kuvo")?)
     }
 
     pub(crate) fn routine_aliases(&self) -> impl Iterator<Item = &str> {
@@ -370,6 +370,7 @@ pub enum InboxEvent {
         outcome: Option<crate::session::Outcome>,
         stopped: bool,
         resuming: bool,
+        interrupted_followup: bool,
         /// Its place in the turns' order (`crate::sequence`), as stamped on its conversation
         /// before this was said.
         sequence: u64,
@@ -461,8 +462,14 @@ impl InboxEvent {
                 outcome,
                 stopped,
                 resuming,
+                interrupted_followup,
                 ..
             } => match outcome {
+                _ if *interrupted_followup => (
+                    session,
+                    "session.execution.interrupted",
+                    json!({"sessionID": session, "reason": "followup-interrupted"}),
+                ),
                 _ if *resuming => (
                     session,
                     "session.execution.interrupted",

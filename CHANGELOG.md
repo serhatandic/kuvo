@@ -7,8 +7,58 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The conversation API now accepts form answers and sign-in decisions for integrations.
+- A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
+- Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
+- Restarting the browser skips form results, including those opened in new tabs.
+- After upgrading, personal tabs saved by older versions reopen blank because those versions could save form results as ordinary addresses.
+- Each computer has one Browser tab. Preview, pin and rearrange pages there. Popups open as tabs, and Kuvo remembers your tabs and selection after a restart.
+- Browser tabs follow title changes after loading. When a popup closes, Kuvo returns to the page that opened it.
+- The Browser now streams changes from Chrome at your display’s resolution on the same computer.
+- Storage shows the size of deleted browser downloads. You can undo cleanup for 7 days.
+- Full Access uses a key icon. The lightning bolt still means Fast.
+- Browser sign-in requests now appear in the conversation that asked, including when it runs on another computer.
+- When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.
+- When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
+- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
+
+- Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
+- Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.
+
+- Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
+- If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
+- When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
+
+- Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
+- A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
+- If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
+
+- Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
+- When one computer prepares an update, your other computers check for it right away.
+- A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
+- Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.
+- Adding a computer offers two ways: connect one of yours, or get one from Kuvo. A cloud button in the rail shows the plans, and once you rent a computer it lists the ones you rent. The offer at the sidebar’s foot can be closed for good, and checkout shows what you’re buying.
+- Plans shows each size with its specs, its own count and its own button, so you can get up to ten at once. Changing a sandbox's plan uses the same cards, and Resubscribe brings back the same computer with its data; a plan that ended over a failed payment offers Update Payment instead.
+- An ended plan's export line turns red only on its last day.
+- A rented computer kept past its export window because it's still your main computer says so, and to open Kuvo on your Mac, instead of a day already gone.
+- Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
+- Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
+
+- When an agent can’t use your plan, you can sign in again or switch accounts or agents from the conversation. Accounts shows which plan is inactive.
+
+- A restored skill stays in place even if an earlier Marketplace check finishes late.
+- If you reinstall an older version of Kuvo, it stays in place until a newer release than the one you left is available.
+
+- Bots and agents can now page through all their sessions on other computers, including those older than the latest 40.
+- Choosing Always now covers matching tool requests that arrive while you answer.
+- Outputs search finds pasted pictures after an interrupted import. If Kuvo can’t save a picture when you pin it, you can retry.
+
+- Outputs opens faster in conversations with hundreds of pasted pictures. Kuvo lists the pictures while it adds them to the Library.
+
+- When OpenCode resumes work after a background command finishes, the conversation shows what it does and any permission requests.
 
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
+- Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
+
 - The model picker labels Claude’s fallback models and shows the account’s own list as soon as it arrives, even on another computer.
 - Kuvo uses less memory when you scroll through pictures or switch conversations while pictures are loading.
 
@@ -23,7 +73,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
 - When a bot asks for an API key and Vault has none, you can paste it on the request, rename it and allow one use. The key stays out of chat.
 
-- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
+- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents uses the same picker for the fallback model and thinking level, without a second agent menu or access controls.
 - When an integration call fails because the computer running your conversation needs you to sign in, choose Sign In under the failed step to open that computer’s row. The browser opens here when you choose Sign In on the row.
 
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.
@@ -161,13 +211,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 - Codex usage now follows the reset time set when you start using your plan. Agents report when current usage is unknown instead of quoting an old percentage.
-- Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again.
+- Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again. That includes conversations from older versions that you haven’t opened since updating.
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
 - New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
 - Group chat leads hand out work in their own turn without an extra prompt or reply. Passing is explicit, so an ordinary message that starts with “PASS” stays in the group.
 
+- Pending requests stay in the bell without repeat notifications. In a group chat, you can answer a bot on another computer. Number shortcuts appear only when its card has keyboard focus.
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.
 

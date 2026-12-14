@@ -17,6 +17,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::asks::Asks;
+use kuvo_box::messages::StopAction;
+use crate::settings::sign_in::{SignIn, Closed};
 use kuvo_box::queue::{Item, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
@@ -120,9 +122,6 @@ pub struct ConversationView {
     entries: Vec<Entry>,
     // Transcript receipts include invisible wakes and exclude letters drawn only from the queue.
     received: HashSet<String>,
-    /// The message "Show in conversation" brings into view as soon as its row is here (the Library),
-    /// or the row it was read up to as the window last closed, and how far down it the view starts.
-    reveal: Option<(String, gpui::Pixels)>,
     /// What's to be revealed is read back to through earlier pages (Show in conversation), not only
     /// shown if it's there (a reading place kept from before).
     reveal_reads_back: bool,
@@ -195,6 +194,7 @@ pub struct ConversationView {
     client: BoxClient,
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
+    account_sheet: Option<(Entity<SignIn>, Subscription)>,
     live: bool,
     _queue_follow: Option<Follow<Followed<Queue>>>,
     tasks: Vec<Task<()>>,
@@ -299,7 +299,10 @@ impl ConversationView {
             })
         });
         let outgoing = cx.subscribe(&composer, |this: &mut ConversationView, _, event: &ComposerEvent, cx| {
-            if matches!(event, ComposerEvent::Outgoing) {
+            if matches!(event, ComposerEvent::Submitted) {
+                this.list.jump_to_latest();
+                cx.notify();
+            } else if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
             }
         });
@@ -311,7 +314,6 @@ impl ConversationView {
             models_changed: Some(0),
             entries: Vec::new(),
             received: HashSet::new(),
-            reveal: None,
             reveal_reads_back: false,
             chat_references: Default::default(),
             hovered_row: None,
@@ -359,6 +361,7 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
+            account_sheet: None,
             live,
             _queue_follow: None,
             tasks: Vec::new(),
@@ -407,7 +410,7 @@ impl ConversationView {
             let updates = asks.updates().clone();
             view._asks_follow = Some(asks);
             // What waits its turn, now and as it changes.
-            let queue = view.composer.read(cx).delivery_box().map_or_else(|| client.follow_queue(&session), |delivery| delivery.follow_queue(&session));
+            let queue = view.composer.read(cx).delivery_box().follow_queue(&session);
             let queued = queue.updates().clone();
             view._queue_follow = Some(queue);
             view.tasks.push(cx.spawn(async move |this, cx| {
@@ -991,7 +994,7 @@ impl ConversationView {
         }
         Self::omit_arrived(&mut queue, |id| self.received.contains(id));
         // Held at a usage limit: what's said over what waits, in its own view.
-        let go = queue.bar.as_ref().and_then(|bar| bar.idle.go.clone()).filter(|go| go.id == "resume");
+        let go = queue.bar.idle.go.clone().filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
         self.limit_header.update(cx, |header, cx| header.set(said, go, cx));
         // (Only its countdown changed, a minute on: nothing else is drawn again.)
@@ -1030,44 +1033,18 @@ impl ConversationView {
     /// What the queue over the composer draws of its box's: every message waiting but those
     /// handed to the agent for its next step (the conversation draws those).
     fn queue_items(&self) -> Vec<&Item> {
-        self.queued().iter().filter(|item| !self.for_next_step(item)).collect()
+        self.queued().iter().filter(|item| item.shown_in.as_deref() == Some("composer")).collect()
     }
 
-    /// Its box edits a waiting message in place (`queue.edit`): one sent while the agent works is
-    /// drawn in the conversation until the agent has it, wherever it waits, and Edit changes it there.
-    fn edits_in_place(&self) -> bool {
-        self.client.advertises(kuvo_box::queue::EDIT_FEATURE)
-    }
-
-    /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// (A box from before draws only those in the agent's own line there.)
-    fn for_next_step(&self, item: &Item) -> bool {
-        match item.shown_in.as_deref() {
-            Some(shown) => shown == "conversation",
-            // COMPAT(2027-03-11): a box before `shownIn` (as the app's stand-in plays it) doesn't say where a waiting message is drawn.
-            None if self.edits_in_place() => !item.is_queued() && !item.held,
-            None => item.is_for_next_step(),
-        }
-    }
-
-    /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// files in the composer, to save back in its place. A box from before takes it out to send
-    /// again, as Edit did.
+    /// Edit a waiting message without taking it out of its queue.
     pub fn edit_waiting(&mut self, item: String, queued: bool, cx: &mut Context<Self>) {
-        if !self.edits_in_place() {
-            return self.unqueue(item, true, cx);
-        }
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned().filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE));
+        let delivery = self.composer.read(cx).delivery_box().clone();
         let id = item.clone();
         let open = move || {
-            if let Some(delivery) = delivery {
-                match delivery.open(&session, &id) {
-                    Err(not) if not.elsewhere() => {}
-                    opened => return opened,
-                }
+            match delivery.open(&session, &id) {
+                Err(not) if not.elsewhere() => {}
+                opened => return opened,
             }
             client.open_queued(&session, &id)
         };
@@ -1099,12 +1076,11 @@ impl ConversationView {
         let offer = self.client.sending_offer();
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
-            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && outgoing.interruption().is_none() && !listed.contains(outgoing.id.as_str()))
+            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !listed.contains(outgoing.id.as_str()))
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
-                // (None from a box before it said so: `old_offered`.)
                 actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
@@ -1144,15 +1120,15 @@ impl ConversationView {
         let mut drawn: Vec<(Entry, u64)> = mine.iter()
             .filter(|outgoing| !outgoing.arrived && !present.contains(outgoing.id.as_str()))
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
-                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
+                Some(item) if item.shown_in.as_deref() == Some("conversation") => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
                 Some(_) => None,
                 // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
-                None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
+                None if outgoing.is_queued() && outgoing.failed.is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
-        let elsewhere = |item: &&Item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
+        let elsewhere = |item: &&Item| item.shown_in.as_deref() == Some("conversation") && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
         // Another agent's, for its next step: drawn as every message from another agent is, from
         // it (#5631), never as if you wrote it.
         drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
@@ -1170,38 +1146,25 @@ impl ConversationView {
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
-                let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
-                let files = match &item.attachments {
-                    // (As its box says them: each with its kind and size, its pictures as pictures.)
-                    Some(said) => {
-                        let mut left: Vec<&kuvo_box::pictures::Picture> = pictures.iter().collect();
-                        let mut files: Vec<Carried> = said.iter()
-                            .map(|each| {
-                                let picture = (each.kind == kuvo_box::attachments::TileKind::Picture)
-                                    .then(|| left.iter().position(|picture| picture.name.as_deref() == Some(each.name.as_str())))
-                                    .flatten()
-                                    .map(|at| left.remove(at));
-                                let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
-                                Carried { name: each.name.clone(), how, said: each.tile(), uri: each.uri.clone().flatten() }
-                            })
-                            .collect();
-                        // (A picture its box keeps that it didn't name: still shown.)
-                        files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
-                        files
-                    }
-                    // COMPAT(2027-03-11): a box before #5557 (as the app's stand-in plays it) says only their names. Goes once every box says
-                    // `attachments`.
-                    None => pictures
-                        .iter()
-                        .map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone())))
-                        .chain(item.files.iter().filter(|name| !shown.contains(name.as_str())).map(|name| Carried::new(name.clone(), How::Bare { size: None })))
-                        .collect(),
-                };
+                let said = item.attachments.as_deref().unwrap_or_default();
+                let mut left: Vec<&kuvo_box::pictures::Picture> = pictures.iter().collect();
+                let mut files: Vec<Carried> = said.iter()
+                    .map(|each| {
+                        let picture = (each.kind == kuvo_box::attachments::TileKind::Picture)
+                            .then(|| left.iter().position(|picture| picture.name.as_deref() == Some(each.name.as_str())))
+                            .flatten()
+                            .map(|at| left.remove(at));
+                        let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
+                        Carried { name: each.name.clone(), how, said: each.tile(), uri: each.uri.clone().flatten() }
+                    })
+                    .collect();
+                // (A picture its box keeps that it didn't name: still shown.)
+                files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
-                failed: None, interruption: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
+                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
         if let Some(editing) = self.composer.read(cx).editing_id() {
@@ -1296,20 +1259,18 @@ impl ConversationView {
         let arriving = self.pending_queued(cx).iter().any(|outgoing| outgoing.id == item);
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
-        let delivery = composer.read(cx).delivery_box().cloned();
+        let delivery = composer.read(cx).delivery_box().clone();
         // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
         // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
         // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
-        let heard = delivery.as_ref().map_or(&client, |delivery| &delivery.client).clone();
+        let heard = delivery.client.clone();
         cx.spawn(async move |this, cx| {
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
                 let delivery = delivery.clone();
                 let result = cx.background_executor().spawn(async move {
-                    if let Some(delivery) = delivery {
-                        let outcome = delivery.remove(&session_id, &item_id, receipt.as_deref());
-                        if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-                    }
+                    let outcome = delivery.remove(&session_id, &item_id, receipt.as_deref());
+                    if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
                     reader.remove_queued_with_receipt(&session_id, &item_id, receipt.as_deref(), arriving)
                 }).await;
                 let Err(error) = &result else { break result };
@@ -1334,10 +1295,8 @@ impl ConversationView {
                         let (ack, session, item_id, token) = (client.clone(), session.clone(), item.clone(), receipt.clone());
                         let delivery = delivery.clone();
                         let acked = cx.background_executor().spawn(async move {
-                            if let Some(delivery) = delivery {
-                                let outcome = delivery.acknowledge_removal(&session, &item_id, &token);
-                                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-                            }
+                            let outcome = delivery.acknowledge_removal(&session, &item_id, &token);
+                            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
                             ack.acknowledge_queued_removal(&session, &item_id, &token)
                         }).await;
                         match acked {
@@ -1366,7 +1325,7 @@ impl ConversationView {
                 }
                 // (Read again at once where nothing follows it: tests and shots.)
                 if !this.live
-                    && let Ok(queue) = this.composer.read(cx).delivery_box().map_or_else(|| this.client.queue(&this.session), |delivery| delivery.queue(&this.session))
+                    && let Ok(queue) = this.composer.read(cx).delivery_box().queue(&this.session)
                 {
                     this.take_queue(queue, cx);
                 }
@@ -1379,12 +1338,10 @@ impl ConversationView {
     /// Steer: a queued message to the agent at its next step, its run going on.
     pub fn steer_queued(&mut self, item: String, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned();
+        let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            if let Some(delivery) = delivery {
-                let outcome = delivery.change(&session, &item, false);
-                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            }
+            let outcome = delivery.change(&session, &item, false);
+            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
             client.steer_queued(&session, &item)
         }, "It couldn’t be steered in", cx);
     }
@@ -1392,12 +1349,10 @@ impl ConversationView {
     /// Send Now: a waiting message to the agent right away, the step under way stopped for it.
     pub fn send_queued_now(&mut self, item: String, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
-        let delivery = self.composer.read(cx).delivery_box().cloned();
+        let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            if let Some(delivery) = delivery {
-                let outcome = delivery.change(&session, &item, true);
-                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            }
+            let outcome = delivery.change(&session, &item, true);
+            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
             client.send_queued_now(&session, &item)
         }, "It couldn’t be sent now", cx);
     }
@@ -1486,7 +1441,7 @@ impl ConversationView {
             this.update(cx, |this, cx| {
                 // (Read again at once where nothing follows it: tests and shots.)
                 if !this.live
-                    && let Ok(queue) = this.composer.read(cx).delivery_box().map_or_else(|| this.client.queue(&this.session), |delivery| delivery.queue(&this.session))
+                    && let Ok(queue) = this.composer.read(cx).delivery_box().queue(&this.session)
                 {
                     this.take_queue(queue, cx);
                 }
@@ -1707,7 +1662,7 @@ impl ConversationView {
     /// back to it where it's older than what opens. One that never comes leaves the conversation
     /// where it opens.
     pub fn reveal_message(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.reveal = Some((message.to_owned(), px(0.)));
+        self.list.request_reveal(message.to_owned(), px(0.));
         self.reveal_reads_back = true;
         self.reveal_now();
         cx.notify();
@@ -1716,8 +1671,8 @@ impl ConversationView {
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open
     /// there again; what's still to be brought into view, until it is.
     pub fn read_at(&self) -> Option<crate::yours::ReadAt> {
-        if let Some((row, offset)) = &self.reveal {
-            return Some(crate::yours::ReadAt { row: row.clone(), offset: f32::from(*offset) });
+        if let Some((row, offset)) = self.list.pending_reveal() {
+            return Some(crate::yours::ReadAt { row, offset: f32::from(offset) });
         }
         if self.entries.is_empty() || self.list.is_following() {
             return None;
@@ -1730,14 +1685,14 @@ impl ConversationView {
     /// Scrolled to where it was read up to (`Self::read_at`), once that row is here; one that
     /// never comes (older than what's read) leaves it at its latest.
     pub fn read_from(&mut self, at: &crate::yours::ReadAt, cx: &mut Context<Self>) {
-        self.reveal = Some((at.row.clone(), px(at.offset.max(0.))));
+        self.list.request_reveal(at.row.clone(), px(at.offset.max(0.)));
         self.reveal_reads_back = false;
         self.reveal_now();
         cx.notify();
     }
 
     fn reveal_now(&mut self) {
-        let Some((message, offset)) = self.reveal.clone() else { return };
+        let Some((message, _)) = self.list.pending_reveal() else { return };
         let message = message.as_str();
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == message || match entry {
             Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
@@ -1752,105 +1707,26 @@ impl ConversationView {
             }
             return;
         };
-        self.reveal = None;
-        let list = self.list.list_state();
-        list.pause_following_tail();
-        list.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: offset });
+        self.list.reveal_at(ix);
     }
 
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
         self.selection.set_rows(self.entries.iter().map(Entry::key));
-        let new = &self.entries;
-        if old.is_empty() {
-            self.list.reset(new.len());
-            return;
+        // The paging control belongs to the page it precedes. When that page
+        // changes, leave the reader on the first message under the old control.
+        let page_changed = matches!(old.first(), Some(Entry::Earlier))
+            && (!matches!(self.entries.first(), Some(Entry::Earlier)) || old.get(1).map(Entry::key) != self.entries.get(1).map(Entry::key));
+        if page_changed {
+            self.list.list_state().splice(0..1, 0);
         }
-        let state = self.list.list_state().clone();
-        let is_earlier = |entries: &[Entry]| matches!(entries.first(), Some(Entry::Earlier));
-        // The rows at the end that aren't the box's messages: yours on their way, then the run
-        // under way. They go as one and come again after what's added.
-        let tail = |entries: &[Entry]| entries.iter().rev().take_while(|entry| matches!(entry, Entry::Working { .. } | Entry::Outgoing { .. })).count();
-        let (old_tail, new_tail) = (tail(&old), tail(new));
-        // Each message's row by its key and revision: nothing is compared deeper.
-        fn messages<'a>(entries: &'a [Entry], revisions: &[u64]) -> Vec<(&'a str, u64)> {
-            entries.iter().zip(revisions).filter(|(entry, _)| !matches!(entry, Entry::Earlier)).map(|(entry, revision)| (entry.key(), *revision)).collect()
-        }
-        let (old_messages, new_messages) = (messages(&old[..old.len() - old_tail], &old_revisions), messages(&new[..new.len() - new_tail], &self.revisions));
-        // The first rows shown may have gone into one an earlier page put ahead of them: what the
-        // agent did at the top of what was shown goes on a group the page started. They go, and
-        // that group comes with the page.
-        let gone = old_messages.iter().take_while(|(key, _)| !new_messages.iter().any(|(now, _)| now == key)).count();
-        if gone > 0 && gone == old_messages.len() {
-            self.list.reset(new.len());
-            return;
-        }
-        let old_messages = &old_messages[gone..];
-        // Where what was shown sits among what's shown now.
-        let ahead = match old_messages.first() {
-            None => 0,
-            Some(first) => match new_messages.iter().position(|(key, _)| *key == first.0) {
-                Some(ahead) => ahead,
-                None => {
-                    self.list.reset(new.len());
-                    return;
-                }
-            },
-        };
-        let kept_in_order = new_messages.len() >= ahead + old_messages.len()
-            && old_messages.iter().zip(&new_messages[ahead..]).all(|(was, now)| was.0 == now.0);
-        if !kept_in_order {
-            self.list.reset(new.len());
-            return;
-        }
-        let added = new_messages.len() - ahead - old_messages.len();
-        let mut had_earlier = is_earlier(&old);
-        let same_tail = old_tail == new_tail && old[old.len() - old_tail..].iter().zip(&new[new.len() - new_tail..]).all(|(was, now)| was.key() == now.key());
-        let mut had_tail = old_tail > 0;
-        let mut count = old.len();
-        // An earlier page: the way back goes from where it was and comes again above the page, so
-        // what the reader had under it stays where it was (the anchor moves with it).
-        if had_earlier && (!is_earlier(new) || ahead > 0) {
-            state.splice(0..1, 0);
-            had_earlier = false;
-            count -= 1;
-        }
-        if gone > 0 {
-            let offset = usize::from(had_earlier);
-            state.splice(offset..offset + gone, 0);
-            count -= gone;
-        }
-        if had_tail && (!same_tail || added > 0) {
-            state.splice(count - old_tail..count, 0);
-            had_tail = false;
-        }
-        let offset = usize::from(had_earlier);
-        if ahead > 0 {
-            state.splice(offset..offset, ahead);
-        }
-        for (n, (was, now)) in old_messages.iter().zip(&new_messages[ahead..]).enumerate() {
-            if was.1 != now.1 {
-                self.list.changed(offset + ahead + n);
-            }
-        }
-        if added > 0 {
-            self.list.push(added);
-        }
-        if !had_earlier && is_earlier(new) {
-            state.splice(0..0, 1);
-        }
-        if !had_tail && new_tail > 0 {
-            self.list.push(new_tail);
-        } else if had_tail {
-            let (from_old, from_new) = (old.len() - old_tail, new.len() - new_tail);
-            for n in 0..new_tail {
-                if old[from_old + n] != new[from_new + n] || old_revisions[from_old + n] != self.revisions[from_new + n] {
-                    self.list.changed(from_new + n);
-                }
-            }
-        }
-        debug_assert_eq!(state.item_count(), self.entries.len());
+        let start = usize::from(page_changed);
+        self.list.sync_rows(&old[start..], &self.entries, Entry::key, |before, after| {
+            let before = start + before;
+            old_revisions[before] != self.revisions[after]
+                || matches!(old[before], Entry::Working { .. } | Entry::Outgoing { .. }) && old[before] != self.entries[after]
+        });
     }
 
     /// The pictures a row shows: a message of yours carried, a step brought to show you or wrote
@@ -2458,17 +2334,7 @@ impl ConversationView {
         let c = cx.theme().colors.clone();
         let running = self.running;
         // What's said over the queue now, as its box says it for whether the conversation runs.
-        let bar = match &self.queue.bar {
-            Some(bar) => bar.now(running).clone(),
-            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't word a paused queue: held after Stop, it says so
-            // and offers Resume while nothing runs. Goes once every box says `bar`.
-            None if self.queue.paused && !running => kuvo_box::queue::Offered {
-                line: self.queue.line.is_none().then(|| "Queue paused".to_owned()),
-                go: Some(kuvo_box::queue::Action { id: "resume".into(), title: "Resume".into(), tooltip: Some("Send the waiting messages, one after another".into()) }),
-                menu: Vec::new(),
-            },
-            None => kuvo_box::queue::Offered::default(),
-        };
+        let bar = self.queue.bar.now(running).clone();
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();
@@ -2512,10 +2378,7 @@ impl ConversationView {
             };
             // What's offered on it now, as its box says for whether the conversation runs: its
             // way on, a line, and the rest in its menu.
-            let offered = match &item.actions {
-                Some(actions) => actions.now(running).clone(),
-                None => old_offered(item, running),
-            };
+            let offered = item.actions.as_ref().map(|actions| actions.now(running).clone()).unwrap_or_default();
             // (None where the box offers no main action.)
             let go_steers = offered.go.as_ref().is_some_and(|go| go.id == "steer");
             let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
@@ -2689,37 +2552,13 @@ impl ConversationView {
     }
 }
 
-/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before `actions` (as the app's stand-in plays it),
-/// or one before `sendingOffer`, for a message of yours on its way. Steer while the run
-/// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
-/// held on the box goes as Send Now sends it.
-fn old_offered(item: &Item, running: bool) -> kuvo_box::queue::Offered {
-    use kuvo_box::queue::{Action, Offered};
-    let action = |id: &str, title: &str, tooltip: Option<&str>| Action { id: id.into(), title: title.into(), tooltip: tooltip.map(str::to_owned) };
-    let steered = !item.is_queued() && !item.is_on_box();
-    let steers = running && item.is_queued() && !item.is_on_box();
-    let go = match (running, steers) {
-        (true, true) => action("steer", "Steer", Some("Steer: the agent takes this at its next step, without waiting for the run to end")),
-        (true, false) => action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this")),
-        (false, _) => action("now", "Send", Some("Send it now")),
-    };
-    let mut menu = Vec::new();
-    if steers {
-        menu.push(action("steer", "Steer", None));
-    }
-    menu.push(action("now", "Send Now", None));
-    if item.is_yours() {
-        menu.push(action("edit", "Edit", None));
-    }
-    menu.push(action("remove", "Remove", None));
-    Offered { line: (running && steered).then(|| "At its next step".to_owned()), go: Some(go), menu }
-}
-
 /// `session`'s conversation as its box has it now, read at once (no follow): for shots and tests,
 /// handed to [`ConversationView::take`] as a follow would hand it.
 #[cfg(feature = "stand-in")]
 pub fn read_now(client: &BoxClient, session: &str) -> kuvo_box::Result<kuvo_box::Conversation> {
-    kuvo_box::follow::read_at_once(client, session)
+    let mut conversation = kuvo_box::follow::read_at_once(client, session)?;
+    conversation.working_title = Some("Working…".into());
+    Ok(conversation)
 }
 
 impl Render for ConversationView {
@@ -2774,6 +2613,25 @@ impl Render for ConversationView {
                 let this = list_view.read(cx);
                 let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
                 let own = match entry {
+                    Entry::TurnEnd { id, line, actions, .. } if !actions.is_empty() => {
+                        let mut notice = kuvo_ui::Notice::inline(SharedString::from(format!("stop-{id}")), Tone::Error, line.clone());
+                        if this.problem.is_none() && this.away.is_none() {
+                            let buttons = actions.iter().enumerate().map(|(index, action)| {
+                                let label = match action {
+                                    StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } => label,
+                                };
+                                let (view, action) = (list_view.downgrade(), action.clone());
+                                let key = format!("continue-{id}-{index}");
+                                let button = Button::new(SharedString::from(key.clone()), label.clone())
+                                    .size(ButtonSize::Small).on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| this.continue_on(&action, cx)).ok();
+                                    });
+                                div().debug_selector(move || key.into()).child(button)
+                            });
+                            notice = notice.below(div().flex().flex_wrap().gap(space::S2).children(buttons));
+                        }
+                        notice.into_any_element()
+                    }
                     Entry::Earlier => this.earlier_row(&list_view, cx),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
                     Entry::Outgoing { id, waits: true, .. } => this.waiting_actions(id, &list_view),
@@ -2915,12 +2773,40 @@ impl Render for ConversationView {
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
             .child(div().relative().flex_1().min_h_0().child(chat))
+            .children(self.account_sheet.as_ref().map(|(sheet, _)| {
+                let close = sheet.clone();
+                crate::settings::page::sheet(sheet.clone().into_any_element(), move |_, cx| close.update(cx, |sheet, cx| sheet.close(cx)), cx)
+            }))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }
 
 impl ConversationView {
+    fn continue_on(&mut self, action: &StopAction, cx: &mut Context<Self>) {
+        match action {
+            StopAction::UseModel { model, .. } => self.composer.update(cx, |composer, cx| composer.pick(model.clone(), cx)),
+            StopAction::SignInAgain { account, name, label, side } => {
+                use kuvo_box::accounts::Side;
+                let side = match side.as_str() {
+                    "agents" => Side::Agents,
+                    "engine" => Side::Engine,
+                    _ => return,
+                };
+                // The conversation's client already targets the computer running this turn.
+                let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, side, account, name, cx).sheet_title(label.clone()));
+                let closed = cx.subscribe(&sheet, |this, _, _: &Closed, cx| {
+                    this.account_sheet = None;
+                    this.composer.update(cx, |composer, cx| composer.read_models(cx));
+                    cx.notify();
+                });
+                sheet.update(cx, |sheet, cx| sheet.start(cx));
+                self.account_sheet = Some((sheet, closed));
+                cx.notify();
+            }
+        }
+    }
+
     /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
     /// words, with Export Data where this app can export it.
     fn ended_banner(&self) -> Option<AnyElement> {

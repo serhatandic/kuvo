@@ -155,16 +155,23 @@ impl InstallationsStore {
         }).collect()
     }
 
-    pub fn project_skills(&self, state: Option<&Installations>, _discovered: &[PathBuf]) -> Vec<String> {
+    pub fn project_skills(&self, bots_dir: Option<&Path>) -> Vec<String> {
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
         let Ok(_guard) = OwnedLock::acquire(&self.skills.projection_lock(), Duration::from_secs(15)) else {
             return vec!["Couldn’t lock Marketplace skill projection.".into()];
         };
-        let owned;
-        let state = match state {
-            Some(s) => s,
-            None => match self.read() { Ok(s) => { owned = s; &owned } Err(e) => return vec![e] },
-        };
+        // A restore may have finished while this check waited for the lock.
+        // Acting on the earlier list would archive the restored folder again.
+        let state = match self.read() { Ok(s) => s, Err(e) => return vec![e] };
+        let mut problems = self.project_skill_files(&state);
+        // Keep the bots' skill permissions on the same list under the same lock.
+        if let Some(dir) = bots_dir {
+            problems.extend(super::bots::project_bot_scopes(dir, &state));
+        }
+        problems
+    }
+
+    fn project_skill_files(&self, state: &Installations) -> Vec<String> {
         // Resolve old namespace changes before scanning either side. In
         // particular, a copied source waiting for retirement is not a second
         // skill to archive (nor a conflict with a restore).

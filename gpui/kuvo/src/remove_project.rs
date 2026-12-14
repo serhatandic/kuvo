@@ -4,13 +4,12 @@
 //! with its choice to move the folder to the Trash too; then that computer removes it
 //! (`DELETE kuvo/projects`). That computer away, the box refuses in words and nothing is kept to
 //! do later: Try Again asks once more. The lists change as the boxes say; nothing is kept here but
-//! the open confirm. (A box of this computer from before `projects.remove` has no words or choice
-//! of its own: the confirm says what it does, as it always did.)
+//! the open confirm.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    div,
 };
 use kuvo_box::session_actions::{ProjectOn, Removal};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, small::Checkbox, theme::space};
@@ -22,10 +21,7 @@ const FOLDER_LINE: usize = 48;
 
 /// The confirm open for a project: which (its key in the list), what it's called, its folder and
 /// computer as the words say them (`on`: another computer's key), the words of the computer that
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// holds it and its choice (none from an older box, or before they're read), whether those words
-/// couldn't be read (the confirm then asks again), whether the folder is to go too, and whether
-/// the box is removing it or said why it couldn't.
+/// holds it and its choice, once read. A failed read can only be retried.
 #[derive(Clone)]
 pub struct Removing {
     key: String,
@@ -34,7 +30,6 @@ pub struct Removing {
     computer: String,
     on: Option<String>,
     words: Option<Removal>,
-    unread: bool,
     checking: bool,
     delete_folder: bool,
     busy: bool,
@@ -88,7 +83,6 @@ impl Workspace {
             computer,
             on,
             words: None,
-            unread: false,
             checking: false,
             delete_folder: false,
             busy: false,
@@ -109,17 +103,16 @@ impl Workspace {
         let client = self.client().clone();
         let here = self.box_name().to_string();
         let again = self.removing_project.is_some();
-        let read = move |this: &mut Self, result: kuvo_box::Result<Option<Removal>>, removing: Removing, cx: &mut Context<Self>| {
+        let read = move |this: &mut Self, result: kuvo_box::Result<Removal>, removing: Removing, cx: &mut Context<Self>| {
             let (words, error) = match result {
-                Ok(words) => (words, None),
+                Ok(words) => (Some(words), None),
                 // (This computer's box can't take it to the other computer yet.)
                 Err(kuvo_box::Error::NeedsUpdating { .. }) if removing.on.is_some() => {
                     (None, Some(format!("{here} needs a newer Kuvo Code to remove projects on {}. It updates by itself: try again once it has.", removing.computer)))
                 }
                 Err(error) => (None, Some(error.to_string())),
             };
-            let unread = error.is_some();
-            this.removing_project = Some(Removing { words, error, unread, checking: false, delete_folder: false, busy: false, ..removing });
+            this.removing_project = Some(Removing { words, error, checking: false, delete_folder: false, busy: false, ..removing });
             cx.notify();
         };
         // (Read at once where nothing's to be seen meanwhile; another computer's, waited for in
@@ -157,12 +150,6 @@ impl Workspace {
         Some((Self::remove_title(removing), Self::remove_message(removing), Self::remove_label(removing)))
     }
 
-    /// Why the open confirm's folder can't go too, as its box says it, for tests.
-    pub fn remove_project_why_kept(&self) -> Option<String> {
-        let choice = self.removing_project.as_ref()?.words.as_ref()?.delete_folder.as_ref()?;
-        choice.message.clone().filter(|_| !choice.can)
-    }
-
     /// The open confirm's folder on its own line: as it's shown, and whole (its tooltip), for tests.
     pub fn remove_project_folder_line(&self) -> Option<(String, String)> {
         let removing = self.removing_project.as_ref()?;
@@ -186,9 +173,7 @@ impl Workspace {
                 (Some(_), Some(choice)) => choice.body.clone(),
                 _ => words.confirm.body.clone(),
             },
-            // (Another computer's words on their way.)
-            None if removing.checking && removing.on.is_some() => format!("Waiting for {}…", removing.computer),
-            None => format!("Its sessions are archived. The folder {} on {} and its files stay on disk.", removing.folder, removing.computer),
+            None => format!("Waiting for {}…", removing.computer),
         }
     }
 
@@ -199,15 +184,12 @@ impl Workspace {
         if removing.checking {
             return "Checking…".to_owned();
         }
-        if removing.unread {
-            return "Try Again".to_owned();
-        }
         match &removing.words {
             Some(words) => match (removing.folder_to_delete(), &words.delete_folder) {
                 (Some(_), Some(choice)) => choice.button.clone(),
                 _ => words.confirm.button.clone(),
             },
-            None => "Remove Project".to_owned(),
+            None => "Try Again".to_owned(),
         }
     }
 
@@ -233,7 +215,7 @@ impl Workspace {
     /// that's picked; where what it comes to couldn't be read, asks for that again instead.
     fn remove_project(&mut self, cx: &mut Context<Self>) {
         let Some(removing) = self.removing_project.as_ref().filter(|removing| !removing.busy && !removing.checking) else { return };
-        if removing.unread {
+        if removing.words.is_none() {
             let removing = removing.clone();
             self.read_removal(removing, cx);
             return;
@@ -259,7 +241,6 @@ impl Workspace {
                     if let Some(removing) = this.removing_project.as_mut().filter(|removing| removing.key == key) {
                         removing.busy = false;
                         removing.error = Some(error.to_string());
-                        removing.unread = true;
                         removing.words = None;
                         removing.delete_folder = false;
                     }
@@ -307,13 +288,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The choice of the computer that holds it to delete the folder too: its checkbox, and why
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// it can't be picked now where it can't (an older box's way to say so), the muted line
-    /// right under its label.
+    /// The folder choice is absent when the computer cannot delete the folder.
     fn render_delete_folder(removing: &Removing, cx: &mut Context<Self>) -> Option<AnyElement> {
         let choice = removing.words.as_ref()?.delete_folder.as_ref()?;
-        let c = cx.theme().colors.clone();
         let checkbox = Checkbox::new("remove-project-delete-folder", removing.delete_folder && choice.can)
             .label(choice.label.clone())
             .disabled(!choice.can || removing.busy || removing.checking)
@@ -323,11 +300,7 @@ impl Workspace {
                     workspace.update(cx, |workspace, cx| workspace.pick_delete_folder(on, cx)).ok();
                 }
             });
-        // (Under the label: the box's 16 px and the gap after it.)
-        let why = choice.message.clone().filter(|_| !choice.can).map(|message| {
-            div().pl(px(16.) + space::S2).child(div().debug_selector(|| "remove-project-delete-folder-why".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(message))
-        });
-        Some(div().flex().flex_col().gap(space::S0_5).pt(space::S1).child(checkbox).children(why).into_any_element())
+        Some(div().pt(space::S1).child(checkbox).into_any_element())
     }
 
     /// The confirm, over the window, while one is open.

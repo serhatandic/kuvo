@@ -774,16 +774,14 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     blocks
 }
 
-/// Whether sessions work from the Work Queue, for all your computers: not there on a computer whose
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// Kuvo doesn't say (one from before it kept that), nor while it's read.
+/// The setup-wide Work Queue switch, once read.
 fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> Vec<Block> {
     let line = "Sessions work from Work Queue items and keep their status up to date.";
     let row = match preferences {
-        Reading::Ready(preferences) => match preferences.use_work_queue {
-            Some(on) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) }),
-            None => return Vec::new(),
-        },
+        Reading::Ready(preferences) => {
+            let on = preferences.use_work_queue;
+            Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) })
+        }
         Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on: false, act: None }).why(Some(format!("It couldn’t be read: {why}"))),
         Reading::NotYet => return Vec::new(),
     };
@@ -895,12 +893,10 @@ mod storage_unit_tests {
 mod work_queue_unit_tests {
     use super::*;
 
-    /// A released box's Work Queue choices say nothing of `useWorkQueue` (it came after): no
-    /// switch there; today's box says it, and the switch shows it as the box says.
     #[test]
     fn use_the_work_queue_shows_only_where_the_box_says_it() {
         let said = |answer| Reading::Ready(serde_json::from_value::<kuvo_box::work_queue::QueuePreferences>(answer).unwrap());
-        assert!(work_queue(&said(serde_json::json!({ "visible": true }))).is_empty());
+        assert!(work_queue(&Reading::NotYet).is_empty());
         let blocks = work_queue(&said(serde_json::json!({ "visible": true, "useWorkQueue": false })));
         let [Block::Group(_, _, rows)] = blocks.as_slice() else { panic!("one card") };
         assert!(matches!(rows.as_slice(), [row] if row.key == USE_WORK_QUEUE && matches!(row.control, Control::Switch { on: false, .. })));

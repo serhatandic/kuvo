@@ -379,7 +379,11 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         )
         .unwrap();
         let launch = bin.join("kuvo-setsid");
-        std::fs::write(&launch, include_str!("../../../resources/keeper/kuvo-setsid")).unwrap();
+        std::fs::write(
+            &launch,
+            include_str!("../../../resources/keeper/kuvo-setsid"),
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(launch, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(bin.join("kuvo-agents.js"), "// old bridge").unwrap();
@@ -418,7 +422,53 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
             let _ = self.0.status();
         }
     }
-    let mut keeper = ChildGuard(command("keep").process_group(0).spawn().unwrap());
+    // Hold a keeper round after it reads the old link. The updater can complete
+    // the whole switch before that round gets to look at run/previous.
+    let run = computer.home.join("run");
+    let tools = computer.scratch.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let tool = |name: &str, script: &str| {
+        let path = tools.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    tool(
+        "readlink",
+        r#"#!/bin/sh
+PATH=/usr/bin:/bin
+readlink "$@" || exit 1
+run="$HOME/.kuvo-code/run"
+if [ "$1" = "$HOME/.kuvo-code/bin" ] && [ -f "$run/pause-read" ]; then
+    touch "$run/link-read"
+    while [ -f "$run/pause-read" ]; do sleep 0.1; done
+fi
+"#,
+    );
+    // Only advance the trial clock once the damaged resident has failed to start.
+    tool(
+        "date",
+        r#"#!/bin/sh
+run="$HOME/.kuvo-code/run"
+if [ "$1" != +%s ]; then PATH=/usr/bin:/bin exec date "$@"; fi
+if [ -f "$run/elapsed" ]; then
+    echo 1120
+else
+    echo 1000
+    if [ ! -x "$HOME/.kuvo-code/bin/kuvo-box" ]; then touch "$run/clock-read"; fi
+fi
+"#,
+    );
+    let mut keeper = ChildGuard(
+        command("keep")
+            .env(
+                "PATH",
+                std::env::join_paths([tools.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()])
+                    .unwrap(),
+            )
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
     let _off = ShellStop(command("off"));
     let first = computer.ready(None);
 
@@ -449,18 +499,36 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         (std::fs::read_to_string(&holder_file).ok()? == "turn before switch\n").then_some(())
     });
 
-    std::fs::write(computer.home.join("run/previous"), INITIAL).unwrap();
-    let switched = command("stop")
-        .args(["--switch", GOOD, "keep"])
-        .output()
-        .unwrap();
-    assert!(
-        switched.status.success(),
-        "stop --switch: {} (stdout: {:?}, stderr: {:?})",
-        switched.status,
-        String::from_utf8_lossy(&switched.stdout),
-        String::from_utf8_lossy(&switched.stderr)
-    );
+    let switch = |from: &str, to: &str| {
+        std::fs::write(run.join("pause-read"), "").unwrap();
+        until(
+            Duration::from_secs(30),
+            "keeper read the old selection",
+            || run.join("link-read").exists().then_some(()),
+        );
+        std::fs::remove_file(run.join("link-read")).unwrap();
+        std::fs::write(run.join("previous"), from).unwrap();
+        let switched = command("stop")
+            .args(["--switch", to, "keep"])
+            .output()
+            .unwrap();
+        assert!(
+            switched.status.success(),
+            "stop --switch: {} (stdout: {:?}, stderr: {:?})",
+            switched.status,
+            String::from_utf8_lossy(&switched.stdout),
+            String::from_utf8_lossy(&switched.stderr)
+        );
+        assert_eq!(
+            std::fs::read_link(computer.home.join("bin")).unwrap(),
+            PathBuf::from(to)
+        );
+        std::fs::remove_file(run.join("serve.log")).unwrap();
+        std::fs::remove_file(run.join("pause-read")).unwrap();
+    };
+    let log = run.join("update-start.log");
+    std::fs::write(&log, "old-entry\n").unwrap();
+    switch(INITIAL, GOOD);
     let second = computer.ready(Some(&first));
     until(
         Duration::from_secs(10),
@@ -472,6 +540,9 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         PathBuf::from(GOOD)
     );
     assert_eq!(keeper.0.try_wait().unwrap(), None);
+    let records = std::fs::read_to_string(log).unwrap();
+    assert_eq!(records.lines().next(), Some("old-entry"));
+    assert!(records.lines().skip(1).any(|line| line.contains("0.8.0-beta.2")));
     assert!(!computer.home.join("run/split-worker").exists());
     assert!(!computer.home.join("run/agents.pid").exists());
 
@@ -487,22 +558,27 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
     );
     eprintln!("shell keeper confirmed the Rust switch, holder still answering");
 
-    std::fs::write(computer.home.join("run/previous"), GOOD).unwrap();
-    let switched = command("stop")
-        .args(["--switch", BAD, "keep"])
-        .output()
-        .unwrap();
-    assert!(
-        switched.status.success(),
-        "stop --switch: {} (stdout: {:?}, stderr: {:?})",
-        switched.status,
-        String::from_utf8_lossy(&switched.stdout),
-        String::from_utf8_lossy(&switched.stderr)
+    switch(GOOD, BAD);
+    until(
+        Duration::from_secs(30),
+        "damaged resident fails to launch",
+        || (std::fs::metadata(run.join("serve.log")).ok()?.len() > 0).then_some(()),
     );
+    assert_eq!(
+        std::fs::read_to_string(run.join("previous"))
+            .as_deref()
+            .ok(),
+        Some(GOOD),
+        "the damaged release must still have a rollback target"
+    );
+    until(Duration::from_secs(30), "guard starts the trial", || {
+        run.join("clock-read").exists().then_some(())
+    });
     let notes = computer.home.join("data/notes");
     std::fs::write(&notes, "from the shell trial").unwrap();
+    std::fs::write(run.join("elapsed"), "").unwrap();
     until(
-        Duration::from_secs(140),
+        Duration::from_secs(30),
         "shell guard rolls back the damaged Rust release",
         || {
             (std::fs::read_link(computer.home.join("bin")).ok()? == std::path::Path::new(GOOD))
@@ -510,6 +586,24 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         },
     );
     let restored = computer.ready(Some(&second));
+    assert_eq!(
+        restored
+            .executable_path()
+            .unwrap()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        computer
+            .home
+            .join(GOOD)
+            .join("kuvo-box")
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.join("update-cannot")).unwrap(),
+        "1120 0.8.0-beta.3 ba9876543210\n"
+    );
     assert_eq!(
         std::fs::read_to_string(notes).unwrap(),
         "from the shell trial"

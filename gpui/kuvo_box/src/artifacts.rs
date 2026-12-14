@@ -14,8 +14,7 @@ pub struct Outputs {
     pub artifacts: Vec<Artifact>,
     pub next: Option<String>,
     /// How many outputs match in all, and how many of them are pictures, before paging (they don't
-    /// change with `before`). None where the box can't say exactly (a computer away, or an older
-    /// one): not zero, and never to be worked out from the pages read.
+    /// change with `before`). Absent when an exact count is unavailable.
     #[serde(default)]
     pub total: Option<usize>,
     #[serde(default, rename = "imageTotal")]
@@ -71,10 +70,8 @@ pub struct Artifact {
     pub path: String,
     pub name: String,
     pub kind: String,
-    /// The Outputs shelf its box files it on (`images`, `data`, `code`, `docs`); none from a box
-    /// before it did.
-    #[serde(default)]
-    pub shelf: Option<String>,
+    /// The Outputs shelf assigned by the box.
+    pub shelf: String,
     #[serde(rename = "type")]
     pub media_type: String,
     pub gone: Option<f64>,
@@ -172,9 +169,5 @@ mod tests {
         .unwrap();
         assert_eq!(outputs.computers[3].state, OutputsState::Failed);
         assert_eq!(outputs.notes().collect::<Vec<_>>(), ["lokum didn’t answer, so its outputs aren’t included.", "mini couldn’t say."]);
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // (An older box says nothing of its computers.)
-        let older: Outputs = serde_json::from_value(serde_json::json!({ "artifacts": [], "next": null })).unwrap();
-        assert!(older.computers.is_empty());
     }
 }

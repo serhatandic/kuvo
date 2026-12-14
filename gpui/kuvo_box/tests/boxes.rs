@@ -468,7 +468,7 @@ fn a_beta35_member_accepts_new_desktop_work_while_behind_the_accepted_pack() {
     *setup.devbox.0.features.lock().unwrap() = Some(beta35);
     let mut list = setup.list();
     list["computers"][2]["fleetUpdate"] = json!({
-        "current": "0.8.0-beta.35", "target": "0.8.0-beta.36", "state": "behind", "canRetry": false, "requiresUpdate": true
+        "current": "0.8.0-beta.35", "target": "0.8.0-beta.36", "state": "behind", "canRetry": false, "requiresUpdate": true, "line": { "tone": "working", "words": "Getting ready…", "phase": "getting-ready", "brief": "Getting ready…" }
     });
     *setup.macbook.computers.lock().unwrap() = list.clone();
     let boxes = setup.boxes();
@@ -496,39 +496,14 @@ fn a_beta35_member_accepts_new_desktop_work_while_behind_the_accepted_pack() {
 }
 
 #[test]
-fn an_old_nearest_box_bootstraps_the_list_then_uses_the_updated_peers_fleet_state() {
+fn a_saved_hold_does_not_prevent_work_before_the_first_list_arrives() {
     let setup = Setup::new();
-    let beta35 = gate::REQUIRED.iter().copied().map(str::to_owned).collect();
-    *setup.macbook.features.lock().unwrap() = Some(beta35);
-    let mut list = setup.list();
-    list["computers"][0]["here"] = json!(false);
-    list["computers"][1]["here"] = json!(true);
-    list["computers"][0]["fleetUpdate"] = json!({
-        "current": "0.8.0-beta.35", "target": "0.8.0-beta.36", "state": "behind", "canRetry": false, "requiresUpdate": true
-    });
-    list["computers"][2]["fleetUpdate"] = list["computers"][0]["fleetUpdate"].clone();
-    list["fleetUpdate"] = json!({
-        "target": "0.8.0-beta.36", "stage": "behind", "done": 1, "behind": 2, "updating": 0, "failed": 0, "dismissed": false, "failures": []
-    });
-    *setup.mini.0.computers.lock().unwrap() = list;
-    *setup.devbox.0.features.lock().unwrap() = Some(["clients.kind", "messages.commands", "messages.send", "queue.stop.arriving", "sessions.list", "sessions.start.empty"].map(str::to_owned).to_vec());
     let boxes = setup.boxes();
     boxes.read_list().unwrap();
     boxes.settle();
-    boxes.read_list().unwrap();
-    assert_eq!(boxes.fleet_update().unwrap().target, "0.8.0-beta.36");
-    assert_eq!(boxes.nearest_key().as_deref(), Some(MACBOOK_KEY));
+    drop(boxes);
     let request = Request::post("kuvo/sessions/start", json!({}));
     let sends_work = |boxes: &Boxes| boxes.nearest().unwrap().send(&request).is_ok();
-    assert!(sends_work(&boxes));
-
-    setup.mini.1.stop();
-    assert!(boxes.check(&setup.mini.1.key_text()).is_some_and(|reach| reach != Reach::Connected));
-    boxes.read_list().unwrap();
-    assert_eq!(boxes.fleet_update().unwrap().target, "0.8.0-beta.36");
-    assert!(sends_work(&boxes));
-    drop(boxes);
-
     let path = setup.kept.path().join("desktop/boxes.json");
     let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     kept["nearest_key"] = json!(MACBOOK_KEY);
@@ -547,17 +522,17 @@ fn the_setup_update_stays_drawn_while_a_box_restarts_and_says_it_again() {
     let setup = Setup::new();
     let mut list = setup.list();
     list["computers"][1]["fleetUpdate"] = json!({
-        "current": "0.8.0-beta.41", "target": "0.8.0-beta.42", "state": "updating", "stage": "switching", "canRetry": false, "line": { "words": "Switching to beta.42…", "tone": "working" }
+        "current": "0.8.0-beta.41", "target": "0.8.0-beta.42", "state": "updating", "stage": "switching", "canRetry": false, "line": { "words": "Switching to beta.42…", "phase": "switching", "brief": "Switching…", "tone": "working" }
     });
     list["fleetUpdate"] = json!({
-        "target": "0.8.0-beta.42", "stage": "switching", "done": 2, "behind": 0, "updating": 0, "failed": 0, "dismissed": false, "failures": [],
+        "target": "0.8.0-beta.42", "stage": "switching", "phase": "switching", "done": 2, "behind": 0, "updating": 0, "failed": 0, "dismissed": false, "failures": [],
         "shown": true, "title": "Updating to beta.42 · 2 of 3 ready"
     });
     *setup.macbook.computers.lock().unwrap() = list.clone();
     let boxes = setup.boxes();
     boxes.read_list().unwrap();
     let title = |boxes: &Boxes| boxes.fleet_update().and_then(|summary| summary.title);
-    let line = |boxes: &Boxes| boxes.rows().into_iter().find(|row| row.computer.name == "Mac mini").and_then(|row| row.computer.fleet_update).and_then(|update| update.line).map(|line| line.words);
+    let line = |boxes: &Boxes| boxes.rows().into_iter().find(|row| row.computer.name == "Mac mini").and_then(|row| row.computer.fleet_update).map(|update| update.line.words);
     assert_eq!(title(&boxes).as_deref(), Some("Updating to beta.42 · 2 of 3 ready"));
 
     // Just restarted, the box doesn't know its target yet: its list says no update at all. The
@@ -569,10 +544,11 @@ fn the_setup_update_stays_drawn_while_a_box_restarts_and_says_it_again() {
 
     // Then it says it again, done: that's what's drawn.
     list["computers"][1]["fleetUpdate"] = json!({
-        "current": "0.8.0-beta.42", "target": "0.8.0-beta.42", "state": "up-to-date", "canRetry": false, "line": { "words": "beta.42 · Up to date", "tone": "done" }
+        "current": "0.8.0-beta.42", "target": "0.8.0-beta.42", "state": "up-to-date", "canRetry": false, "line": { "words": "beta.42 · Up to date", "phase": "done", "brief": "Up to date", "tone": "done" }
     });
     list["fleetUpdate"]["shown"] = json!(false);
     list["fleetUpdate"]["stage"] = json!("finished");
+    list["fleetUpdate"]["phase"] = json!("done");
     *setup.macbook.computers.lock().unwrap() = list;
     boxes.read_list().unwrap();
     assert_eq!(boxes.fleet_update().and_then(|summary| summary.shown), Some(false));

@@ -27,8 +27,9 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    // (Tall enough for This Mac's Overview with a laptop's rows: every macOS permission on screen.)
-    cx.simulate_resize(size(px(1280.), px(1200.)));
+    // (Tall enough for This Mac's Overview, under what runs on it and its details, with a laptop's
+    // rows: every macOS permission on screen.)
+    cx.simulate_resize(size(px(1280.), px(2000.)));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);

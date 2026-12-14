@@ -3,12 +3,15 @@
 //! the context an agent carries along.
 
 use kuvo_engine::folded;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 /// A day, in milliseconds: what's been active within it is recent.
 pub(super) const DAY_MS: i64 = 86_400_000;
 /// About how much of a list one answer holds (characters, about 1,500 tokens); more come as pages.
 pub(crate) const PAGE_CHARS: usize = 6_000;
+/// How much of one mail a page's rows from another computer take (bytes, as JSON).
+const PAGE_MAIL: usize = 21_500;
 
 /// What a list is asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -70,6 +73,163 @@ impl Wanted {
         said.push(format!("page: {page}"));
         said.join(", ")
     }
+
+    /// What another computer is asked for: its rows on this same page, laid out after those
+    /// `laid` has. (An earlier Kuvo passes by what it doesn't know, and gives its latest.)
+    pub fn there(&self, laid: Laid) -> Map<String, Value> {
+        let mut args = Map::new();
+        if self.all {
+            args.insert("all".into(), json!(true));
+        }
+        if let Some(search) = &self.search {
+            args.insert("search".into(), json!(search));
+        }
+        args.insert("page".into(), json!(self.page));
+        args.insert("after".into(), json!(laid));
+        args
+    }
+}
+
+/// Where a list's pages stand as it's laid out, one computer's rows after another's: how many
+/// there are so far, and how much the last one holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Laid {
+    pages: usize,
+    filled: usize,
+}
+
+/// What another computer says beside its rows on a page: where the pages stand after all of its
+/// own, how many sessions it has in all, and how many of them aren't listed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Told {
+    laid: Laid,
+    pub count: usize,
+    older: usize,
+}
+
+impl Told {
+    /// As another computer's answer has it; none from an earlier Kuvo, which gives only its latest.
+    pub fn of(answer: &Value) -> Option<Self> {
+        Told::deserialize(&answer["paged"]).ok()
+    }
+}
+
+/// One page of a list as it's laid out: every item is put on it in order, and those on the page
+/// wanted are kept.
+pub(crate) struct Page<T> {
+    wanted: usize,
+    laid: Laid,
+    /// How much of a mail the last page's items take.
+    mailed: usize,
+    pub items: Vec<T>,
+    /// How many there are, those not listed too.
+    pub count: usize,
+    /// How many aren't listed.
+    pub older: usize,
+}
+
+impl<T> Page<T> {
+    /// Page `wanted` (from 1), laid out on from `laid`.
+    pub fn new(wanted: usize, laid: Laid) -> Self {
+        Self { wanted, laid, mailed: 0, items: Vec::new(), count: 0, older: 0 }
+    }
+
+    /// One more, not listed.
+    pub fn pass(&mut self) {
+        self.count += 1;
+        self.older += 1;
+    }
+
+    /// One more, listed: `size` long as it's said, and `mail` in a mail (0 where it isn't
+    /// mailed). It goes on the last page while there's room for it, else on a new one.
+    pub fn put(&mut self, item: T, size: usize, mail: usize) {
+        self.count += 1;
+        let length = size.saturating_add(1);
+        let fits = self.laid.pages > 0
+            && self.laid.filled.saturating_add(length) <= PAGE_CHARS
+            && self.mailed.saturating_add(mail) <= PAGE_MAIL;
+        if fits {
+            self.laid.filled += length;
+            self.mailed += mail;
+        } else {
+            self.laid = Laid { pages: self.laid.pages.saturating_add(1), filled: length };
+            self.mailed = mail;
+        }
+        if self.laid.pages == self.wanted {
+            self.items.push(item);
+        }
+    }
+
+    /// Another computer's, which laid its own out after these: those on this page.
+    pub fn take(&mut self, told: Told, items: impl IntoIterator<Item = T>) {
+        self.laid = told.laid;
+        self.count = self.count.saturating_add(told.count);
+        self.older = self.older.saturating_add(told.older);
+        self.items.extend(items);
+    }
+
+    /// How far the pages go now, for the next computer to go on from.
+    pub fn laid(&self) -> Laid {
+        self.laid
+    }
+
+    /// How many pages there are.
+    pub fn pages(&self) -> usize {
+        self.laid.pages.max(1)
+    }
+}
+
+impl Page<Value> {
+    /// One of the rows here as another computer is told it: short where it isn't said `whole`.
+    /// `size` measures it as it's said there.
+    pub fn put_row(&mut self, row: Value, whole: bool, size: impl Fn(&Value) -> usize) {
+        let (row, mail) = mailed(if whole { row } else { short_row(&row) });
+        let size = size(&row);
+        self.put(row, size, mail);
+    }
+
+    /// The page as the other computer is told it.
+    pub fn answer(self) -> String {
+        let told = Told { laid: self.laid, count: self.count, older: self.older };
+        json!({ "rows": self.items, "paged": told }).to_string()
+    }
+}
+
+/// What an older session's short line says, and no more (`short`: it isn't said whole).
+fn short_row(row: &Value) -> Value {
+    let mut short = Map::new();
+    for field in ["session", "title", "project", "folder", "state", "active", "started"] {
+        if let Some(value) = row.get(field).filter(|value| !value.is_null()) {
+            short.insert(field.into(), value.clone());
+        }
+    }
+    short.insert("short".into(), json!(true));
+    Value::Object(short)
+}
+
+/// A row and what it takes of a mail: one too long for a mail of its own has its texts cut, so
+/// every row can go.
+fn mailed(mut row: Value) -> (Value, usize) {
+    // (With the comma after it.)
+    let size = |row: &Value| row.to_string().len() + 1;
+    let whole = size(&row);
+    if whole <= PAGE_MAIL {
+        return (row, whole);
+    }
+    if let Some(fields) = row.as_object_mut() {
+        for field in ["lastReply", "replyBeforeStop", "leftRunning"] {
+            fields.shift_remove(field);
+        }
+        for value in fields.values_mut() {
+            if let Value::String(text) = value
+                && text.chars().count() > 200
+            {
+                *text = text.chars().take(199).chain(['…']).collect();
+            }
+        }
+    }
+    let cut = size(&row);
+    (row, cut)
 }
 
 /// Whether one of the caller's sessions, as its row has it, has every word of `search` (in its
@@ -96,27 +256,16 @@ pub(crate) fn page_of<T>(
     size: impl Fn(&T) -> usize,
     page: usize,
 ) -> Result<(Vec<T>, usize), usize> {
-    let mut pages: Vec<Vec<T>> = Vec::new();
-    let mut filled = 0;
+    let mut laid = Page::new(page, Laid::default());
     for item in items {
-        let length = size(&item) + 1;
-        match pages.last_mut() {
-            Some(last) if filled + length <= PAGE_CHARS => {
-                filled += length;
-                last.push(item);
-            }
-            _ => {
-                filled = length;
-                pages.push(vec![item]);
-            }
-        }
+        let length = size(&item);
+        laid.put(item, length, 0);
     }
-    let count = pages.len().max(1);
+    let count = laid.pages();
     if page > count {
         return Err(count);
     }
-    let chosen = pages.into_iter().nth(page - 1).unwrap_or_default();
-    Ok((chosen, count))
+    Ok((laid.items, count))
 }
 
 /// "1 session", "3 sessions".
@@ -126,8 +275,6 @@ pub(super) fn some(count: usize, one: &str, many: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn asked(args: Value) -> Result<Wanted, String> {
@@ -185,5 +332,141 @@ mod tests {
         assert_eq!(page_of(Vec::<String>::new(), String::len, 1).unwrap().1, 1);
         let long = vec!["x".repeat(PAGE_CHARS * 2)];
         assert_eq!(page_of(long, String::len, 1).unwrap().0.len(), 1);
+    }
+
+    /// A session as its computer has it, `n`th of its own.
+    fn session(computer: &str, n: usize, title: &str) -> Value {
+        json!({
+            "session": format!("ses_{computer}{n}"), "title": format!("{title} {n}"),
+            "folder": format!("/home/ada/{computer}"), "state": "finished",
+            "started": 1, "active": 2, "tokens": 900, "startedBy": "ses_lead", "depth": 1,
+        })
+    }
+
+    fn said(row: &Value) -> String {
+        let text = |field: &str| row[field].as_str().unwrap_or_default();
+        format!("- {} (address {}), in {}: {}", text("title"), text("session"), text("folder"), text("state"))
+    }
+
+    /// What another computer answers when asked with `args`, as it goes by mail.
+    fn answered(rows: &[Value], args: &Map<String, Value>) -> String {
+        let wanted = Wanted::of(args).unwrap();
+        let after = Laid::deserialize(&args["after"]).unwrap();
+        let mut page = Page::new(wanted.page, after);
+        for row in rows {
+            if search_finds(wanted.search.as_deref().unwrap_or_default(), row) {
+                page.put_row(row.clone(), false, |row| said(row).len());
+            } else {
+                page.pass();
+            }
+        }
+        page.answer()
+    }
+
+    /// Every page of the list of `here` and then `there`'s sessions, as `args` ask for it: each
+    /// page's addresses. Each page, and each mail, is checked to stay within its size.
+    fn walked(here: &[Value], there: &[&[Value]], args: Value) -> Vec<Vec<String>> {
+        let mut pages = Vec::new();
+        loop {
+            let mut args = args.clone();
+            args["page"] = json!(pages.len() + 1);
+            let wanted = asked(args).unwrap();
+            let mut page = Page::new(wanted.page, Laid::default());
+            for row in here {
+                if search_finds(wanted.search.as_deref().unwrap_or_default(), row) {
+                    page.put(row.clone(), said(row).len(), 0);
+                } else {
+                    page.pass();
+                }
+            }
+            for rows in there {
+                let text = answered(rows, &wanted.there(page.laid()));
+                assert!(text.len() <= 22_000, "a mail of {}", text.len());
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                let told = Told::of(&answer).unwrap();
+                page.take(told, answer["rows"].as_array().unwrap().iter().cloned());
+            }
+            assert_eq!(page.count, here.len() + there.iter().map(|rows| rows.len()).sum::<usize>());
+            let length: usize = page.items.iter().map(|row| said(row).len() + 1).sum();
+            assert!(length <= PAGE_CHARS || page.items.len() == 1, "a page of {length}");
+            let last = page.pages();
+            let address = |row: &Value| row["session"].as_str().unwrap().to_owned();
+            pages.push(page.items.iter().map(address).collect());
+            if pages.len() == last {
+                return pages;
+            }
+        }
+    }
+
+    fn addresses(computers: &[&[Value]]) -> Vec<String> {
+        let rows = computers.iter().flat_map(|rows| rows.iter());
+        rows.map(|row| row["session"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// Every session on every computer is on exactly one page, in order, however many there are
+    /// (an answer once held another computer's 40 latest at most).
+    #[test]
+    fn pages_reach_every_session_on_every_computer_once() {
+        let rows = |computer: &str, count: usize, title: &str| -> Vec<Value> {
+            (1..=count).map(|n| session(computer, n, title)).collect()
+        };
+        let (here, lab) = (rows("here", 30, "Local work"), rows("lab", 130, "Remote work"));
+        let wide = rows("wide", 70, &"Rename \"every\" 職場 ".repeat(12));
+        let computers: [&[Value]; 3] = [&here, &lab, &wide];
+        let all = walked(&here, &computers[1..], json!({"all": true}));
+        assert_eq!(all.concat(), addresses(&computers));
+        assert!(all.len() > 3);
+        // The same again: pages don't move while the list doesn't.
+        assert_eq!(walked(&here, &computers[1..], json!({"all": true})), all);
+        // With none here, and where a computer has none.
+        assert_eq!(walked(&[], &[&lab], json!({"all": true})).concat(), addresses(&[&lab]));
+        assert_eq!(walked(&here, &[&[], &lab], json!({"all": true})).concat(), addresses(&[&here, &lab]));
+        // A few fit one page, whichever computers they're on.
+        assert_eq!(walked(&here[..3], &[&lab[..3], &wide[..3]], json!({"all": true})).len(), 1);
+        // A search looks among all of them: an old one, and more than a page of them.
+        assert_eq!(walked(&here, &[&lab], json!({"search": "remote WORK 129"})), [["ses_lab129"]]);
+        assert_eq!(walked(&here, &[&lab], json!({"search": "remote work"})).concat(), addresses(&[&lab]));
+    }
+
+    /// Where a mail is full before its page is, the next page goes on from the row it stopped at.
+    #[test]
+    fn a_page_cut_by_its_mail_goes_on_from_there() {
+        // (Their lines are short; what a mail carries of each isn't.)
+        let rows: Vec<Value> = (1..=90)
+            .map(|n| {
+                let mut row = session("lab", n, "Deep");
+                row["project"] = json!("p".repeat(900));
+                row["folder"] = json!("/srv");
+                row
+            })
+            .collect();
+        let pages = walked(&[session("here", 1, "Local")], &[&rows], json!({"all": true}));
+        assert_eq!(pages.concat()[1..], addresses(&[&rows]));
+        assert!(pages[0].len() < 30, "its mail cut it: {}", pages[0].len());
+        // One too long for any mail still goes, cut.
+        let huge = [session("lab", 1, &"\"x".repeat(20_000)), session("lab", 2, "Next")];
+        assert_eq!(walked(&[], &[&huge], json!({"all": true})).concat(), addresses(&[&huge]));
+    }
+
+    /// Computers on different versions: an earlier one's answer says nothing of pages, and what
+    /// it's asked still has the search it knows.
+    #[test]
+    fn an_earlier_computers_answer_is_its_latest() {
+        assert_eq!(Told::of(&json!({"rows": [session("lab", 1, "Old")]})), None);
+        let args = asked(json!({"search": "old", "page": 2})).unwrap().there(Laid::default());
+        assert_eq!(args["search"], "old");
+        assert_eq!(args.get("all"), None);
+    }
+
+    /// An older session is told by what its line says alone.
+    #[test]
+    fn an_older_session_is_told_short() {
+        let mut row = session("lab", 1, "Old");
+        row["lastReply"] = json!("Done.");
+        assert_eq!(
+            short_row(&row),
+            json!({"session": "ses_lab1", "title": "Old 1", "folder": "/home/ada/lab",
+                "state": "finished", "active": 2, "started": 1, "short": true})
+        );
     }
 }

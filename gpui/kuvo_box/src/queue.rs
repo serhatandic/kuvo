@@ -24,13 +24,9 @@ pub struct Queue {
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
     /// What's said over it in each of the conversation's states, as its box words it (#5616: the
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// paused queue's line and Resume); none from a box before.
-    #[serde(default)]
-    pub bar: Option<ByState>,
-    /// Held at its agent's usage limit, as its box says it (#5631); none where it isn't, or from a
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// box before, which says it only in `line`.
+    /// paused queue's line and Resume).
+    pub bar: ByState,
+    /// Present while held at the agent’s usage limit.
     #[serde(default)]
     pub limit: Option<Limit>,
     /// What waited at a limit and wasn't sent by itself when it reset, and why (#5631); none
@@ -55,8 +51,7 @@ pub struct Limit {
     pub scope: String,
     #[serde(default)]
     pub account: Option<String>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its words, as its box says them; none from a box before them.
+    /// The words supplied for this limit.
     #[serde(default)]
     pub said: Option<LimitSaid>,
 }
@@ -112,34 +107,26 @@ pub struct Item {
     /// How many times it was edited in its place (`queue.edit`): a save names the one it changes.
     #[serde(default)]
     pub revision: u32,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// The files it went with that its box keeps, by address (a box from before says only their
-    /// names, in `files`): its pictures show as pictures.
+    /// Files kept by address for preview.
     #[serde(default)]
     pub attached: Vec<File>,
-    /// Every file it carries, as its box says them (#5557: their kinds and sizes); none from a box
-    /// before, which says only their names.
+    /// File details may arrive after a local sending offer.
     #[serde(default)]
     pub attachments: Option<Vec<crate::attachments::Said>>,
     /// Where it is, in its box's words, while it hasn't left the computer it was written on
     /// (PROTOCOL.md, "The queue": not sent yet, or waiting for its computer to confirm it); none
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// once it has, or from a box from before.
+    /// once it has.
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
-    /// What's offered on it in each of the conversation's states, as its box words it (#5616);
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// none from a box before.
+    /// Actions for each state, pending until a sending offer arrives.
     #[serde(default)]
     pub actions: Option<ByState>,
     /// Where it's drawn, as its box says (`composer`: over the composer; `conversation`: in the
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// conversation, for the agent's next step); none from a box before.
+    /// conversation, for the agent's next step).
     #[serde(default, rename = "shownIn")]
     pub shown_in: Option<String>,
     /// The conversation another agent's message came from, by its address (#5631); none for
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// yours, a wake-up's, or from a box before.
+    /// yours or a wake-up's.
     #[serde(default, rename = "fromSession")]
     pub from_session: Option<String>,
 }
@@ -163,12 +150,6 @@ impl Item {
     pub fn is_on_box(&self) -> bool {
         self.on == "box"
     }
-
-    /// Handed to the agent for its next step (steered, in its engine or its coding agent's
-    /// bridge): clients draw it in the conversation, not in the queue over the composer.
-    pub fn is_for_next_step(&self) -> bool {
-        !self.is_queued() && !self.is_on_box() && !self.held
-    }
 }
 
 /// A box that edits a waiting message in its place (`queue.edit`): a message sent while the agent
@@ -182,17 +163,14 @@ pub struct Opened {
     pub id: String,
     #[serde(default)]
     pub draft: String,
-    #[serde(default)]
-    pub files: Vec<File>,
-    #[serde(default)]
-    pub attached: Option<Vec<File>>,
+    pub attached: Vec<File>,
     pub revision: u32,
 }
 
 impl Opened {
     /// Every file it went with, as Edit puts them back.
     pub fn every_file(&self) -> &[File] {
-        self.attached.as_deref().unwrap_or(&self.files)
+        &self.attached
     }
 }
 
@@ -250,8 +228,7 @@ pub struct Removed {
     #[serde(default)]
     pub files: Vec<File>,
     /// Everything it went with, for Edit to put back: `files`, then those its box kept for the
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// agent to open (a box from before has none: `files` is all there is).
+    /// agent to open. Local take-back receipts carry only `files`.
     #[serde(default)]
     pub attached: Option<Vec<File>>,
     pub receipt: Option<String>,
@@ -371,8 +348,8 @@ pub struct DeliveryBox {
 }
 
 impl DeliveryBox {
-    pub fn new(client: BoxClient, computer: Option<String>) -> Option<Self> {
-        client.advertises(DELIVERY_FEATURE).then_some(Self { client, computer })
+    pub fn new(client: BoxClient, computer: Option<String>) -> Self {
+        Self { client, computer }
     }
 
     fn path(&self, session: &str, suffix: &str) -> String {
@@ -454,4 +431,27 @@ mod tests {
         assert_eq!(NotEdited::read(404, br#"{"message":"Gone."}"#), NotEdited::Gone("Gone.".into(), None));
         assert_eq!(NotEdited::read(409, br#"{"message":"Changed.","revision":2,"note":"Save again."}"#), NotEdited::Stale(2, Some("Save again.".into())));
     }
+}
+
+// Reuse the engine's page wording in the stand-in without linking the resident and its runtime.
+// These are the two inputs it needs from outside the page (the test messages use "usage limit").
+#[cfg(feature = "stand-in")]
+mod limit {
+    pub fn limit_reached(text: &str) -> bool {
+        text.to_ascii_lowercase().contains("usage limit")
+    }
+}
+#[cfg(feature = "stand-in")]
+mod tool_words {
+    pub use crate::own_tools::is as own;
+}
+#[cfg(feature = "stand-in")]
+#[allow(dead_code)]
+#[path = "../../../box/crates/kuvo_engine/src/conversation/turn_words.rs"]
+mod turn_words;
+
+#[cfg(feature = "stand-in")]
+pub fn word_turns(page: &mut serde_json::Value) {
+    // The stand-in has the whole conversation before it takes the requested page.
+    turn_words::fill_within(page, turn_words::Around { before: turn_words::Before::Nothing, ..Default::default() });
 }

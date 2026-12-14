@@ -1,4 +1,4 @@
-//! Account calls belong to the setup's main computer. Only the resident keeps the bearer;
+//! Account calls belong to one computer in the setup. Only the resident keeps the bearer;
 //! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
 //! A release box talks to the live Kuvo Account service; a debug box only to a loopback service in
 //! a scratch home, and to nothing otherwise.
@@ -43,6 +43,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
         (".sandbox.state", Some("starting")),
         (".sandbox.pendingPlan", None),
         (".sandbox.pendingBilling", None),
+        (".sandboxes[].state", Some("starting")),
+        (".sandboxes[].pendingPlan", None),
+        (".sandboxes[].pendingBilling", None),
     ];
     &[
         Lenient { route: "GET kuvo/account/availability", left_out: &[".plans"], neutral: &[] },
@@ -53,6 +56,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
                 (".subscriptions[].sandbox.state", Some("starting")),
                 (".subscriptions[].sandbox.pendingPlan", None),
                 (".subscriptions[].sandbox.pendingBilling", None),
+                (".subscriptions[].sandboxes[].state", Some("starting")),
+                (".subscriptions[].sandboxes[].pendingPlan", None),
+                (".subscriptions[].sandboxes[].pendingBilling", None),
             ],
         },
         Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
@@ -138,6 +144,8 @@ struct Session {
     token: String,
     #[serde(rename = "sessionId")]
     session_id: String,
+    #[serde(default)]
+    recovered: bool,
 }
 
 #[derive(Default)]
@@ -145,6 +153,9 @@ struct RentalCache {
     scope: Option<String>,
     loaded: bool,
     known: KnownAccount,
+    // Subscription refreshes run often. Reuse the routing hint between
+    // explicit account reads, never across setup changes.
+    holder: Option<(Instant, Option<ComputerKey>)>,
     fetching: bool,
     checked: Option<Instant>,
     revision: u64,
@@ -214,6 +225,11 @@ pub(super) fn known_rental(home: &Path, scope: &str, peer: &ComputerKey) -> bool
     known.rows.into_iter().flatten().any(|rental| matches!(rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(found)) if found == key))
 }
 
+fn holder_hint(scope: &str, key: &ComputerKey) -> String {
+    use sha2::{Digest, Sha256};
+    encode(&Sha256::new().chain_update(scope).chain_update(key).finalize())
+}
+
 fn random_id() -> Option<String> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).ok()?;
@@ -275,6 +291,16 @@ impl Account {
     // first capable member rather than each signing into a separate account. An unheard
     // or merely offline main is never treated as old.
     fn owner(&self) -> Option<ComputerKey> {
+        if !is_rental(&self.home)
+            && let Ok(bytes) = std::fs::read(self.session_path(&(self.setup)()))
+            && serde_json::from_slice::<Session>(&bytes).is_ok_and(|s| s.recovered)
+        {
+            return self.peers.view().roster.here;
+        }
+        self.default_owner()
+    }
+
+    fn default_owner(&self) -> Option<ComputerKey> {
         let view = self.peers.view();
         let roster = &view.roster;
         let main = roster.main.or(roster.here)?;
@@ -380,19 +406,25 @@ impl Account {
         cache.checked = None;
         let Some(rental) = rental_from_subscription(value) else { return };
         let mut known = cache.known.clone();
-        let Some(row) = known.rows.as_mut().and_then(|rows| rows.iter_mut().find(|row| row.subscription_id == rental.subscription_id)) else { return };
-        row.plan = rental.plan;
-        row.billing = rental.billing;
-        row.pending_plan = rental.pending_plan;
-        row.pending_billing = rental.pending_billing;
-        row.over_capacity = rental.over_capacity;
-        row.renews = rental.renews;
-        row.status = rental.status;
+        // (Its plan and billing are the subscription's: every sandbox it bills changes with it.)
+        let mut changed = false;
+        for row in known.rows.iter_mut().flatten().filter(|row| row.subscription_id == rental.subscription_id) {
+            row.plan = rental.plan;
+            row.billing = rental.billing;
+            row.pending_plan = rental.pending_plan.clone();
+            row.pending_billing = rental.pending_billing.clone();
+            row.over_capacity = rental.over_capacity;
+            row.renews = rental.renews.clone();
+            row.status = rental.status.clone();
+            changed = true;
+        }
+        if !changed { return; }
         self.remember(cache, known);
     }
 
     fn signed_out(&self, scope: &Option<String>) {
         let mut cache = self.cache(scope);
+        cache.holder = None;
         self.remember(
             &mut cache,
             KnownAccount {
@@ -445,16 +477,103 @@ impl Account {
                 Answer::unavailable()
             };
         }
-        let view = self.peers.view();
-        let owner = self.owner();
         let scope = (self.setup)();
-        if owner == view.roster.here {
-            return self.local(call, scope).await;
+        let view = self.peers.view();
+        let here = view.roster.here;
+        let owner = self.owner();
+        let file = self.session_path(&scope);
+        let rental = is_rental(&self.home);
+        let path = call.path.as_str();
+        let recovery = call.body.as_ref().and_then(|b| b["challengeId"].as_str())
+            .is_some_and(|id| id.starts_with("recover:"));
+        if recovery && path == "kuvo/account/signin/verify" {
+            return self.local(call, scope, true).await;
         }
-        let Some(owner) = owner else {
-            return Answer::unavailable();
+        if owner == here && file.exists() {
+            let answer = self.local(call.clone(), scope.clone(), false).await;
+            // A retired bearer is never retried for a mutation. A read can
+            // immediately find the new holder, even during the first wake.
+            if call.method != "GET" || file.exists() || (self.setup)() != scope {
+                return answer;
+            }
+        }
+
+        // The service hint only selects a member for an account call. It can
+        // never select a destination for a credential transfer.
+        let holder = if scope.is_some() && !view.roster.members.is_empty() && !file.exists() {
+            let refresh = path == "kuvo/account/me" || path.starts_with("kuvo/account/signin/");
+            self.find_holder(&scope, refresh).await
+        } else { None };
+        if (self.setup)() != scope { return Answer::unavailable(); }
+        let target = holder.or(owner);
+        if holder.is_some() && path == "kuvo/account/signin/start" {
+            // A live session already exists. Only local recovery may replace it.
+            return self.local(call, scope, true).await;
+        }
+        if holder.is_some() && path == "kuvo/account/signin/verify" {
+            return Answer::error(409, "already_signed_in", "This setup is already signed in.");
+        }
+        let answer = if target == here {
+            self.local(call.clone(), scope.clone(), false).await
+        } else if let Some(key) = target {
+            self.forward(&call, scope.clone(), key).await
+        } else {
+            Answer::unavailable()
         };
-        if !view.relay_connected || !view.advertises(&owner, FEATURE) {
+        if answer.status != 503 || rental || scope.is_none() || (self.setup)() != scope || file.exists() {
+            return answer;
+        }
+        if path == "kuvo/account/availability" {
+            return self.local(call, scope, true).await;
+        }
+        let known = self.cache(&scope).known.clone();
+        let previous = holder.or_else(|| known.signed_in.filter(|yes| *yes)
+            .and_then(|_| known.owner.as_deref()).and_then(kuvo_wire::keys::decode_exact::<32>));
+        let Some(member) = previous.and_then(|key| view.roster.member(&key)) else {
+            return answer;
+        };
+        if path == "kuvo/account/me" {
+            return Answer {
+                status: 503,
+                value: json!({
+                    "reason":"holder_away", "title":format!("Signed in on {}", member.name),
+                    "message":"Sign in here to use your Kuvo Account on this computer.",
+                    "action":{"label":"Sign In","route":"kuvo/account/signin/start"}
+                }),
+            };
+        }
+        if path == "kuvo/account/signin/start" {
+            return self.local(call, scope, true).await;
+        }
+        answer
+    }
+
+    async fn find_holder(&self, scope: &Option<String>, refresh: bool) -> Option<ComputerKey> {
+        let id = scope.as_deref()?;
+        if !refresh {
+            let cache = self.cache(scope);
+            if let Some((at, key)) = cache.holder && at.elapsed() < Duration::from_secs(60) {
+                return key;
+            }
+            if cache.known.signed_in == Some(false) { return None; }
+        }
+        let url = self.endpoint.as_ref()?.join("/v1/signin/holder").ok()?;
+        let response = self.http.as_ref()?.post(url).json(&json!({"setupId":id}))
+            .send().await.ok()?.error_for_status().ok()?;
+        let value: Value = response.json().await.ok()?;
+        let key = value["holder"].as_str().and_then(|digest| {
+            self.peers.view().roster.members.iter()
+                .find(|member| holder_hint(id, &member.key) == digest).map(|member| member.key)
+        });
+        if (self.setup)() == *scope {
+            self.cache(scope).holder = Some((Instant::now(), key));
+        }
+        key
+    }
+
+    async fn forward(&self, call: &Call, scope: Option<String>, owner: ComputerKey) -> Answer {
+        let view = self.peers.view();
+        if !view.relay_connected || view.away(&owner) || !view.advertises(&owner, FEATURE) {
             return Answer::unavailable();
         }
         let Some(host) = view.roster.member(&owner).and_then(|m| m.host()) else {
@@ -480,7 +599,11 @@ impl Account {
         {
             return Answer::unavailable();
         }
-        tokio::time::timeout(TIMEOUT + Duration::from_secs(3), async {
+        let timeout = match call.path.as_str() {
+            "kuvo/account/me" | "kuvo/account/availability" => Duration::from_secs(3),
+            _ => TIMEOUT + Duration::from_secs(3),
+        };
+        tokio::time::timeout(timeout, async {
             loop {
                 match events.recv().await {
                     Ok(event) => {
@@ -492,8 +615,8 @@ impl Account {
                             && let Ok(answer) =
                                 serde_json::from_value::<Answer>(answer["answer"].clone())
                         {
-                            let answer = forwarded(&call, answer);
-                            return if (self.setup)() == scope && self.owner() == Some(owner) {
+                            let answer = forwarded(call, answer);
+                            return if (self.setup)() == scope && self.peers.view().roster.member(&owner).is_some() {
                                 answer
                             } else {
                                 Answer::unavailable()
@@ -570,7 +693,7 @@ impl Account {
                     let Some(scope) = (this.setup)() else {
                         continue;
                     };
-                    if entry["setup"] != scope || this.owner() != this.peers.view().roster.here {
+                    if is_rental(&this.home) || entry["setup"] != scope || this.owner() != this.peers.view().roster.here {
                         continue;
                     }
                     let Some(host) = this
@@ -661,7 +784,7 @@ impl Account {
                 recent.push_back((*key, id.to_owned(), Instant::now()));
                 let (id, account, relay) = (id.to_owned(), this.clone(), relay.clone());
                 jobs.spawn(async move {
-                    let answer = account.local(call, Some(scope.clone())).await;
+                    let answer = account.local(call, Some(scope.clone()), false).await;
                     let _ = relay
                         .sender
                         .mail(
@@ -677,6 +800,33 @@ impl Account {
         });
     }
 
+    // A sleeping computer may wake with a retired token, even if it is still main.
+    // Only a definitive refusal can discard it. Do not hand off an unchecked token.
+    async fn check_saved(&self, scope: &Option<String>) -> Option<bool> {
+        let _guard = self.gate.lock().await;
+        let file = self.session_path(scope);
+        if is_rental(&self.home) || (self.setup)() != *scope { return None; }
+        let session: Session = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        let url = self.endpoint.as_ref()?.join("/v1/me").ok()?;
+        let mut request = self.http.as_ref()?.get(url).bearer_auth(&session.token);
+        if let Some(id) = scope && let Some(here) = self.peers.view().roster.here
+            && self.owner() == Some(here)
+        {
+            request = request.header("kuvo-account-holder", format!("{id} {}", holder_hint(id, &here)));
+        }
+        let response = request.send().await.ok()?;
+        if response.status().is_success() { return Some(true); }
+        if response.status() == StatusCode::UNAUTHORIZED
+            && response.json::<Value>().await.ok()?["error"] == "signed_out"
+            && (self.setup)() == *scope
+        {
+            std::fs::remove_file(file).ok()?;
+            self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+            return Some(false);
+        }
+        None
+    }
+
     // Move a saved session when an accepted change makes another computer its owner (including
     // the original main gaining this feature). Keep the source until the destination durably
     // accepts it. Never transfer to a computer outside the accepted setup.
@@ -687,16 +837,30 @@ impl Account {
         let this = self.clone();
         let mut peers = this.peers.clone();
         tokio::spawn(async move {
+            let mut checked = None;
+            let mut changes = this.changed.subscribe();
+            let mut next_check = tokio::time::Instant::now();
             loop {
                 let scope = (this.setup)();
-                let pending = this.owner() != this.peers.view().roster.here
-                    && this.session_path(&scope).exists();
+                let saved = this.session_path(&scope).exists() && !is_rental(&this.home);
+                let pending = saved && this.owner() != this.peers.view().roster.here;
+                let connected = peers.view().relay_connected;
+                let state = (scope.clone(), connected, pending);
+                if !saved {
+                    checked = None;
+                } else if checked.as_ref().map(|(last, _)| last) != Some(&state)
+                    || tokio::time::Instant::now() >= next_check
+                {
+                    let active = this.check_saved(&scope).await == Some(true);
+                    checked = Some((state, active));
+                    next_check = tokio::time::Instant::now() + Duration::from_secs(if active { 300 } else { 15 });
+                }
                 if let Some(scope_id) = scope.as_ref() {
                     let view = peers.view();
                     let destination = this
                         .owner()
                         .filter(|owner| Some(*owner) != view.roster.here);
-                    if let Some(owner) = destination
+                    if pending && matches!(checked, Some((_, true))) && let Some(owner) = destination
                         && view.relay_connected
                         && view.advertises(&owner, FEATURE)
                         && let Some(host) =
@@ -740,6 +904,8 @@ impl Account {
                 tokio::select! {
                     changed = peers.changed() => if changed.is_err() { break },
                     () = tokio::time::sleep(Duration::from_secs(5)), if pending => {},
+                    () = tokio::time::sleep_until(next_check), if saved => {},
+                    _ = changes.changed() => {},
                 }
             }
         });
@@ -829,9 +995,18 @@ impl Account {
         .unwrap_or(false)
     }
 
-    async fn local(&self, call: Call, scope: Option<String>) -> Answer {
+    async fn local(&self, call: Call, scope: Option<String>, recovering: bool) -> Answer {
         let _lock = self.gate.lock().await;
-        if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope {
+        if is_rental(&self.home) || (self.setup)() != scope {
+            return Answer::unavailable();
+        }
+        if recovering {
+            if scope.is_none() || !matches!(call.path.as_str(),
+                "kuvo/account/availability" | "kuvo/account/signin/start" | "kuvo/account/signin/verify")
+            {
+                return Answer::unavailable();
+            }
+        } else if self.owner() != self.peers.view().roster.here {
             return Answer::unavailable();
         }
         let file = self.session_path(&scope);
@@ -853,7 +1028,7 @@ impl Account {
                 .is_some_and(|body| body["email"].is_string());
         let public =
             matches!(path, "availability" | "signin/start" | "signin/verify") || anonymous_waitlist;
-        if session.is_none() && path != "availability" && !anonymous_waitlist {
+        if !recovering && session.is_none() && path != "availability" && !anonymous_waitlist {
             // Leadership may have changed while its previous owner was away. Don't turn a
             // known signed-in setup into separate accounts; wait for the owner to send it.
             if !self.confirm_no_session(&scope).await
@@ -876,7 +1051,9 @@ impl Account {
         let Some(base) = &self.endpoint else {
             return Answer::unavailable();
         };
-        let Ok(url) = base.join(&format!("/v1/{path}")) else {
+        let replacing = recovering && path == "signin/verify";
+        let service_path = if replacing { "signin/recover" } else { path };
+        let Ok(url) = base.join(&format!("/v1/{service_path}")) else {
             return Answer::unavailable();
         };
         let Ok(method) = reqwest::Method::from_bytes(call.method.as_bytes()) else {
@@ -890,6 +1067,9 @@ impl Account {
         // this account (on sale to it even while sales are paused).
         if (!public || path == "availability") && let Some(session) = &session {
             request = request.bearer_auth(&session.token);
+            if path == "me" && let Some(id) = &scope && let Some(key) = self.peers.view().roster.here {
+                request = request.header("kuvo-account-holder", format!("{id} {}", holder_hint(id, &key)));
+            }
         }
         if let Some(mut body) = call.body {
             if path == "signin/start" {
@@ -907,7 +1087,25 @@ impl Account {
                 body["setupId"] = json!(scope);
             }
             if path == "signin/verify" {
-                body["label"] = json!(self.peers.view().roster.name);
+                let view = self.peers.view();
+                body["label"] = json!(view.roster.name);
+                if let Some(id) = &scope && let Some(key) = view.roster.here {
+                    body["setupId"] = json!(id);
+                    body["holder"] = json!(holder_hint(id, &key));
+                }
+                if replacing {
+                    let Some(challenge) = body["challengeId"].as_str().and_then(|id| id.strip_prefix("recover:")) else {
+                        return Answer::unavailable();
+                    };
+                    body["challengeId"] = json!(challenge);
+                    // Persist the replacement before the service retires the old
+                    // token. If its reply is lost, /me resolves the session ID.
+                    let mut bytes = [0; 32];
+                    if getrandom::fill(&mut bytes).is_err() { return Answer::unavailable(); }
+                    let pending = Session { token: format!("kas_{}", encode(&bytes)), session_id: String::new(), recovered: true };
+                    if !self.save_session(&file, &pending) { return Answer::unavailable(); }
+                    body["token"] = json!(pending.token);
+                }
             }
             request = request.json(&body);
         }
@@ -940,6 +1138,9 @@ impl Account {
         }
         if status >= 400 {
             let reason = value["error"].as_str().unwrap_or("account_unavailable");
+            if replacing && (400..500).contains(&status) {
+                let _ = std::fs::remove_file(&file);
+            }
             if reason == "signed_out" && !public {
                 let _ = std::fs::remove_file(&file);
                 self.signed_out(&scope);
@@ -960,7 +1161,7 @@ impl Account {
             let Some(session_id) = value["sessionId"].as_str().map(str::to_owned) else {
                 return Answer::unavailable();
             };
-            let saved = Session { token, session_id };
+            let saved = Session { token, session_id, recovered: replacing };
             if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
                 return Answer::unavailable();
             }
@@ -968,6 +1169,7 @@ impl Account {
                 return Answer::unavailable();
             }
             let mut cache = self.cache(&scope);
+            cache.holder = None;
             self.remember(
                 &mut cache,
                 KnownAccount {
@@ -977,6 +1179,15 @@ impl Account {
                     rows: None,
                 },
             );
+        }
+        if recovering && path == "signin/start" && let Some(id) = value["challengeId"].as_str() {
+            value["challengeId"] = json!(format!("recover:{id}"));
+        }
+        if path == "me" && let Some(mut pending) = session.clone()
+            && pending.session_id.is_empty() && let Some(id) = value["sessionId"].as_str()
+        {
+            pending.session_id = id.to_owned();
+            self.save_session(&file, &pending);
         }
         if status == 204
             && session
@@ -1162,6 +1373,8 @@ impl Account {
             exports_here,
             resubscribe: &on_sale,
             plan_name: &plan_name,
+            price: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::price(available, plan, billing)),
+            includes_licence: &|plan| availability.as_ref().is_some_and(|available| available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["includesLicence"] == true))),
             export: &|id| self.exports.shown(id),
         };
         for rental in &mut rows {
@@ -1170,10 +1383,10 @@ impl Account {
         rows
     }
 
-    /// The last availability read, if there's an ended plan to say it of; read again now and then
-    /// while there is (without waiting for it).
+    /// The last availability read, if there's a rented computer to say its plan of; read again now
+    /// and then while there is (without waiting for it).
     fn availability_for(&self, rows: &[Rental]) -> Option<Value> {
-        if !rows.iter().any(|rental| rental.state == RentalState::Ended || rental.granted == Some(true)) { return None; }
+        if rows.is_empty() { return None; }
         let ended: Vec<String> = rows.iter().filter(|rental| rental.state == RentalState::Ended).map(|rental| rental.id.clone()).collect();
         let mut known = self.availability.lock().expect("availability");
         let stale = known.as_ref().is_none_or(|(at, _, was)| at.elapsed() >= Duration::from_secs(600) || *was != ended);
@@ -1197,6 +1410,16 @@ impl Account {
         known.as_ref().map(|(_, value, _)| value.clone()).filter(|value| !value.is_null())
     }
 
+    /// How many sandboxes the account rents now, where that's known: none signed out.
+    fn rented(&self, scope: &Option<String>) -> Option<u64> {
+        let cache = self.cache(scope);
+        match cache.known.signed_in {
+            Some(false) => Some(0),
+            Some(true) => cache.known.rows.as_ref().map(|rows| rows.iter().filter(|rental| rental.state != RentalState::Ended).count() as u64),
+            None => None,
+        }
+    }
+
     /// A granted subscription's sandbox gets its one line, said here as on its Computers row.
     fn say_grants(&self, value: &mut Value) {
         let availability = self.availability.lock().expect("availability").as_ref().map(|(_, value, _)| value.clone());
@@ -1206,6 +1429,9 @@ impl Account {
             let name = availability.as_ref().and_then(|available| available["plans"].as_array()?.iter().find(|p| p["id"] == plan.as_str())?["name"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
             subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(&name));
+            for sandbox in subscription["sandboxes"].as_array_mut().into_iter().flatten() {
+                sandbox["grant"] = json!(super::rental_shown::grant(&name));
+            }
         };
         match value["subscriptions"].as_array_mut() {
             Some(subscriptions) => subscriptions.iter_mut().for_each(&mut say),
@@ -1314,6 +1540,7 @@ fn refusal(status: u16, value: &Value) -> Answer {
 
 fn account_message(reason: &str) -> &'static str {
     match reason {
+        "account_mismatch" => "Use the email address for the Kuvo Account on your other computer.",
         "signed_out" => "Sign in to Kuvo Account first.",
         "sold_out" => "That plan is sold out. You can join the waitlist.",
         "sales_paused" => "It isn’t on sale right now. You can join the waitlist.",
@@ -1351,17 +1578,28 @@ fn is_plan_change(method: &str, path: &str) -> bool {
 /// (a main computer on a newer version passes on values this one doesn't know): then the rented
 /// computers already known stay, rather than one still paid for being forgotten.
 fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {
-    answer["subscriptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|sub| !sub["sandbox"].is_null())
-        .map(rental_from_subscription)
-        .collect()
+    let mut rentals = Vec::new();
+    for sub in answer["subscriptions"].as_array().into_iter().flatten().filter(|sub| !sub["sandbox"].is_null()) {
+        rentals.extend(rentals_of_subscription(sub)?);
+    }
+    Some(rentals)
+}
+
+/// Every sandbox a subscription bills (`sandboxes`: one checkout can buy several), or its one
+/// `sandbox` from a service before that.
+fn rentals_of_subscription(sub: &Value) -> Option<Vec<Rental>> {
+    match sub["sandboxes"].as_array().filter(|listed| !listed.is_empty()) {
+        Some(listed) => listed.iter().map(|sandbox| rental_of(sub, sandbox)).collect(),
+        None => Some(vec![rental_from_subscription(sub)?]),
+    }
 }
 
 fn rental_from_subscription(sub: &Value) -> Option<Rental> {
-    let mut rental = sub["sandbox"].as_object()?.clone();
+    rental_of(sub, &sub["sandbox"])
+}
+
+fn rental_of(sub: &Value, sandbox: &Value) -> Option<Rental> {
+    let mut rental = sandbox.as_object()?.clone();
     rental.insert("subscriptionId".into(), sub["id"].clone());
     rental.insert("renews".into(), sub["periodEnd"].clone());
     rental.insert("status".into(), sub["status"].clone());
@@ -1424,6 +1662,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             if answer.status == 200 && call.request.path == "kuvo/account/availability" && (account.setup)() == scope {
                 account.remember_availability(answer.value.clone());
             }
+            let rented = (call.request.path == "kuvo/account/availability").then(|| account.rented(&scope)).flatten();
             if answer.status < 400 {
                 account.rentals();
             }
@@ -1431,6 +1670,9 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || is_plan_change(R::ROUTE.method, &call.request.path)
                 || call.request.path.ends_with("/cancel")) {
                 account.say_grants(&mut answer.value);
+            }
+            if answer.status == 200 && call.request.path == "kuvo/account/availability" {
+                super::rental_shown::say_plans(&mut answer.value, rented);
             }
             Ok(RouteReply::forwarded(answer.reply()))
         }
@@ -1647,6 +1889,15 @@ mod tests {
         let licence = json!({"id":"sub_4","kind":"licence","status":"active","billing":"monthly","periodEnd":null,"sandbox":null});
         let read = rentals_from(&json!({"subscriptions":[subscription("sub_3", "max", "ready"), licence]})).expect("read");
         assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_3"]);
+        // One checkout bought several: every sandbox the subscription bills is a rented computer.
+        let mut several = subscription("sub_5", "pro", "ready");
+        let second = json!({"id":"sb_sub_5b","plan":"pro","billing":"monthly","state":"zone-9","pendingPlan":null,"pendingBilling":null,"overCapacity":false});
+        several["sandboxes"] = json!([several["sandbox"].clone(), second]);
+        let shown = conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[several]})).expect("shown");
+        let read = rentals_from(&shown).expect("read");
+        assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_5", "sb_sub_5b"]);
+        let second = serde_json::to_value(&read[1]).expect("a rental");
+        assert_eq!((second["subscriptionId"].as_str(), second["state"].as_str()), (Some("sub_5"), Some("starting")), "billed by the one subscription; a state it doesn't know is getting ready");
         // Elsewhere values stay a closed set: a checkout in a state the box doesn't know is refused.
         assert_eq!(conform("GET", "kuvo/account/holds/checkout-1", json!({"id":"checkout-1","state":"refunded"})), None);
         // And a missing field or a state of another type is a broken answer.

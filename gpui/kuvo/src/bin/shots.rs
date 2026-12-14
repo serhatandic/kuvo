@@ -109,7 +109,7 @@ fn market_5571(stand_in: &StandIn, step: &str) {
         _ => Layout::Four,
     };
     stand_in.marketplace_fleet(layout);
-    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight" | "older"));
+    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight"));
     let done = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_sign_in_done(app, computer));
     match step {
         "sheet" | "token-away" => stand_in.marketplace_computer_away("hetzner-key", true),
@@ -125,7 +125,6 @@ fn market_5571(stand_in: &StandIn, step: &str) {
         }
         "alone" => done("linear", &["here-key"]),
         "eight" => done("mcp-cloudflare-com", &["mini-local-key"]),
-        "older" => stand_in.marketplace_fleet_before_rows(),
         _ => {}
     }
 }
@@ -385,7 +384,7 @@ const MSGFIX_SENT: &str = "Check the error copy against the tone guide too";
 const MSGFIX_QUEUED: &str = "Then do the same for the password field: keep it, and say what's wrong with it";
 
 fn msgfix_opened(id: &str, words: &str) -> kuvo_box::queue::Opened {
-    kuvo_box::queue::Opened { id: id.into(), draft: words.into(), files: Vec::new(), attached: None, revision: 0 }
+    kuvo_box::queue::Opened { id: id.into(), draft: words.into(), attached: Vec::new(), revision: 0 }
 }
 
 fn msgfix_edit(workspace: &mut Workspace, id: &str, words: &str, queued: bool, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::composer::Composer> {
@@ -904,8 +903,6 @@ const SCREENS: &[Screen] = &[
     // A project in a long temporary folder (#5450); the same where its folder can't go to the Trash.
     Screen { slug: "remove-project-folder-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
     Screen { slug: "remove-project-long-path", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
-    // The same, on a computer whose box can only say it can't, as one before projects.remove.remote (#5450).
-    Screen { slug: "remove-project-kept-older", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
@@ -1003,6 +1000,7 @@ const SCREENS: &[Screen] = &[
     // What its bots ask you in its turns, in the chat: one, two at once, and the line once answered.
     Screen { slug: "group-ask-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-ask-two-clicked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_card_clicked) },
     Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
@@ -1129,6 +1127,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
+    Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
+    Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
+    Screen { slug: "c4-plans", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
+    Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "c3-rail-rented", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
     Screen { slug: "computer-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-recover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
@@ -1226,6 +1230,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
     Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-night-request", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_night_request) },
     // The bell a box words, with each row's time and Update All; and after Clear All, the ask and
     // the update at work left.
     Screen { slug: "bell-times-update-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_times_update_all) },
@@ -1314,16 +1319,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
-    // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
-    // each stands, Add Server's form as it's typed, a sign-in the box leads, and what's wrong said.
-    Screen { slug: "market-servers", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
-    Screen { slug: "market-servers-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
-    // Opened in a small window, then the window made large: the sheet still dims all of it, its
-    // form in the middle (#5312).
-    Screen { slug: "market-servers-add-grown", width: 900., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
-    Screen { slug: "market-servers-add-error", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add_error) },
-    Screen { slug: "market-servers-signing-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_signing_in) },
-    Screen { slug: "market-servers-sign-in-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
@@ -1397,7 +1392,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-kinds", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
     Screen { slug: "settings-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_list) },
@@ -1518,7 +1512,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-custom", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1545,7 +1538,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5375: a command whose suggested name is taken on this computer: where it runs, and why not, quietly.
     Screen { slug: "market-add-taken", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-older-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-usage", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-many", width: 1140., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-one", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
@@ -1759,7 +1751,7 @@ fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 }
 /// Computers, build-server's page.
 fn site_computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build_server", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build_server", window, cx);
 }
 
 /// An area's row, picked: what its page shows.
@@ -1900,6 +1892,15 @@ fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<G
 }
 fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_launch", window, cx);
+}
+/// The same, Release Captain's card clicked: it has the keyboard, so its numbers show.
+fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    group_chat(workspace, window, cx);
+    let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
+    let card = chat.read(cx).asking_cards(cx).into_iter().find(|(bot, _)| bot == "bot_release").map(|(_, card)| card);
+    if let Some(card) = card {
+        window.focus(&card.read(cx).focus_handle_any(cx), cx);
+    }
 }
 /// "&" in a chat's composer: its bots.
 fn group_mention(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2499,23 +2500,23 @@ fn queue_item_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 
 fn computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_devbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
 }
 
 fn computers_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_area(Area::Computers, window, cx);
+    workspace.show_in_computers("this", window, cx);
 }
 fn computer_this(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "this", window, cx);
+    pick(workspace, Area::Settings, "this", window, cx);
 }
 fn computer_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_studio", window, cx);
+    pick(workspace, Area::Settings, "computer:key_studio", window, cx);
 }
 fn computer_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_old", window, cx);
+    pick(workspace, Area::Settings, "computer:key_old", window, cx);
 }
 fn computer_shared(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_build", window, cx);
+    pick(workspace, Area::Settings, "computer:key_build", window, cx);
 }
 /// The setup's account read again, as the window does once it's connected.
 fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -2562,7 +2563,7 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
 /// #5065: the rented sandbox's page.
 fn r5065_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_Sandbox", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_Sandbox", window, cx);
 }
 /// #5065: a conversation on the rented sandbox, opened while it's on standby: its last copy at
 /// once, and its box's words for waking it.
@@ -2612,7 +2613,7 @@ fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut 
 /// A rented sandbox's page, its Details open.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    pick(workspace, Area::Computers, "computer:key_sb_ci-runner", window, cx);
+    pick(workspace, Area::Settings, "computer:key_sb_ci-runner", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.open_details(cx));
     }
@@ -2681,13 +2682,34 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     account_read(workspace, cx);
     workspace.show_area(Area::Bots, window, cx);
 }
+/// Add a Computer where the box rents them: the two ways, a computer joining over both.
+/// Yearly, three Pro counted.
+fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| {
+            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
+            plans.set_count("pro", 3, cx);
+        });
+    }
+}
+fn c3_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "add", window, cx);
+}
+/// The rail's cloud with its card open: the offer, or yours once rented.
+fn c3_rail(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_area(Area::Sessions, window, cx);
+    workspace.open_kuvo_card(cx);
+}
 /// Add a Machine, its field waiting.
 fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "add", window, cx);
+    pick(workspace, Area::Settings, "add", window, cx);
 }
 /// Computers' page, as the window shows it.
 fn computers_page(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::computers::ComputersView>> {
-    workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())
+    workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())
 }
 fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
@@ -2708,7 +2730,7 @@ fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     }
 }
 fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Computers, "computer:key_more_2", window, cx);
+    pick(workspace, Area::Settings, "computer:key_more_2", window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
@@ -2795,7 +2817,7 @@ fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 fn computer_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computer_away(workspace, window, cx);
-    workspace.rail_pressed(Area::Computers, window, cx);
+    workspace.rail_pressed(Area::Settings, window, cx);
 }
 
 fn usage(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3096,6 +3118,34 @@ fn bell_times_update_all(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
 fn bell_after_clear_all(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     bell_worded(w, cx, true);
 }
+/// The morning after: a bot's request from the night, hours old, still in the bell with when it
+/// came; the rest already cleared.
+fn bell_night_request(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let open = serde_json::json!({ "id": "open", "title": "Open" });
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [
+            { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
+            { "computer": { "id": "key_hetzner", "name": "hetzner" }, "telling": true, "away": false },
+        ],
+        "notices": [
+            { "id": "ntc_night", "at": 1, "computer": { "id": "key_hetzner", "name": "hetzner" }, "notice": { "title": "Scout", "body": "Scout needs the staging deploy token: deploy the release to staging.", "category": "question", "thread": "ses_scout", "data": { "session": "ses_scout", "request": "q_staging" } } },
+            { "id": "ntc_perm", "at": 2, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1" } } },
+        ],
+        "bell": [
+            { "id": "ntc_perm", "at": 2, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "atWords": "3h ago", "seen": true, "action": open },
+            { "id": "ntc_night", "at": 1, "computer": "key_hetzner", "session": "ses_scout", "title": "Scout", "detail": "Scout needs the staging deploy token: deploy the release to staging.", "atWords": "7h ago", "seen": true, "action": open },
+        ],
+        "bellCount": 2,
+        "unseenCount": 0,
+        "clearable": 0,
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, client, cx));
+    w.toggle_notifications(cx);
+}
 fn bell_vault_ask(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     bell_vault(w, cx, false);
 }
@@ -3196,37 +3246,6 @@ fn row_storage_breakdown(w: &mut Workspace, window: &mut Window, cx: &mut Contex
 fn row_storage_measuring(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_git(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "git", window, cx); }
 fn row_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "archived", window, cx); }
-/// Open an Add form entirely from the section's declared rows.
-fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, section, window, cx);
-    let Some(page) = w.client().settings_page(section).ok() else { return };
-    let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.add.as_ref().is_some_and(|add| add.form.is_some())).cloned() else { return };
-    let add = row.add.clone().expect("Add");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: add.form.expect("form").into() }, cx));
-}
-/// Marketplace › Apps › Your Servers: the window's computer's own servers.
-fn market_servers(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SettingsView> {
-    w.marketplace().update(cx, |view, cx| view.show_servers(cx));
-    w.show_area(Area::Marketplace, window, cx);
-    w.marketplace().read(cx).servers().cloned().expect("Your Servers")
-}
-fn mcp_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { market_servers(w, window, cx); }
-/// Add Server's form, typed into as someone would: the box's words under each field.
-fn mcp_form(w: &mut Workspace, name: &str, command: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = market_servers(w, window, cx);
-    let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("servers").cloned()) else { return };
-    let Some(add) = row.add.clone() else { return };
-    let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: form.into() }, cx));
-    if let Some(sheet) = view.read(cx).form().cloned() {
-        sheet.update(cx, |sheet, cx| {
-            sheet.set_text("name", name, cx);
-            sheet.set_text("command", command, cx);
-        });
-    }
-}
-fn mcp_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { mcp_form(w, "my files", "npx -y @modelcontextprotocol/server-filesystem ~/Projects", window, cx); }
-fn mcp_add_error(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { mcp_form(w, "files", "serve-files --root ~/Projects", window, cx); }
 fn agents_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "agents", window, cx); }
 /// An agent's form, opened from its row (`row`, `action`), with `name` typed into New Agent's.
 fn agents_form(w: &mut Workspace, row: &str, action: &str, name: Option<&str>, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3500,12 +3519,6 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
         }
         _ => false,
     }
-}
-/// A server's sign-in the box leads, under way.
-fn mcp_signing_in(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = market_servers(w, window, cx);
-    let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("server-linear").cloned()) else { return };
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Do { at: kuvo::settings::At::of("mcp", &row), action: "sign-in".into(), confirm: None, asked: false }, cx));
 }
 fn row_storage_confirm(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "storage", window, cx);
@@ -4844,6 +4857,12 @@ fn stage_reply_items(stand_in: &StandIn) {
     let first = "I checked #954 first: it's under way, and #820 is done, so the list is clear.";
     let mention = |needle: &str, number: u64| { let start = first.find(needle).unwrap(); json!({ "start": start, "end": start + needle.len(), "number": number }) };
     stand_in.work_queue_mention_fixture(first, json!([mention("#954", 954), mention("#820", 820)]));
+    let next = "Moved it to In progress. Next I'll take the composer changes.\n\n- Ready to try on a narrow screen: #237, #238, #239, #240, #241 and #242.";
+    let mentions: Vec<_> = (237..=242).zip(next.match_indices('#')).map(|(number, (start, _))| {
+        stand_in.work_item_fixture(&format!("wqi_{number}"), json!({ "owner": "ses_dark", "status": "in-review" }), None);
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(next, json!(mentions));
     stand_in.add_message("ses_dark", json!({
         "type": "user", "id": "msg_ri_u1", "time": { "created": NOW - 120_000.0 },
         "text": "Where are we on the polish items? Mark the slash commands one as in progress."
@@ -4854,7 +4873,7 @@ fn stage_reply_items(stand_in: &StandIn) {
         "content": [
             { "type": "text", "text": first },
             { "type": "tool", "id": "call_ri_q", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#954", "status": "in-progress" } } },
-            { "type": "text", "text": "Moved it to In progress. Next I'll take the composer changes." }
+            { "type": "text", "text": next }
         ]
     }));
     stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_ri_end", "time": { "created": NOW - 60_000.0 }, "outcome": "succeeded" }));
@@ -5602,16 +5621,13 @@ fn main() -> anyhow::Result<()> {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
                 }
             }
-            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept" | "remove-project-kept-older") {
+            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept") {
                 use kuvo_box::transport::{Request, Transport as _};
                 let route = format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(LONG_FOLDER));
                 stand_in.send(&Request::put(route, serde_json::json!({}))).expect("a project");
             }
-            if matches!(screen.slug, "remove-project-folder-kept" | "remove-project-kept-older") {
+            if screen.slug == "remove-project-folder-kept" {
                 stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer.");
-                if screen.slug == "remove-project-kept-older" {
-                    stand_in.set_lacks(&["projects.remove.remote"]);
-                }
             }
             if screen.slug.starts_with("remove-project-elsewhere") || matches!(screen.slug, "project-menu-elsewhere" | "project-plus-elsewhere") {
                 stand_in.share_setup_lists();
@@ -5829,7 +5845,6 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar5386-unread-hidden" {
                 use kuvo_box::transport::Transport as _;
                 stand_in.share_setup_lists();
-                stand_in.name_unread_targets();
                 for _ in 0..6 {
                     let _ = stand_in.send(&kuvo_box::transport::Request::post("kuvo/sessions", serde_json::json!({ "project": format!("{}/Projects/website", kuvo::stand_in::HOME) })));
                 }
@@ -5861,15 +5876,11 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("library-") {
                 stand_in.library_sample(screen.slug == "library-empty");
                 if screen.slug.starts_with("library-deleted") {
-                    stand_in.library_deleted(&["lib_04"], false);
+                    stand_in.library_deleted(&["lib_04"]);
                 }
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
-                // (Your Servers and Add Custom are an older box's: one without one Integrations list.)
-                if screen.slug.starts_with("market-servers") || screen.slug == "market-custom" || screen.slug == "market-older-apps" {
-                    stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
-                }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
                 }
@@ -5934,12 +5945,6 @@ fn main() -> anyhow::Result<()> {
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),
                 ]),
                 _ => {}
-            }
-            if screen.slug.starts_with("market-servers") {
-                stand_in.show_mcp();
-            }
-            if screen.slug == "market-servers-sign-in-failed" {
-                stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
             }
             if matches!(screen.slug, "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker") {
                 stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
@@ -6035,7 +6040,6 @@ fn main() -> anyhow::Result<()> {
                 ]);
             }
             if screen.slug == "not-sent-yet" {
-                stand_in.set_edits_in_place(true);
                 let line = "Not sent yet · waiting to reach mini-local";
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
@@ -6043,7 +6047,6 @@ fn main() -> anyhow::Result<()> {
                 ]);
             }
             if screen.slug.starts_with("msgfix-") {
-                stand_in.set_edits_in_place(true);
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
@@ -6105,7 +6108,7 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_asks("ses_mira", vec![ours(vault, "ses_mira")]);
                     stand_in.group_asking("grp_launch", true);
                 }
-                if screen.slug == "group-ask-two" {
+                if screen.slug.starts_with("group-ask-two") {
                     stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
                 }
             }
@@ -6260,6 +6263,7 @@ fn main() -> anyhow::Result<()> {
                 "computer-add-progress" => stand_in.adding_at("mac-mini", "copying"),
                 "computer-add-failed" => stand_in.adding_at("nowhere.example", "asking"),
                 "computer-add-done" => stand_in.adding_at("mac-mini", "done"),
+                "c3-add" => stand_in.adding_at("hetzner-box", "copying"),
                 "computer-add-cannot" => stand_in.cannot_add("Add and remove computers from Studio."),
                 _ => {}
             }
@@ -6267,7 +6271,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.more_computers(40);
             }
             // #5368 and #5112: the setup's account, its sandboxes, and its one update.
-            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
+            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") || screen.slug.starts_with("c4-") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
                     Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
@@ -6275,7 +6279,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
@@ -6312,11 +6316,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") {
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
-                // MCP servers, agents and the vault.
+                // agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
                     stand_in.add_settings_section(section, page);
                 }
-                stand_in.show_mcp();
                 stand_in.show_agents();
                 stand_in.show_vault();
             }
@@ -6593,7 +6596,6 @@ fn main() -> anyhow::Result<()> {
             }
             if matches!(screen.slug, "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back") {
                 stand_in.share_setup_lists();
-                stand_in.enable_delivery();
                 stand_in.move_bot("bot_release", "devbox");
                 stand_in.set_elsewhere_session("bot_release", "ses_releases");
                 if screen.slug == "bot-chat-computer-away" {
@@ -7265,7 +7267,7 @@ fn main() -> anyhow::Result<()> {
                 shell.pty_exit("pty_1", 0);
                 cx.run_until_parked();
             }
-            if screen.slug == "market-custom" || screen.slug == "market-new-skill" {
+            if screen.slug == "market-new-skill" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).marketplace().clone().update(cx, |view, cx| view.open_sample_form(screen.slug, window, cx));
@@ -7701,15 +7703,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<ShotHoverPoint>(); });
             }
-            if screen.slug == "market-servers-add-grown" {
-                // (Drawn small first, as it opened.)
-                cx.capture_screenshot(any)?;
-                cx.update_window(any, |_, window, cx| {
-                    window.resize(size(px(1440.), px(960.)));
-                    window.bounds_changed(cx);
-                })?;
-                cx.run_until_parked();
-            }
             if screen.slug == "remove-project-elsewhere-waiting" {
                 // (Asked last and drawn before devbox's words come: they'd fill it in.)
                 cx.update_window(any, |root, window, cx| {
@@ -7882,8 +7875,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    // The queue seen, so its icon shows only what these shots mark.
-                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
                     // (The Bots list read once, so the rail knows what's new there.)
                     workspace.show_area(Area::Bots, window, cx);
                     workspace.show_area(open, window, cx);
@@ -8188,7 +8179,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     home.read_at_once(cx);
                     if let Some(pairing) = pairing.clone() {
                         home.workspace().clone().update(cx, |workspace, cx| {
-                            workspace.show_area(Area::Computers, window, cx);
+                            workspace.show_in_computers("this", window, cx);
                             let mut switching = workspace.switching().cloned().expect("stand-in computers were read");
                             switching.pairing = pairing;
                             workspace.set_switching(Some(switching), cx);
@@ -8257,7 +8248,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
-                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(Area::Computers, window, cx)),
+                        "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx)),
                         "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_more_0", None, window, cx)),
                         "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
                         _ => {}

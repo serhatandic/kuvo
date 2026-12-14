@@ -249,7 +249,8 @@ impl WorkBars {
             if context {
                 self.read_context(cx);
             }
-            crate::plan_caps::show(self, context, cx);
+            let caps = shown && crate::activity_sections::shown(Section::PauseAt, cx);
+            crate::plan_caps::show(self, caps, cx);
             cx.notify();
         }
     }
@@ -310,7 +311,7 @@ impl WorkBars {
         self.rebuild_sessions();
         // (Its caps are the bot's now, not the session's.)
         crate::plan_caps::forget(self);
-        if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+        if self.shown && crate::activity_sections::shown(Section::PauseAt, cx) {
             crate::plan_caps::show(self, true, cx);
         }
         cx.notify();
@@ -974,8 +975,7 @@ pub struct ActivityCard {
     /// Its side chats were read, or couldn't be, or its box keeps none.
     side_heard: bool,
     _side: Option<(Follow<Followed<kuvo_box::side_chats::SideChats>>, Task<()>)>,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Its subagents at work and done, as its box lists them (none: a box from before).
+    /// Its subagents at work and done, once read.
     subagents: Option<kuvo_box::subagents::Subagents>,
     subagents_heard: bool,
     _subagents: Option<(Follow<Followed<kuvo_box::subagents::Subagents>>, Task<()>)>,
@@ -1177,9 +1177,10 @@ impl ActivityCard {
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
                 let context = this.shows(Section::Context, cx);
+                let caps = this.shows(Section::PauseAt, cx);
                 this.activity.update(cx, |bars, cx| {
                     if context && !bars.context_heard { bars.read_context(cx) }
-                    let shown = bars.shown && context;
+                    let shown = bars.shown && caps;
                     if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
                 }).ok();
                 cx.notify();
@@ -2044,9 +2045,7 @@ impl ActivityCard {
                 ),
                 other => (artifacts.iter().filter(|a| output_kind(a) == other).count(), None, outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
             };
-            // (Only where the box counted: a kind it doesn't count is the pages read, once they're all
-            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-            // there is; an older box that doesn't count says no number.)
+            // Only count a complete set of pages with a confirmed total.
             said.or((counted && !more).then_some(loaded))
         };
 
@@ -2687,7 +2686,7 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
-                shows(Section::Context).then(|| {
+                shows(Section::PauseAt).then(|| {
                     let activity = self.activity.clone();
                     crate::plan_caps::section(bars, move |cx| { activity.update(cx, |bars, cx| crate::plan_caps::follow(bars, cx)).ok(); }, cx)
                 }).flatten(),
@@ -3024,21 +3023,13 @@ fn segmented<T: Copy + PartialEq + 'static>(
         .into_any_element()
 }
 
-/// The Outputs shelf an output goes on, for kind-filtered "+N more" drill-downs: as its box files
-/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-/// it (`shelf`); from a box before it did, by its kind alone, never by its name.
+/// The shelf the box assigned to this output.
 pub fn output_kind(artifact: &Artifact) -> OutputKind {
-    match artifact.shelf.as_deref() {
-        Some("images") => OutputKind::Images,
-        Some("data") => OutputKind::Data,
-        Some("code") => OutputKind::Code,
-        Some("docs") => OutputKind::Docs,
-        _ => match artifact.kind.as_str() {
-            "image" => OutputKind::Images,
-            "code" => OutputKind::Code,
-            "download" => OutputKind::Data,
-            _ => OutputKind::Docs,
-        },
+    match artifact.shelf.as_str() {
+        "images" => OutputKind::Images,
+        "data" => OutputKind::Data,
+        "code" => OutputKind::Code,
+        _ => OutputKind::Docs,
     }
 }
 
@@ -3370,29 +3361,11 @@ mod tests {
     use crate::stand_in::{Replies, StandIn};
     use serde_json::json;
 
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// An output goes on the shelf its box files it on (#5196); from a box before it did, by its
-    /// kind alone, never guessed from its name.
     #[test]
     fn an_output_goes_on_the_shelf_its_box_says() {
-        let output = |kind: &str, name: &str, shelf: Option<&str>| {
-            let mut row = json!({ "id": "o1", "path": format!("/tmp/{name}"), "name": name, "kind": kind, "type": "text/plain", "latest": { "n": 1 } });
-            if let Some(shelf) = shelf {
-                row["shelf"] = json!(shelf);
-            }
-            output_kind(&serde_json::from_value::<Artifact>(row).unwrap())
-        };
-        assert_eq!(output("document", "sales.csv", Some("data")), OutputKind::Data);
-        assert_eq!(output("file", "main.rs", Some("code")), OutputKind::Code);
-        assert_eq!(output("download", "shot.png", Some("images")), OutputKind::Images);
-        assert_eq!(output("code", "notes.md", Some("docs")), OutputKind::Docs);
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        // A box before it filed them: by its kind alone.
-        assert_eq!(output("document", "sales.csv", None), OutputKind::Docs);
-        assert_eq!(output("file", "shot.png", None), OutputKind::Docs);
-        assert_eq!(output("image", "shot", None), OutputKind::Images);
-        assert_eq!(output("code", "Makefile", None), OutputKind::Code);
-        assert_eq!(output("download", "bundle.zip", None), OutputKind::Data);
+        let row = json!({ "id": "o1", "path": "/tmp/sales.csv", "name": "sales.csv", "kind": "document",
+            "shelf": "data", "type": "text/csv", "latest": { "n": 1 } });
+        assert_eq!(output_kind(&serde_json::from_value::<Artifact>(row).unwrap()), OutputKind::Data);
     }
 
     /// Rows come from the one feed as its box sends them, and an unchanged feed leaves them be.
@@ -3468,7 +3441,7 @@ mod tests {
             serde_json::from_value(json!({
                 "artifacts": ids.iter().map(|id| json!({
                     "id": id, "path": "/tmp/output", "name": "output",
-                    "kind": "file", "type": "text/plain", "latest": {"n": 1}
+                    "kind": "file", "shelf": "docs", "type": "text/plain", "latest": {"n": 1}
                 })).collect::<Vec<_>>(),
                 "next": next,
             })).unwrap()
@@ -3490,7 +3463,7 @@ mod tests {
                 said["message"] = json!(format!("lokum is {lokum}."));
             }
             serde_json::from_value(json!({
-                "artifacts": [{ "id": id, "path": "/tmp/output", "name": "output", "kind": "file", "type": "text/plain", "latest": {"n": 1} }],
+                "artifacts": [{ "id": id, "path": "/tmp/output", "name": "output", "kind": "file", "shelf": "docs", "type": "text/plain", "latest": {"n": 1} }],
                 "next": next,
                 "computers": [{ "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" }, said],
             })).unwrap()
@@ -3512,11 +3485,11 @@ mod tests {
     #[test]
     fn files_with_one_name_are_told_apart_by_their_folders() {
         let listed: Vec<Artifact> = serde_json::from_value(json!([
-            { "id": "a", "path": "/w/gpui/kuvo/src/fleet.rs", "name": "fleet.rs", "kind": "code", "type": "text/plain", "latest": { "n": 1 } },
-            { "id": "b", "path": "/w/gpui/kuvo/tests/fleet.rs", "name": "fleet.rs", "kind": "code", "type": "text/plain", "latest": { "n": 1 } },
-            { "id": "c", "path": "/w/gpui/kuvo/src/lib.rs", "name": "lib.rs", "kind": "code", "type": "text/plain", "latest": { "n": 1 } },
-            { "id": "d", "path": "/w/one/src/mod.rs", "name": "mod.rs", "kind": "code", "type": "text/plain", "latest": { "n": 1 } },
-            { "id": "e", "path": "/w/two/src/mod.rs", "name": "mod.rs", "kind": "code", "type": "text/plain", "latest": { "n": 1 } },
+            { "id": "a", "path": "/w/gpui/kuvo/src/fleet.rs", "name": "fleet.rs", "kind": "code", "shelf": "code", "type": "text/plain", "latest": { "n": 1 } },
+            { "id": "b", "path": "/w/gpui/kuvo/tests/fleet.rs", "name": "fleet.rs", "kind": "code", "shelf": "code", "type": "text/plain", "latest": { "n": 1 } },
+            { "id": "c", "path": "/w/gpui/kuvo/src/lib.rs", "name": "lib.rs", "kind": "code", "shelf": "code", "type": "text/plain", "latest": { "n": 1 } },
+            { "id": "d", "path": "/w/one/src/mod.rs", "name": "mod.rs", "kind": "code", "shelf": "code", "type": "text/plain", "latest": { "n": 1 } },
+            { "id": "e", "path": "/w/two/src/mod.rs", "name": "mod.rs", "kind": "code", "shelf": "code", "type": "text/plain", "latest": { "n": 1 } },
         ])).unwrap();
         let told = telling_folders(&listed);
         assert_eq!(told.get("a").map(String::as_str), Some("src"));
