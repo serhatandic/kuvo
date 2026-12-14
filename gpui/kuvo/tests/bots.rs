@@ -1271,6 +1271,8 @@ mod live {
 
     #[gpui::test]
     fn a_queued_profile_field_is_not_lost_without_warning_on_reopen(app: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
         let local = StandIn::at(Replies::Never, NOW);
         let owner = local.peer_box("key_devbox").unwrap();
         local.move_bot("bot_docs", "devbox");
@@ -1289,11 +1291,16 @@ mod live {
         });
         cx.run_until_parked();
         assert!(!shown(cx, "bot-job-line"));
-        let warned = shown(cx, "bot-edit-error");
+        assert!(shown(cx, "bot-edit-error"));
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
-        cx.update(|window, _| window.remove_window());
+        cx.update(|window, cx| {
+            kuvo::unsent::write_now(cx).unwrap();
+            window.remove_window();
+        });
         drop(page);
 
+        // Reload from disk, as on an app restart.
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
         local.bot_computer_away("bot_docs", None);
         let (page, cx) = host(app, &local);
         page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
@@ -1301,8 +1308,17 @@ mod live {
         click(cx, "bot-tab-settings");
         assert!(shown(cx, "bot-job-line"));
         let draft = page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned());
-        assert!(warned || shown(cx, "bot-edit-error") || draft == "Draft notes",
-            "No unsaved edit warning before or after reopening. Description now reads {draft:?}");
+        assert!(shown(cx, "bot-edit-error"));
+        assert_eq!(draft, "Draft notes");
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").last(), Some(&json!({"jobLine":"Draft notes"})));
+        assert!(!shown(cx, "bot-edit-error"));
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored = std::fs::read(folder.path().join("unsent.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&stored).unwrap(), json!({}));
     }
 
     #[gpui::test]

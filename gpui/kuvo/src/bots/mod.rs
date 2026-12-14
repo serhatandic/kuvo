@@ -27,6 +27,7 @@ use kuvo_ui::{TextField, TextFieldEvent};
 
 use crate::areas::{Reading, reading};
 use crate::time;
+use crate::unsent::{SentEdit, Written};
 
 /// How many of a bot's sessions its page lists before "Show All".
 const RECENT: usize = 6;
@@ -219,6 +220,34 @@ enum ProfileField {
 
 impl ProfileField {
     const ALL: [Self; 3] = [Self::Name, Self::Job, Self::Instructions];
+
+    // Like an inline message edit, a bot field can intentionally be cleared.
+    // Each field has its own slot so one save can't retire another draft.
+    fn slot(self, bot: &str) -> SentEdit {
+        let key = match self {
+            Self::Name => "name",
+            Self::Job => "jobLine",
+            Self::Instructions => "jobDetails",
+        };
+        SentEdit::new(&format!("bot:{bot}:{key}"))
+    }
+
+    fn unsaved(self, generation: u64) -> FieldError {
+        use crate::yours::SendWith;
+        let (label, submit) = match self {
+            Self::Name => ("Name", SendWith::Return),
+            Self::Job => ("Description", SendWith::Return),
+            Self::Instructions => ("Job", SendWith::CommandReturn),
+        };
+        FieldError { generation, message: bot_words::unsaved_edit(label, submit.title()) }
+    }
+
+    fn forget(self, bot: &str, text: &str, cx: &mut App) {
+        let slot = self.slot(bot);
+        if slot.read(cx).is_some_and(|stored| stored.words == text) {
+            slot.keep(None, cx);
+        }
+    }
 }
 
 struct FieldSave {
@@ -872,6 +901,18 @@ impl BotsView {
     /// What's held for `bot` on another computer, and what one refused of it, as the box says them.
     fn notices(&self, bot: &str) -> Vec<Item> {
         let mut items = Vec::new();
+        let offline = self.overview.failed || self.owner().is_some_and(|owner| owner.away || owner.updating);
+        if offline && self.profiles.get(bot).is_some_and(|fields| fields.iter().any(|field| {
+            field.generation != field.clean_generation
+                && field.pending.as_ref().is_none_or(|save| save.generation != field.generation)
+        })) {
+            items.push(Item::Notice {
+                key: "bot-edit-error".into(),
+                tone: Tone::Refused,
+                title: "You have unsaved edits.".into(),
+                words: "When the computer reconnects, open Settings to try again.".into(),
+            });
+        }
         if let Some(held) = self.held(bot) {
             // Why it waits though its computer answers, where the box says so, as it says it.
             let words = if let Some(waits) = &held.waits {
@@ -1326,14 +1367,16 @@ impl BotsView {
         }
     }
 
-    fn capture_profile(&mut self, cx: &App) {
+    fn capture_profile(&mut self, cx: &mut App) {
         let Some(id) = &self.profile_shown else { return };
         let texts = ProfileField::ALL.map(|field| self.profile_field(field).read(cx).text().to_owned());
-        let draft = self.profiles.entry(id.clone()).or_default();
-        for (field, text) in draft.iter_mut().zip(texts) {
+        let Some(draft) = self.profiles.get_mut(id) else { return };
+        for ((key, field), text) in ProfileField::ALL.into_iter().zip(draft).zip(texts) {
             if text != field.text {
                 field.text = text;
                 field.generation += 1;
+                let changed = field.pending.is_some() || field.saved.as_ref() != Some(&field.text);
+                key.slot(id).keep(changed.then(|| Written { words: field.text.clone(), ..Default::default() }), cx);
             }
         }
     }
@@ -1350,8 +1393,21 @@ impl BotsView {
             let name = self.held(&id).and_then(|held| held.name()).unwrap_or(&name).to_owned();
             [Some(name), None, None]
         };
-        let draft = self.profiles.entry(id.clone()).or_default();
-        for (field, saved) in draft.iter_mut().zip(values) {
+        let confirmed = self.bot().is_some() && !self.read_only();
+        let draft = self.profiles.entry(id.clone()).or_insert_with(|| ProfileField::ALL.map(|key| {
+            let Some(edit) = key.slot(&id).read(cx) else { return FieldDraft::default() };
+            // Restore as a draft, never a request to send on navigation.
+            FieldDraft { text: edit.words, generation: 1, error: Some(key.unsaved(1)), ..Default::default() }
+        }));
+        for ((key, field), saved) in ProfileField::ALL.into_iter().zip(draft).zip(values) {
+            // The window may have closed while the computer was accepting the edit.
+            if confirmed && field.pending.is_none() && field.queued.is_none()
+                && field.generation != field.clean_generation && saved.as_ref() == Some(&field.text)
+            {
+                key.forget(&id, &field.text, cx);
+                field.clean_generation = field.generation;
+                field.error = None;
+            }
             // A refresh can change the baseline but only replaces a field without a draft.
             if field.pending.is_none() && field.queued.is_none() && field.error.is_none()
                 && field.generation == field.clean_generation
@@ -1385,8 +1441,10 @@ impl BotsView {
             TextFieldEvent::Submit(_) => self.queue_profile(&[field], true, cx),
             TextFieldEvent::Cancel => {
                 self.capture_profile(cx);
-                let Some(draft) = self.profile_shown.as_ref().and_then(|id| self.profiles.get_mut(id)) else { return };
+                let Some(id) = self.profile_shown.as_ref() else { return };
+                let Some(draft) = self.profiles.get_mut(id) else { return };
                 let draft = &mut draft[field as usize];
+                field.forget(id, &draft.text, cx);
                 draft.generation += 1;
                 draft.text = if let Some(pending) = &mut draft.pending {
                     pending.generation = draft.generation;
@@ -1426,11 +1484,13 @@ impl BotsView {
             if text == baseline {
                 state.queued = None;
                 if state.pending.is_none() {
+                    field.forget(&id, &state.text, cx);
                     state.text = saved.clone();
                     state.clean_generation = state.generation;
                     state.error = None;
                 }
             } else if matches!(field, ProfileField::Name) && text.is_empty() {
+                field.forget(&id, &state.text, cx);
                 state.text = baseline.to_owned();
                 state.generation += 1;
                 state.queued = None;
@@ -1450,7 +1510,6 @@ impl BotsView {
     // edited on. Stop automatic delivery on disconnect, but leave the draft
     // and its generation intact for an explicit retry after reconnecting.
     fn keep_unsent_drafts(&mut self) {
-        use crate::yours::SendWith;
         if matches!(self.said, Reading::NotYet) {
             return;
         }
@@ -1463,16 +1522,8 @@ impl BotsView {
                 {
                     continue;
                 }
-                let (label, submit) = match field {
-                    ProfileField::Name => ("Name", SendWith::Return),
-                    ProfileField::Job => ("Description", SendWith::Return),
-                    ProfileField::Instructions => ("Job", SendWith::CommandReturn),
-                };
                 state.queued = None;
-                state.error = Some(FieldError {
-                    generation: state.generation,
-                    message: bot_words::unsaved_edit(label, submit.title()),
-                });
+                state.error = Some(field.unsaved(state.generation));
             }
         }
     }
@@ -1490,6 +1541,7 @@ impl BotsView {
             let save = state.queued.take()?;
             if state.saved.as_deref() == Some(&save.text) {
                 if state.generation == save.generation {
+                    field.forget(id, &state.text, cx);
                     state.clean_generation = state.generation;
                 }
                 return None;
@@ -1529,6 +1581,7 @@ impl BotsView {
                             _ => sent.text,
                         };
                         if state.generation == sent.generation {
+                            field.forget(&id, &state.text, cx);
                             state.text = saved.clone();
                             state.clean_generation = state.generation;
                         }
