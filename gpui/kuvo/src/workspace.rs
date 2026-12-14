@@ -2288,6 +2288,9 @@ impl Workspace {
         cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenIntegration, window, cx| {
             this.open_integration(&open.id, Some(&open.computer), window, cx);
         }).detach();
+        cx.subscribe_in(view, window, |this, _, _: &crate::conversation::OpenVault, window, cx| {
+            this.show_setting("Vault", window, cx);
+        }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();
         let preview = std::rc::Rc::new(move |path: &str, window: &mut Window, cx: &mut App| {

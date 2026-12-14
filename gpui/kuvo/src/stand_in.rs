@@ -231,6 +231,10 @@ struct State {
     asks: HashMap<String, Vec<Value>>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
+    /// Each session's project being put on another computer, as its page carries it (`project`).
+    placed: HashMap<String, Value>,
+    /// What was asked of placements and bring-backs (`kuvo/projects/…`), in order: `{route, body}`.
+    project_calls: Vec<Value>,
     /// The files each message waiting went with, as they were sent (`{uri, name}`), by its id.
     queued_files: HashMap<String, Vec<Value>>,
     /// The conversations whose queue a Stop holds until Resume.
@@ -2670,6 +2674,22 @@ impl StandIn {
         state.told(session, Followed::Queue);
     }
 
+    /// `session`'s project as its box says it now (`project` on its page; none: never placed), told
+    /// as its box tells it (`project.updated`).
+    pub fn set_project(&self, session: &str, project: Option<Value>) {
+        let mut state = self.state();
+        match project {
+            Some(project) => state.placed.insert(session.to_owned(), project),
+            None => state.placed.remove(session),
+        };
+        state.emit("project.updated", json!({ "sessionID": session }));
+    }
+
+    /// What was asked of placements and bring-backs, in order: `{route, body}`.
+    pub fn project_calls(&self) -> Vec<Value> {
+        self.state().project_calls.clone()
+    }
+
     /// An engine event, to those following the engine's events.
     pub fn emit(&self, kind: &str, data: Value) {
         self.state().emit(kind, data);
@@ -4449,6 +4469,10 @@ impl StandIn {
             },
             // Once handed off, the conversation's queue answers edits and removals.
             (_, ["kuvo", "sessions", _, "delivery", _, ..]) => answer(404, json!({ "message": "That message isn’t waiting here." })),
+            ("POST", ["kuvo", "projects", "placements", _, "action"]) | ("POST", ["kuvo", "projects", "bring-back"]) => {
+                state.project_calls.push(json!({ "route": route, "body": body }));
+                answer(202, json!({}))
+            }
             ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
                 if owner == "here" {
@@ -5331,7 +5355,11 @@ impl StandIn {
                 let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
                 let cursor = next.map_or_else(|| json!({}), |next| json!({ "next": next }));
-                answer(200, json!({ "data": page, "cursor": cursor }))
+                let mut said = json!({ "data": page, "cursor": cursor });
+                if let Some(project) = state.placed.get(*session) {
+                    said["project"] = project.clone();
+                }
+                answer(200, said)
             }
             // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),
