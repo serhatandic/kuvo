@@ -70,6 +70,7 @@ pub struct MarketplaceComputer {
     pub present: bool,
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
+    pub supports_vault_key: bool,
     pub supports_fleet: bool,
     pub supports_remote_sign_in: bool,
     pub supports_app_snapshot: bool,
@@ -101,7 +102,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -241,7 +242,7 @@ impl MarketplaceService {
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
         self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| InstalledApp {
-            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None,
+            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None,
         })
     }
 
@@ -385,7 +386,7 @@ impl MarketplaceService {
         let mut app_list = state.apps.clone();
         for a in cat.apps.iter().filter(|a| a.auth != "broker").cloned() {
             if !app_list.iter().any(|x| x.id == a.id) {
-                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
+                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None });
             }
         }
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
@@ -539,7 +540,7 @@ impl MarketplaceService {
                 }
                 state.removed_apps.extend(existing.iter().filter_map(|e| e["id"].as_str().map(str::to_owned)));
                 if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
-                    if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.headers != app.headers || b.codemode != app.codemode {
+                    if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.vault_header != app.vault_header || b.headers != app.headers || b.codemode != app.codemode {
                         return Err(no(409, "An app already uses that name."));
                     }
                     if existing.is_empty() { return Err((200,json!({"installed":true}))); }
@@ -550,7 +551,8 @@ impl MarketplaceService {
                 if state.apps.len() >= 60 { return Err(no(413, "Remove an app before adding another.")); }
                 // Only the main assigns the new identity. First-time installs keep the
                 // beta.57 credential format; re-adds must not inherit an old sign-in.
-                app.installation = state.removed_apps.remove(&app.id).then(random_uuid_v4);
+                let readded = state.removed_apps.remove(&app.id);
+                if app.vault_header.is_none() { app.installation = readded.then(random_uuid_v4); }
                 state.apps.push(app);
                 Ok(state)
             }

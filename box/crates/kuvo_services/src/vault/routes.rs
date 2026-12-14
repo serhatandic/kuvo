@@ -47,6 +47,7 @@ pub struct Resident {
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
+    pub(crate) integrations: OnceLock<Arc<crate::marketplace::installations::InstallationsStore>>,
     pub(super) imports: Arc<super::import::Imports>,
 }
 
@@ -171,6 +172,7 @@ impl Resident {
             fleet: OnceLock::new(),
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
+            integrations: OnceLock::new(),
             imports: super::import::Imports::new(),
         })
     }
@@ -212,6 +214,21 @@ impl Resident {
         let request = request.clone();
         let by = self.block(move |local| local.client(&request)).await?;
         self.add_item(by, given).await
+    }
+
+    pub(crate) async fn approve_integration(self: &Arc<Self>, request: &DispatchRequest, id: Option<String>, given: Map<String, Value>) -> Result<Value> {
+        let by = self.settings_client(request).await?.0;
+        let Some(id) = id else { return self.add_chosen(by, given, Some(Vec::new())).await; };
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            return fleet.edit(self, by, super::copies::Edit::Change(id, given)).await;
+        }
+        let value = self.block(move |local| {
+            local.require_unlocked()?;
+            let item = local.vault.change_logged(&id, given, millis(), Some(by))?;
+            Ok(json!({"item":item.public()}))
+        }).await?;
+        self.vault_changed();
+        Ok(value)
     }
 
     pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
@@ -653,7 +670,21 @@ impl Resident {
                             value["grants"] = json!(grants);
                         }
                     }
-                    if list { resident.label_items(&mut value); }
+                    if list {
+                        resident.label_items(&mut value);
+                        if let Some(store) = resident.integrations.get()
+                            && let Some(items) = value["items"].as_array_mut()
+                            && items.iter().any(|item| item["integrationOnly"] == true)
+                        {
+                            let state = store.read().map_err(|_| Error::refused(503, "Couldn’t check which integrations use these keys."))?;
+                            for item in items.iter_mut().filter(|i| i["integrationOnly"] == true) {
+                                let uses: Vec<_> = state.apps.iter()
+                                    .filter(|a| a.vault_header.as_ref().is_some_and(|h| item["id"] == h.item))
+                                    .map(|a| json!({"id":a.id,"title":a.title,"url":a.url})).collect();
+                                item["integrations"] = json!(uses);
+                            }
+                        }
+                    }
                     if list || grants_list { resident.label_grants(&mut value); }
                     if call.request.method != http::Method::GET { resident.vault_changed(); }
                     typed::<R, 200>(value)

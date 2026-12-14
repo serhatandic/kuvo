@@ -263,7 +263,26 @@ pub const FULL: &str =
     "Your setup’s Marketplace storage is full. Remove a skill before adding another.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHeader {
+    pub item: String,
+    pub header: String,
+    pub bearer: bool,
+}
+
+impl VaultHeader {
+    pub fn allowed(name: &str) -> bool {
+        http::HeaderName::from_bytes(name.as_bytes()).is_ok()
+            && !matches!(name.to_ascii_lowercase().as_str(),
+                "host" | "connection" | "proxy-authorization" | "proxy-connection" | "transfer-encoding" |
+                "content-length" | "upgrade" | "te" | "trailer" | "cookie" | "accept" | "content-type" |
+                "mcp-session-id" | "mcp-protocol-version" | "last-event-id" | "expect" | "accept-encoding")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_header: Option<VaultHeader>,
     pub id: String,
     pub title: String,
     pub category: String,
@@ -398,7 +417,13 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
         && valid_headers(&a.headers)
         && a.installation.as_ref().is_none_or(|id| id.len() == 36
             && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')))
-        && matches!(a.auth.as_str(), "open" | "token" | "oauth")
+        && match &a.vault_header {
+            None => matches!(a.auth.as_str(), "open" | "token" | "oauth"),
+            Some(key) => a.auth == "vault" && a.origin == "custom" && a.installation.is_some()
+                && key.item.starts_with("v_") && VaultHeader::allowed(&key.header)
+                && a.headers.keys().all(|name| VaultHeader::allowed(name)
+                    && !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case(&key.header)),
+        }
         && matches!(a.origin.as_str(), "catalog" | "custom")
 }
 

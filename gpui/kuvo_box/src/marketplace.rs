@@ -515,8 +515,9 @@ pub struct Place {
 
 /// Your own integration as typed: a link or a command, its name, where a command runs, and the
 /// advanced settings (headers for a link, variables for a command, Code Mode).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct AddIntegration {
+    pub key: Option<Value>,
     pub input: String,
     pub title: String,
     pub computer: Option<String>,
@@ -527,10 +528,26 @@ pub struct AddIntegration {
     pub sign_in_all: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeySuggestion {
+    pub id: String,
+    pub name: String,
+    pub changed: u64,
+    pub shared: bool,
+    pub computer: Option<String>,
+}
+
 /// What the box made of a link or a command: its kind (`web`, `local`), the name it suggests, where
 /// it runs; once added, its id and a sign-in to open where it asks for one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct IntegrationAdded {
+    #[serde(default, rename = "needsKey")]
+    pub needs_key: bool,
+    #[serde(default, rename = "keySupported")]
+    pub key_supported: bool,
+    pub host: Option<String>,
+    #[serde(rename = "suggestedKey")]
+    pub suggested_key: Option<KeySuggestion>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -1037,7 +1054,15 @@ impl BoxClient {
         if add.sign_in_all {
             body["signInAll"] = json!(true);
         }
-        self.value(&Request::post(format!("{ROOT}/apps/custom"), body))
+        if !check && let Some(key) = &add.key {
+            body["apiKey"] = key.clone();
+        }
+        let response = self.send(&Request::post(format!("{ROOT}/apps/custom"), body))?;
+        if response.status == 409 && let Ok(answer) = serde_json::from_slice::<IntegrationAdded>(&response.body)
+            && answer.needs_key {
+            return Ok(answer);
+        }
+        crate::client::decode(&response)
     }
 
     /// An app's logo (PNG).

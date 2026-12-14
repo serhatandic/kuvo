@@ -1116,6 +1116,19 @@ pub async fn read(ctx: &Context) -> Value {
             {"id":"who","title":"Who Can Use It…","form":who_form(&known,item,confirms)},
             {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the Vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
+        if details["integrationOnly"] == true {
+            tags.clear();
+            row["actions"].as_array_mut().unwrap().retain(|a| a["id"] != "who");
+            let uses = details["integrations"].as_array().into_iter().flatten()
+                .map(|a| format!("{} ({})",text(&a["title"]),text(&a["url"]))).collect::<Vec<_>>().join(", ");
+            if !uses.is_empty() {
+                row["line"] = json!(format!("Used by {uses}"));
+                row["actions"][0]["form"]["note"] = json!(format!("Changing this key updates {uses}. Leave it blank to keep the current key."));
+                row["actions"][1]["confirm"]["body"] = json!(format!("{uses} will stop working until you add another key."));
+            } else {
+                row["line"] = json!("For integrations only");
+            }
+        }
         if let Some(public) = &item.ssh_public_key {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));

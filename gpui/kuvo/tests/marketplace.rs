@@ -1606,3 +1606,40 @@ fn marketplace_bots_opens_import_even_while_the_catalog_is_loading(cx: &mut Test
     click(cx, "market-import-bots");
     assert!(shown(cx, "bot-import"));
 }
+
+#[gpui::test]
+fn integration_key_focus_and_paste(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    assert!(shown(cx, "market-key-use"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-key-needed"));
+    cx.simulate_input("fake-secret");
+    assert!(shown(cx, "market-key-name"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert!(sent.iter().filter(|b| b["check"] == true).all(|b| b["apiKey"].is_null()));
+    let last = sent.last().unwrap();
+    assert_eq!(last["apiKey"]["value"], "fake-secret");
+    assert_eq!(last["title"], "stats.example.com");
+    assert_eq!(last["input"], "https://stats.example.com/api/mcp");
+}
+
+#[gpui::test]
+fn integration_key_reference(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-key-use");
+    assert!(shown(cx, "market-key-clear"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let key = &sent.last().unwrap()["apiKey"];
+    assert_eq!(key["item"], "v_stats");
+    assert!(key["value"].is_null());
+}

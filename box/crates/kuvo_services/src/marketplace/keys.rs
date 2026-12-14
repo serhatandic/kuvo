@@ -1,0 +1,90 @@
+//! A custom integration can use one Vault value at an approved destination.
+//! The signed installation carries a reference. The independent Vault copy
+//! carries consent, so replacing the URL, header or installation cannot retarget it.
+use super::*;
+use kuvo_setup::marketplace_data::VaultHeader;
+use crate::vault::{self, Kind, Secret, Vault};
+
+pub(super) fn approval(app: &InstalledApp) -> String {
+    let key = app.vault_header.as_ref().expect("bound header");
+    sha256_hex(crate::config::sorted_json(&json!([
+        app.id, app.installation, app.url, key.header, key.bearer, app.headers
+    ])).as_bytes())
+}
+
+fn matches(item: &vault::Item, host: &str) -> bool {
+    item.kind == Kind::Key && item.ssh_public_key.is_none()
+        && !item.fields.iter().any(|f| f == "private_key")
+        && item.fields.iter().any(|f| f == "value")
+        && item.sites.iter().any(|site| site == host)
+}
+
+pub(super) fn read(v: &mut Vault, app: &InstalledApp, selected: Option<u64>) -> Result<(Secret,u64),vault::Error> {
+    let missing = || vault::Error::refused(409, "Waiting for the current API key on this computer.");
+    let key = app.vault_header.as_ref().ok_or_else(missing)?;
+    let host = vault::site_of(&app.url).ok_or_else(missing)?;
+    let item = v.item(&key.item)?.filter(|i| matches(i,&host)).ok_or_else(missing)?;
+    if selected.map_or_else(|| !item.integration_approvals.contains(&approval(app)), |at| item.changed != at)
+        || v.paused_for(None,None)?.is_some() || v.item_paused(&item.id)?.is_some() {
+        return Err(missing());
+    }
+    if v.grants()?.iter().any(|grant| grant.item == item.id) {
+        return Err(vault::Error::refused(409,"Bots can read this key in commands. Paste a fresh key."));
+    }
+    let secret = v.values_for_use(&item)?.remove("value").ok_or_else(missing)?;
+    Ok((secret,item.changed))
+}
+
+impl MarketplaceService {
+    pub(super) async fn suggest_key(&self, host: String) -> Option<Value> {
+        let computer = self.computer_name.clone();
+        self.connections.vault.with_vault(move |v| {
+            if !v.made() || v.locked() { return Ok(None); }
+            let grants = v.grants()?;
+            let Some(item) = v.items()?.into_iter().filter(|i| matches(i,&host))
+                .min_by_key(|i| grants.iter().any(|g| g.item == i.id)) else { return Ok(None); };
+            let mut answer = json!({"id":item.id,"name":item.name,"changed":item.changed,
+                "shared":grants.iter().any(|g| g.item == item.id)});
+            if item.only_on_computer.is_some() { answer["computer"] = json!(computer); }
+            Ok(Some(answer))
+        }).await.ok().flatten()
+    }
+
+    pub(super) async fn bind_key(&self, request: &kuvo_server::DispatchRequest, app: &mut InstalledApp, key: &Value) -> Result<(),(u16,Value)> {
+        if let Some(peer) = self.peers.computers(&self.computer_name).into_iter().find(|p| !p.supports_vault_key) {
+            return Err(no(409,&format!("Wait for Kuvo Code to update on {}.",peer.name)));
+        }
+        let host = vault::site_of(&app.url).ok_or_else(|| no(400,"Enter a valid HTTPS address."))?;
+        let header = opt(key,"header").map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Authorization");
+        let bearer = key["bearer"].as_bool().unwrap_or(true);
+        let item = opt(key,"item").map(str::to_owned);
+        app.vault_header = Some(VaultHeader { item:item.clone().unwrap_or_else(|| "v_pending".into()), header:header.into(), bearer });
+        app.auth = "vault".into();
+        app.installation = Some(random_uuid_v4());
+        if !valid_installed_app(app) {
+            return Err(no(400,"Check the API key header. Use a different name for each header."));
+        }
+        let vault = &self.connections.vault;
+        let failed = |e:vault::Error| no(e.status,&e.message);
+        let (secret,mut given) = if item.is_some() {
+            let at = key["changed"].as_u64().ok_or_else(|| no(409,"Choose the key again."))?;
+            let proposed = app.clone();
+            let (secret,_) = vault.with_vault(move |v| read(v,&proposed,Some(at))).await.map_err(failed)?;
+            (secret,json!({"expectedChanged":at}))
+        } else {
+            let name = opt(key,"name").unwrap_or(&app.title).trim();
+            let raw = str_at(key,"value").trim();
+            let value = if bearer { raw.strip_prefix("Bearer ").unwrap_or(raw).trim() } else { raw };
+            if name.is_empty() || value.is_empty() || name.contains(value) || app.title.contains(value) {
+                return Err(no(400,"Enter a key and give it a separate name."));
+            }
+            (Secret::new(value.to_owned()),json!({"kind":"key","name":name,"sites":[host]}))
+        };
+        self.connections.check_token(app,secret.expose()).await.map_err(conn_pair)?;
+        given["integrationApproval"] = json!(approval(app));
+        if item.is_none() { given["values"] = json!({"value":secret.expose()}); }
+        let saved = vault.approve_integration(request,item,given.as_object_mut().map(std::mem::take).unwrap()).await.map_err(failed)?;
+        app.vault_header.as_mut().unwrap().item = saved["item"]["id"].as_str().ok_or_else(|| no(503,"Check the Vault before trying again."))?.into();
+        Ok(())
+    }
+}

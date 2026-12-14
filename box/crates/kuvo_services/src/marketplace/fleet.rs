@@ -593,5 +593,6 @@ impl MarketplaceService {
 /// Only changes affecting an actual grant invalidate an in-progress sign-in.
 /// A rename or other presentation metadata can replicate independently.
 pub(in crate::marketplace) fn connection_revision(app: &InstalledApp) -> String {
+    if app.vault_header.is_some() { return super::duplicates::app_revision(app); }
     sha256_hex(crate::config::sorted_json(&json!([app.id,app.url,app.auth,app.headers,app.installation])).as_bytes())
 }

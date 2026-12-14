@@ -180,6 +180,7 @@ impl MarketplaceService {
             logo: None,
             headers,
             codemode: body["codemode"].as_bool().filter(|on| *on),
+            vault_header: None,
             installation: None,
         };
         if has_authorization(&app) {

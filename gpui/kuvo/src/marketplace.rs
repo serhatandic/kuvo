@@ -155,6 +155,14 @@ struct SkillSheet {
 /// Add Integration: one field for a link or a command, what the box makes of it, its name, where a
 /// command runs, and the advanced settings folded away.
 struct AddSheet {
+    key: Entity<TextField>,
+    key_name: Entity<TextField>,
+    header: Entity<TextField>,
+    bearer: bool,
+    host: Option<String>,
+    needs_key: bool,
+    suggestion: Option<kuvo_box::marketplace::KeySuggestion>,
+    chosen: Option<kuvo_box::marketplace::KeySuggestion>,
     input: Entity<TextField>,
     name: Entity<TextField>,
     /// The name the box suggested last: a name typed over it stays as typed.
@@ -183,6 +191,11 @@ struct AddSheet {
 }
 
 impl AddSheet {
+    fn missing_key(&self, cx: &App) -> bool {
+        self.chosen.as_ref().is_some_and(|k| k.shared)
+            || (self.needs_key && self.chosen.is_none() && self.key.read(cx).text().is_empty())
+    }
+
     fn kind(&self) -> Option<&str> {
         self.kind.as_deref()
     }
@@ -838,10 +851,35 @@ impl MarketplaceView {
         let words = AddWords { title: form.title.clone(), label: input_field.title.clone(), submit: form.submit.clone() };
         let input = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("https://… or npx …"));
         let name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
+        let key = cx.new(|cx| TextField::new(cx).in_frame().masked().submits_on_enter(true));
+        let key_name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
+        let header = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Authorization"));
+        cx.subscribe_in(&key, window, |this, _, event: &TextFieldEvent, window, cx| match event {
+            TextFieldEvent::Changed => {
+                if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                    if sheet.key_name.read(cx).text().is_empty() {
+                        let name = sheet.name.read(cx).text().to_owned();
+                        sheet.key_name.update(cx, |field,cx| field.set_text(name,cx));
+                    }
+                    this.sheet_problem = None;
+                    cx.notify();
+                }
+            }
+            TextFieldEvent::Submit(_) => this.add_integration(window,cx),
+            TextFieldEvent::Cancel => {}
+        }).detach();
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                     sheet.suggested_taken = None;
+                    sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
+                    sheet.key_name.update(cx, |field,cx| field.set_text(String::new(),cx));
+                    sheet.chosen = None;
+                    sheet.suggestion = None;
+                    sheet.host = None;
+                    sheet.needs_key = false;
+                    this.sheet_problem = None;
+                    cx.notify();
                 }
                 this.check_soon(cx);
             }
@@ -873,6 +911,7 @@ impl MarketplaceView {
         .detach();
         let computer = self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key);
         self.sheet = Some(Sheet::Add(AddSheet {
+            key, key_name, header, bearer: true, needs_key: false, host: None, suggestion: None, chosen: None,
             input: input.clone(),
             name,
             suggested: String::new(),
@@ -906,6 +945,7 @@ impl MarketplaceView {
         };
         let kind = sheet.kind();
         Some(AddIntegration {
+            key: None,
             input: sheet.input.read(cx).text().trim().to_owned(),
             title: sheet.name.read(cx).text().trim().to_owned(),
             computer: sheet.computer.clone(),
@@ -968,6 +1008,8 @@ impl MarketplaceView {
                             // (Headers and variables aren't each other's.)
                             sheet.pairs.clear();
                         }
+                        sheet.host = checked.host.filter(|_| checked.key_supported);
+                        sheet.suggestion = checked.suggested_key;
                         sheet.kind = Some(checked.kind);
                         sheet.check_problem = None;
                         sheet.name_taken = checked.name_taken;
@@ -1005,7 +1047,7 @@ impl MarketplaceView {
 
     fn add_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Add(sheet)) = &self.sheet else { return };
-        let (key, value) = if sheet.kind() == Some("local") { ("API_KEY", "{env:API_KEY}") } else { ("Authorization", "Bearer {env:API_KEY}") };
+        let (key, value) = if sheet.kind() == Some("local") { ("API_KEY", "Value") } else { ("Header name", "Value") };
         let key = cx.new(|cx| TextField::new(cx).in_frame().placeholder(key));
         let value = cx.new(|cx| TextField::new(cx).in_frame().placeholder(value));
         if let Some(Sheet::Add(sheet)) = &mut self.sheet {
@@ -1022,13 +1064,36 @@ impl MarketplaceView {
         if self.working || matches!(&self.sheet, Some(Sheet::Add(sheet)) if sheet.name_taken) {
             return;
         }
-        let Some(add) = self.add_request(cx) else { return };
+        let Some(mut add) = self.add_request(cx) else { return };
+        let Some(Sheet::Add(sheet)) = &self.sheet else { return };
+        if sheet.missing_key(cx) { return; }
+        let pasted = sheet.key.read(cx).text();
+        if sheet.host.is_some() && (sheet.chosen.is_some() || !pasted.is_empty()) {
+            let mut key = serde_json::json!({"header":sheet.header.read(cx).text(),"bearer":sheet.bearer});
+            if let Some(item) = &sheet.chosen {
+                key["item"] = serde_json::json!(item.id);
+                key["changed"] = serde_json::json!(item.changed);
+            } else {
+                key["value"] = serde_json::json!(pasted);
+                key["name"] = serde_json::json!(sheet.key_name.read(cx).text());
+            }
+            add.key = Some(key);
+        }
         if add.input.is_empty() {
             return;
         }
         self.run(
             move |client| client.add_integration(&add, false),
             |this, added, window, cx| match added {
+                Ok(added) if added.needs_key => {
+                    if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                        sheet.needs_key = true;
+                        sheet.host = added.host;
+                        sheet.kind = Some("web".into());
+                        window.focus(&sheet.key.read(cx).focus_handle(cx),cx);
+                        cx.notify();
+                    }
+                }
                 Ok(added) => {
                     this.close_sheet(cx);
                     this.read_now(cx);
@@ -2174,9 +2239,6 @@ impl MarketplaceView {
         // Where it goes, as the box read it.
         let mut on_computer: Option<String> = None;
         let detected: Option<AnyElement> = match kind.as_deref() {
-            Some("web") => Some(
-                div().debug_selector(|| "market-add-web".into()).pt(px(2.)).flex().items_center().gap(space::S1_5).child(small_icon(IconName::Globe)).child(note("On the web, for all your computers.".into())).into_any_element(),
-            ),
             Some("local") => {
                 let computers = self.computers();
                 let shown = computers.iter().find(|each| Some(&each.key) == picked.as_ref()).map(|each| each.name.clone()).unwrap_or_default();
@@ -2234,6 +2296,56 @@ impl MarketplaceView {
                 .into_any_element(),
             div().flex().flex_col().gap(space::S1).child(self.label("Name".into(), cx)).child(self.input("market-add-name".into(), &name, false, cx)).children(taken).into_any_element(),
         ];
+        let pasted = !sheet.key.read(cx).text().is_empty();
+        if let Some(host) = &sheet.host {
+            let mut field = div().debug_selector(|| "market-add-web".into()).flex().flex_col().gap(space::S1)
+                .child(self.label(if sheet.needs_key || pasted || sheet.chosen.is_some() { "API key" } else { "API key (optional)" }.into(), cx));
+            if let Some(item) = &sheet.chosen {
+                field = field.child(Button::new("market-key-clear",format!("{} ×", item.name)).ghost().on_click(cx.listener(|this,_,window,cx| {
+                    if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                        sheet.chosen = None;
+                        window.focus(&sheet.key.read(cx).focus_handle(cx),cx);
+                        cx.notify();
+                    }
+                })));
+                if item.shared {
+                    field = field.child(note("Bots can read this key in commands.".into()))
+                        .child(Button::new("market-key-fresh","Paste a fresh key").ghost().on_click(cx.listener(|this,_,window,cx| {
+                            if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                                sheet.chosen = None;
+                                window.focus(&sheet.key.read(cx).focus_handle(cx),cx);
+                                cx.notify();
+                            }
+                        })));
+                } else {
+                    field = field.child(note(format!("Kuvo will send this key to {host}.")));
+                    if let Some(computer) = &item.computer { field = field.child(note(format!("Only on {computer}."))); }
+                }
+            } else {
+                field = field.child(self.input("market-api-key".into(), &sheet.key, false, cx));
+                if pasted {
+                    field = field.child(note(format!("Kuvo will send this key to {host}. Bots can use {} without seeing the key.",name.read(cx).text())));
+                } else {
+                    if sheet.needs_key { field = field.child(note("This service needs a key.".into()).debug_selector(|| "market-key-needed".into())); }
+                    if let Some(item) = &sheet.suggestion {
+                        field = field.child(Button::new("market-key-use",format!("Use “{}” from the Vault",item.name)).ghost().size(ButtonSize::Small)
+                            .on_click(cx.listener(|this,_,_,cx| {
+                                if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                                    sheet.chosen = sheet.suggestion.clone();
+                                    cx.notify();
+                                }
+                            })));
+                    }
+                }
+            }
+            body.push(field.into_any_element());
+            if pasted {
+                body.push(div().flex().flex_col().gap(space::S1)
+                    .child(self.label("Key name in the Vault".into(),cx))
+                    .child(self.input("market-key-name".into(),&sheet.key_name,false,cx))
+                    .child(note("Kuvo saves the key only if it adds the integration.".into())).into_any_element());
+            }
+        }
         // Advanced: headers for a link, variables for a command, and Code Mode.
         let toggle = div()
             .id("market-add-advanced")
@@ -2257,6 +2369,18 @@ impl MarketplaceView {
         let mut folded = div().flex().flex_col().gap(space::S3).child(toggle);
         if advanced {
             let mut inner = div().flex().flex_col().gap(space::S4).pl(space::S4);
+            if sheet.host.is_some() && (pasted || sheet.chosen.is_some()) {
+                let view = cx.entity().downgrade();
+                inner = inner.child(self.label("API key header".into(),cx))
+                    .child(self.input("market-key-header".into(), &sheet.header,true,cx))
+                    .child(ListRow::new("market-bearer-row","Bearer token").spacing(RowSpacing::Dense)
+                        .end_slot(Switch::new("market-bearer",sheet.bearer).on_change(move |on,_,cx| {
+                            view.update(cx,|this,cx| if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                                sheet.bearer = on;
+                                cx.notify();
+                            }).ok();
+                        })));
+            }
             if let Some(kind) = kind.as_deref() {
                 let (label, add) = if kind == "local" { ("Environment Variables", "Add Variable") } else { ("Headers", "Add Header") };
                 let rows: Vec<AnyElement> = pairs
@@ -2293,8 +2417,7 @@ impl MarketplaceView {
                                 .child(self.label(label.into(), cx))
                                 .child(Button::new("market-add-pair-add", add).ghost().size(ButtonSize::Small).icon(IconName::Plus).on_click(cx.listener(|this, _, window, cx| this.add_pair(window, cx)))),
                         )
-                        .children(rows)
-                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("{env:NAME} reads a key from your environment.")),
+                        .children(rows),
                 );
             }
             inner = inner.child(
@@ -2319,10 +2442,10 @@ impl MarketplaceView {
         body.push(folded.into_any_element());
         let buttons = vec![
             self.cancel(cx),
-            Button::new("market-add-submit", words.submit.clone())
+            Button::new("market-add-submit", if pasted { "Save key and add".to_owned() } else { words.submit.clone() })
                 .primary()
                 .loading(self.working)
-                .disabled(!typed || name_taken || self.working)
+                .disabled(!typed || name_taken || self.working || sheet.missing_key(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.add_integration(window, cx)))
                 .into_any_element(),
         ];

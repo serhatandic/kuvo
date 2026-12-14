@@ -55,7 +55,7 @@ impl MarketplacePeers for Peer {
                 available: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 present: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
-                supports_integrations: true,
+                supports_integrations: true, supports_vault_key: true,
                 supports_fleet: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
@@ -163,6 +163,9 @@ impl Provider {
                 },
                 _ => return reply(404, json!({})),
             }
+        }
+        if self.refused.load(Ordering::SeqCst) && path.starts_with("/.well-known/") {
+            return reply(404, json!({}));
         }
         match path.as_str() {
             "/metadata" => reply(200, json!({
@@ -1590,7 +1593,7 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
     let app = InstalledApp {
         id: "example".into(), title: "Example".into(), category: "tools".into(), summary: "".into(),
         url: "https://example.test/mcp".into(), auth: "token".into(), origin: "custom".into(), logo: None,
-        headers: Default::default(), codemode: None, installation: None,
+        headers: Default::default(), codemode: None, vault_header: None, installation: None,
     };
     let prompt = Duration::from_secs(5);
 
@@ -2973,5 +2976,29 @@ async fn probe_private_move_into_shared_package() {
     assert!(desk.installations.read().unwrap().skills.is_empty());
     a.stop().await;
     b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_header() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, _, b_relay) = computer(root.path(), "Desk", network, client, None).await;
+    provider.refused.store(true, Ordering::SeqCst);
+    let mut form = json!({"input":format!("{}/mcp",provider.origin),"name":"Stats"});
+    let (status, answer) = ask(&a,http::Method::POST,"custom",Some(form.clone())).await;
+    assert_eq!((status,answer["needsKey"].as_bool()), (409,Some(true)), "{answer}");
+    a_relay.stop().await;
+    b_relay.stop().await;
     server.abort();
 }

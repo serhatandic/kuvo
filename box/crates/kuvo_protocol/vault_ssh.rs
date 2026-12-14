@@ -14,7 +14,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let metadata: Fields = serde_json::from_value(serde_json::json!({
         "sshKeyType?": "string", "sshKeyBits?": "number", "sshFingerprint?": "string",
         // (A file's size in bytes, #5655: not SSH, but the same item shape.)
-        "fileSize?": "number"
+        "fileSize?": "number",
+        "integrationOnly?": "bool",
+        "integrations?": {"list":{"object":{"id":"string","title":"string","url":"string"}}}
     }))?;
     for name in ["GET kuvo/vault", "POST kuvo/vault/items", "PATCH kuvo/vault/items/:id"] {
         let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
