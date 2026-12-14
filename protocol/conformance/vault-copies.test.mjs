@@ -349,35 +349,33 @@ test("an older main computer is never sent who may use a new item: an add and a 
   assert.ok(!(await listed(b.ask)).some(entry => entry.name.startsWith("Backed-up login")), "nothing was restored");
 });
 
-// The list is shared even where a value isn't, so an item kept only here is refused as well: the
-// computer holding it back is named, and nobody is sent to it (#5646).
-async function refusesChanges(ask, name) {
-  const message = `${name} needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.`;
-  for (const onlyHere of [false, true]) {
-    const refused = await ask("POST", VAULT + "/items", item(`Held back ${onlyHere}`, secret("held-back"), onlyHere), header);
-    assert.equal(refused.status, 409, refused.text);
-    assert.equal(refused.json.message, message, `onlyHere ${onlyHere}`);
-  }
+async function onlyHereWhileUpdating(ask) {
+  const value = secret("local");
+  const kept = await add(ask, "Local", value, true);
+  assert.equal(kept.onlyOnComputer, "here");
+  assert.ok(await same(ask, kept.id, value));
+  const shared = await ask("POST", VAULT + "/items", item("Shared", secret("shared")), header);
+  assert.equal(shared.status, 409, shared.text);
   const paused = await ask("POST", VAULT + "/pause", { paused: true }, header);
   assert.equal(paused.status, 409, paused.text);
-  assert.equal(paused.json.message, message);
-  assert.ok(!(await listed(ask)).some(entry => entry.name.startsWith("Held back")), "nothing was added");
+  assert.deepEqual((await listed(ask)).map(entry => entry.id), [kept.id]);
+  return kept;
 }
 
-test("a member too old for the Vault holds back shared and only-here items, and says it updates by itself", { timeout: 45000 }, async t => {
+test("an older member blocks shared Vault changes but not an only-here add", { timeout: 45000 }, async t => {
   const { computer, relay } = await bench(t);
   const main = await computer("Main");
   const { member, save } = seedPeerSetup(main.home, relay.url);
   const now = Date.now();
   save("run/peer-agents.json", { [member.key]: { at: now, heard: now, kind: "machine", list: [], features: ["sessions", "bots", "vault", "vault.copies"] } });
   const ask = main.connect(await main.start().ready());
-  await refusesChanges(ask, member.name);
+  const kept = await onlyHereWhileUpdating(ask);
   const values = path.join(main.home, "box/vault/values");
-  assert.deepEqual(fs.existsSync(values) ? fs.readdirSync(values) : [], [], "no value was kept");
+  assert.deepEqual(fs.readdirSync(values), [kept.id]);
 });
 
 // The same with a released kuvo-box that old (KUVO_TEST_OLD_BOX_BIN: 0.8.0-beta.57).
-test("a released older member holds back shared and only-here items, and says it updates by itself", {
+test("a released older member blocks shared Vault changes but not an only-here add", {
   skip: !process.env.KUVO_TEST_OLD_BOX_BIN && "Give the released beta.57 box: KUVO_TEST_OLD_BOX_BIN", timeout: 120000,
 }, async t => {
   const fixture = await bench(t);
@@ -390,11 +388,50 @@ test("a released older member holds back shared and only-here items, and says it
   await until(() => fixture.leases.leaseFor(setup.setup), "main never claimed its lease", 30000);
   const joined = await older.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const ask = older.connect(await older.start().ready());
+  const previous = older.start();
+  const ask = older.connect(await previous.ready());
   const key = (await ask("GET", "kuvo/setup")).json.you.key;
   const heard = await until(async () => (await primary("GET", "kuvo/computers")).json?.computers?.find(row =>
     row.key === key && row.reach === "connected" && row.features?.length), "main did not hear devbox", 30000);
   assert.ok(!["vault.copies", "vault.grants-default", "vault.pause-setup"].every(name => heard.features.includes(name)),
     "this release already takes Vault changes: give an older one");
-  await refusesChanges(primary, "devbox");
+  const kept = await onlyHereWhileUpdating(primary);
+  assert.equal(fs.existsSync(itemPath(older, kept.id)), false);
+
+  // Once the member updates, it learns where the item is kept, never its value.
+  await previous.stop();
+  const updated = older.connect(await older.start(boxBinary()).ready());
+  const row = await until(async () => (await listed(updated)).find(entry => entry.id === kept.id),
+    "the private item's metadata did not catch up", 30000);
+  assert.equal(row.onlyOnComputer, setup.you.key);
+  assert.equal(row.availableHere, false);
+  assert.equal(fs.existsSync(itemPath(older, kept.id)), false);
+  assert.ok(await same(primary, kept.id, secret("local")));
+});
+
+test("a pending private item migration cannot undo a successful revocation", { timeout: 60000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const member = await computer("Lab");
+  const { main, save } = seedPeerSetup(member.home, relay.url, 2, 2, undefined, {
+    vaultCatalog: { sequence: 1, value: { items: [] } },
+  });
+  const announce = features => save("run/peer-agents.json", {
+    [main.key]: { at: Date.now(), heard: Date.now(), kind: "machine", list: [], features },
+  });
+  announce(["vault.copies"]);
+  const first = member.start();
+  const ask = member.connect(await first.ready());
+  const who = { bot: "bot_fixture1" };
+  const added = await ask("POST", VAULT + "/items", { ...item("Local", secret("local"), true), who: [who] }, header);
+  assert.equal(added.status, 200, added.text);
+  const id = added.json.item.id;
+  await first.stop();
+
+  // The main has updated but cannot be reached to confirm the item and its grants.
+  announce(["vault.copies", "vault.grants-default", "vault.pause-setup", "vault.run"]);
+  const local = member.connect(await member.start().ready());
+  await until(() => fs.existsSync(path.join(member.home, "box/vault/copy-intents-v1", id)),
+    "the item was not queued for migration", 15000);
+  const revoke = await local("POST", VAULT + "/grants", { item: id, who, how: null }, header, 30000);
+  assert.equal(revoke.status, 409, revoke.text);
 });
