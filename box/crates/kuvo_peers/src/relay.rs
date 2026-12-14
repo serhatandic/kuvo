@@ -31,6 +31,8 @@ use crate::{
     session::{self, BoxHello, ClientHello, Id, Output, Sessions},
 };
 
+mod traffic;
+
 const WELCOME_WITHIN: Duration = Duration::from_secs(15);
 const DELIVERY_RECONNECT_WITHIN: Duration = Duration::from_secs(2);
 // The relay checks for any pong or binary activity every 30 seconds. A self-echo
@@ -450,6 +452,7 @@ impl Relay {
         };
         let task = tokio::spawn(
             Owner {
+                traffic: traffic::Traffic::new(),
                 mail_keys: MailKeys::new(&config),
                 config,
                 rx,
@@ -566,6 +569,7 @@ impl MailKeys {
 }
 
 struct Owner {
+    traffic: traffic::Traffic,
     config: Config,
     mail_keys: MailKeys,
     rx: mpsc::Receiver<Command>,
@@ -705,6 +709,7 @@ impl Owner {
                     }
                 }
                 _ = heartbeat.tick() => {
+                    self.traffic.flush();
                     if paused {
                         // We intentionally aren't reading while the local consumer
                         // catches up. That is not a missing relay heartbeat.
@@ -736,9 +741,10 @@ impl Owner {
                 };
                 if kind == Kind::Mail {
                     if number == 0 {
-                        self.receive_mail(from, body)?;
+                        self.receive_mail(from, body, payload.len())?;
                     }
                 } else {
+                    self.traffic.record("in", "session", payload.len());
                     let output = self.sessions.receive(
                         self.config.key,
                         from,
@@ -768,7 +774,7 @@ impl Owner {
         Ok(())
     }
 
-    fn receive_mail(&mut self, from: Address, body: &[u8]) -> Result<(), Error> {
+    fn receive_mail(&mut self, from: Address, body: &[u8], frame_len: usize) -> Result<(), Error> {
         if let Some(sealed) = body.strip_prefix(INSTALLER) {
             if body.len() <= INSTALLER_LIMIT
                 && self.observations.receiver_count() > 0
@@ -794,6 +800,7 @@ impl Owner {
         let Some((key, mut envelope)) = self.mail_keys.open(from, body, &self.config.key) else {
             return Ok(());
         };
+        self.traffic.record("in", traffic::kind(&envelope), frame_len);
         if !self.work_queue_parts.receive(key, &mut envelope) {
             return Ok(());
         }
@@ -841,7 +848,10 @@ impl Owner {
                     MailRoute::Removal => envelope.seal_removal(&self.config.key, &host.key),
                 };
                 match sealed {
-                    Ok(payload) => write(socket, relay_send(&host.address, &payload)).await?,
+                    Ok(payload) => {
+                        write(socket, relay_send(&host.address, &payload)).await?;
+                        self.traffic.record("out", traffic::kind(&envelope), payload.len());
+                    }
                     Err(error) => {
                         let _ = reply.send(Err(error.into()));
                         return Ok(());
@@ -857,7 +867,10 @@ impl Owner {
                 }
                 let sealed = envelopes
                     .into_iter()
-                    .map(|envelope| envelope.seal(&self.config.key, &host.key))
+                    .map(|envelope| {
+                        envelope.seal(&self.config.key, &host.key)
+                            .map(|payload| (traffic::kind(&envelope), payload))
+                    })
                     .collect::<Result<Vec<_>, _>>();
                 let sealed = match sealed {
                     Ok(sealed) => sealed,
@@ -871,8 +884,9 @@ impl Owner {
                 let (before, after) = self.quiet.pair(host.address, failure, quiet);
                 let own = address_of(&self.config.secret);
                 write(socket, relay_send(&own, &before)).await?;
-                for payload in sealed {
+                for (kind, payload) in sealed {
                     write(socket, relay_send(&host.address, &payload)).await?;
+                    self.traffic.record("out", kind, payload.len());
                 }
                 write(socket, relay_send(&own, &after)).await?;
                 let _ = reply.send(Ok(()));
@@ -987,6 +1001,7 @@ impl Owner {
     ) -> Result<(), Error> {
         if let Some(frame) = output.frame {
             write(socket, relay_send(&to, &frame)).await?;
+            self.traffic.record("out", "session", frame.len());
         }
         for event in output.events {
             self.emit(Event::Session(event))?;
