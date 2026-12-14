@@ -7,7 +7,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, Meter, OpensMark, Raised, StyledType, TypeSize,
     column_row,
     icon::Mark,
-    limits::{Handle, LimitSlider, UsageWindow, limit_header, provider_stack},
+    limits::{Handle, LimitSlider, limit_header, pause_control, provider_stack},
     theme::{UI_FONT, space},
 };
 
@@ -157,40 +157,20 @@ fn usage(handle: Handle, pinned: bool, cx: &App) -> Div {
             .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Updated 3m ago"))
             .child(Icon::new(IconName::Refresh).size(IconSize::XSmall).color(c.text_muted)),
     );
-    for (name, reading, used, left, when, reset, cap, pause) in [
-        ("5 hours", 0.42, "42% used", "58% left", "2h 10m", "Resets in 2h 10m", Some(0.8), "Pause at 80% used"),
-        ("Week", 0.27, "27% used", "73% left", "Fri 09:00", "Resets Fri 09:00", None, "Off"),
+    for (name, remaining, left, when, cap, pause) in [
+        ("5 hours", 0.58, "58% left", "2h 10m", Some(0.8), "Pause at 80% used"),
+        ("Week", 0.73, "73% left", "Fri 09:00", None, "Off"),
     ] {
-        card = if pinned {
-            let slider = LimitSlider {
-                reading,
-                fill: c.success,
-                position: cap.unwrap_or(1.),
-                handle,
-                dragging: false,
-                ink: if cap.is_some() { c.text } else { c.text_muted },
-            };
-            card.child(
-                div().py(space::S1_5).child(
-                    UsageWindow {
-                        name: name.into(),
-                        used: used.into(),
-                        reset: reset.into(),
-                        pause: pause.into(),
-                        compact: handle == Handle::Round,
-                    }
-                    .row(slider.strip(cx), cx),
-                ),
-            )
-        } else {
-            card.child(
-                column_row()
-                    .child(div().flex_1().child(name))
-                    .child(Meter::new(1. - reading).thin().width(px(56.)).color(c.success))
-                    .child(div().w(kuvo_ui::theme::scaled(px(56.))).text_right().child(left))
-                    .child(div().w(px(72.)).text_right().text_color(c.text_muted).child(when)),
-            )
-        };
+        card = card.child(
+            column_row()
+                .child(div().flex_1().child(name))
+                .child(Meter::new(remaining).thin().width(px(56.)).color(c.success))
+                .child(div().w(kuvo_ui::theme::scaled(px(56.))).text_right().child(left))
+                .child(div().w(px(72.)).text_right().text_color(c.text_muted).child(when)),
+        );
+        if pinned {
+            card = card.child(pause_control(handle, cap, pause, cx));
+        }
     }
     if pinned {
         card = card.child(Divider::horizontal().strong().my(space::S1)).child(

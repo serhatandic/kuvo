@@ -143,45 +143,27 @@ pub fn provider_stack(marks: impl IntoIterator<Item = Option<Mark>>, cx: &App) -
     }))
 }
 
-/// A window in an account's pinned card. Use the compact layout for a shorter
-/// card, or give the track its own line for finer control.
-pub struct UsageWindow {
-    pub name: String,
-    pub used: String,
-    pub reset: String,
-    pub pause: String,
-    pub compact: bool,
-}
-
-impl UsageWindow {
-    pub fn row(self, slider: impl IntoElement, cx: &App) -> Div {
-        let c = &cx.theme().colors;
-        let head = div()
-            .flex()
+/// Sits below an unchanged usage row. Only the cap drives this track, since
+/// the meter above it measures remaining allowance in the opposite direction.
+pub fn pause_control(handle: Handle, cap: Option<f32>, words: impl Into<gpui::SharedString>, cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    let slider = LimitSlider {
+        reading: cap.unwrap_or(0.),
+        fill: c.text_muted,
+        position: cap.unwrap_or(1.),
+        handle,
+        dragging: false,
+        ink: if cap.is_some() { c.text } else { c.text_muted },
+    }
+    .strip(cx);
+    let label = div().text_ui(TypeSize::Caption).text_color(c.text).text_right().child(words.into());
+    let row = div().flex().px(space::S3).pb(space::S1);
+    match handle {
+        Handle::Tick => row.flex_col().child(slider).child(label),
+        Handle::Round => row
             .items_center()
-            .gap(space::S3)
-            .text_ui(TypeSize::Small)
-            .child(div().min_w(scaled(space::S6 * 2.)).medium().text_color(c.text).child(self.name));
-        let used = div()
-            .min_w(scaled(space::S8 * 2.))
-            .text_right()
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text)
-            .child(self.used);
-        let row = div().flex().flex_col().px(space::S3);
-        let row = if self.compact {
-            row.child(head.child(div().flex_1().child(slider)).child(used))
-        } else {
-            row.child(head.justify_between().child(used)).child(slider)
-        };
-        row.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .text_ui(TypeSize::Caption)
-                .child(div().text_color(c.text_muted).child(self.reset))
-                .child(div().text_color(c.text).child(self.pause)),
-        )
+            .gap(space::S4)
+            .child(div().flex_1().child(slider))
+            .child(label.w(scaled(space::S10 * 3.))),
     }
 }
