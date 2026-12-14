@@ -35,6 +35,7 @@ pub mod insights;
 pub mod landing;
 mod library;
 pub mod marketplace;
+mod mentions;
 pub mod panel;
 pub mod queue;
 pub mod settings;
@@ -2915,13 +2916,8 @@ fn signup_queue() -> Vec<Value> {
     ]
 }
 
-/// The files "@" finds in a session's folder.
+/// The file list for older clients.
 const FILES: &[&str] = &["web/src/signup/Form.tsx", "web/src/signup/Form.test.tsx", "web/src/signup/schema.ts", "web/src/settings/Profile.tsx", "web/src/api/client.ts", "web/package.json", "README.md"];
-
-/// The agents and sessions "@" names: bots, then sessions with titles.
-fn named() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>)> {
-    vec![("Mira", "bot", "ses_mira", Some("Design reviews")), ("Scout", "bot", "ses_scout", Some("Watches CI")), ("Rate limits per API key", "session", "ses_limits", Some("API")), ("Move the blog to the new CMS", "session", "ses_cms", Some("Website"))]
-}
 
 /// The agent's question in the CMS move.
 pub fn cms_question() -> Value {
@@ -4019,15 +4015,15 @@ impl StandIn {
             return answer(status, value);
         }
         let made = state.made.unwrap_or_else(now_ms);
-        let bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
+        let listed_bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
         if let ("GET", ["kuvo", "groups", group, "mentions"]) = (method, route.split('/').collect::<Vec<_>>().as_slice()) {
             let typed = query(path, "q").map(decoded).unwrap_or_default();
-            return match state.groups.mentions(group, &typed, &bots) {
-                Some(mentions) => answer(200, json!({ "mentions": mentions })),
+            return match state.groups.mentions(group, &typed, &listed_bots) {
+                Some(reply) => answer(200, json!(reply)),
                 None => answer(404, json!({ "message": "There’s no such group chat here." })),
             };
         }
-        if let Some((status, value, changed)) = state.groups.answer(method, route, &body, &bots, if method == "GET" { made } else { now_ms() }) {
+        if let Some((status, value, changed)) = state.groups.answer(method, route, &body, &listed_bots, if method == "GET" { made } else { now_ms() }) {
             if let Some(group) = changed {
                 state.group_changed(&group);
                 if self.inner.replies == Replies::Live && method == "POST" && route == format!("kuvo/groups/{group}") {
@@ -4957,17 +4953,10 @@ impl StandIn {
                             json!({ "text": format!("@{file}"), "title": name, "detail": if folder.is_empty() { Value::Null } else { json!(folder) }, "kind": "file", "session": null })
                         })
                         .collect(),
-                    Some("agents") => named()
-                        .into_iter()
-                        .filter(|(name, _, id, _)| *id != *session && name.to_lowercase().contains(&wanted))
-                        .map(|(name, kind, id, detail)| {
-                            let mut mention = json!({ "text": format!("@{name}"), "title": name, "detail": detail, "kind": kind, "session": id });
-                            if let Some(bot) = state.bots.bots.iter().chain(&state.bots.elsewhere).find(|bot| bot["session"] == id) {
-                                mention["bot"] = json!({"id":bot["id"], "look":bot["look"]});
-                            }
-                            mention
-                        })
-                        .collect(),
+                    Some("agents") => {
+                        let mentions = mentions::suggestions(&listed_bots, &[], Some(session), &wanted);
+                        return answer(200, json!(kuvo_protocol::routes::get_kuvo_sessions_id_mentions::Status200 { mentions }));
+                    }
                     _ => return answer(400, json!({ "message": "Say which: for=files or for=agents." })),
                 };
                 answer(200, json!({ "mentions": mentions }))

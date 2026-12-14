@@ -2278,7 +2278,10 @@ fn at_lists_bot_faces_and_sessions_and_sends_the_pick(cx: &mut TestAppContext) {
     assert!(offers.iter().any(|offer| offer.icon == Some(kuvo_ui::IconName::Message)));
     assert!(offers.iter().all(|offer| offer.bot.is_some() || offer.icon == Some(kuvo_ui::IconName::Message)));
     let faces = offers.iter().filter_map(|offer| offer.bot.as_ref()).map(|bot| (bot.id.as_str(), bot.look.shape.as_str())).collect::<Vec<_>>();
-    assert_eq!(faces, [("bot_mira", "round"), ("bot_scout", "gem")]);
+    assert_eq!(faces, [
+        ("bot_mira", "round"), ("bot_inbox", "squircle"), ("bot_release", "pebble"),
+        ("bot_docs", "gem"), ("bot_scout", "gem"), ("bot_wren", "bloom"),
+    ]);
     assert!(stand_in.seen_at("GET", "kuvo/sessions/ses_recipes/mentions").iter().all(|seen| seen.path.contains("for=agents")));
     assert!(bounds(cx, "mention-face-bot_mira").is_some());
     assert!(bounds(cx, "mention-face-bot_scout").is_some());
