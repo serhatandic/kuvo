@@ -1,4 +1,4 @@
-//! A project from another of your computers put on this one (a sandbox, say), and what was done
+//! A project from another of your computers put on this one (any two of them), and what was done
 //! there brought back. See docs/architecture/sandboxes-boat.md.
 //!
 //! The computer it's put on keeps the placement: cloned from the project's remote where it can,
@@ -27,9 +27,9 @@ fn standing() -> serde_json::Map<String, Value> {
         // waking | checking | cloning | copying | updating | ready | waiting | failed | cancelled
         "state": "string",
         "progress": maybe(json!({"object": {"doneBytes": "number", "totalBytes": maybe(json!("number"))}})),
-        // reason: no_remote_and_mac_away | no_key
+        // reason: computer_away | no_key
         "waiting": maybe(json!({"object": {"computer": "string", "reason": "string"}})),
-        // code: clone_failed | copy_failed
+        // code: clone_failed | copy_failed | project_gone
         "error": error(),
         "env": {"object": {"found": {"list": "string"}, "copied": "bool", "asked": "bool", "shown": maybe(shown())}},
         "changes": maybe(json!({"object": {"commits": "number", "files": "number"}})),
@@ -69,7 +69,7 @@ fn bring_back() -> Value {
         "branch": maybe(json!("string")),
         "commits": "number",
         "files": "number",
-        // code: sandbox_away | not_a_repository | copy_failed
+        // code: computer_away | not_a_repository | copy_failed
         "error": error(),
         "shown": shown(),
     }})
@@ -108,6 +108,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "answers": {"202": back, "400": message, "404": message, "409": message, "503": message}}),
         json!({"route": "GET kuvo/projects/bring-back/:id", "feature": "projects.bringBack",
             "answers": {"200": back, "404": message}}),
+        // The projects a session can be started in on `?computer=<key>`: its own (`start`: its folder
+        // there), then this computer's it has none of yet (`start`: `{from, source, remote?}`,
+        // put there as the session starts). `placed`: one put there from another computer.
+        json!({"route": "GET kuvo/projects/startable", "feature": "projects.startable",
+            "answers": {"200": {"object": {"projects": {"list": {"object": {
+                "name": "string", "computer": "string", "directory": "string", "start": "any", "placed": "bool",
+            }}}}}, "400": message, "404": message, "503": message}}),
     ] {
         answers.routes.push(serde_json::from_value::<Route>(route)?);
     }
