@@ -503,6 +503,49 @@ test('a sandbox whose plan ends suddenly while it is main is stopped as main; th
   } finally { await provider?.stop(); await pair.cleanup(); await broker.close(); }
 });
 
+test('a Mac that can no longer read the relay lease names no main on its account calls, so a sandbox that took main meanwhile and was stopped as main is still kept for main', {timeout:600000}, async () => {
+  const heartbeats={};
+  const broker=await brokerSaying(heartbeats);
+  const pair=await grantedPair('stale-main-header',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'3600000'});
+  const {main,guest,machine,leases,setup,mainKey,key}=pair;
+  const lease=()=>leases.load(setup);
+  let provider=null;
+  try {
+    await until(()=>lease()?.roster?.[key],'the relay lease lists the sandbox',30000,100);
+    await until(()=>heartbeats.accepted?.isMain===false,'the sandbox tells its broker it is not main',30000,200);
+    assert.equal(lease().holder,mainKey);
+
+    // From here the Mac's lease reads fail (as just after it wakes, or with the relay out of its
+    // reach), while it still reaches the account service. It keeps running.
+    const read=leases.read.bind(leases), change=leases.change.bind(leases);
+    leases.read=(setupId,computer,sign)=>computer===mainKey?{status:503}:read(setupId,computer,sign);
+    leases.change=(body,asked,...rest)=>asked.computer===mainKey?{status:503}:change(body,asked,...rest);
+
+    // Its lease lapses and the always-on sandbox takes main, as any computer would.
+    await guest.stop();
+    pair.skew.ms=29000;
+    write(path.join(guest.home,'run','test-setup-clock.json'),JSON.stringify({offset:29000}));
+    write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
+    await guest.start();
+    await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
+    await until(()=>heartbeats.accepted?.isMain===true,'the sandbox tells its broker it is main',30000,200);
+
+    // Its plan is revoked: stopped as main, and kept for main.
+    assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
+    await until(()=>heartbeats.answer?.paid===false,'the broker says the plan ended',90000,200);
+    provider=followProvider(pair);
+    await until(()=>machine.state==='archived'&&!guest.running(),'the sandbox was stopped',90000,300);
+    assert.equal(rentalRow(key).is_main,1);
+
+    // The Mac calls its account. It last read the lease as its own minutes ago; that's no word
+    // on who is main now, so the sandbox stays kept for main.
+    const listed=await main.ask('GET','kuvo/account/subscriptions');
+    assert.equal(listed.status,200,listed.text);
+    assert.equal(lease().holder,key);
+    assert.equal(rentalRow(key).is_main,1,'still kept for main');
+  } finally { await provider?.stop(); await pair.cleanup(); await broker.close(); }
+});
+
 test('a sandbox that gave main back to the Mac takes it again when a scheduled run wakes it while the Mac is away, and the run’s Work Queue write lands at once', {timeout:600000}, async () => {
   const bot='bot_wakemain01', lead='ses_wakeMain';
   const note='Look at the overnight build';
