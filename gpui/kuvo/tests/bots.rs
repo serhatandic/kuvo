@@ -1297,6 +1297,35 @@ mod live {
         cx.run_until_parked();
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
         assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
+        assert!(shown(cx, "bot-job-line"));
+        let draft = page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned());
+        assert!(shown(cx, "bot-edit-error"), "No save warning after reconnect. Description now reads {draft:?}");
+    }
+
+    #[gpui::test]
+    fn a_queued_profile_field_survives_an_online_list_refresh(cx: &mut TestAppContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        page.update(cx, |page, cx| {
+            page.name_field().update(cx, |field, cx| field.set_text("Docs Two", cx));
+            page.job_fields().0.update(cx, |field, cx| field.set_text("Draft notes", cx));
+            page.save_editor(cx);
+            let mut said = BoxClient::new(local.clone()).bots_said().unwrap();
+            let docs = said.elsewhere.iter_mut().find(|bot| bot.id == "bot_docs").unwrap();
+            assert!(!docs.away && !docs.updating);
+            docs.name = Some("Docs Two".into());
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "bot-job-line"));
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"),
+            vec![json!({"name":"Docs Two"}), json!({"jobLine":"Draft notes"})]);
     }
 
     #[gpui::test]
