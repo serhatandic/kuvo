@@ -211,6 +211,7 @@ plugins.search
 programs
 projects
 projects.folders
+projects.remote
 projects.remove
 projects.remove.remote
 providers.models

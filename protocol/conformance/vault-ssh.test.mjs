@@ -278,3 +278,75 @@ test("Codex's native thread config names its own SSH socket", { skip: !unix, tim
     await codex.close();
   }
 });
+
+// A project the person asks for on this computer is cloned over ssh by the box's own git. With no
+// agent of its own here (a sandbox, say), it signs through the Vault: with a key every bot may use
+// as its own, never one kept for one bot, and its socket is gone once the clone ends.
+test("the box's own clone signs over ssh with a key every bot may use, never one kept for one bot", { skip: !unix, timeout: 60000 }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault clone");
+  const beside = path.dirname(box.home);
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: box.env, encoding: "utf8" }).trim();
+  // The repository the address names, served by the ssh stand-in below.
+  const source = path.join(beside, "source");
+  fs.mkdirSync(source);
+  git(source, "-c", "init.defaultBranch=main", "init", "-q");
+  fs.writeFileSync(path.join(source, "a.txt"), "a");
+  git(source, "add", ".");
+  git(source, "commit", "-qm", "first");
+  const bare = path.join(beside, "app.git");
+  git(beside, "clone", "-q", "--bare", source, bare);
+  const head = git(bare, "rev-parse", "HEAD");
+
+  const proc = box.start();
+  const ask = box.connect(await proc.ready());
+  const key = async name => {
+    const made = await ask("POST", vault + "/items", { kind: "key", name, generate: "ed25519" }, app);
+    assert.equal(made.status, 200, made.text);
+    return made.json.item;
+  };
+  const shared = await key("Every bot's key");
+  const grants = (await ask("GET", vault, undefined, app)).json.grants;
+  if (!grants.some(grant => grant.item === shared.id && grant.who?.bots === true && grant.how === "own")) {
+    assert.equal((await ask("POST", vault + "/grants", { item: shared.id, who: { bots: true }, how: "own" }, app)).status, 200);
+  }
+  const kept = await key("One bot's key");
+  assert.equal((await ask("POST", vault + "/grants", { item: kept.id, who: { bots: true }, how: null }, app)).status, 200);
+  assert.equal((await ask("POST", vault + "/grants", { item: kept.id, who: { bot: "bot_onlythisone" }, how: "own" }, app)).status, 200);
+
+  // ssh as git runs it (`ssh.variant` simple: the host, then the command): it signs with each key
+  // through the socket it was given, then serves the repository.
+  const report = path.join(beside, "ssh-report.json");
+  const sharedFile = path.join(beside, "shared.pub"), keptFile = path.join(beside, "kept.pub");
+  const message = path.join(beside, "message");
+  write(sharedFile, shared.sshPublicKey + "\n");
+  write(keptFile, kept.sshPublicKey + "\n");
+  write(message, "A synthetic signing fixture");
+  const ssh = path.join(beside, "ssh.mjs");
+  write(ssh, `
+import fs from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+const signs = file => { try { fs.rmSync(${JSON.stringify(message)} + ".sig", { force: true });
+  execFileSync("ssh-keygen", ["-Y","sign","-q","-f",file,"-n","file",${JSON.stringify(message)}], { stdio: "ignore", timeout: 8000 }); return true; } catch { return false; } };
+const [host, command] = process.argv.slice(2);
+fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ host, command, socket: process.env.SSH_AUTH_SOCK ?? null,
+  shared: signs(${JSON.stringify(sharedFile)}), kept: signs(${JSON.stringify(keptFile)}) }));
+process.exit(spawnSync("git", ["upload-pack", ${JSON.stringify(bare)}], { stdio: "inherit" }).status ?? 1);
+`);
+  fs.appendFileSync(box.env.GIT_CONFIG_GLOBAL, `[core]\n\tsshCommand = '${process.execPath}' '${ssh}'\n[ssh]\n\tvariant = simple\n`);
+
+  const folder = path.join(beside, "projects", "app");
+  const made = await ask("POST", "kuvo/projects/new", { name: "app", folder, clone: "git@example.invalid:team/app.git" }, app);
+  assert.equal(made.status, 201, made.text);
+  assert.equal(made.json.project.directory, folder);
+  assert.equal(git(folder, "rev-parse", "HEAD"), head);
+  const said = readJSON(report);
+  assert.equal(said.host, "git@example.invalid");
+  assert.ok(said.socket && path.isAbsolute(said.socket));
+  assert.equal(said.shared, true, "a key every bot may use signs");
+  assert.equal(said.kept, false, "a key kept for one bot doesn't");
+  assert.equal(fs.existsSync(said.socket), false, "the clone's socket is gone once it ended");
+  const activity = await ask("GET", vault + "/activity", undefined, app);
+  assert.ok(activity.json.entries.some(entry => entry.what === "used" && entry.program === "ssh" && entry.item === shared.id
+    && entry.holder?.startsWith("clone-")), "the signature is recorded as the clone's");
+});
