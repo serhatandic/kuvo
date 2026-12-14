@@ -33,7 +33,9 @@ fn standing() -> serde_json::Map<String, Value> {
         "error": error(),
         "env": {"object": {"found": {"list": "string"}, "copied": "bool", "asked": "bool", "shown": maybe(shown())}},
         "changes": maybe(json!({"object": {"commits": "number", "files": "number"}})),
-        "shown": shown(),
+        // Null when there's nothing to say: ready with nothing changed there, or with its changes
+        // brought back already.
+        "shown": maybe(shown()),
     });
     fields.as_object().cloned().unwrap_or_default()
 }
