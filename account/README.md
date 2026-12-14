@@ -599,7 +599,7 @@ unless it says root):
 10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
     /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
     Run the isolation checks above from a terminal on it (`sudo -iu kuvo` from boat's shell).
-11. **Idle-stop**: close its terminals and conversations. 15 minutes (and up to two more) later
+11. **Idle-stop**: close its terminals and conversations. An hour (and up to two minutes more) later
     boat shows it `archived`; Computers still lists it, not Offline.
 12. **Wake on open**: open a conversation on it or send it a message. It shows "Starting…" and
     answers within about 30 seconds; the message arrives once.
@@ -626,7 +626,8 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarnin
 
 A subscription also says `granted` (an admin's grant: no renewal charge, no Cancel or Change), and
 with rentals on its sandbox says `exportUntil` (ISO), until when an ended plan's data can be
-exported, or null.
+exported, or null. While its erase is held because it's still its owner's main computer, the sandbox
+also says `erasesAt` (ms), when it's erased anyway; null otherwise.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
@@ -651,10 +652,26 @@ bearer authenticates the claim). A rental of this account and that setup whose p
 stopped and can't take main back, so it's erased at its window's end with no hold, or at the next
 minute if its hold has started. It never changes a live rental, even asleep, or another setup's;
 after a resubscribe only the rental's own signed heartbeat says it's main again. A malformed value
-is ignored. Its reply says,
+is ignored. A computer sends it only on the relay's word (the holder of a lease that hasn't lapsed),
+never from its own records, as one back from away may still take itself for main.
+
+`POST .../wake` with `{"handover": true}` starts a rental whose plan has ended only to hand main
+over: one of the owner's computers asks when it can't take main back because this rental took it
+while it was away and stopped since (only the rental has what it wrote as main). It's started only
+while its last heartbeat said it's main and it's still kept (its export window, or its erase held),
+never after a chargeback or an asked-for erase; one start at a time (asked again meanwhile, nothing
+more), at most one every 30 minutes (429), each for at most 10 minutes, and it's stopped at the next
+minute once its own heartbeat says it's main no more (a computer's header naming the new main
+doesn't stop it sooner: it runs on until it has heard that one took over). It may do no work, export waits for it to stop again
+and nothing about resubscribing changes. Without the field, or once it's no longer main, an ended
+rental's wake answers 409 as before.
+
+The heartbeat's reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
-drains). A box that doesn't read it keeps its own 15 minutes. The export answer
+drains). A box told nothing waits an hour (a release before beta.66, 15 minutes). It also says `endsAt` (ms) while a
+paid plan won't renew (a scheduled cancel): when its period ends, so that a rental that's its
+owner's main computer hands main back while it still runs; null otherwise. The export answer
 gives short-lived provider chunk links to the owner during the data window only; the service never
 downloads or keeps the files, and the owning computer checks each chunk's length and SHA-256.
 If a create can't be confirmed before its claim expires, the broker stops retrying rather than

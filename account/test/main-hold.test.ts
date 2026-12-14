@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
 import { mainComputerHeldMail } from "../src/mail.ts";
-import { EXPORT_WINDOW, MAIN_HOLD } from "../src/rentals.ts";
+import { EXPORT_WINDOW, HANDOVER_AGAIN, HANDOVER_WAKE, MAIN_HOLD } from "../src/rentals.ts";
 import { boat, buy, call, clock, creem, DAY, db, deliver, mail, MINUTE, minuteJob, overview, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
@@ -74,6 +74,8 @@ it("still main at the window's end: kept and the owner mailed once; erased once 
   assert.equal(machineKept(r.machineId), true);
   assert.deepEqual(r.state(), { phase: "export", is_main: 1, erase_held_at: windowEnd + MINUTE, erase_hold_mailed: 1, deleted_at: null });
   assert.equal(holdMails("main@example.com", "starter", erasesAt), 1);
+  const sandboxShown = async () => (await r.accountCall()).json.subscriptions.find((s: { id: string }) => s.id === r.subscriptionId).sandbox;
+  assert.equal((await sandboxShown()).erasesAt, erasesAt, "the owner's own record says when it's erased anyway");
   assert.deepEqual((await overview()).mainHolds, [{
     sandboxId: r.sandboxId, accountId: r.accountId, provider: "boat",
     heldSince: new Date(windowEnd + MINUTE).toISOString(), erasesAt: new Date(erasesAt).toISOString(), mailed: true,
@@ -97,6 +99,7 @@ it("still main at the window's end: kept and the owner mailed once; erased once 
   // The owner opens Kuvo on their Mac, which takes main and says so: the next minute erases it.
   assert.equal((await r.accountCall(MAC)).status, 200);
   assert.deepEqual((await overview()).mainHolds, []);
+  assert.equal((await sandboxShown()).erasesAt, null, "no longer held");
   await minuteJob();
   assert.equal(machineKept(r.machineId), false);
   assert.equal(r.state().phase, "deleted");
@@ -225,4 +228,77 @@ it("being main is only taken from a heartbeat that signs it", async () => {
   assert.equal(r.state().is_main, 1);
   await r.beat(false);
   assert.equal(r.state().is_main, 0);
+});
+
+it("a plan that won't renew tells its rental when it ends, so a main sandbox can hand main back while it still runs", async () => {
+  const r = await rental("ends@example.com");
+  const periodEnd = () => db().get<{ period_end: number }>("SELECT period_end FROM subscriptions WHERE id = ?", r.subscriptionId)!.period_end;
+  const endsAt = async () => { const answer = await r.send(true); assert.equal(answer.status, 200, answer.text); return answer.json.endsAt; };
+  assert.equal(await endsAt(), null, "a plan that renews says no end");
+  const cancelled = await call("POST", `/v1/subscriptions/${r.subscriptionId}/cancel`, { token: r.token });
+  assert.equal(cancelled.status, 200, cancelled.text);
+  assert.equal(await endsAt(), periodEnd());
+  // Ended: nothing more to hand back before.
+  await r.end();
+  assert.equal(await endsAt(), null);
+});
+
+it("ended while main: started only to hand main over, one start at a time and at most one per half hour, stopped once it's main no more or its time is up", async () => {
+  const r = await rental("handover@example.com");
+  // (Joined its setup, as only a joined one can be main.)
+  db().run("UPDATE rentals SET joined_at = ? WHERE sandbox_id = ?", clock.now(), r.sandboxId);
+  await r.beat(true);
+  await r.end();
+  const machine = () => boat().machines.get(r.machineId)!;
+  const handover = () => db().get<{ handover_until: number | null }>("SELECT handover_until FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.handover_until;
+  const wake = (body?: object) => call("POST", `/v1/rentals/${r.sandboxId}/wake`, { token: r.token, body });
+  assert.equal(machine().state, "archived");
+
+  // A wake as for work, or one another account asks for, starts nothing once the plan has ended.
+  assert.equal((await wake()).status, 409);
+  assert.equal((await wake({ handover: false })).status, 409);
+  const other = await signIn("someone-else@example.com");
+  assert.equal((await call("POST", `/v1/rentals/${r.sandboxId}/wake`, { token: other, body: { handover: true } })).status, 404);
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+
+  // Asked to hand main over: started, for that only. Asked again meanwhile, nothing more; the
+  // minute keeps it running; export waits for it to stop again.
+  const asked = clock.now();
+  assert.equal((await wake({ handover: true })).status, 202);
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  assert.equal(handover(), asked + HANDOVER_WAKE);
+  assert.equal((await wake({ handover: true })).status, 202);
+  assert.equal(handover(), asked + HANDOVER_WAKE, "one start at a time");
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  assert.notEqual((await call("GET", `/v1/rentals/${r.sandboxId}/export`, { token: r.token })).status, 200);
+  assert.equal(r.state().phase, "export");
+
+  // Its time is up without handing main over: stopped, still main and kept.
+  clock.at = asked + HANDOVER_WAKE;
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+  assert.equal(handover(), null);
+  assert.equal(r.state().is_main, 1);
+
+  // Not again within half an hour of the last ask; then again. The Mac it hands main to says it's
+  // main first: it still runs until it says so itself. Then it's stopped at the next minute, and
+  // never started for it again.
+  assert.equal((await wake({ handover: true })).status, 429);
+  clock.at = asked + HANDOVER_AGAIN;
+  assert.equal((await wake({ handover: true })).status, 202);
+  await minuteJob();
+  assert.equal(machine().state, "ready");
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 0);
+  await minuteJob();
+  assert.equal(machine().state, "ready", "runs until it says it's main no more");
+  await r.beat(false);
+  assert.equal(handover(), null);
+  await minuteJob();
+  assert.equal(machine().state, "archived");
+  clock.advance(HANDOVER_AGAIN);
+  assert.equal((await wake({ handover: true })).status, 409);
 });

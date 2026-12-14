@@ -762,7 +762,7 @@ impl View {
                     computer: peer.computer(),
                     standing: self.copy_standing(peer.key, copy.seen, now),
                     here: false,
-                    rental: self.advertises(&peer.key, "rental.guest"),
+                    rental: self.wakes_by_itself(&peer.key),
                 },
             ))
         })

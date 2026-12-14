@@ -160,6 +160,8 @@ impl PreparedSetup {
             inbox: tx,
             views: view_rx,
             rosters: roster_rx,
+            main_lapsed_elsewhere: Default::default(),
+            lease_holder: Default::default(),
             ssh_routes,
             activity: activity.clone(),
             files: files.clone(),

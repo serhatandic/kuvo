@@ -2,13 +2,16 @@
 //! A stopped or unpaid guest must not start a new effect, even through an internal caller.
 use std::{sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
-const IDLE: Duration = Duration::from_secs(15 * 60);
+/// How long a guest stays idle before it drains, when its broker doesn't say (an older one).
+pub const IDLE: Duration = Duration::from_secs(60 * 60);
 const MAX_LEASE: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked { Sleeping, Unpaid }
 
 struct State {
+    /// How long it stays idle before it drains, as its broker last said; none: it never drains.
+    idle: Option<Duration>,
     active: usize,
     last: Instant,
     until: Instant,
@@ -39,7 +42,7 @@ impl Drop for Permit {
 impl Gate {
     pub fn new() -> Self {
         let now = Instant::now();
-        Self(Arc::new(Mutex::new(State { active: 0, last: now, until: now, drained: false, demand: 0, wake: stamp(0) })))
+        Self(Arc::new(Mutex::new(State { idle: Some(IDLE), active: 0, last: now, until: now, drained: false, demand: 0, wake: stamp(0) })))
     }
 
     /// Only a paid broker answer grants a bounded lease; a new broker demand reopens a drain.
@@ -54,6 +57,10 @@ impl Gate {
         state.demand = state.demand.max(demand);
         state.until = now + remaining.min(MAX_LEASE);
     }
+
+    /// The idle time its broker gives (`None`: it never drains while it has one like that).
+    pub fn set_idle(&self, idle: Option<Duration>) { self.0.lock().unwrap().idle = idle; }
+    pub fn idle(&self) -> Option<Duration> { self.0.lock().unwrap().idle }
 
     pub fn revoke(&self) { self.0.lock().unwrap().until = Instant::now(); }
     pub fn demand_generation(&self) -> u64 { self.0.lock().unwrap().demand }
@@ -86,21 +93,22 @@ impl Gate {
     /// Admission and the barrier transition share a lock, so an admitted operation cannot start
     /// concurrently with a successful drain. Check asynchronous activity before calling this.
     pub fn drain(&self, busy: bool) -> bool {
-        self.drain_at(busy, Instant::now(), IDLE)
+        let idle = self.idle();
+        self.drain_at(busy, Instant::now(), idle)
     }
     #[cfg(debug_assertions)]
     pub fn fixture_drain(&self, busy: bool, idle: Duration) -> bool {
-        self.drain_at(busy, Instant::now(), idle)
+        self.drain_at(busy, Instant::now(), Some(idle))
     }
 
-    fn drain_at(&self, busy: bool, now: Instant, idle: Duration) -> bool {
+    fn drain_at(&self, busy: bool, now: Instant, idle: Option<Duration>) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.until <= now { return false; }
         if busy || state.active != 0 {
             state.last = now;
             return false;
         }
-        if now.saturating_duration_since(state.last) >= idle { state.drained = true; }
+        if idle.is_some_and(|idle| now.saturating_duration_since(state.last) >= idle) { state.drained = true; }
         state.drained
     }
 }
@@ -163,11 +171,13 @@ mod tests {
         gate.authorize(MAX_LEASE, 1);
         let lease = gate.enter(true).unwrap();
         let now = Instant::now();
-        assert!(!gate.drain_at(false, now + IDLE, IDLE));
+        // (An idle time well inside the lease: the fence, not the lease, is what's tested.)
+        let idle = Duration::from_secs(15 * 60);
+        assert!(!gate.drain_at(false, now + idle, Some(idle)));
         drop(lease);
-        assert!(!gate.drain_at(true, now + IDLE, IDLE));
-        assert!(!gate.drain_at(false, now + IDLE * 2 - Duration::from_secs(1), IDLE));
-        assert!(gate.drain_at(false, now + IDLE * 2, IDLE));
+        assert!(!gate.drain_at(true, now + idle, Some(idle)));
+        assert!(!gate.drain_at(false, now + idle * 2 - Duration::from_secs(1), Some(idle)));
+        assert!(gate.drain_at(false, now + idle * 2, Some(idle)));
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
         gate.authorize(MAX_LEASE, 1);
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
@@ -175,5 +185,23 @@ mod tests {
         assert!(gate.enter(true).is_ok());
         gate.revoke();
         assert_eq!(gate.blocked(), Some(Blocked::Unpaid));
+    }
+
+    #[test]
+    fn the_idle_time_is_the_brokers() {
+        // Its own drain reads the time last given: a minute, then never, then the default.
+        let gate = Gate::new();
+        gate.authorize(MAX_LEASE, 1);
+        assert_eq!(gate.idle(), Some(IDLE));
+        let minute = Duration::from_secs(60);
+        gate.set_idle(Some(minute));
+        let now = Instant::now();
+        assert!(!gate.drain_at(false, now + minute - Duration::from_secs(1), gate.idle()));
+        gate.set_idle(None);
+        assert!(!gate.drain_at(false, now + MAX_LEASE - minute, gate.idle()), "never drains");
+        assert_eq!(gate.blocked(), None);
+        gate.set_idle(Some(minute));
+        assert!(gate.drain_at(false, now + minute, gate.idle()));
+        assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
     }
 }

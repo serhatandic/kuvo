@@ -146,6 +146,10 @@ pub struct RentalHeartbeat {
     pub drained: bool,
     pub joined: bool,
     pub demand_revision: u64,
+    /// Whether it's its setup's main computer, signed last when said (a box from before it
+    /// says nothing, and its proof ends with `demand_revision`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
 }
 
 impl RentalHeartbeat {
@@ -158,10 +162,14 @@ impl RentalHeartbeat {
         // ordinary compact JSON of these ordered fields. No secret is included in the body.
         let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let mut hmac = Hmac::<Sha256>::new_from_slice(hex(secret.as_bytes()).as_bytes()).ok()?;
-        let message = serde_json::to_vec(&serde_json::json!([
+        let mut signed = serde_json::json!([
             "rental-heartbeat-v1", rental, self.nonce, self.at, self.revision,
             self.deadline, self.drained, self.joined, self.demand_revision,
-        ])).ok()?;
+        ]);
+        if let (Some(main), Some(fields)) = (self.is_main, signed.as_array_mut()) {
+            fields.push(main.into());
+        }
+        let message = serde_json::to_vec(&signed).ok()?;
         hmac.update(&message);
         Some(hex(&hmac.finalize().into_bytes()))
     }

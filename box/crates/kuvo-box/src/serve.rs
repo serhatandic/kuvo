@@ -266,8 +266,8 @@ pub async fn run(
     peers.attach_moves(engine.clone(), owners.clone()).await?;
     // Work for leads on your other computers: taken once this box's work is there (below).
     let elsewhere = kuvo_work::work::elsewhere::Elsewhere::new();
-    let work_calls = match peers.attach_work(Arc::new(elsewhere.clone())).await {
-        Ok(calls) => Some(calls),
+    let work_calls = match peers.attach_work_later(Arc::new(elsewhere.clone())) {
+        Ok((calls, ready)) => Some((calls.with_rentals(owners.clone()), ready)),
         Err(error) if error.kind() == std::io::ErrorKind::NotConnected => None,
         Err(error) => return Err(error.into()),
     };
@@ -1003,7 +1003,15 @@ pub async fn run(
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
-    let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
+    // (Told to your other computers only now that it takes their calls.)
+    let work_rows = match work_calls {
+        Some((calls, ready)) => {
+            let rows = elsewhere.serve(work.clone(), calls);
+            ready.announce().await?;
+            Some(rows)
+        }
+        None => None,
+    };
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone(), Some({
         let engine = engine.clone();
         kuvo_services::usage::settings::CapFacts {
@@ -1235,6 +1243,9 @@ pub async fn run(
     }, {
         let setup = setup.handle();
         move || setup.queue_setup().map(|scope| scope.epoch)
+    }, {
+        let setup = setup.handle();
+        move || setup.lease_holder()
     })?;
     account_plans::register(&mut routes, &account_plans);
     account_plans.follow_rental_enrollment(setup_routes.clone());
@@ -1245,7 +1256,20 @@ pub async fn run(
                 account_computers_told.send_modify(|told| *told = told.wrapping_add(1));
             }
         });
-        Some(std::sync::Arc::new(move || account_plans.rentals()))
+        let mut plans_changed = account_plans.subscribe();
+        let read: kuvo_peers::routes::RentalRead = std::sync::Arc::new(move || account_plans.rentals());
+        // The lists say a rented computer is on standby only while its plan is live (#5625).
+        let (plans_read, plans_peers) = (read.clone(), peers.clone());
+        tokio::spawn(async move {
+            loop {
+                if let Some(rows) = plans_read() { plans_peers.rental_plans(rental::plans(&rows)).await; }
+                tokio::select! {
+                    changed = plans_changed.changed() => if changed.is_err() { break },
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {},
+                }
+            }
+        });
+        Some(read)
     } else { None };
     kuvo_peers::routes::register(
         &mut routes,

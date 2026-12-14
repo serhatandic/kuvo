@@ -81,6 +81,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents get the Work Queue in shorter pages and can open any item for details.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
+- A session started on a sleeping sandbox, or a chat or bot moved there, wakes it and goes once it's ready, instead of failing as away or waiting a minute to try again. A message to a conversation started on a computer that had just woken is no longer refused as if its model were gone.
+- A new sandbox comes with Python, CMake, Clang, ripgrep, SQLite, tmux and the libraries for building Kuvo's Linux app already installed. Plans state disk sizes as the machines really have them: Starter 50 GB, Pro 50 GB, Max 110 GB.
+- A paused or ended sandbox shows as away in the sidebar, instead of as ready to wake.
+- A sandbox waits as long idle before it sleeps as its plan says; before, it was always fifteen minutes.
+- A sandbox from Kuvo can be your main computer, so the Work Queue and your account keep working while your other computers sleep. When its plan ends, it hands the main role to one of your own computers as soon as one is on; a plan you cancelled hands it over in the last half hour, while the sandbox still runs, and if a plan ends suddenly, the sandbox is started once, only to hand it over, when one of your computers comes back.
 - When one computer prepares an update, your other computers check for it right away.
 - A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
 - Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.

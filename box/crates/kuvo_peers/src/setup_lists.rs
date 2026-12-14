@@ -61,6 +61,11 @@ pub struct Archives {
     pub groups: Vec<ArchiveGroup>,
 }
 
+/// The rented computers this box's account knows of, by key, and whether each one's plan is live
+/// (ready or running: on standby it wakes by itself), as the account service last said. Known
+/// only on the computer that holds the account; elsewhere a rental is known by what it says.
+pub type RentalPlans = BTreeMap<ComputerKey, bool>;
+
 #[derive(Clone, Debug)]
 pub struct RemoteArchives {
     pub computer: Computer,
@@ -161,6 +166,7 @@ enum Change {
     FollowAsks(kuvo_agents::session_runs::NoticeRequests, oneshot::Sender<()>),
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
+    RentalPlans(Arc<RentalPlans>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
     TransferWorker,
@@ -169,6 +175,18 @@ enum Change {
     ConversationSearch,
     SetupRosters(watch::Receiver<Option<Arc<Roster>>>),
     ReachAgain(ComputerKey, oneshot::Sender<bool>),
+}
+
+/// Tells the other computers that this one takes their calls (see `attach_work_later`).
+pub struct WorkReady(mpsc::Sender<Change>);
+
+impl WorkReady {
+    pub async fn announce(self) -> io::Result<()> {
+        self.0
+            .send(Change::WorkCalls)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Peer resident stopped"))
+    }
 }
 
 /// Asks the resident to reach a computer that's away again (Connect).
@@ -332,6 +350,18 @@ impl ResidentPeers {
         &mut self,
         work: Arc<dyn crate::calls::RemoteWork>,
     ) -> io::Result<remote_work::WorkHandle> {
+        let (handle, ready) = self.attach_work_later(work)?;
+        ready.announce().await?;
+        Ok(handle)
+    }
+
+    /// Enable remote work on this resident's relay, told to the other computers only by the
+    /// returned `WorkReady` once `work` takes calls: told before, a call that came at once (to a
+    /// computer just woken for it) would be put off as it starts, and tried again only later.
+    pub fn attach_work_later(
+        &mut self,
+        work: Arc<dyn crate::calls::RemoteWork>,
+    ) -> io::Result<(remote_work::WorkHandle, WorkReady)> {
         if self.work_task.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -346,11 +376,7 @@ impl ResidentPeers {
         })?;
         let (handle, task) = remote_work::start(self.reader(), relay, work)?;
         self.work_task = Some(task);
-        self.changes
-            .send(Change::WorkCalls)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Peer resident stopped"))?;
-        Ok(handle)
+        Ok((handle, WorkReady(self.changes.clone())))
     }
 
     pub fn reach_again(&self) -> ReachAgain {
@@ -458,6 +484,11 @@ impl ResidentPeers {
 
     pub async fn archives(&self, copy: Archives) {
         let _ = self.changes.send(Change::Archives(Arc::new(copy))).await;
+    }
+
+    /// The rented computers' plans as this box's account last said them (`RentalPlans`).
+    pub async fn rental_plans(&self, plans: RentalPlans) {
+        let _ = self.changes.send(Change::RentalPlans(Arc::new(plans))).await;
     }
 
     /// Read the latest durable notices on the resident's own task, so a delayed refresh
@@ -592,6 +623,7 @@ impl Resident {
             lists,
             notice_copies,
             local_archives: None,
+            rental_plans: None,
             archive_copies,
             activities,
             announced: Arc::new(read_announced(&run)),
@@ -759,6 +791,14 @@ impl Resident {
                     Some(Change::Archives(archives)) => {
                         if self.view.local_archives.as_deref() != Some(&archives) {
                             self.view.local_archives = Some(archives);
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                        }
+                    },
+                    Some(Change::RentalPlans(plans)) => {
+                        if self.view.rental_plans.as_deref() != Some(&plans) {
+                            self.view.rental_plans = Some(plans);
                             if let Some(publisher) = &mut publisher {
                                 publisher.request(self.view.clone(), clock(), Refresh::None);
                             }

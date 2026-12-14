@@ -86,6 +86,15 @@ pub struct SetupHandle {
     pub(crate) views: watch::Receiver<View>,
     pub(crate) ssh_routes: watch::Sender<Option<std::sync::Weak<crate::ssh::Adding>>>,
     rosters: watch::Receiver<Option<Arc<Roster>>>,
+    /// Set while this computer still takes itself for main, but the relay's lease is held by
+    /// another computer whose lease has lapsed: that one took main while this one was away and has
+    /// stopped since. Only it has what it wrote as main, so this one can't take main back until it
+    /// runs again to hand main over.
+    pub(crate) main_lapsed_elsewhere: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// The relay's lease as last read here, naming its holder while that reading is still fresh:
+    /// the computer that's main now, on the relay's word rather than this computer's own records.
+    /// Cleared when a read fails.
+    pub(crate) lease_holder: Arc<std::sync::Mutex<Option<crate::lease::Reading>>>,
     activity: activity::Sender,
     pub(crate) files: Files,
     /// COMPAT(2027-03-11): A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
@@ -338,6 +347,25 @@ impl SetupHandle {
     /// This computer's own secret, where it has one.
     pub fn own_secret(&self) -> Option<[u8; 32]> {
         self.views.borrow().secret
+    }
+
+    /// The computer that took main while this one was away and has stopped since, holding a lapsed
+    /// lease this one can't take over (see `main_lapsed_elsewhere`).
+    pub fn main_lapsed_elsewhere(&self) -> Option<[u8; 32]> {
+        *self.main_lapsed_elsewhere.lock().unwrap()
+    }
+
+    /// The main computer on the relay's word: the holder of its lease, from a reading still fresh
+    /// (none while it's lapsed, the last read failed, or it's too old to say who is main now).
+    pub fn lease_holder(&self) -> Option<[u8; 32]> {
+        self.lease_holder.lock().unwrap().as_ref()
+            .and_then(crate::lease::Reading::holder)
+            .and_then(kuvo_wire::keys::decode_exact::<32>)
+    }
+
+    /// Whether this computer is the setup's main computer now.
+    pub fn main_here(&self) -> bool {
+        self.views.borrow().manage.setup.as_ref().is_some_and(|facts| facts.main_here)
     }
 
     pub fn ownership_state(&self) -> kuvo_peers::ownership::SetupState {

@@ -463,10 +463,12 @@ pub(crate) fn register_start(
                 let entry = view.announced.get(&key);
                 let shown = plain_name(&peer.name);
                 let name = if !shown.is_empty() { &shown } else if peer.kind == crate::session::ComputerKind::Mac { "Mac" } else { "Machine" };
+                // (A rented computer on standby isn't away: a move there wakes it first.)
+                let standby = mover.sleeping_rental(&key);
                 let why = if let Some(project)=&project {Some((project.words(),project.note()))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
                     else if let Some(odd)=&folder_refusal {Some((odd.why(&what),odd.note()))}
-                    else if starting_moves(&view, &key, accepted, lane) {
+                    else if starting_moves(&view, &key, accepted, lane) && !standby {
                         if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                             Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
                         } else {
@@ -477,7 +479,7 @@ pub(crate) fn register_start(
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
                     } else if !sides.is_empty() && !view.advertises(&peer.key, super::SIDE_CHATS_MOVE) {
                         Some((super::driver::sides_need_update(name, &what), "Needs a newer Kuvo Code"))
-                    } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
+                    } else if !standby && view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                         Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
                     } else if let (Some(members),Some(port))=(group_members.as_ref(),mover.groups()) && !super::driver::group_bots_can_go(&view,peer,members,port) {Some((super::driver::group_bots_refusal(&what,name),"Its bots don’t all live there"))} else { None };
                 if let Some((why, note)) = why {

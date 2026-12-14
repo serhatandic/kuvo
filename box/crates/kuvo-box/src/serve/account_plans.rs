@@ -171,6 +171,9 @@ struct KnownAccount {
     rows: Option<Vec<Rental>>,
 }
 
+/// How long before a sandbox holding a lapsed main is asked again to wake and hand main over.
+const HANDOVER_ASKED_AGAIN: Duration = Duration::from_secs(120);
+
 #[derive(Clone)]
 pub struct Account {
     peers: Reader,
@@ -180,6 +183,8 @@ pub struct Account {
     home: PathBuf,
     setup: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     epoch: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    // The main computer on the relay's word (its lease's holder, while it hasn't lapsed).
+    lease_holder: Arc<dyn Fn() -> Option<ComputerKey> + Send + Sync>,
     // Serializes sign-in and sign-out with purchases and avoids making a purchase with a
     // credential that's being replaced. Only account operations acquire it.
     gate: Arc<Mutex<()>>,
@@ -243,6 +248,7 @@ impl Account {
         relay: Option<RelayHandle>,
         setup: impl Fn() -> Option<String> + Send + Sync + 'static,
         epoch: impl Fn() -> Option<u64> + Send + Sync + 'static,
+        lease_holder: impl Fn() -> Option<ComputerKey> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let endpoint = endpoint(
             !cfg!(debug_assertions),
@@ -273,6 +279,7 @@ impl Account {
             home: home.to_owned(),
             setup: Arc::new(setup),
             epoch: Arc::new(epoch),
+            lease_holder: Arc::new(lease_holder),
             gate: Default::default(),
             cache: Default::default(),
             changed,
@@ -333,6 +340,17 @@ impl Account {
             .chain(roster.here)
             .filter(eligible)
             .min()
+    }
+
+    /// Which computer holds the setup's main now, as its roster shows it, told on each signed-in
+    /// account call (`Kuvo-Main-Computer: <setup> <computer key>`): once main has moved off a
+    /// rented computer whose plan ended, the service no longer keeps it for being main.
+    /// Only on the relay's word: a computer back from away may still take itself for main, while
+    /// a sandbox took main meanwhile and stopped; naming the wrong one would let that sandbox, and
+    /// all it wrote as main, be erased.
+    fn main_computer(&self, scope: &Option<String>) -> Option<(&'static str, String)> {
+        let main = (self.lease_holder)()?;
+        Some(("kuvo-main-computer", format!("{} {}", scope.as_deref()?, encode(&main))))
     }
 
     fn session_path(&self, scope: &Option<String>) -> PathBuf {
@@ -1067,6 +1085,9 @@ impl Account {
         // this account (on sale to it even while sales are paused).
         if (!public || path == "availability") && let Some(session) = &session {
             request = request.bearer_auth(&session.token);
+            if let Some((name, value)) = self.main_computer(&scope) {
+                request = request.header(name, value);
+            }
             if path == "me" && let Some(id) = &scope && let Some(key) = self.peers.view().roster.here {
                 request = request.header("kuvo-account-holder", format!("{id} {}", holder_hint(id, &key)));
             }
@@ -1232,7 +1253,8 @@ impl Account {
         if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope { return None; }
         let session: Session = serde_json::from_slice(&std::fs::read(self.session_path(&scope)).ok()?).ok()?;
         let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}{tail}")).ok()?;
-        let request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
+        let mut request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
+        if let Some((name, value)) = self.main_computer(&scope) { request = request.header(name, value); }
         let mut response = request.bearer_auth(&session.token).send().await.ok()?.error_for_status().ok()?;
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         let mut bytes = Vec::new();
@@ -1260,11 +1282,24 @@ impl Account {
             let mut timer = tokio::time::interval(Duration::from_secs(5));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut last_full: Option<Instant> = None;
+            let mut handover_asked: Option<Instant> = None;
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
                 let scoped = Some(scope.clone());
                 if account.owner() != account.peers.view().roster.here || !account.session_path(&scoped).is_file() { continue; }
+                // A sandbox took main while this computer was away and has stopped since (asleep, or
+                // its plan ended): only it has what it wrote as main, so it's woken to hand main over.
+                // (The service wakes an ended one only for that, while it's still kept.)
+                if let Some(holder) = setup.main_lapsed_elsewhere()
+                    && handover_asked.is_none_or(|at| at.elapsed() >= HANDOVER_ASKED_AGAIN)
+                    && let Some(rental) = account.known_rentals().into_iter().flatten().find(|rental| {
+                        matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if *key == encode(&holder))
+                    })
+                {
+                    handover_asked = Some(Instant::now());
+                    let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
+                }
                 let mut enrolled = account.enrolled(&scoped);
                 if enrolled.holds.is_empty() { continue; }
                 // Often only while a rented computer is on its way in (just rented, or getting

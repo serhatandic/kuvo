@@ -31,6 +31,8 @@ pub struct View {
     pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
     pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
     pub(super) local_archives: Option<Arc<Archives>>,
+    /// The rented computers' plans, where this box holds the account (`RentalPlans`).
+    pub(crate) rental_plans: Option<Arc<super::RentalPlans>>,
     pub(super) archive_copies: BTreeMap<ComputerKey, Arc<Copy<Archives>>>,
     pub(crate) notices: Arc<History>,
     pub(crate) bell_marks: Arc<notices::Marks>,
@@ -77,7 +79,7 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives,
+            roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             served, endpoint, system, versions, legacy_macs, reaching,
@@ -88,6 +90,7 @@ impl View {
             && same(announced, &before.announced) && same_each(lists, &before.lists)
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)
+            && same_maybe(rental_plans, &before.rental_plans)
             && same_each(archive_copies, &before.archive_copies) && same(notices, &before.notices)
             && same(bell_marks, &before.bell_marks)
             && same_maybe(live_requests, &before.live_requests)
@@ -308,6 +311,15 @@ impl View {
             .get(&encode(key))
             .and_then(|announcement| announcement.features.as_ref())
             .is_some_and(|features| features.iter().any(|name| name == feature))
+    }
+
+    /// Whether a computer is a rented one that wakes by itself when its work is opened or sent, so
+    /// it's on standby while it's stopped, never away: it said it's rented, and where this box
+    /// holds the account, its plan is live. One that never said so, or whose plan is paused or
+    /// ended, is away like any other.
+    pub fn wakes_by_itself(&self, key: &ComputerKey) -> bool {
+        self.advertises(key, crate::manage::RENTAL_GUEST_FEATURE)
+            && self.rental_plans.as_ref().is_none_or(|plans| plans.get(key).copied().unwrap_or(true))
     }
 
     /// Whether a computer said it's still starting the reads of its conversations (searching them,
