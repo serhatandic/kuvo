@@ -2641,3 +2641,75 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
         }
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn reconnect_reuses_acknowledged_lists_and_checks_the_directory_revision() {
+    use kuvo_peers::{directory::{Member, Roster}, lists::Local, setup_lists::ResidentPeers};
+    use std::sync::Arc;
+
+    let home = tempfile::tempdir().unwrap();
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+    let resident = ResidentPeers::start(home.path(), Roster {
+        here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Studio".into(),
+        members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Lab".into(), kind: ComputerKind::Machine }],
+    }, Some(relay), None, Arc::new(|| 1_000_000)).await.unwrap();
+    let deliver = |fields: serde_json::Value| frames::relay_send(&PEER_ADDRESS,
+        &Envelope(fields.as_object().unwrap().clone()).seal(&PEER_KEY, &public(RUST_KEY)).unwrap());
+    let edit = |seq| Local {
+        list: Some(serde_json::from_value(json!({
+            "epoch":"e","seq":seq,"projects":{},"gone":{},"needsYou":[],
+            "sessions": {
+                "ses_a":{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":seq},"place":"bridge"},
+                "ses_b":{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":1},"place":"bridge"}
+            }
+        })).unwrap()),
+        bots: Some(Default::default()),
+        ..Default::default()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        wire.mailed("agents").await;
+        resident.local(edit(1)).await;
+        wire.send(deliver(json!({"at":1,"ask":"agents","agents":{"at":1,"list":[],
+            "features":["line.setup-lists","bots.peer-activity","line.setup-list-deltas","line.agents-revision"]}}))).await;
+        let full = wire.mailed("setupLists").await;
+        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+        wire.send(deliver(json!({"setupListsAck":full["at"]}))).await;
+        let mut reader = resident.reader();
+        wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
+        while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
+        resident.local(edit(2)).await;
+        wire.send(deliver(json!({"at":2,"ask":"agents"}))).await;
+        let patch = loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            assert!(!mail.0.contains_key("setupLists"));
+            if let Some(delta) = mail.0.get("setupListsDelta") { break delta.clone(); }
+        };
+        assert_eq!(patch["base"], full["at"]);
+        assert_eq!(patch["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(patch["sessions"][0]["id"], "ses_a");
+        wire.send(deliver(json!({"at":3,"setupListsAck":patch["at"],"ask":"agents"}))).await;
+        let mut checks = 0;
+        loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            assert!(!mail.0.contains_key("agents"));
+            checks += usize::from(mail.0.contains_key("agentsAt"));
+            if let Some(delta) = mail.0.get("setupListsDelta") {
+                assert_eq!(delta["base"], patch["at"]);
+                assert!(delta.get("sessions").is_none());
+                break;
+            }
+        }
+        assert_eq!(checks, 1);
+        wire.send(deliver(json!({"at":4,"setupListsAck":0,"ask":"agentsFull"}))).await;
+        wire.mailed("agents").await;
+        assert_eq!(wire.mailed("setupLists").await["sessions"].as_array().unwrap().len(), 2);
+        // A rollback advertises only whole lists.
+        wire.send(deliver(json!({"at":5,"ask":"agents","agents":{"at":5,"list":[],"features":["line.setup-lists"]}}))).await;
+        wire.mailed("agents").await;
+        let old = wire.mailed("setupLists").await;
+        assert_eq!(old["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(old["sessions"][0]["facts"]["updated"], 2);
+    }).await.unwrap();
+}

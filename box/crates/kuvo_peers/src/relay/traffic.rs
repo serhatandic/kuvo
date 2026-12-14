@@ -12,6 +12,7 @@ pub(super) fn kind(mail: &Envelope) -> &'static str {
         "setupListsDelta",
         "setupListsAck",
         "agents",
+        "agentsAt",
         "activity",
         "archiveCopy",
         "noticeCopy",

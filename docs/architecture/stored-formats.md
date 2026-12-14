@@ -85,6 +85,7 @@ The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fix
 | Link framing and handshake | Noise IK with a v1 prologue; the host closes on a future hello. |
 | Encrypted session messages | req/res/data/cancel/ping/pong and stream frames inherit the negotiated session v1. |
 | Peer mail and legacy Mac mail | Authenticated JSON in Noise K mail v1. All `mailFor` messages are stamped, and unsupported mail is refused before dispatch. The subkinds below inherit it. |
+| Peer list refresh | Peer mail v1. With `line.setup-list-deltas`, reconnect uses the last acknowledged revision. A missing base returns `setupListsAck: 0`. With `line.agents-revision`, `agentsAt` confirms an unchanged directory. A different or missing revision asks for `agentsFull`. Older computers get whole directories. |
 | Bot deletion checks | Before a round of scheduled work, `askBotDeletes` and `botDeletes` use peer mail v1. A fresh request ID ties each answer to its round. Only a held edit can authorize deletion. Older computers ignore the question and send held edits as usual. |
 | Signed document payloads | Peers, phones, personalities: signed v1 plus revision `n`. Unknown schemas are rejected and signed bytes are forwarded unchanged. |
 | Document exchange | digest/give/ask/part and phone resync inherit peer mail v1. Readers compare digests, verify parts and authenticate the finished document. |

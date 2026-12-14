@@ -1,6 +1,7 @@
 //! Publishing this computer's lists to the others, and taking theirs.
 use super::*;
 
+pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
 
 #[derive(Default)]
@@ -10,6 +11,7 @@ pub(super) struct Received {
     pub(super) bot_names_changed: bool,
     pub(super) bell_changed: bool,
     pub(super) ask: bool,
+    pub(super) full_directory: bool,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
     pub(super) list_ack: Option<(ComputerKey, Millis)>,
@@ -21,7 +23,7 @@ pub(super) enum Refresh {
     Ack,
     Moves,
     All,
-    Peer { key: ComputerKey, ask: bool },
+    Peer { key: ComputerKey, ask: bool, full_directory: bool },
     /// Connect: tell this peer alone, and ask for its agents.
     Reach { key: ComputerKey },
 }
@@ -38,6 +40,7 @@ pub(super) struct RefreshBatch {
     pub(super) all: bool,
     pub(super) peers: BTreeMap<ComputerKey, bool>,
     pub(super) reach: BTreeSet<ComputerKey>,
+    full_directories: BTreeSet<ComputerKey>,
 }
 
 impl RefreshBatch {
@@ -51,7 +54,8 @@ impl RefreshBatch {
             Refresh::Ack => {},
             Refresh::Moves => self.moves = true,
             Refresh::All => self.all = true,
-            Refresh::Peer { key, ask } => {
+            Refresh::Peer { key, ask, full_directory } => {
+                if full_directory { self.full_directories.insert(key); }
                 self.peers.entry(key).and_modify(|before| *before |= ask).or_insert(ask);
             }
             Refresh::Reach { key } => { self.reach.insert(key); }
@@ -184,7 +188,10 @@ impl Publisher {
     }
 
     pub(super) fn acknowledge(&self, key: ComputerKey, at: Millis) {
-        self.acknowledgements.lock().unwrap().entry(key).and_modify(|before| *before = (*before).max(at)).or_insert(at);
+        // A missing base must win over any coalesced acknowledgement.
+        self.acknowledgements.lock().unwrap().entry(key).and_modify(|before| {
+            if *before != 0 { *before = if at == 0 { 0 } else { (*before).max(at) }; }
+        }).or_insert(at);
     }
 
     pub(super) fn request(&mut self, view: View, now: Millis, refresh: Refresh) {
@@ -383,32 +390,44 @@ async fn publish_round(
                     || now.saturating_sub(sent.at) >= ANNOUNCEMENT_REFRESH
             })
         {
-            let at = before.map_or(now, |sent| now.max(sent.at.saturating_add(1)));
-            let state = fit_announcement(state.clone());
-            let sessions = Arc::new(
-                state["list"].as_array().into_iter().flatten()
-                    .filter_map(|agent| agent["session"].as_str().map(str::to_owned))
-                    .collect(),
-            );
-            let mut fields = json!({"at": now, "agents": state});
-            fields["agents"]["at"] = json!(at);
-            if refresh.all || refresh.reach.contains(&peer.key)
-                || (known.is_none() && refresh.plain)
-            {
-                fields["ask"] = json!("agents");
-            }
-            match relay.mail(host.clone(), envelope(fields)).await {
-                Ok(()) => {
-                    announcements.insert(peer.key, ToldAnnouncement {
-                        digest: *announcement_digest, at, sessions,
-                    });
+            let ask = refresh.all || refresh.reach.contains(&peer.key) || (known.is_none() && refresh.plain);
+            // Only a recipient that can check its saved revision may skip an
+            // unchanged directory. Keep the periodic full refresh as a backstop.
+            if let Some(sent) = before.filter(|sent| {
+                forced && !away && ready && !refresh.full_directories.contains(&peer.key)
+                    && known.is_some_and(|entry| entry.supports(AGENTS_REVISION))
+                    && &sent.digest == announcement_digest
+                    && now.saturating_sub(sent.at) < ANNOUNCEMENT_REFRESH
+            }) {
+                let mut fields = json!({"at": now, "agentsAt": sent.at});
+                if ask { fields["ask"] = json!("agents"); }
+                let _ = relay.mail(host.clone(), envelope(fields)).await;
+            } else {
+                let at = before.map_or(now, |sent| now.max(sent.at.saturating_add(1)));
+                let state = fit_announcement(state.clone());
+                let sessions = Arc::new(
+                    state["list"].as_array().into_iter().flatten()
+                        .filter_map(|agent| agent["session"].as_str().map(str::to_owned))
+                        .collect(),
+                );
+                let mut fields = json!({"at": now, "agents": state});
+                fields["agents"]["at"] = json!(at);
+                if ask {
+                    fields["ask"] = json!("agents");
                 }
-                // A local envelope failure is different from a disconnected
-                // relay: report it rather than silently losing release facts.
-                Err(relay::Error::Mail(error)) => {
-                    eprintln!("Announcing this computer to {}: {error}", peer.name);
+                match relay.mail(host.clone(), envelope(fields)).await {
+                    Ok(()) => {
+                        announcements.insert(peer.key, ToldAnnouncement {
+                            digest: *announcement_digest, at, sessions,
+                        });
+                    }
+                    // A local envelope failure is different from a disconnected
+                    // relay: report it rather than silently losing release facts.
+                    Err(relay::Error::Mail(error)) => {
+                        eprintln!("Announcing this computer to {}: {error}", peer.name);
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
             }
         }
         if let Some(told) = announcements

@@ -948,9 +948,11 @@ impl Resident {
                                 match result {
                                     Ok(received) => {
                                         if let (Some((key, at)), Some(publisher)) = (received.list_ack, &mut publisher) {
-                                            if at > 0 {
+                                            if at >= 0 {
                                                 publisher.acknowledge(key, at);
-                                                publisher.request(self.view.clone(), now, Refresh::Ack);
+                                                if received.refresh.is_none() {
+                                                    publisher.request(self.view.clone(), now, if at == 0 { Refresh::None } else { Refresh::Ack });
+                                                }
                                             }
                                         }
                                         if let (Some((host, reply)), Some(relay)) = (received.list_reply, &relay) {
@@ -958,7 +960,7 @@ impl Resident {
                                         }
                                         if let Some(publisher) = &mut publisher {
                                             if let Some(key) = received.refresh {
-                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
+                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask, full_directory: received.full_directory });
                                             } else if received.bot_names_changed || received.bell_changed {
                                                 publisher.request(self.view.clone(), now, Refresh::None);
                                             }
@@ -1112,6 +1114,8 @@ impl Resident {
                 let was_quiet = before
                     .and_then(|entry| entry.heard)
                     .is_some_and(|heard| self.view.reach.peer_is_away(&id, Some(heard), now));
+                let agents_at = payload.get("agentsAt").and_then(Value::as_i64);
+                let confirmed = agents_at.is_some_and(|at| before.is_some_and(|entry| entry.at == at));
                 let announced = payload.remove("agents")
                     .and_then(|value| self.view.incoming_announcement(peer, value, now));
                 // A fresh bot name may change our at-work rows for its linked conversations.
@@ -1124,11 +1128,12 @@ impl Resident {
                 });
                 if let Some(entry) = announced.or_else(|| {
                     let before = before?;
-                    if !back && !needs_heard_stamp {
+                    if !back && !needs_heard_stamp && !confirmed {
                         return None;
                     }
                     Some(Announcement {
                         heard: Some(now),
+                        received_at: if confirmed { Some(now) } else { before.received_at },
                         ..before.clone()
                     })
                 }) {
@@ -1203,8 +1208,11 @@ impl Resident {
                         now,
                     )?;
                 }
-                let ask = payload.get("ask").and_then(Value::as_str) == Some("agents");
-                let reply = if !self.view.transfers
+                let full_directory = payload.get("ask").and_then(Value::as_str) == Some("agentsFull");
+                let ask = full_directory || payload.get("ask").and_then(Value::as_str) == Some("agents");
+                let reply = if agents_at.is_some() && !confirmed {
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"agentsFull"}))))
+                } else if !self.view.transfers
                     && let (Some(movement), Some(host)) = (payload.get("move"), peer.host())
                 {
                     let reply = if movement["op"].as_str() == Some("part") {
@@ -1218,7 +1226,8 @@ impl Resident {
                     None
                 };
                 return Ok(Received {
-                    refresh: (back || was_quiet || ask || list_ack == Some((key, 0))).then_some(key),
+                    refresh: (back || was_quiet || ask).then_some(key),
+                    full_directory,
                     bot_names_changed,
                     bell_changed,
                     ask,
@@ -1424,11 +1433,11 @@ mod refresh_batch_tests {
         let asking = [1; 32];
         let reaching = [2; 32];
         let other = [3; 32];
-        batch.merge(Refresh::Peer { key: asking, ask: true });
+        batch.merge(Refresh::Peer { key: asking, ask: true, full_directory: false });
         batch.merge(Refresh::Reach { key: reaching });
         for _ in 0..100 {
             batch.merge(Refresh::None);
-            batch.merge(Refresh::Peer { key: asking, ask: false });
+            batch.merge(Refresh::Peer { key: asking, ask: false, full_directory: false });
         }
         batch.merge(Refresh::Moves);
         assert!(batch.forced(&asking));
