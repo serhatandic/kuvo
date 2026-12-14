@@ -104,6 +104,16 @@ pub fn until(at: f64, now: f64) -> Option<TimeWords> {
     })
 }
 
+/// A meter has no next reset to show once its last reported deadline arrives.
+pub fn meter_reset(at: f64, now: f64) -> Option<TimeWords> {
+    if at <= now {
+        return None;
+    }
+    let mut time = countdown(at, now)?;
+    time.words = format!("Resets in {}", time.short);
+    Some(time)
+}
+
 /// A countdown someone waits on (a usage limit's reset), both arguments in Unix ms: two units
 /// from an hour on ("2h 30m", "1d 4h"; "2h" on the hour), one under it ("25m"). Rounded down like
 /// `until`, its final minute "1m"; "due now" once it's come.
