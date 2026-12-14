@@ -1335,8 +1335,10 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from Kuvo Code on {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {
+            let login = listed.first().map(|connection| text(&connection["label"])).unwrap_or_default();
+            let title = kuvo_protocol::settings_pages::accounts::remove_account_title(&name, &text(&account["metadata"]["accountLabel"]), &login);
             actions.push(json!({ "id": "rename", "label": "Rename" }));
-            actions.push(json!({ "id": "remove", "label": "Remove Account", "confirm": { "title": format!("Remove {name}?"), "message": format!("This account is signed out and forgotten on {computer}: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in."), "label": "Remove Account" } }));
+            actions.push(json!({ "id": "remove", "label": "Remove Account", "confirm": { "title": title, "message": format!("This account is signed out and forgotten on {computer}: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in."), "label": "Remove Account" } }));
         }
     } else if said.is_empty() {
         if signs_in {
