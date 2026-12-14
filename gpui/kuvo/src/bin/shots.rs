@@ -5509,6 +5509,37 @@ fn updater(slug: &str, cx: &mut gpui::App) {
     Updates::install(std::rc::Rc::new(updater), None, cx);
 }
 
+// Several rows can apply to one screen. Run them in order so specific fixtures
+// can override shared defaults. The closures borrow the same stand-in.
+macro_rules! setup_screens {
+    ($slug:expr; $($names:pat $(if $guard:expr)? => $setup:expr),* $(,)?) => {{
+        let rows: &[(bool, &dyn Fn() -> anyhow::Result<()>)] = &[
+            $((matches!($slug, $names $(if $guard)?), &|| { $setup; Ok(()) })),*
+        ];
+        for (applies, setup) in rows {
+            if *applies {
+                setup()?;
+            }
+        }
+    }};
+}
+
+fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
+    SCREENS.iter().filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
+}
+
+#[test]
+fn every_shot_name_resolves() {
+    assert_eq!(screens(&[]).count(), 916);
+    for screen in SCREENS {
+        let only = [screen.slug.to_owned()];
+        let mut found = screens(&only);
+        assert!(std::ptr::eq(found.next().unwrap(), screen), "{}", screen.slug);
+        assert!(found.next().is_none());
+    }
+    assert!(screens(&["unknown-shot".into()]).next().is_none());
+}
+
 fn main() -> anyhow::Result<()> {
     // (A screen set up as no test does may meet drift from the box: each is drawn, and the run
     // fails once they all are, naming each screen that drew what the box can't send.)
@@ -5533,10 +5564,7 @@ fn main() -> anyhow::Result<()> {
         Ok(ids) => ids.split(',').map(|id| kuvo_ui::theme::built_in(id.trim()).map(|theme| (theme.appearance, Some(theme.id))).ok_or_else(|| anyhow::anyhow!("SHOTS_THEMES: no theme {id:?}"))).collect::<anyhow::Result<_>>()?,
         Err(_) => vec![(Appearance::Light, None), (Appearance::Dark, None)],
     };
-    for screen in SCREENS {
-        if !only.is_empty() && !only.iter().any(|slug| slug == screen.slug) {
-            continue;
-        }
+    for screen in screens(&only) {
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             cx.update(|cx| updater(screen.slug, cx));
@@ -5570,66 +5598,47 @@ fn main() -> anyhow::Result<()> {
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
-            if screen.slug.starts_with("pull-") {
-                stand_in.with_every_pull_state();
-            }
-            if screen.slug.starts_with("panel-file-") {
-                stage_panel_previews(&stand_in);
-            }
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
             // (Kept to print on into the running-output screens' command.)
             let printing = stand_in.clone();
-            if screen.slug == "sidebar-long-computer" {
+            setup_screens! { screen.slug;
+            _ if screen.slug.starts_with("pull-") => stand_in.with_every_pull_state(),
+            _ if screen.slug.starts_with("panel-file-") => stage_panel_previews(&stand_in),
+            "sidebar-long-computer" => {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
-            }
-            if screen.slug.starts_with("caps-") {
-                plan_caps::stand_in(&stand_in, screen.slug, NOW);
-            }
-            if screen.slug == "settings5799-vault" {
-                stand_in.with_vault(|vault| vault.drawn("three"));
-            }
-            if screen.slug.starts_with("tabs5807-") {
+            },
+            _ if screen.slug.starts_with("caps-") => plan_caps::stand_in(&stand_in, screen.slug, NOW),
+            "settings5799-vault" => stand_in.with_vault(|vault| vault.drawn("three")),
+            _ if screen.slug.starts_with("tabs5807-") => {
                 // (As it's read: its answer held back until the picture is taken.)
                 stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
-            }
-            if screen.slug == "thinking-replies" {
-                thinking_replies(&stand_in);
-            }
-            if screen.slug == "tooltip-rail-dot" {
-                stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
-            }
-            if screen.slug == "tooltip-bot-mark" {
-                stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
-            }
-            if screen.slug.starts_with("queue-sub-items-") {
-                stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
-            }
-            if screen.slug == "queue-item-long-title" {
-                stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None);
-            }
-            if screen.slug == "queue-item-related" {
+            },
+            "thinking-replies" => thinking_replies(&stand_in),
+            "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
+            "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
+            _ if screen.slug.starts_with("queue-sub-items-") => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None),
+            "queue-item-long-title" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
+            "queue-item-related" => {
                 stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
                 stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [
                     { "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_245", "kind": "mentions" }, { "item": "wqi_244", "kind": "mentioned-in" },
                 ] }), None);
-            }
-            if screen.slug.starts_with("sidebar-chats-") {
+            },
+            _ if screen.slug.starts_with("sidebar-chats-") => {
                 use kuvo_box::transport::{Request, Transport as _};
                 for _ in 0..10 {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
                 }
-            }
-            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept") {
+            },
+            "remove-project-long-path" | "remove-project-folder-kept" => {
                 use kuvo_box::transport::{Request, Transport as _};
                 let route = format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(LONG_FOLDER));
                 stand_in.send(&Request::put(route, serde_json::json!({}))).expect("a project");
-            }
-            if screen.slug == "remove-project-folder-kept" {
-                stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer.");
-            }
-            if screen.slug.starts_with("remove-project-elsewhere") || matches!(screen.slug, "project-menu-elsewhere" | "project-plus-elsewhere") {
+            },
+            "remove-project-folder-kept" => stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer."),
+            _ if screen.slug.starts_with("remove-project-elsewhere") || matches!(screen.slug, "project-menu-elsewhere" | "project-plus-elsewhere") => {
                 stand_in.share_setup_lists();
                 if screen.slug == "project-plus-elsewhere" {
                     let mini = stand_in.peer_box("key_devbox").expect("its peer");
@@ -5640,8 +5649,8 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
                 }
-            }
-            if screen.slug.starts_with("import-") {
+            },
+            _ if screen.slug.starts_with("import-") => {
                 stand_in.bot_import();
                 match screen.slug {
                     "import-02-bringing-over" => {
@@ -5667,24 +5676,16 @@ fn main() -> anyhow::Result<()> {
                     }
                     _ => {}
                 }
-            }
-            if screen.slug == "group-busy" {
-                stand_in.group_busy("grp_launch", "bot_docs", false);
-            }
-            if screen.slug == "bot-unfinished-elsewhere" {
-                stand_in.set_bot_unfinished("bot_wren");
-            }
-            if screen.slug == "bot-unfinished-here" {
-                stand_in.set_bot_unfinished("bot_docs");
-            }
-            if screen.slug == "sidebar-narrow-bots" {
-                stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
-            }
-            if screen.slug == "chat-folder-changes" {
+            },
+            "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
+            "bot-unfinished-elsewhere" => stand_in.set_bot_unfinished("bot_wren"),
+            "bot-unfinished-here" => stand_in.set_bot_unfinished("bot_docs"),
+            "sidebar-narrow-bots" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
+            "chat-folder-changes" => {
                 // (A chat started in a folder no project holds: its folder, the stand-in's repository.)
                 stand_in.set_facts("ses_recipes", |facts| facts["directory"] = serde_json::json!(kuvo::stand_in::git::website()));
-            }
-            if screen.slug == "ui1127-sidebar-times" {
+            },
+            "ui1127-sidebar-times" => {
                 for (session, ago) in [("ses_signup", 3.0), ("ses_cms", 4.0)] {
                     stand_in.set_facts(session, |facts| {
                         facts["running"] = serde_json::json!(true);
@@ -5692,48 +5693,38 @@ fn main() -> anyhow::Result<()> {
                         facts.as_object_mut().map(|facts| facts.remove("asked"));
                     });
                 }
-            }
-            if screen.slug == "changes-underway" {
-                stand_in.set_git_state(&format!("{}/Projects/website", kuvo::stand_in::HOME), 2, Some("merging"));
-            }
-            if screen.slug == "ui1127-bot-elsewhere" {
+            },
+            "changes-underway" => stand_in.set_git_state(&format!("{}/Projects/website", kuvo::stand_in::HOME), 2, Some("merging")),
+            "ui1127-bot-elsewhere" => {
                 stand_in.move_bot("bot_mira", "devbox");
                 stand_in.peer_box("key_devbox").expect("devbox").add_bot("bot_mira", "Mira", serde_json::json!({ "color": "lime", "shape": "pebble", "face": "calm" }));
-            }
-            if matches!(screen.slug, "ui1127-create-project-empty" | "ui1127-create-project-browse") {
-                stand_in.share_setup_lists();
-            }
-            if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
-                stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
-            }
-            if let Some(rest) = screen.slug.strip_prefix("long-messages") {
+            },
+            "ui1127-create-project-empty" | "ui1127-create-project-browse" => stand_in.share_setup_lists(),
+            "ui1127-use-reset" | "ui1127b-rail-two-accounts" => stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards),
+            _ => if let Some(rest) = screen.slug.strip_prefix("long-messages") {
                 long_messages(&stand_in, rest.starts_with("-typed"));
-            }
-            match screen.slug {
+            },
+            _ => match screen.slug {
                 "todo5750-conversation" => own_todo(&stand_in, "ses_signup", None),
                 "todo5750-bot" => own_todo(&stand_in, "ses_mira", Some("Fix the sign-up form that wipes itself on a taken email.")),
                 _ => {}
-            }
-            if screen.slug == "warn-failed-send" {
-                stand_in.fail_sends();
-            }
-            if screen.slug == "warn-bot-away" {
-                stand_in.set_elsewhere(true);
-            }
+            },
+            "warn-failed-send" => stand_in.fail_sends(),
+            "warn-bot-away" => stand_in.set_elsewhere(true),
             // A sign-in on another computer, its page passed back by this one (#5362): waiting on a
             // free port; another app holding its port (one held here, for the rest of this run);
             // Antigravity's, which always prints a code.
-            if screen.slug.starts_with("sign-in-elsewhere-") {
+            _ if screen.slug.starts_with("sign-in-elsewhere-") => {
                 stand_in.set_elsewhere(true);
                 let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port on this computer");
                 let port = held.local_addr().expect("its port").port();
                 if screen.slug == "sign-in-elsewhere-busy" { std::mem::forget(held) } else { drop(held) }
                 stand_in.set_sign_in_return_port(port);
-            }
-            if let Some(kind) = screen.slug.strip_prefix("sent-files-") {
+            },
+            _ => if let Some(kind) = screen.slug.strip_prefix("sent-files-") {
                 if kind.starts_with("named") { sent_named_message(&stand_in) } else { sent_files_message(&stand_in, kind) }
-            }
-            if screen.slug.starts_with("edit-sent-") {
+            },
+            _ if screen.slug.starts_with("edit-sent-") => {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
                 if screen.slug == "edit-sent-files" {
                     stand_in.put_file("/Users/sam/Projects/website/shots/checkout-dark.png", encode_png(checkout_desktop_image(true)));
@@ -5742,28 +5733,28 @@ fn main() -> anyhow::Result<()> {
                     stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_d10", "time": { "created": NOW - 2. * 60_000. + 1000., "completed": NOW - 90_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "The checkout's dark mode keeps the light card behind the total; I'll give it the dark surface." }] }));
                     stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_d10i", "time": { "created": NOW - 90_000. }, "outcome": "succeeded" }));
                 }
-            }
-            if screen.slug == "warn-stopped-turn" {
+            },
+            "warn-stopped-turn" => {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_limit_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "error",
                     "content": [{ "type": "text", "text": "Added the sliding-window limiter keyed by API token. Next up is the integration test for burst traffic." }],
                     "error": { "name": "APIError", "data": { "message": "Claude usage limit reached. Your limit will reset at 5pm." } } }));
-            }
+            },
             // #5631: a conversation at its agent's usage limit, three messages waiting (one from
             // another agent), as today (`-today`) and in each draft; another agent's message for the
             // next step; and failed reads one after another.
-            if let Some(state) = screen.slug.strip_prefix("limit5631-") {
+            _ => if let Some(state) = screen.slug.strip_prefix("limit5631-") {
                 stand_in.usage_limit("ses_dark", state, NOW);
-            }
-            if screen.slug.starts_with("from5631-") {
+            },
+            _ if screen.slug.starts_with("from5631-") => {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_from_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_from_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "stop",
                     "content": [{ "type": "text", "text": "The build passed; checking the toggle now." }] }));
                 stand_in.set_queue("ses_dark", vec![
                     serde_json::json!({ "id": "msg_from_w", "words": "Heads up: I'm changing the same Theme.tsx in my session. Leave the toggle's markup to me and do only the tokens.", "files": [], "from": "Kuvo Foreman", "fromSession": "ses_signup", "on": "engine", "delivery": "steer", "held": false, "shownIn": "conversation" }),
                 ]);
-            }
-            if screen.slug.starts_with("failed5631-") {
+            },
+            _ if screen.slug.starts_with("failed5631-") => {
                 let failed = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "error", "input": { "filePath": file }, "error": { "type": "tool", "message": "Tool execution failed" } },
                     "failure": { "line": "Read 1 file · failed", "reason": "failed", "error": "Tool execution failed: the file is outside the folders this session may read." } });
                 let files = ["src/theme/tokens.ts", "src/theme/dark.ts", "src/settings/Theme.tsx", "src/settings/Page.tsx", "src/ui/Toggle.tsx", "src/ui/colors.ts"];
@@ -5775,8 +5766,8 @@ fn main() -> anyhow::Result<()> {
                     "metadata": { "kuvo": { "stepGroups": [{ "key": "msg_run_a#1", "parts": [1, 2, 3, 4, 5, 6], "line": "Read 6 files", "done": "Read 6 files",
                         "failed": [{ "key": "msg_run_a#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
                     "content": content }));
-            }
-            if screen.slug.starts_with("conversation-failed-step") {
+            },
+            _ if screen.slug.starts_with("conversation-failed-step") => {
                 let refused = "Blocked: sleep 240 followed by: cd /Users/sam/Projects/website scripts/build.sh status tail -3 /private/tmp/claude-501/-Users-sam-Projects-website/28e29ba5/tasks/bcj6wfy9b.output. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.";
                 let raw = format!("<tool_use_error>{refused}</tool_use_error>");
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_fail_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));
@@ -5791,8 +5782,8 @@ fn main() -> anyhow::Result<()> {
                       "failure": { "line": "Read 1 file · not found", "reason": "not found", "error": "File does not exist. Note: your current working directory is /Users/sam/Projects/website." } },
                     { "type": "text", "text": "The toggle lives in `src/settings/Theme.tsx`; checking it there." }
                 ] }));
-            }
-            if screen.slug.starts_with("conversation-subagent") || screen.slug == "mode-once-subagent" {
+            },
+            _ if screen.slug.starts_with("conversation-subagent") || screen.slug == "mode-once-subagent" => {
                 stand_in.subagent_of("ses_sub", "ses_signup");
                 stand_in.set_model_state("ses_sub", serde_json::json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true }));
                 stand_in.add_message("ses_sub", serde_json::json!({ "type": "user", "id": "msg_sub_u", "time": { "created": NOW - 60_000. }, "text": "Check the other forms on the site for the same wiping bug." }));
@@ -5803,8 +5794,8 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("no-messages") {
                     stand_in.set_facts("ses_sub", |facts| facts["messages"] = serde_json::json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
                 }
-            }
-            if screen.slug.starts_with("remove993") {
+            },
+            _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
                 for agent in ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"] {
                     stand_in.set_agent_metadata(agent, serde_json::json!({ "removable": true }));
@@ -5815,14 +5806,14 @@ fn main() -> anyhow::Result<()> {
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "removed",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
                     "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" } }));
-            }
-            if screen.slug.starts_with("chip5533") || screen.slug == "picker5579-signed-out" {
+            },
+            _ if screen.slug.starts_with("chip5533") || screen.slug == "picker5579-signed-out" => {
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "opus needs a sign-in to Claude Code: sign in, or choose another model.",
                     "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" } }));
-            }
-            if screen.slug == "wake5532-replies" {
+            },
+            "wake5532-replies" => {
                 let still = |id: &str, at: f64| serde_json::json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session still working] \"New Skill: writing a skill in a small sheet\" in kuvo-ai (address ses_skill): its turn ended…",
                     "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“New Skill: writing a skill in a small sheet” still working" }, "news": [] } } });
                 let idle = |id: &str, at: f64| serde_json::json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
@@ -5841,8 +5832,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_mira", still("w_n2", t + 400_000.));
                 stand_in.add_message("ses_mira", said("w_a3", t + 401_000., serde_json::json!([{ "type": "text", "text": "The skill editor session fixed the four compile errors its first type check found. It's now waiting for another session's build to finish. There's nothing for me to do until it reports." }])));
                 stand_in.add_message("ses_mira", idle("w_i3", t + 403_000.));
-            }
-            if screen.slug == "sidebar5386-unread-hidden" {
+            },
+            "sidebar5386-unread-hidden" => {
                 use kuvo_box::transport::Transport as _;
                 stand_in.share_setup_lists();
                 for _ in 0..6 {
@@ -5853,33 +5844,33 @@ fn main() -> anyhow::Result<()> {
                 if let Some(devbox) = stand_in.peer_box("key_devbox") {
                     devbox.unread("ses_invoices", NOW - 60_000.0);
                 }
-            }
-            if let Some(case) = screen.slug.strip_prefix("sidebar5606-subagent-") {
+            },
+            _ => if let Some(case) = screen.slug.strip_prefix("sidebar5606-subagent-") {
                 stand_in.set_facts("ses_signup", |facts| facts["subagents"] = serde_json::json!(["ses_sub"]));
                 stand_in.set_facts("ses_sub", |facts| {
                     facts["running"] = serde_json::json!(true);
                     facts["atWork"] = serde_json::json!(case == "at-work");
                 });
-            }
-            if screen.slug == "sidebar-show-more" {
+            },
+            "sidebar-show-more" => {
                 for _ in 0..40 {
                     use kuvo_box::transport::Transport as _;
                     let _ = stand_in.send(&kuvo_box::transport::Request::post("kuvo/sessions", serde_json::json!({ "project": format!("{}/Projects/website", kuvo::stand_in::HOME) })));
                 }
-            }
-            if screen.slug == "sidebar-search-results" {
+            },
+            "sidebar-search-results" => {
                 stand_in.set_facts("ses_signup", |facts| {
                     facts["bot"] = serde_json::json!("bot_mira");
                     facts["title"] = serde_json::json!("Fix the sign-up form wiping on a taken email when the previous invitation has expired");
                 });
-            }
-            if screen.slug.starts_with("library-") {
+            },
+            _ if screen.slug.starts_with("library-") => {
                 stand_in.library_sample(screen.slug == "library-empty");
                 if screen.slug.starts_with("library-deleted") {
                     stand_in.library_deleted(&["lib_04"]);
                 }
-            }
-            if screen.slug.starts_with("market-") {
+            },
+            _ if screen.slug.starts_with("market-") => {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
@@ -5908,8 +5899,8 @@ fn main() -> anyhow::Result<()> {
                         stand_in.marketplace_skill_draft(held);
                     }
                 }
-            }
-            match screen.slug {
+            },
+            _ => match screen.slug {
                 "usage-many" => stand_in.set_usage_sample(UsageSample::Many),
                 "usage-one" => stand_in.set_usage_sample(UsageSample::One),
                 "usage-failed" => stand_in.set_usage_sample(UsageSample::Failed),
@@ -5925,18 +5916,18 @@ fn main() -> anyhow::Result<()> {
                 "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
-            }
-            if screen.slug.starts_with("model-picker") {
+            },
+            _ if screen.slug.starts_with("model-picker") => {
                 // A star, and more providers' models, as a box with several accounts has.
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("codex-cli", "gpt-6-luna"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.more_models(24);
                 stand_in.offers_codex();
-            }
-            if screen.slug == "model-chip" || screen.slug == "market-add-agent-picker" || screen.slug == "settings-a-models-picker" {
+            },
+            "model-chip" | "market-add-agent-picker" | "settings-a-models-picker" => {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.offers_codex();
-            }
-            match screen.slug {
+            },
+            _ => match screen.slug {
                 "model-picker-claude-code" => stand_in.claude_accounts(&[("sam@example.com", Some("Max")), ("Work", Some("Team"))]),
                 "model-picker-accounts-one" => stand_in.claude_accounts(&[("sam@example.com", Some("Max"))]),
                 "model-picker-accounts-two" | "model-picker-accounts-search" => stand_in.claude_accounts(&[("sam@example.com", Some("Ultra")), ("sam@studio.example", Some("Max"))]),
@@ -5945,14 +5936,10 @@ fn main() -> anyhow::Result<()> {
                     ("design@example.com", Some("Max")), ("ops@example.com", Some("Pro")), ("Research", Some("Max")), ("Side project", Some("Pro")), ("qa@example.com", Some("Pro")),
                 ]),
                 _ => {}
-            }
-            if matches!(screen.slug, "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker") {
-                stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-            }
-            if screen.slug.starts_with("settings-agents") {
-                stand_in.show_agents();
-            }
-            if screen.slug.starts_with("settings-vault") {
+            },
+            "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
+            _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
+            _ if screen.slug.starts_with("settings-vault") => {
                 use serde_json::json;
                 stand_in.show_vault();
                 // What the Integration Tokens rows open (#5638): Integrations across This Mac,
@@ -6008,8 +5995,8 @@ fn main() -> anyhow::Result<()> {
                         vault.with_sign_ins(1000);
                     }
                 });
-            }
-            if let Some(shot) = screen.slug.strip_prefix("vault6-") {
+            },
+            _ => if let Some(shot) = screen.slug.strip_prefix("vault6-") {
                 stand_in.show_vault();
                 let which = match shot {
                     "02-twenty-four-items" | "06-add-api-key-from-ask" => "many",
@@ -6024,29 +6011,29 @@ fn main() -> anyhow::Result<()> {
                         _ => {}
                     }
                 });
-            }
-            if screen.slug == "compaction-running" { stand_in.running_compaction(); }
-            if screen.slug == "activity-foreground-command" {
+            },
+            "compaction-running" => stand_in.running_compaction(),
+            "activity-foreground-command" => {
                 stand_in.set_background("ses_signup", serde_json::json!({
                     "commands": [{ "id": "shl_triage", "command": "bash scripts/triage.sh --since beta.33 --all", "started": NOW - 754_000.0, "agents": true }],
                     "subagents": [],
                 }), &[("shl_triage", "checked 12 of 40 reports")]);
-            }
-            if screen.slug.starts_with("send-while-working") {
+            },
+            _ if screen.slug.starts_with("send-while-working") => {
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
                 ]);
-            }
-            if screen.slug == "not-sent-yet" {
+            },
+            "not-sent-yet" => {
                 let line = "Not sent yet · waiting to reach mini-local";
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
                     serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "deliveryLine": line }),
                 ]);
-            }
-            if screen.slug.starts_with("msgfix-") {
+            },
+            _ if screen.slug.starts_with("msgfix-") => {
                 stand_in.set_queue("ses_signup", vec![
                     serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
@@ -6056,8 +6043,8 @@ fn main() -> anyhow::Result<()> {
                     "msgfix-already-went" => stand_in.deliver_waiting("ses_signup", "msg_w1"),
                     _ => {}
                 }
-            }
-            if matches!(screen.slug, "questions-first" | "questions-middle" | "questions" | "questions-back") {
+            },
+            "questions-first" | "questions-middle" | "questions" | "questions-back" => {
                 use serde_json::json;
                 let mut form = kuvo::stand_in::cms_question();
                 form["questions"].as_array_mut().unwrap().extend([
@@ -6083,18 +6070,18 @@ fn main() -> anyhow::Result<()> {
                     question["of"] = json!(format!("Question {} of 3", index + 1));
                 }
                 stand_in.set_asks("ses_cms", vec![form]);
-            }
+            },
             // The rate limits' conversation waits on a permission; another one waits behind it.
-            let mut second = kuvo::stand_in::redis_permission();
-            second["id"] = serde_json::json!("per_push");
-            stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
-            if screen.slug == "asking-vault" {
-                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
-            }
-            if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
+            _ => {
+                let mut second = kuvo::stand_in::redis_permission();
+                second["id"] = serde_json::json!("per_push");
+                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
+            },
+            "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
+            _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
-            }
-            if screen.slug.starts_with("group-ask-") {
+            },
+            _ if screen.slug.starts_with("group-ask-") => {
                 let ours = |mut ask: serde_json::Value, session: &str| {
                     ask["group"] = serde_json::json!("grp_launch");
                     ask["session"] = serde_json::json!(session);
@@ -6111,13 +6098,11 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.starts_with("group-ask-two") {
                     stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
                 }
-            }
-            if screen.slug.starts_with("asking-vault-run") {
-                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]);
-            }
+            },
+            _ if screen.slug.starts_with("asking-vault-run") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.
-            if screen.slug.starts_with("wq1128-") {
+            _ if screen.slug.starts_with("wq1128-") => {
                 let mira = serde_json::json!({ "session": "ses_signup", "name": "Mira" });
                 let user = serde_json::json!({ "user": true });
                 const HOUR: f64 = 3_600_000.;
@@ -6151,16 +6136,16 @@ fn main() -> anyhow::Result<()> {
                     ],
                     "files": [{ "name": "taken.png", "type": "image/png", "anchor": "taken", "size": 48_000, "at": 7 }],
                 }), Some(("taken.png", encode_png(checkout_desktop_image(false)))));
-            }
-            if screen.slug == "queue-edit-pictures" {
+            },
+            "queue-edit-pictures" => {
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({
                     "body": "The email field should keep its value if the address is taken.\n\n![signup.png](kuvo-attachment:file/signup)\n\nCheck the other fields after submitting.\n\n![signup-wide.png](kuvo-attachment:file/signup-wide)",
                     "files": [{"name": "signup.png", "size": 48_000, "type": "image/png", "anchor": "signup", "at": 1},
                               {"name": "signup-wide.png", "size": 52_000, "type": "image/png", "anchor": "signup-wide", "at": 2}],
                 }), Some(("signup.png", encode_png(checkout_desktop_image(false)))));
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({}), Some(("signup-wide.png", encode_png(checkout_desktop_image(true)))));
-            }
-            if matches!(screen.slug, "queue-item-references" | "queue-item-links" | "queue-item-hover-card") {
+            },
+            "queue-item-references" | "queue-item-links" | "queue-item-hover-card" => {
                 let body = "Coordinate the error copy with #234 before merging. The page ranked #1.";
                 let mention = |body: &str, number: u64| {
                     let tag = format!("#{number}");
@@ -6198,47 +6183,37 @@ fn main() -> anyhow::Result<()> {
                     "title": current_title, "body": body, "bodyMentions": [mention(body, 234)],
                     "itemRelations": links, "canLinkItems": true, "files": [], "links": [], "notes": [],
                 }), None);
-            }
-            if screen.slug == "queue-new-many-labels" {
-                stand_in.many_labels();
-            }
-            if screen.slug == "accounts-update-failed" {
+            },
+            "queue-new-many-labels" => stand_in.many_labels(),
+            "accounts-update-failed" => {
                 stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "1.0.0", "latestVersion": "2.0.0", "outdated": true, "updates": true,
                     "programUpdate": { "state": "failed", "version": "1.0.0", "at": 2,
                         "message": "Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex/auth.json\nOPENAI_API_KEY=sk-fixture-secret\nno network",
                         "reason": "Codex is still 1.0.0 after “codex update”." } }));
-            }
-            if screen.slug == "accounts-update-retried" {
+            },
+            "accounts-update-retried" => {
                 stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "2.0.0", "latestVersion": "2.0.0", "outdated": false, "updates": true,
                     "programUpdate": { "state": "updated", "version": "2.0.0", "at": 3 } }));
-            }
-            if matches!(screen.slug, "accounts-update-available" | "accounts-updating") {
+            },
+            "accounts-update-available" | "accounts-updating" => {
                 let mut metadata = serde_json::json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true });
                 if screen.slug == "accounts-updating" {
                     metadata["programUpdate"] = serde_json::json!({ "state": "updating", "at": 1 });
                 }
                 stand_in.set_agent_metadata("claude-code", metadata);
-            }
+            },
             // A machine still joining: just started, waiting (why and when), trying again now.
-            if let Some(state) = screen.slug.strip_prefix("small1128-joining-") {
+            _ => if let Some(state) = screen.slug.strip_prefix("small1128-joining-") {
                 let state = if state == "started" { "starting" } else { state };
                 stand_in.machine_joining("lokum", state, "busy");
-            }
+            },
             // Computers: only this Mac, and a long list.
-            if screen.slug == "computers-alone" {
-                stand_in.computers_alone();
-            }
-            if screen.slug == "computer-backups-retired" {
-                stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed));
-            }
-            if matches!(screen.slug, "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed") {
-                stand_in.setup_roles();
-            }
-            if screen.slug == "computer-remove-last" {
-                stand_in.computers_alone();
-            }
+            "computers-alone" => stand_in.computers_alone(),
+            "computer-backups-retired" => stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed)),
+            "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
+            "computer-remove-last" => stand_in.computers_alone(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
-            if screen.slug.starts_with("remove-kuvo") {
+            _ if screen.slug.starts_with("remove-kuvo") => {
                 use kuvo::stand_in::areas::removal_sheet;
                 stand_in.setup_roles();
                 let dirty = screen.slug.starts_with("remove-kuvo-dirty");
@@ -6252,12 +6227,10 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug == "remove-kuvo-sandbox-advanced" {
                     stand_in.rented_sandbox();
                 }
-            }
-            if screen.slug == "computer-remove-away" {
-                stand_in.more_computers(3);
-            }
+            },
+            "computer-remove-away" => stand_in.more_computers(3),
             // Add a Machine, as far as each of its states.
-            match screen.slug {
+            _ => match screen.slug {
                 "computer-add-key" => stand_in.adding_at("mac-mini", "asking"),
                 "computer-add-recover" => stand_in.adding_at("mac-mini", "recovery"),
                 "computer-add-progress" => stand_in.adding_at("mac-mini", "copying"),
@@ -6266,12 +6239,10 @@ fn main() -> anyhow::Result<()> {
                 "c3-add" => stand_in.adding_at("hetzner-box", "copying"),
                 "computer-add-cannot" => stand_in.cannot_add("Add and remove computers from Studio."),
                 _ => {}
-            }
-            if screen.slug == "computers-many" {
-                stand_in.more_computers(40);
-            }
+            },
+            "computers-many" => stand_in.more_computers(40),
             // #5368 and #5112: the setup's account, its sandboxes, and its one update.
-            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") || screen.slug.starts_with("c4-") {
+            _ if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") || screen.slug.starts_with("c3-") || screen.slug.starts_with("c4-") => {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
                     Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
@@ -6303,18 +6274,16 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
-            }
-            if screen.slug.starts_with("r5065-") {
-                stand_in.cloud(r5065_cloud(screen.slug));
-            }
-            if screen.slug.starts_with("settings-row-") {
+            },
+            _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
+            _ if screen.slug.starts_with("settings-row-") => {
                 // Git, Worktrees, Storage and Archived Sessions from the box's own definitions
                 // (`kuvo_protocol::settings_pages`), with made-up values.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "settings-row-storage-measuring") {
                     stand_in.add_settings_section(section, page);
                 }
-            }
-            if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") {
+            },
+            _ if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") => {
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
@@ -6322,14 +6291,14 @@ fn main() -> anyhow::Result<()> {
                 }
                 stand_in.show_agents();
                 stand_in.show_vault();
-            }
-            if screen.slug == "settings-a-kinds" {
+            },
+            "settings-a-kinds" => {
                 let (section, page) = kuvo::stand_in::settings::every_kind();
                 stand_in.add_settings_section(section, page);
                 // (A row of a kind from a newer box among them, as its test has it.)
                 stand_in.newer_than_today();
-            }
-            if screen.slug.starts_with("settings-this-mac") {
+            },
+            _ if screen.slug.starts_with("settings-this-mac") => {
                 use kuvo::stand_in::permissions::Permissions;
                 // (All put off, so the page is seen without the heads-up over it.)
                 let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
@@ -6342,8 +6311,8 @@ fn main() -> anyhow::Result<()> {
                     "settings-this-mac" | "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
-            }
-            if screen.slug.starts_with("settings5772-") {
+            },
+            _ if screen.slug.starts_with("settings5772-") => {
                 use kuvo::stand_in::permissions::Permissions;
                 let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
                 stand_in.set_elsewhere(true);
@@ -6356,11 +6325,9 @@ fn main() -> anyhow::Result<()> {
                         computer.opened_panes = vec!["fullDiskAccess".into()];
                     }
                 });
-            }
-            if screen.slug == "settings-a-unreached" {
-                stand_in.forget_peers();
-            }
-            if screen.slug.starts_with("bot-move-") {
+            },
+            "settings-a-unreached" => stand_in.forget_peers(),
+            _ if screen.slug.starts_with("bot-move-") => {
                 stand_in.set_move_scenario(match screen.slug {
                     "bot-move-moving" => MoveScenario::Copying,
                     "bot-move-menu-busy" => MoveScenario::Busy,
@@ -6368,14 +6335,14 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
-            }
-            if matches!(screen.slug, "bot-edit-long-personality" | "bot-edit-personality-picker") {
+            },
+            "bot-edit-long-personality" | "bot-edit-personality-picker" => {
                 BoxClient::new(stand_in.clone()).change_bot("bot_mira", &kuvo_box::bots::BotChange {
                     personality: Some(Some("custom.pirate".into())),
                     ..Default::default()
                 })?;
-            }
-            if screen.slug.starts_with("bot-wake-") {
+            },
+            _ if screen.slug.starts_with("bot-wake-") => {
                 use serde_json::json;
                 let waking = screen.slug == "bot-wake-row-waking";
                 stand_in.set_bot_now("bot_mira", json!({ "working": usize::from(waking), "asking": 0, "waking": waking, "state": if waking { "working" } else { "idle" }, "since": NOW }));
@@ -6393,11 +6360,9 @@ fn main() -> anyhow::Result<()> {
                 }).collect();
                 let watches = if count > 1 { vec![json!({ "letters": "ci", "every": "30m", "summary": "Watch the CI checks", "next": NOW / 1000. + 900. })] } else { Vec::new() };
                 stand_in.set_bot_wakes("bot_mira", wakes, watches);
-            }
-            if screen.slug == "bot-waiting" {
-                stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”.");
-            }
-            if screen.slug.starts_with("panel-browser") {
+            },
+            "bot-waiting" => stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”."),
+            _ if screen.slug.starts_with("panel-browser") => {
                 stand_in.set_elsewhere(true);
                 if screen.slug == "panel-browser-passkey" {
                     let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
@@ -6407,8 +6372,8 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_asks("ses_signup", vec![serde_json::json!(card)]);
                 }
                 stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
-            }
-            if screen.slug.starts_with("panel-") {
+            },
+            _ if screen.slug.starts_with("panel-") => {
                 use serde_json::json;
                 stand_in.set_background("ses_signup", json!({
                     "commands": [{ "id": "sh_dev", "command": "bun run dev", "started": NOW - 95_000.0, "folder": kuvo::stand_in::git::website() }],
@@ -6420,24 +6385,20 @@ fn main() -> anyhow::Result<()> {
                     .map(|(session, title)| json!({ "session": session, "title": title, "started": NOW - 3.0 * day, "ended": NOW - 3.0 * day + 18_000.0, "state": "finished", "model": "Claude Sonnet 4.6" }))
                     .collect();
                 stand_in.set_subagents_done("ses_signup", done);
-            }
+            },
             // A side chat: a session of its own beside the conversation, mid-answer or answered.
-            if screen.slug.starts_with("model-picker-side") || matches!(screen.slug, "mode-once-side" | "panel-side-chat" | "side-chat-working-5639" | "side-chat-picture-5639") || screen.slug.starts_with("floating-composer-side") {
+            _ if screen.slug.starts_with("model-picker-side") || matches!(screen.slug, "mode-once-side" | "panel-side-chat" | "side-chat-working-5639" | "side-chat-picture-5639") || screen.slug.starts_with("floating-composer-side") => {
                 use base64::Engine as _;
                 let picture = (screen.slug == "side-chat-picture-5639").then(|| serde_json::json!({ "mime": "image/png", "name": "signup-error.png", "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(side_chat_png(true))) } }));
                 stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., screen.slug == "side-chat-working-5639", picture);
-            }
-            if screen.slug == "side-chat-tabs-5643" {
+            },
+            "side-chat-tabs-5643" => {
                 stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., false, None);
                 stand_in.add_side_chat("ses_signup", "ses_side_long", "Which sign-up errors keep what was typed, and which clear the field?", false, Vec::new(), NOW - 900_000.);
-            }
-            if screen.slug == "panel-bot-side-chat" {
-                stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 600_000., false, None);
-            }
-            if screen.slug == "session-menu-held" {
-                stand_in.hold_session("ses_dark", Some("Moving to Studio…"));
-            }
-            if matches!(screen.slug, "outputs-popover-full" | "outputs-popover-collapsed" | "outputs-popover-loading") {
+            },
+            "panel-bot-side-chat" => stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 600_000., false, None),
+            "session-menu-held" => stand_in.hold_session("ses_dark", Some("Moving to Studio…")),
+            "outputs-popover-full" | "outputs-popover-collapsed" | "outputs-popover-loading" => {
                 use serde_json::json;
                 stand_in.set_background("ses_signup", json!({
                     "commands": [{ "id": "sh_dev", "command": "npm run dev", "started": NOW - 12. * 60_000. }],
@@ -6471,8 +6432,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_side_chat("ses_signup", "ses_side_a", "Why does 23505 mean the email is taken?", false, Vec::new(), NOW - 300_000.0);
                 stand_in.add_side_chat("ses_signup", "ses_side_b", "Find three random Mac photos", true, Vec::new(), NOW - 60_000.0);
                 stand_in.set_queue("ses_signup", vec![]);
-            }
-            if screen.slug.starts_with("activity-summarize") {
+            },
+            _ if screen.slug.starts_with("activity-summarize") => {
                 use serde_json::json;
                 let session = if screen.slug == "activity-summarize-unmeasured" { "ses_recipes" } else { "ses_signup" };
                 let own = screen.slug == "activity-summarize-near";
@@ -6486,8 +6447,8 @@ fn main() -> anyhow::Result<()> {
                 if !unmeasured {
                     stand_in.set_context(session, json!({ "used": 196000, "window": 258400, "summarizeAt":own.then_some(200000) }));
                 }
-            }
-            if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-") {
+            },
+            _ if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-") => {
                 use serde_json::json;
                 let busy = screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy");
                 let quiet = screen.slug == "activity-context-quiet" || screen.slug.starts_with("activity1130-quiet");
@@ -6518,8 +6479,8 @@ fn main() -> anyhow::Result<()> {
                         }), b"notes");
                     }
                 }
-            }
-            if screen.slug == "outputs5505-totals" {
+            },
+            "outputs5505-totals" => {
                 use serde_json::json;
                 stand_in.enable_output_kind_filter();
                 let png = |r: u8, g: u8, b: u8| {
@@ -6539,8 +6500,8 @@ fn main() -> anyhow::Result<()> {
                         "kind": "image", "type": "image/png", "latest": { "n": 1 }
                     }), &png(60 + ix * 4, 120, 220 - ix * 3));
                 }
-            }
-            if screen.slug == "conversation-activity-pictures" {
+            },
+            "conversation-activity-pictures" => {
                 use serde_json::json;
                 let png = |r: u8, g: u8, b: u8| {
                     let mut out = std::io::Cursor::new(Vec::new());
@@ -6557,8 +6518,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_session_wakes("ses_signup",
                     vec![json!({ "id": "deploy", "due": NOW / 1000. + 1800., "summary": "Check the signup deploy", "cancelKey": "deploy" })],
                     vec![json!({ "letters": "ci", "next": NOW / 1000. + 300., "every": "5m", "summary": "Watch the build on main" })]);
-            }
-            if matches!(screen.slug, "conversation-activity-popover" | "conversation-header-running") {
+            },
+            "conversation-activity-popover" | "conversation-header-running" => {
                 use serde_json::json;
                 let commands: Vec<_> = ["npm run dev", "npx vitest --watch", "tail -f logs/signup.log"].iter().enumerate()
                     .map(|(index, command)| json!({ "id": format!("sh_{index}"), "command": command, "started": NOW })).collect();
@@ -6580,8 +6541,8 @@ fn main() -> anyhow::Result<()> {
                     "kind": "image", "type": "image/svg+xml", "latest": { "n": 1 }
                 }), include_bytes!("../../../assets/icons/activity.svg"));
                 stand_in.set_queue("ses_signup", vec![]);
-            }
-            if matches!(screen.slug, "sessions-all-computers" | "sessions-computer-updating" | "sessions-computer-away" | "runs-on" | "runs-on-open") {
+            },
+            "sessions-all-computers" | "sessions-computer-updating" | "sessions-computer-away" | "runs-on" | "runs-on-open" => {
                 stand_in.share_setup_lists();
                 match screen.slug {
                     "runs-on" | "runs-on-open" => stand_in.setup_away("key_devbox", NOW - 3.0 * 3_600_000.0, false),
@@ -6589,12 +6550,10 @@ fn main() -> anyhow::Result<()> {
                     "sessions-computer-away" => stand_in.setup_away("key_devbox", NOW - 3.0 * 3_600_000.0, false),
                     _ => {}
                 }
-            }
+            },
             // (The box still reading its first figures.)
-            if screen.slug == "insights-loading" {
-                stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading);
-            }
-            if matches!(screen.slug, "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back") {
+            "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
+            "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
                 stand_in.move_bot("bot_release", "devbox");
                 stand_in.set_elsewhere_session("bot_release", "ses_releases");
@@ -6613,19 +6572,19 @@ fn main() -> anyhow::Result<()> {
                     stand_in.setup_back_at("key_devbox", NOW + 90_000.0);
                     stand_in.bot_computer_updating("bot_release", true);
                 }
-            }
-            if screen.slug == "bots-computer-away" {
+            },
+            "bots-computer-away" => {
                 stand_in.move_bot("bot_release", "studio-mini");
                 stand_in.bot_computer_away("bot_release", Some(NOW - 3.0 * 3_600_000.0));
-            }
-            if screen.slug == "bots-sessions-unreachable" {
+            },
+            "bots-sessions-unreachable" => {
                 stand_in.sessions_readable(false);
                 stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW }));
                 stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
                 stand_in.add_bot("bot_build", "Build Runner", serde_json::json!({ "color": "mint", "shape": "round", "face": "calm" }));
                 stand_in.add_bot("bot_review", "Review Helper", serde_json::json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
-            }
-            if matches!(screen.slug, "bots-sidebar-states" | "bots-compact-states") {
+            },
+            "bots-sidebar-states" | "bots-compact-states" => {
                 use serde_json::json;
                 let client = BoxClient::new(stand_in.clone());
                 for (id, color, shape, face) in [
@@ -6648,13 +6607,10 @@ fn main() -> anyhow::Result<()> {
                 })], Vec::new());
                 stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
-            }
-            if screen.slug.starts_with("activity-many-bot") {
-                kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW);
-            } else if screen.slug.starts_with("activity-many") {
-                kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
-            }
-            if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") {
+            },
+            _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
+            _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
+            _ if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") => {
                 use serde_json::json;
                 // A busy conversation: images and files it made, sessions at work and finished,
                 // subagents at work and done, side chats, and commands left running.
@@ -6720,8 +6676,8 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
                 stand_in.set_queue("ses_signup", vec![]);
-            }
-            if matches!(screen.slug, "outputs-popover-media" | "outputs-popover-images") {
+            },
+            "outputs-popover-media" | "outputs-popover-images" => {
                 use serde_json::json;
                 let mini_screen = |dark: bool, accent: [u8; 3], bars: bool| -> Vec<u8> {
                     let (w, h) = (240u32, 152u32);
@@ -6798,8 +6754,8 @@ fn main() -> anyhow::Result<()> {
                     }), &bytes);
                 }
                 stand_in.set_queue("ses_signup", vec![]);
-            }
-            if screen.slug.starts_with("outputs-popover-bot") {
+            },
+            _ if screen.slug.starts_with("outputs-popover-bot") => {
                 use serde_json::json;
                 stand_in.set_bot_work(
                     "bot_mira",
@@ -6866,22 +6822,22 @@ fn main() -> anyhow::Result<()> {
                         }),
                     ],
                 );
-            }
-            if screen.slug == "outputs-popover-bot-long" {
+            },
+            "outputs-popover-bot-long" => {
                 let names = ["15:00 branch sweep", "16:00 batch test build", "03:00 branch sweep", "Weekly upstream check", "Nightly docs sync", "Friday beta readiness brief"];
                 let wakes = names.iter().enumerate().map(|(ix, name)| serde_json::json!({ "id": format!("wk_{ix}"), "due": NOW / 1000. + 3600. * (ix as f64 + 4.), "every": "1d", "summary": name, "cancelKey": format!("wk_{ix}") })).collect();
                 let watches = ["ci", "inbox", "deploys", "errors"].iter().enumerate().map(|(ix, letters)| serde_json::json!({ "letters": letters, "next": NOW / 1000. + 180. * (ix as f64 + 1.), "every": "5m", "summary": format!("Watch {letters}") })).collect();
                 stand_in.set_bot_wakes("bot_mira", wakes, watches);
-            }
-            if screen.slug == "group-pasted" {
+            },
+            "group-pasted" => {
                 // Written through the client, as the composer writes it: the words, and where in them what was pasted is.
                 let lead = "The release candidate's CI failed on the last step, here's its log:\n\n";
                 let log = (0..30).map(|n| format!("2026-12-04 09:{:02}:{:02} +0300 build-ci[4182]: step 7/9 retrying upload chunk {n} of 30 (attempt {}) [status=503 host=artifacts.internal]", 10 + n / 6, (n * 11) % 60, 1 + n % 3)).collect::<Vec<_>>().join("\n");
                 let words = format!("{lead}{log}");
                 let pasted = [kuvo_box::parts::Pasted { start: lead.len(), end: words.len() }];
                 BoxClient::new(stand_in.clone()).write_to_group("grp_launch", &words, &pasted).expect("written to the chat");
-            }
-            if screen.slug.starts_with("floating-composer-group") {
+            },
+            _ if screen.slug.starts_with("floating-composer-group") => {
                 let lines = [
                     ("bot_release", "I’ve moved the pricing copy to Thursday morning so legal has a full day with it."),
                     ("bot_docs", "Release notes are drafted. I left a gap for the sign-up fix until it merges, and linked the two issues it closes."),
@@ -6895,13 +6851,13 @@ fn main() -> anyhow::Result<()> {
                 for (bot, text) in lines {
                     stand_in.group_says("grp_launch", bot, text);
                 }
-            }
-            if screen.slug == "floating-composer-grown" {
+            },
+            "floating-composer-grown" => {
                 stand_in.set_queue("ses_lighthouse", ["Check the form on mobile", "Add a changelog entry"].iter().enumerate().map(|(index, text)| {
                     serde_json::json!({ "id": format!("msg_shot{index}"), "words": text, "delivery": "queue", "on": "engine", "held": false })
                 }).collect());
-            }
-            if matches!(screen.slug, "composer-queue-two" | "composer-queue-long" | "composer-queue-dragging") {
+            },
+            "composer-queue-two" | "composer-queue-long" | "composer-queue-dragging" => {
                 use serde_json::json;
                 let messages = if screen.slug != "composer-queue-long" {
                     vec!["Check the form on mobile", "Add a changelog entry"]
@@ -6915,62 +6871,40 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_queue("ses_signup", messages.iter().enumerate().map(|(index, text)| {
                     json!({ "id": format!("msg_shot{index}"), "words": text, "delivery": "queue", "on": "engine", "held": false })
                 }).collect());
-            }
-            if screen.slug.starts_with("bars-") && screen.slug != "bars-bot" {
+            },
+            _ if screen.slug.starts_with("bars-") && screen.slug != "bars-bot" => {
                 let many = screen.slug == "bars-many";
                 let command = |id: &str, words: &str, ago: f64| serde_json::json!({ "id": id, "command": words, "started": NOW - ago, "folder": "/Users/sam/Projects/website" });
                 let subagent = |id: &str, title: &str, asking: bool| serde_json::json!({ "session": id, "since": NOW - 40_000.0, "title": title, "asking": asking });
                 let commands = if many { vec![command("sh_dev", "npm run dev", 754_000.0), command("sh_test", "npx vitest --watch", 212_000.0), command("sh_tail", "tail -f logs/signup.log", 61_000.0)] } else { vec![command("sh_dev", "npm run dev", 95_000.0)] };
                 let subagents = if many { vec![subagent("ses_sub", "Check the other forms", false), subagent("ses_sub2", "Find where the email check runs", true), subagent("ses_sub3", "Write a test for a taken email", false)] } else { vec![subagent("ses_sub", "Check the other forms", false)] };
                 stand_in.set_background("ses_signup", serde_json::json!({ "commands": commands, "subagents": subagents }), &[("sh_dev", "> website@2.4.0 dev\n> vite\n\n  VITE v6.0.3  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose")]);
-            }
-            if screen.slug.starts_with("pictures-") || screen.slug == "ui1127b-pictures-yours" {
-                stage_pictures(&stand_in);
-            }
-            if screen.slug == "stage-viewer-single" {
-                stage_single_picture(&stand_in);
-            }
-            if matches!(screen.slug, "show-file-pictures" | "ui1127b-pictures-one-and-three") {
-                stage_show_file_pictures(&stand_in, false);
-            }
-            if screen.slug == "ui1127b-pictures-tall" {
-                stage_show_file_pictures(&stand_in, true);
-            }
-            if screen.slug == "show-file-cards" {
-                stage_show_file_cards(&stand_in);
-            }
-            if screen.slug == "tool-details" {
-                stage_tool_details(&stand_in);
-            }
-            if let Some(step) = screen.slug.strip_prefix("running-output-") {
+            },
+            _ if screen.slug.starts_with("pictures-") || screen.slug == "ui1127b-pictures-yours" => stage_pictures(&stand_in),
+            "stage-viewer-single" => stage_single_picture(&stand_in),
+            "show-file-pictures" | "ui1127b-pictures-one-and-three" => stage_show_file_pictures(&stand_in, false),
+            "ui1127b-pictures-tall" => stage_show_file_pictures(&stand_in, true),
+            "show-file-cards" => stage_show_file_cards(&stand_in),
+            "tool-details" => stage_tool_details(&stand_in),
+            _ => if let Some(step) = screen.slug.strip_prefix("running-output-") {
                 stage_running_output(&stand_in, step == "group");
-            }
-            if screen.slug == "agent-messages" {
-                stage_agent_messages(&stand_in);
-            }
-            if screen.slug == "chat-wide-table" {
+            },
+            "agent-messages" => stage_agent_messages(&stand_in),
+            "chat-wide-table" => {
                 use serde_json::json;
                 let table = "Here's where each screen's pictures are, light and dark:\n\n| Screen | Light | Dark | Width | Height | Kept in | Taken by | When |\n|---|---|---|---|---|---|---|---|\n| Insights | yes | yes | 1280 | 960 | gpui/shots/screens-insights-light.png | the shots binary | this morning |\n| Model picker | yes | yes | 1280 | 820 | gpui/shots/screens-model-picker-light.png | the shots binary | this morning |\n| Library | yes | yes | 1280 | 820 | gpui/shots/screens-library-light.png | the shots binary | yesterday |\n\nThe table scrolls sideways where the chat is narrower.";
                 stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_table_u", "time": { "created": NOW - 50_000. }, "text": "Where are the pictures?" }));
                 stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_table_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": table }] }));
-            }
-            if screen.slug == "old-cards-lines" {
-                stage_old_cards(&stand_in);
-            }
-            if screen.slug.starts_with("message-lines") {
-                stage_message_lines(&stand_in);
-            }
-            if screen.slug == "panel-terminal-refused" {
+            },
+            "old-cards-lines" => stage_old_cards(&stand_in),
+            _ if screen.slug.starts_with("message-lines") => stage_message_lines(&stand_in),
+            "panel-terminal-refused" => {
                 // (Its computer answers a new terminal with a bare 404: every computer on one version.)
                 stand_in.terminals_refused_as(Some((404, serde_json::json!({}))));
-            }
-            if screen.slug == "text-overflow" {
-                stage_text_overflow(&stand_in);
-            }
-            if screen.slug == "work-item-hover" {
-                stage_work_item_hover(&stand_in);
-            }
-            if screen.slug == "ui1127-chip-row" {
+            },
+            "text-overflow" => stage_text_overflow(&stand_in),
+            "work-item-hover" => stage_work_item_hover(&stand_in),
+            "ui1127-chip-row" => {
                 use serde_json::json;
                 // (The reply-items fixture's #954, added and moved by steps that say its title again.)
                 stage_reply_items(&stand_in);
@@ -6982,12 +6916,10 @@ fn main() -> anyhow::Result<()> {
                     { "type": "text", "text": "Queued and started." }
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
-            }
-            if matches!(screen.slug, "reply-items" | "reply-items-hover" | "reply-items-narrow") {
-                stage_reply_items(&stand_in);
-            }
+            },
+            "reply-items" | "reply-items-hover" | "reply-items-narrow" => stage_reply_items(&stand_in),
             // A message sent whose delivery its box couldn't confirm (#5347).
-            if screen.slug == "send-unconfirmed-full" {
+            "send-unconfirmed-full" => {
                 use serde_json::json;
                 stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_unsure_u", "time": { "created": NOW - 50_000. }, "text": "Tell Mira the release notes are ready for review." }));
                 stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_unsure_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
@@ -6998,9 +6930,9 @@ fn main() -> anyhow::Result<()> {
                     { "type": "text", "text": "Told Mira the release notes are ready." }
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_unsure_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
-            }
+            },
             // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).
-            if screen.slug.starts_with("send-refused") {
+            _ if screen.slug.starts_with("send-refused") => {
                 use serde_json::json;
                 let raw = "Say what to write (text).\n\nInput schema: {\"type\":\"object\"}";
                 stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_send_u", "time": { "created": NOW - 50_000. }, "text": "Tell the Rust box to ship 4.8." }));
@@ -7014,8 +6946,8 @@ fn main() -> anyhow::Result<()> {
                     { "type": "text", "text": "Told the Rust box to ship 4.8 once the checks are green." }
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
-            }
-            if screen.slug.starts_with("mode-once-") {
+            },
+            _ if screen.slug.starts_with("mode-once-") => {
                 stand_in.set_full_access(screen.slug != "mode-once-holding");
                 stand_in.set_running("ses_signup", false);
                 stand_in.set_context("ses_signup", serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
@@ -7024,21 +6956,22 @@ fn main() -> anyhow::Result<()> {
                     "mode-once-bot" | "mode-once-side" => "acceptEdits",
                     _ => "fullAccess",
                 });
-            }
-            if screen.slug.starts_with("composer5269-") {
+            },
+            _ if screen.slug.starts_with("composer5269-") => {
                 stand_in.set_full_access(true);
                 for session in ["ses_signup", "ses_mira"] {
                     stand_in.set_running(session, false);
                     stand_in.set_context(session, serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
                 }
-            }
-            match screen.slug {
+            },
+            _ => match screen.slug {
                 "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
                 "agents-accounts-restarting" => stand_in.agents_restarting(),
                 _ => {}
-            }
-            if let Some(scene) = screen.slug.strip_prefix("site-") {
+            },
+            _ => if let Some(scene) = screen.slug.strip_prefix("site-") {
                 stand_in.landing(scene.trim_end_matches("-phone"), NOW);
+            },
             }
             let agents = stand_in.clone();
             let client = BoxClient::new(stand_in);
