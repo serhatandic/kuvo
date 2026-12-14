@@ -90,6 +90,43 @@ pub(crate) fn is_limit(error: &Value) -> bool {
     CLASSIFIER.classify(error, 0).is_some()
 }
 
+/// The queue will continue the turn without anyone sending another message.
+pub enum LimitResume {
+    Reset(u64),
+    Check,
+}
+
+/// The queue and the starter's watcher hear the same failure independently. Subscribe
+/// before reading so even a stop saved during that read can't go unnoticed.
+pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Value) -> Option<LimitResume> {
+    if !is_limit(error) {
+        return None;
+    }
+    let mut changed = engine.queues.limit_changes();
+    let mut skipped = engine.queues.limits_unkept();
+    let decision = async {
+        loop {
+            let queue = engine.queues.get(session).await.ok()?;
+            if let Some(stop) = queue.limit_stop.filter(|stop| stop.cap.is_none()) {
+                return match Status::of(&stop) {
+                    Status::At { at, tries: false } => Some(LimitResume::Reset(at)),
+                    Status::At { tries: true, .. } => Some(LimitResume::Check),
+                    Status::You(_) => None,
+                };
+            }
+            if queue.paused {
+                return None;
+            }
+            tokio::select! {
+                result = changed.changed() => result.ok()?,
+                id = skipped.recv() => if id.ok()? == session { return None; },
+            }
+        }
+    };
+    // A missed event mustn't hold up the failure notice indefinitely.
+    tokio::time::timeout(Duration::from_secs(5), decision).await.ok()?
+}
+
 /// How long a message may wait at a limit and still go by itself when it resets.
 pub(crate) const OLD: u64 = 7 * 24 * 3_600_000;
 

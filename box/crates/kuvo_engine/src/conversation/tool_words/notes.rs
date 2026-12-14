@@ -131,6 +131,7 @@ impl Notes {
                 let said = if said.is_empty() || said == ENDED { "It ended without a reply." } else { said };
                 ("finished", said.to_owned())
             }
+            "paused" => ("paused", sentence(rest)),
             "failed" => {
                 // What happened, not what the lead's told to do about it.
                 let mut said = rest;

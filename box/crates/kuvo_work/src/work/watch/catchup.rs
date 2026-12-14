@@ -16,7 +16,7 @@ use super::{
     held::{AGAIN, FIRST_LOOK},
     is_archived, started_by,
     told::{ENGINE, Note, heard_of, now},
-    turns::{self, BeganBy},
+    turns,
     wakes_of,
 };
 
@@ -402,26 +402,8 @@ impl Watcher {
             self.finish(engine, data, starter, Some(last)).await;
             return Ok(());
         }
-        if is_archived(data)
-            || self.stays_stopped(id, Some(&last))
-            || last.began.kind == BeganBy::You
-        {
-            self.note_told(id, noted(reply, last.turn.clone()));
-            return Ok(());
-        }
-        self.finish_earlier_before_failure(engine, data, starter, Some(&last))
-            .await;
-        let line = self.failed_line_of(engine, data, None).await;
-        self.tell(starter, line, false);
-        // (Its failure answers the request it worked on, as while the box runs.)
-        let request = self.request_now(engine, id, starter, Some(&last)).await;
-        let note = Note {
-            at: Some(now()),
-            reply,
-            turn: last.turn.clone(),
-            ..Note::answering(request)
-        };
-        self.note_told(id, note);
+        let end = turns::last_turn_end(&last.whole).unwrap_or_default();
+        self.failed(engine, data, starter, &end["error"], Some(&last)).await;
         Ok(())
     }
 }
