@@ -205,7 +205,7 @@ impl ProcessView {
             .border_color(c.border)
             .child(status_dot(if running { c.success } else { c.text_faint }))
             .child(div().flex_1().min_w_0().truncate().text_mono(TypeSize::Small).text_color(c.text).child(self.title()))
-            .when(running, |d| {
+            .when(running && self.command.as_ref().is_some_and(|command| command.grok_task.is_none()), |d| {
                 d.child(
                     Button::new("process-stop", "Stop")
                         .icon(IconName::Stop)
@@ -213,7 +213,6 @@ impl ProcessView {
                         .quiet()
                         .size(ButtonSize::Small)
                         .loading(self.stopping)
-                        .disabled(self.command.is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
             })
@@ -257,11 +256,11 @@ impl Render for ProcessView {
                     .flex_col()
                     .gap(space::S2)
                     .when(printed.cut, |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Its latest output")))
-                    .child(if text.trim().is_empty() {
+                    .when(printed.state != PrintedState::Unread || !text.trim().is_empty(), |d| d.child(if text.trim().is_empty() {
                         kuvo_ui::Empty::new("process-nothing", "Nothing printed yet.").dense().into_any_element()
                     } else {
                         div().debug_selector(|| "process-text".into()).text_mono(TypeSize::Small).text_color(c.text).child(text).into_any_element()
-                    })
+                    }))
                     .children(note)
                     .children(self.stop_failed.clone().map(|why| kuvo_ui::Notice::inline("stop-failed", kuvo_ui::Tone::Error, "It couldn’t be stopped").detail(why)))
                     .into_any_element()

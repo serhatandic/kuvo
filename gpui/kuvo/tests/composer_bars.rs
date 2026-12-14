@@ -205,6 +205,24 @@ fn activity_shows_sections_and_opens_a_process_and_subagent(cx: &mut TestAppCont
     assert!(shown(cx, "conversation-activity-popover") && shown(cx, "subagent-ses_sub"), "Activity stays open");
 }
 
+#[gpui::test]
+fn grok_background_tasks_are_read_only(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_background(
+        "ses_signup",
+        json!({ "commands": [{ "id": "task:ses_signup:bg1", "command": "make", "started": NOW - 200_000.0, "agents": true, "grokTask": "bg1" }], "subagents": [] }),
+        &[],
+    );
+    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-grok-hint"));
+    let active = |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()));
+    let before = active(cx);
+    click(cx, "activity-process-task:ses_signup:bg1");
+    assert_eq!(active(cx), before);
+    assert!(!shown(cx, "process-stop"));
+}
+
 /// A coding agent's command its turn waits on (a long script run in the foreground), as the box
 /// lists it while it runs: under Processes, with what it printed on click, and Stop there.
 #[gpui::test]

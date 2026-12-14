@@ -131,6 +131,7 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
         let Some(work) = kept.sessions.get(session) else {
             continue;
         };
+        let task_prefix = format!("task:{session}:");
         for command in work.commands.iter().chain(&work.processes) {
             let mut row =
                 json!({ "id": command.id, "command": command.command, "started": command.started });
@@ -142,6 +143,9 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
             }
             if place == "bridge" {
                 row["agents"] = json!(true);
+                if let Some(task) = command.id.strip_prefix(&task_prefix) {
+                    row["grokTask"] = json!(task);
+                }
             }
             commands.push(row);
         }
@@ -669,9 +673,9 @@ mod tests {
         let rows = |session: &str| read_session(&file, session).0;
         assert_eq!(rows("ses_a"), [
             json!({ "id": "shl_1", "command": "make", "started": 10, "agents": true }),
-            json!({ "id": "task:ses_a:bg1", "command": "npm run dev", "started": 20, "agents": true }),
+            json!({ "id": "task:ses_a:bg1", "command": "npm run dev", "started": 20, "agents": true, "grokTask": "bg1" }),
         ]);
-        assert_eq!(rows("ses_b"), [json!({ "id": "task:ses_b:bg1", "command": "cargo watch", "started": 20, "agents": true })]);
+        assert_eq!(rows("ses_b"), [json!({ "id": "task:ses_b:bg1", "command": "cargo watch", "started": 20, "agents": true, "grokTask": "bg1" })]);
         assert!(rows("ses_c").is_empty());
         // Counted once, though it's listed too.
         assert_eq!(read_list(&file, 30)["sessions"]["ses_a"], json!({ "commands": 1, "subagents": 0, "tasks": 1, "since": 10 }));

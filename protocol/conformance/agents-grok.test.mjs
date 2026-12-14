@@ -318,7 +318,8 @@ describe("Grok", () => {
     const cancels = acp.sent("session/cancel").length;
     const stop = await request(acp.listener, "POST", `kuvo/shell/${encodeURIComponent(dev.id)}/stop`, {}, headers);
     assert.equal(stop.status, 409, stop.text);
-    assert.match(stop.json.message, /Ask the agent to stop it/);
+    assert.equal(dev.grokTask, "bg1");
+    assert.equal(output.json.command.grokTask, dev.grokTask);
     assert.equal(acp.sent("session/cancel").length, cancels, "Stopping a task cancelled its conversation.");
     await listed(first, ["npm run dev", "npm test"]);
 
