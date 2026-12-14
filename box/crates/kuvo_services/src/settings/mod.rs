@@ -143,6 +143,7 @@ struct Settings {
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
+    checks: crate::git::worktrees::Checks,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
     mcp_sign_ins: mcp_sign_in::SignIns,
@@ -181,7 +182,7 @@ impl Settings {
                 "box/projects.json",
                 "run/engine.json",
             ],
-            Section::Storage => vec!["run/storage-sizes.json", "artifacts/settings.json"],
+            Section::Storage => vec!["box/worktrees.json", "run/storage-sizes.json", "artifacts/settings.json"],
             Section::Computer => vec![
                 "run/engine.json",
                 "run/serve.json",
@@ -773,6 +774,7 @@ pub fn register(
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
+        checks: Default::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),

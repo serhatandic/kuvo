@@ -151,6 +151,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             let tab = tab(&decoded(call.param("tab")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut agent = matches!(tab.0, "accounts" | "agents").then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut checks = matches!(tab.0, "storage" | "projects").then(|| ctx.settings.checks.changed.subscribe());
             let mut sizes = (tab.0 == "storage").then(|| ctx.settings.measurement.changes());
             let mut setup = matches!(tab.0, "accounts" | "overview" | "vault").then(|| ctx.settings.setup.clone());
             let mut peer = matches!(tab.0, "overview" | "vault").then(|| ctx.settings.peers.clone());
@@ -183,6 +184,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
                         _ = agent_events(&mut agent) => {},
+                        _ = watched(&mut checks) => {},
                         _ = watched(&mut sizes) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },

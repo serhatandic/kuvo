@@ -75,7 +75,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
     let end = div().flex().flex_none().items_center().gap(divider_gap)
         .children(left_navigation)
         .child(divider);
-    let panel_button = workspace.panel_here().then(|| {
+    let panel_button = workspace.panel_here(cx).then(|| {
         Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
             .ghost()
             .size(ButtonSize::Medium)

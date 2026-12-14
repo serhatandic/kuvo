@@ -129,8 +129,7 @@ async fn archived(ctx: &Context, list: &Value, sizes: Option<&Sizes>) -> Result<
 /// Sessions' own worktrees as Clean Up weighs them: what's in each without measuring it again,
 /// with its size as last measured.
 async fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<storage::Trees, Refusal> {
-    let listed = ctx.ask(Method::GET, "kuvo/worktrees?sizes=0", None).await?;
-    let records: Value = files::text_of(&ctx.settings.home.join("box/worktrees.json")).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let (listed, records) = ctx.settings.checks.list(&ctx.settings.home, &ctx.settings.engine, ctx.whole_tab).await?;
     let trees = listed["worktrees"]
         .as_array()
         .into_iter()
@@ -141,7 +140,7 @@ async fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<storage::Trees, R
             safe: worktrees::safe(tree),
         })
         .collect();
-    Ok(storage::Trees { trees, ready: listed["worktrees"].is_array() })
+    Ok(storage::Trees { trees, ready: listed["checking"] != true })
 }
 
 pub async fn read(ctx: &Context) -> Value {

@@ -1,8 +1,8 @@
 //! The side panel beside the conversation (#796). It follows the conversation you're in: each
 //! conversation has its own strip of tabs, and every tool opens as one (a file, the changes, a
 //! process's output, the subagents, a side chat, a terminal, a page); `+` opens the New tab page.
-//! It opens and closes (⌘⌥0, the title bar's button, or its own ×), keeps its width while it's
-//! closed and as conversations change, and is resized by its edge; in a window too narrow for it
+//! It opens and closes (⌘⌥0, the title bar's button, or its own ×), keeps each conversation's
+//! width and selected tab, and is resized by its edge; in a window too narrow for it
 //! beside the conversation, it slides over the conversation instead.
 //!
 //! Which tabs are open is the window's; what each shows it reads from the box, and changes through
@@ -135,7 +135,14 @@ enum View {
     Branches(Entity<BranchesView>),
 }
 
-enum BrowserPage {
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Selection {
+    Tab(Kind),
+    Browser(BrowserPage),
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BrowserPage {
     Personal(Option<String>),
     Agent(String),
 }
@@ -327,11 +334,15 @@ impl SidePanel {
         }).detach();
     }
 
+    fn session(&self) -> Option<&str> {
+        self.key.as_deref().filter(|key| !crate::areas::is_group_key(key))
+    }
+
     /// The conversation in view's side chats, as its box lists them: each one's tab comes back
     /// beside the others, the tab showing left as it is. Asked once a conversation (and again where
     /// its computer changes); a tab closed since stays closed.
     fn discover_side_chats(&mut self, cx: &mut Context<Self>) {
-        let Some(main) = self.key.clone() else { return };
+        let Some(main) = self.session().map(str::to_owned) else { return };
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         if !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
             return;
@@ -415,6 +426,29 @@ impl SidePanel {
     /// The conversation in view's tabs.
     pub fn strip(&self) -> Option<&Strip> {
         self.current().map(|conversation| &conversation.strip)
+    }
+
+    pub(crate) fn selection(&self, cx: &App) -> Option<Selection> {
+        let conversation = self.current().filter(|c| c.started)?;
+        if let Some(browser) = self.browser() {
+            let view = browser.read(cx);
+            let page = match view.agent_target() {
+                Some(target) => BrowserPage::Agent(target.to_owned()),
+                None => BrowserPage::Personal(view.panel_id().map(str::to_owned)),
+            };
+            return Some(Selection::Browser(page));
+        }
+        Some(Selection::Tab(conversation.strip.active().kind.clone()))
+    }
+
+    /// Seed a fresh strip once. Existing tabs and their live views win on later visits.
+    pub(crate) fn restore_selection(&mut self, selection: &Selection, cx: &mut Context<Self>) {
+        if self.conversation(cx).started { return; }
+        self.asked(cx);
+        match selection {
+            Selection::Tab(kind) => self.open(kind.clone(), cx),
+            Selection::Browser(page) => self.show_browser_page(page.clone(), cx),
+        }
     }
 
     /// The tab showing.

@@ -19,6 +19,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.
 - Accounts groups sign-ins under each coding agent, with one version and Update button per agent. OpenCode providers appear together. Stalled downloads retry once, and Details shows what went wrong.
 
+- Projects lists your worktrees while Git checks them. Storage checks which ones are safe to remove without waiting for folder sizes.
+- Each conversation remembers whether its side panel is open, how wide it is and which tab you last used, even after you restart Kuvo. New conversations start with the panel closed.
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
 - Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
 
