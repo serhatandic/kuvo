@@ -785,6 +785,115 @@ test('a Mac project with no remote and unsaved work is copied to the sandbox ove
   } finally { await pair.cleanup(); }
 });
 
+test('a session started on the sandbox in a Mac project starts at once, and its first message waits for the project and then goes once', {timeout:600000}, async () => {
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  let made={};
+  const pair=await grantedPair('session-in-placed',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},main=>{
+    const folder=path.join(path.dirname(main.home),'Projects','app');fs.mkdirSync(folder,{recursive:true});
+    run(folder,'init','-q');write(path.join(folder,'README.md'),'app\n');run(folder,'add','.');run(folder,'commit','-qm','first');
+    write(path.join(folder,'README.md'),'app, not committed\n');
+    made={folder};
+  });
+  const {main,guest,mainKey}=pair;
+  try {
+    const added=await main.ask('POST','kuvo/projects/new',{name:'app',folder:made.folder});assert.equal(added.status,201,added.text);
+    // The Mac goes away: the project can't come yet, and the session starts anyway.
+    await main.stop();
+    await until(async()=>(await guest.ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===mainKey&&row.reach==='away'),'the sandbox saw the Mac away',60000,300);
+    const started=await guest.ask('POST','kuvo/sessions',{project:{from:mainKey,source:made.folder},model:{providerID:'grok-cli',id:'acp-test'},worktree:true});
+    assert.equal(started.status,200,started.text);
+    const id=started.json.info?.id??started.json.id;
+    assert.ok(id,started.text);
+    const project=async()=>(await guest.ask('GET',`kuvo/agents/api/session/${id}/message?limit=20`)).json?.project;
+    await until(async()=>(await project())?.state==='waiting','the session says its project waits for the Mac',60000,300);
+    const waiting=await project();
+    assert.equal(waiting.waiting.reason,'computer_away');
+    assert.equal(waiting.waiting.computer,mainKey);
+    assert.equal(waiting.computer,pair.key);
+    assert.ok(waiting.placement);
+    assert.equal(waiting.shown.tone,'working');
+    assert.equal(fs.existsSync(waiting.directory),true,'its folder is there, for the session to start in');
+    assert.deepEqual(fs.readdirSync(waiting.directory),[]);
+
+    const words='Look at the README.';
+    const sent=await guest.ask('POST',`kuvo/sessions/${id}/send`,{id:'msg_placedFirst1',words});
+    assert.equal(sent.status,200,sent.text);
+    assert.equal(sent.json.waits,true,sent.text);
+    const heard=()=>guest.agents.prompts().filter(text=>text.includes(words)).length;
+    await new Promise(resolve=>setTimeout(resolve,3000));
+    assert.equal(heard(),0,'nothing reaches the agent before the project is there');
+
+    // The Mac is back: the project is copied, and the message goes, once.
+    await main.start();
+    await until(async()=>(await project())?.state==='ready',async()=>`the project came: ${JSON.stringify(await project())}`,180000,300);
+    const ready=await project();
+    assert.equal(ready.shown,null);
+    assert.equal(fs.readFileSync(path.join(ready.directory,'README.md'),'utf8'),'app, not committed\n');
+    await until(()=>heard()===1,'the first message reached the agent',60000,200);
+    await new Promise(resolve=>setTimeout(resolve,3000));
+    assert.equal(heard(),1,'exactly once');
+  } finally { await pair.cleanup(); }
+});
+
+test('what was done to a Mac project on the sandbox is brought back to the Mac on a new branch, its own unsaved work untouched', {timeout:600000}, async () => {
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  let made={};
+  const pair=await grantedPair('bring-back',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},main=>{
+    const folder=path.join(path.dirname(main.home),'Projects','app');fs.mkdirSync(folder,{recursive:true});
+    run(folder,'init','-q');write(path.join(folder,'README.md'),'app\n');run(folder,'add','.');run(folder,'commit','-qm','first');
+    made={folder};
+  });
+  const {main,guest,mainKey,key}=pair;
+  try {
+    const added=await main.ask('POST','kuvo/projects/new',{name:'app',folder:made.folder});assert.equal(added.status,201,added.text);
+    const placed=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    assert.equal(placed.status,202,placed.text);
+    const id=placed.json.placement.id;
+    let placement;
+    const settled=async()=>{await until(async()=>{
+      placement=(await guest.ask('GET','kuvo/projects/placements')).json?.placements?.find(each=>each.id===id);
+      return placement&&['ready','waiting','failed','cancelled'].includes(placement.state);
+    },()=>`the placement settled: ${JSON.stringify(placement)}`,180000,300);return placement;};
+    await settled();
+    assert.equal(placement.state,'ready',JSON.stringify(placement));
+    const base=run(made.folder,'rev-parse','HEAD');
+
+    // Work on the sandbox: a commit, an unsaved edit and a new file. The Mac has unsaved work too.
+    write(path.join(placement.directory,'lib.js'),'export const x = 1;\n');run(placement.directory,'add','lib.js');run(placement.directory,'commit','-qm','lib');
+    write(path.join(placement.directory,'README.md'),'app\nedited on the sandbox\n');
+    write(path.join(placement.directory,'new.md'),'new\n');
+    write(path.join(made.folder,'README.md'),'the Mac’s own edit\n');
+    await until(async()=>(await settled()).changes?.files>0,'the sandbox sees its changes',60000,300);
+    assert.equal(placement.shown.action.id,'bring_back');
+
+    const asked=await main.ask('POST','kuvo/projects/bring-back',{from:key,directory:placement.directory});
+    assert.equal(asked.status,202,asked.text);
+    const bring=asked.json.bringBack.id;
+    let back;
+    await until(async()=>{
+      back=(await main.ask('GET',`kuvo/projects/bring-back/${bring}`)).json?.bringBack;
+      return back&&['done','failed'].includes(back.state);
+    },()=>`the bring-back ended: ${JSON.stringify(back)}`,180000,300);
+    assert.equal(back.state,'done',JSON.stringify(back));
+    assert.match(back.branch,/^from-[a-z0-9-]+\/app$/);
+    assert.equal(back.commits,1);
+    assert.equal(back.files,3);
+    assert.equal(run(made.folder,'show',`${back.branch}:README.md`),'app\nedited on the sandbox');
+    assert.equal(run(made.folder,'show',`${back.branch}:new.md`),'new');
+    assert.equal(run(made.folder,'rev-parse',`${back.branch}~2`),base);
+    // Nothing of the Mac's own changed: its branch, its unsaved edit.
+    assert.equal(run(made.folder,'rev-parse','--abbrev-ref','HEAD'),'main');
+    assert.equal(run(made.folder,'rev-parse','HEAD'),base);
+    assert.equal(fs.readFileSync(path.join(made.folder,'README.md'),'utf8'),'the Mac’s own edit\n');
+    assert.equal(run(made.folder,'status','--porcelain'),'M README.md');
+
+    // The sandbox's project says it was brought back: no more to offer until it changes again.
+    await until(async()=>(await settled()).shown===null,()=>`the sandbox knows it was brought back: ${JSON.stringify(placement)}`,60000,300);
+    write(path.join(placement.directory,'new.md'),'new, again\n');
+    await until(async()=>(await settled()).shown?.action?.id==='bring_back','a later change is offered again',60000,300);
+  } finally { await pair.cleanup(); }
+});
+
 const stored=(home,title)=>{
   const folder=path.join(home,'agents','sessions');
   return (fs.existsSync(folder)?fs.readdirSync(folder):[]).flatMap(id=>{

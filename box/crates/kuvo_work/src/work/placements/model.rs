@@ -38,7 +38,8 @@ impl State {
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
     /// Nothing to clone from, and the computer it's copied from is away.
-    NoRemoteAndMacAway,
+    #[serde(alias = "no_remote_and_mac_away")]
+    ComputerAway,
     /// The remote needs a key there's none of, and the computer it's copied from is away.
     NoKey,
 }
@@ -49,6 +50,8 @@ pub enum WaitReason {
 pub enum FailCode {
     CloneFailed,
     CopyFailed,
+    /// The computer it's on answered that it has no such project (any more).
+    ProjectGone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +136,25 @@ pub struct Placement {
     /// The pack being pulled from the computer it comes from, pulled on from where it stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pulling: Option<super::pack::Built>,
+    /// The sessions here that work in it: what's sent to them waits while it isn't here yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
+    /// What's being brought back to the computer it came from, as it was when it was packed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bringing: Option<super::bring_back::Bringing>,
+    /// What was last brought back, as it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought: Option<Placed>,
+    /// The last bring-back, as the computer it came from told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bring_back: Option<BringBack>,
+}
+
+impl Placement {
+    /// What's sent to its sessions waits: it was never here yet, or it's being brought up to date.
+    pub fn holds(&self) -> bool {
+        self.placed.is_none() || self.state.busy()
+    }
 }
 
 /// What's kept: `<home>/box/placements.json`.
@@ -165,7 +187,9 @@ pub enum BringState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BringCode {
-    SandboxAway,
+    /// The computer it's on isn't answering.
+    #[serde(alias = "sandbox_away")]
+    ComputerAway,
     NotARepository,
     CopyFailed,
 }
@@ -187,7 +211,7 @@ pub struct BringBack {
     pub error: Option<BringFailure>,
 }
 
-/// What a placement's sandbox changed since it was placed.
+/// What changed in a placement on the computer it was put on, since it was placed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Changes {
     pub commits: u64,
@@ -202,6 +226,10 @@ impl Placement {
             fields.remove("placed");
             fields.remove("envOnly");
             fields.remove("pulling");
+            fields.remove("sessions");
+            fields.remove("bringing");
+            fields.remove("brought");
+            fields.remove("bringBack");
             fields.insert("changes".into(), serde_json::to_value(changes).unwrap_or_default());
             fields.insert("shown".into(), serde_json::to_value(super::project_shown::shown(self, changes.as_ref(), brought_current, names)).unwrap_or_default());
             if let Some(env) = fields.get_mut("env").and_then(Value::as_object_mut) {

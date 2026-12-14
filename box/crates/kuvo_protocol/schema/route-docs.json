@@ -1969,6 +1969,10 @@
     "GET kuvo/projects/bring-back/:id": {
       "area": "projects",
       "description": "Where a bring-back stands, and the branch it made."
+    },
+    "GET kuvo/projects/startable": {
+      "area": "projects",
+      "description": "The projects a session can be started in on the computer named (computer): its own, then this computer's it has none of yet, with what to start it with (start)."
     }
   }
 }

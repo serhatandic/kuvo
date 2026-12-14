@@ -37,7 +37,7 @@ pub struct Shown {
 /// The computers a placement's words name.
 #[derive(Clone, Copy, Debug)]
 pub struct Names<'a> {
-    /// The computer it's put on, by its name ("Sandbox").
+    /// The computer it's put on, by its name in the setup ("Mini").
     pub here: &'a str,
     /// The computer it came from, titled for whoever reads it: "This Mac", "This PC" or "This
     /// computer" when that's the reading computer itself, else its name.
@@ -85,9 +85,10 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
             let error = placement.error.as_ref();
             let why = match error.map(|e| e.code) {
                 Some(FailCode::CopyFailed) => format!("the copy from {from} stopped"),
+                Some(FailCode::ProjectGone) => format!("{from} no longer has it"),
                 _ => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| format!("{here} couldn’t clone it")),
             };
-            let short = match error.map(|e| e.code) { Some(FailCode::CloneFailed) => "Clone failed", _ => "Copy failed" };
+            let short = match error.map(|e| e.code) { Some(FailCode::CloneFailed) => "Clone failed", Some(FailCode::ProjectGone) => "Not found", _ => "Copy failed" };
             line(Tone::Attention, format!("Couldn’t get {name} ready on {here}: {why}. Your messages wait until it’s ready."), short, true, Some(("retry", "Try Again")))
         }
         State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}: your messages wait until it’s ready."), "Stopped", true, Some(("retry", "Try Again"))),
@@ -136,11 +137,11 @@ pub fn bring_back_shown(bring: &BringBack, names: Names<'_>) -> Shown {
         BringState::Failed => {
             let error = bring.error.as_ref();
             let why = match error.map(|e| e.code) {
-                Some(BringCode::SandboxAway) => format!("{here} isn’t answering"),
+                Some(BringCode::ComputerAway) => format!("{here} isn’t answering"),
                 Some(BringCode::NotARepository) => format!("the project on {here} isn’t a Git repository"),
                 _ => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| "the copy stopped".to_owned()),
             };
-            let short = match error.map(|e| e.code) { Some(BringCode::SandboxAway) => "Away", _ => "Failed" };
+            let short = match error.map(|e| e.code) { Some(BringCode::ComputerAway) => "Away", _ => "Failed" };
             line(Tone::Attention, format!("Couldn’t bring the changes to {from}: {why}."), short, true, Some(("bring_back", "Try Again")))
         }
     }
@@ -151,7 +152,7 @@ mod tests {
     use super::*;
     use crate::work::placements::model::{BringFailure, Env, Failure, Progress, Waiting};
 
-    const NAMES: Names<'static> = Names { here: "Sandbox", from: "This Mac" };
+    const NAMES: Names<'static> = Names { here: "Mini", from: "This Mac" };
 
     fn placement(state: State) -> Placement {
         serde_json::from_value(serde_json::json!({ "id": "plc_1", "from": "key_mac", "source": "/Users/sam/website", "name": "website", "state": state })).unwrap()
@@ -163,9 +164,9 @@ mod tests {
         copying.progress = Some(Progress { done_bytes: 45, total_bytes: Some(100) });
         let said = shown(&copying, None, false, NAMES).unwrap();
         assert_eq!((said.tone, said.card, said.action), (Tone::Working, false, None));
-        assert_eq!(said.words, "Getting website ready on Sandbox… 45%");
+        assert_eq!(said.words, "Getting website ready on Mini… 45%");
         copying.progress = Some(Progress { done_bytes: 45, total_bytes: None });
-        assert_eq!(shown(&copying, None, false, NAMES).unwrap().words, "Getting website ready on Sandbox…", "no share where the whole isn't known");
+        assert_eq!(shown(&copying, None, false, NAMES).unwrap().words, "Getting website ready on Mini…", "no share where the whole isn't known");
     }
 
     #[test]
@@ -175,7 +176,7 @@ mod tests {
         let said = shown(&waiting, None, false, NAMES).unwrap();
         assert!(said.card && said.tone == Tone::Working);
         assert_eq!(said.action.map(|a| a.id), Some("add_key"));
-        waiting.waiting = Some(Waiting { computer: "key_mac".into(), reason: WaitReason::NoRemoteAndMacAway });
+        waiting.waiting = Some(Waiting { computer: "key_mac".into(), reason: WaitReason::ComputerAway });
         let said = shown(&waiting, None, false, NAMES).unwrap();
         assert!(!said.card && said.action.is_none());
         assert_eq!(said.words, "Waiting for This Mac: website is copied from it once it’s back");
@@ -188,7 +189,7 @@ mod tests {
         let said = shown(&failed, None, false, NAMES).unwrap();
         assert!(said.card && said.tone == Tone::Attention);
         assert_eq!(said.action.map(|a| a.id), Some("retry"));
-        assert_eq!(said.words, "Couldn’t get website ready on Sandbox: Repository not found. Your messages wait until it’s ready.");
+        assert_eq!(said.words, "Couldn’t get website ready on Mini: Repository not found. Your messages wait until it’s ready.");
     }
 
     #[test]
@@ -197,7 +198,7 @@ mod tests {
         assert_eq!(shown(&ready, None, false, NAMES), None, "nothing to say");
         let changes = Changes { commits: 1, files: 3 };
         let said = shown(&ready, Some(&changes), false, NAMES).unwrap();
-        assert_eq!(said.words, "Sandbox changed 3 files in website");
+        assert_eq!(said.words, "Mini changed 3 files in website");
         assert_eq!(said.action.map(|a| (a.id, a.label)), Some(("bring_back", "Bring Changes to This Mac".to_owned())));
         assert_eq!(shown(&ready, Some(&changes), true, NAMES), None, "brought back already");
     }
@@ -223,14 +224,14 @@ mod tests {
         let mut bring: BringBack = serde_json::from_value(serde_json::json!({ "id": "bb_1", "state": "applying", "branch": null, "commits": 1, "files": 3, "error": null })).unwrap();
         assert_eq!(bring_back_shown(&bring, NAMES).tone, Tone::Working);
         bring.state = BringState::Done;
-        bring.branch = Some("sandbox/website-dec-14".into());
+        bring.branch = Some("from-mini/website".into());
         let said = bring_back_shown(&bring, NAMES);
         assert_eq!((said.tone, said.card), (Tone::Done, false));
-        assert_eq!(said.words, "Brought to This Mac: on the new branch sandbox/website-dec-14");
+        assert_eq!(said.words, "Brought to This Mac: on the new branch from-mini/website");
         bring.state = BringState::Failed;
-        bring.error = Some(BringFailure { code: BringCode::SandboxAway, message: String::new() });
+        bring.error = Some(BringFailure { code: BringCode::ComputerAway, message: String::new() });
         let said = bring_back_shown(&bring, NAMES);
         assert!(said.card);
-        assert_eq!(said.words, "Couldn’t bring the changes to This Mac: Sandbox isn’t answering.");
+        assert_eq!(said.words, "Couldn’t bring the changes to This Mac: Mini isn’t answering.");
     }
 }

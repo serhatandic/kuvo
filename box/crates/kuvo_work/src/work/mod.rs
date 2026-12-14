@@ -375,6 +375,8 @@ impl Work {
     pub fn register(&self, routes: &mut Registry) {
         self.register_tools(routes);
         placements::routes::register(&self.placements, routes);
+        self.list.engine().attach_project_places(std::sync::Arc::new(self.placements.clone()));
+        self.placements.attach_engine(self.list.engine().clone());
         let stops = std::sync::Arc::new(watch::Stops(self.clone()));
         self.list.engine().attach_work_stops(stops);
         let work = self.clone();

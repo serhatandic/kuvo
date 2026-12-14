@@ -1,9 +1,10 @@
-//! Projects from another of your computers put on this one (a sandbox, say), and this computer's
+//! Projects from another of your computers put on this one (any two of them), and this computer's
 //! own projects given to another: cloned from their remote where this computer can, else copied
 //! from the computer they're on, with what's unsaved or unpushed there. Kept in
 //! `<home>/box/placements.json`; each runs while it's under way, and one left under way runs
 //! again when the box starts.
 
+pub mod bring_back;
 pub mod model;
 pub mod pack;
 pub mod project_shown;
@@ -31,6 +32,9 @@ use source::Facts;
 
 use super::{WorkSettings, projects};
 
+/// The feature of `GET kuvo/projects/startable`.
+pub const STARTABLE: &str = "projects.startable";
+
 /// How long the computer a project's on has to answer what it has of it.
 const FACTS_WITHIN: Duration = Duration::from_secs(20);
 /// How often waiting placements look again for the computer they wait for.
@@ -44,6 +48,10 @@ const CHUNK_WITHIN: Duration = Duration::from_secs(30);
 const WINDOW: usize = 8;
 /// Times a chunk is asked for again before the computer it's on is taken to be away.
 const CHUNK_TRIES: u32 = 4;
+/// What waited for a placement is let go this many times, this far apart, while its session's
+/// coding agent isn't there yet.
+const RELEASE_TRIES: u32 = 120;
+const RELEASE_AGAIN: Duration = Duration::from_secs(5);
 
 /// Why a placement can't be asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +62,8 @@ pub enum Refused {
     Here,
     /// What's kept of placements here is from a newer Kuvo Code, or damaged.
     Unreadable,
+    /// This computer doesn't know its setup's computers yet (it's starting).
+    NotYet,
 }
 
 /// The placements on this computer, and this computer's projects as others ask for them.
@@ -67,9 +77,29 @@ pub struct Placements {
     unreadable: bool,
     told: watch::Sender<u64>,
     running: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    /// The engine, for the sessions whose messages waited for a placement.
+    engine: Arc<OnceLock<kuvo_engine::Engine>>,
 }
 
 fn file(home: &Path) -> PathBuf { home.join("box/placements.json") }
+
+/// What the computer a project's on said of it.
+enum Asked {
+    Facts(Facts),
+    /// It answered: it has no such project.
+    NoSuchProject,
+    /// No answer (it's away, or too slow).
+    Unanswered,
+}
+
+/// Whether the look-again loop runs `placement` now: under way (the box started again), or
+/// waiting for the computer it's on, which is back. One waiting for a key waits for the Vault.
+fn looks_again(placement: &Placement, reachable: impl FnOnce() -> bool) -> bool {
+    placement.state.busy()
+        || placement.state == State::Waiting
+            && placement.waiting.as_ref().is_none_or(|w| w.reason == WaitReason::ComputerAway)
+            && reachable()
+}
 
 fn placement_id() -> String {
     let mut random = [0u8; 8];
@@ -102,6 +132,7 @@ impl Placements {
             unreadable,
             told: watch::channel(0).0,
             running: Arc::default(),
+            engine: Arc::default(),
         }
     }
 
@@ -115,7 +146,7 @@ impl Placements {
         Some(tokio::spawn(async move {
             loop {
                 let again: Vec<String> = placements.all().into_iter()
-                    .filter(|p| p.state.busy() || (p.state == State::Waiting && placements.reachable(&p.from)))
+                    .filter(|p| looks_again(p, || placements.reachable(&p.from)))
                     .map(|p| p.id).collect();
                 for id in again { placements.run(&id); }
                 tokio::time::sleep(LOOK_AGAIN).await;
@@ -158,16 +189,151 @@ impl Placements {
 
     /// Changes `id`'s placement, keeps it and tells it. None if it's gone.
     fn update(&self, id: &str, change: impl FnOnce(&mut Placement)) -> Option<Placement> {
-        let changed = {
+        let (changed, held) = {
             let mut kept = self.kept.lock().ok()?;
             let placement = kept.placements.iter_mut().find(|p| p.id == id)?;
+            let held = placement.holds();
             change(placement);
             let changed = placement.clone();
             self.save(&kept);
-            changed
+            (changed, held)
         };
         self.told.send_modify(|count| *count += 1);
+        if held && !changed.holds() {
+            self.release(changed.sessions.clone());
+        }
         Some(changed)
+    }
+
+    /// The engine its sessions' messages wait in: those that waited for a placement that's here
+    /// now go (as the box starts, too).
+    pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
+        if self.engine.set(engine).is_err() { return; }
+        for placement in self.all().into_iter().filter(|p| !p.holds()) {
+            self.release(placement.sessions);
+        }
+    }
+
+    /// What waited for their project goes, for each of `sessions`: tried again for a while where
+    /// its coding agent isn't there yet (the box is starting).
+    fn release(&self, sessions: Vec<String>) {
+        let Some(engine) = self.engine.get().cloned() else { return };
+        if sessions.is_empty() { return; }
+        tokio::spawn(async move {
+            for session in sessions {
+                for _ in 0..RELEASE_TRIES {
+                    if matches!(engine.project_ready(&session).await, Ok(true)) { break; }
+                    tokio::time::sleep(RELEASE_AGAIN).await;
+                }
+            }
+        });
+    }
+
+    /// The folder `id` goes in here, decided (and made, empty) once: its sessions start in it
+    /// before it's there.
+    fn reserve(&self, id: &str) -> Option<PathBuf> {
+        let placement = self.get(id)?;
+        let folder = match placement.directory.as_deref() {
+            Some(folder) => PathBuf::from(folder),
+            None => self.new_folder(&placement.name),
+        };
+        std::fs::create_dir_all(&folder).ok()?;
+        let shown = folder.to_string_lossy().into_owned();
+        self.update(id, |p| p.directory = Some(shown));
+        Some(folder)
+    }
+
+    /// Empties `folder` after a first try that failed, keeping it for the sessions in it.
+    fn emptied(folder: &Path) {
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::create_dir_all(folder);
+    }
+
+    /// This computer's projects as another sees them for a start there: `{name, directory,
+    /// placedFrom}`, by name.
+    fn own_projects(&self) -> Vec<Value> {
+        let mut listed: Vec<Value> = kuvo_services::git::read_projects(&self.home).unwrap_or_default().into_iter()
+            .filter(|each| each.get("removed").is_none())
+            .filter_map(|each| {
+                let directory = each.get("directory")?.as_str()?.to_owned();
+                let name = each.get("name").and_then(Value::as_str).map(str::to_owned)
+                    .or_else(|| Path::new(&directory).file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "project".into());
+                Some(json!({"name": name, "directory": directory, "placedFrom": each.get("placedFrom").cloned().unwrap_or(Value::Null)}))
+            })
+            .collect();
+        listed.sort_by(|a, b| a["name"].as_str().unwrap_or_default().to_lowercase().cmp(&b["name"].as_str().unwrap_or_default().to_lowercase()));
+        listed
+    }
+
+    /// The projects a session can be started in on `computer` (`GET kuvo/projects/startable`):
+    /// its own, then this computer's it has none of yet. An error: (status, why).
+    pub async fn startable(&self, computer: &str) -> Result<Vec<Value>, (u16, String)> {
+        let link = self.link.get().ok_or((503, "This computer is still starting: try again in a moment.".to_owned()))?;
+        let here = link.reader().view().roster.here.ok_or((503, "This computer is still starting: try again in a moment.".to_owned()))?;
+        let here_key = encode(&here);
+        let own = self.own_projects();
+        let row = |project: &Value, on: &str| json!({
+            "name": project["name"], "computer": on, "directory": project["directory"],
+            "start": project["directory"], "placed": project["placedFrom"].is_object(),
+        });
+        if computer == here_key || computer == "here" {
+            return Ok(own.iter().map(|project| row(project, &here_key)).collect());
+        }
+        let key = decode_exact::<32>(computer).filter(|key| link.reader().view().roster.member(key).is_some())
+            .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        if !link.reachable(&key) {
+            return Err((503, "That computer isn't answering now.".to_owned()));
+        }
+        let theirs = link.ask(key, json!({"projects": {}}), FACTS_WITHIN).await
+            .map_err(|_| (503, "That computer isn't answering now.".to_owned()))?;
+        let theirs = theirs["projects"].as_array().cloned().unwrap_or_default();
+        let mut rows: Vec<Value> = theirs.iter().map(|project| row(project, computer)).collect();
+        for project in &own {
+            let directory = project["directory"].as_str().unwrap_or_default();
+            // (One put there already is its row there: never twice.)
+            let there = theirs.iter().any(|t| t["placedFrom"]["computer"] == here_key.as_str() && t["placedFrom"]["directory"] == directory);
+            if there { continue; }
+            let mut start = json!({"from": here_key, "source": directory});
+            if let Some(remote) = kuvo_services::git::remote::of(Path::new(directory)) { start["remote"] = json!(remote); }
+            rows.push(json!({"name": project["name"], "computer": here_key, "directory": directory, "start": start, "placed": false}));
+        }
+        Ok(rows)
+    }
+
+    /// Tells `tell` (a session, and its folder) of every change to the placement a session here
+    /// works in, at most twice a second, for as long as it runs.
+    pub async fn tell_sessions(self, tell: impl Fn(&str, Option<String>) + Send + 'static) {
+        let mut changed = self.changed();
+        let mut last: HashMap<String, Value> = HashMap::new();
+        loop {
+            for placement in self.all() {
+                let now = serde_json::to_value(&placement).unwrap_or_default();
+                if last.get(&placement.id) == Some(&now) { continue; }
+                last.insert(placement.id.clone(), now);
+                for session in &placement.sessions {
+                    tell(session, placement.directory.clone());
+                }
+            }
+            tokio::time::sleep(routes::TOLD_EVERY).await;
+            if changed.changed().await.is_err() { return; }
+        }
+    }
+
+    /// The project a session here works in, as its page tells it; none for one that isn't in a
+    /// placement.
+    pub async fn session_project(&self, session: &str) -> Option<Value> {
+        let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
+        let told = self.told_one(&placement.id).await?;
+        let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
+        let mut project = serde_json::Map::new();
+        for field in ["state", "progress", "waiting", "error", "env", "changes", "shown", "directory"] {
+            project.insert(field.into(), told.get(field).cloned().unwrap_or(Value::Null));
+        }
+        project.insert("computer".into(), json!(here.unwrap_or_else(|| "here".into())));
+        project.insert("placement".into(), json!(placement.id));
+        project.insert("bringBack".into(), self.placement_bring_told(&placement));
+        Some(Value::Object(project))
     }
 
     /// Progress is told, but not kept: it's only for now.
@@ -184,13 +350,18 @@ impl Placements {
     /// ready), else a new one. `remote`: where it's cloned from, as listed there.
     pub fn place(&self, from: &str, source: &str, remote: Option<String>) -> Result<Placement, Refused> {
         if self.unreadable { return Err(Refused::Unreadable); }
-        let link = self.link.get();
         let key = decode_exact::<32>(from).ok_or_else(|| Refused::Unknown("There's no such computer in this setup.".into()))?;
-        if let Some(link) = link {
-            let view = link.reader().view();
-            if view.roster.here == Some(key) { return Err(Refused::Here); }
-            if view.roster.member(&key).is_none() { return Err(Refused::Unknown("There's no such computer in this setup.".into())); }
-        }
+        // (Only once this computer knows its setup's computers: never on a word it can't check.)
+        let link = self.link.get().ok_or(Refused::NotYet)?;
+        let view = link.reader().view();
+        let Some(here) = view.roster.here else { return Err(Refused::NotYet) };
+        if here == key { return Err(Refused::Here); }
+        if view.roster.member(&key).is_none() { return Err(Refused::Unknown("There's no such computer in this setup.".into())); }
+        Ok(self.place_member(from, source, remote))
+    }
+
+    /// [`Placements::place`], for a computer known to be one of the setup's.
+    fn place_member(&self, from: &str, source: &str, remote: Option<String>) -> Placement {
         let remote = remote.filter(|remote| kuvo_services::git::remote::cloneable(remote));
         let existing = self.all().into_iter().find(|p| p.from == from && p.source == source);
         let placement = match existing {
@@ -204,7 +375,8 @@ impl Placements {
                     id: placement_id(), from: from.to_owned(), source: source.to_owned(), name, remote,
                     directory: None, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
-                    error: None, placed: None, env_only: false, pulling: None,
+                    error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
+                    bringing: None, brought: None, bring_back: None,
                 };
                 if let Ok(mut kept) = self.kept.lock() {
                     kept.placements.push(placement.clone());
@@ -215,7 +387,7 @@ impl Placements {
             }
         };
         self.run(&placement.id);
-        Ok(placement)
+        placement
     }
 
     /// Tries `id` again from where it is.
@@ -253,18 +425,27 @@ impl Placements {
     /// while there's none), under a name that's free.
     fn new_folder(&self, name: &str) -> PathBuf {
         let root = self.settings.projects_folder().unwrap_or_else(|| self.settings.account().join("Projects"));
+        // (The name is the other computer's: never a path, only a name in the projects folder.)
+        let name: String = name.chars()
+            .map(|ch| if matches!(ch, '/' | '\\' | ':') || ch.is_control() { '-' } else { ch })
+            .take(100).collect();
+        let name = name.trim().trim_matches('.').trim();
+        let name = if name.is_empty() { "project" } else { name };
         let free = |folder: &Path| !folder.exists() || std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
         let first = root.join(name);
         if free(&first) { return first; }
         (2..).map(|n| root.join(format!("{name}-{n}"))).find(|folder| free(folder)).unwrap_or(first)
     }
 
-    async fn ask_facts(&self, placement: &Placement) -> Option<Facts> {
-        let link = self.link.get()?;
-        let key = decode_exact::<32>(&placement.from)?;
+    async fn ask_facts(&self, placement: &Placement) -> Asked {
+        let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(&placement.from)) else { return Asked::Unanswered };
         match link.ask(key, json!({"facts": {"directory": placement.source}}), FACTS_WITHIN).await {
-            Ok(answer) => serde_json::from_value::<Option<Facts>>(answer.get("facts").cloned().unwrap_or(Value::Null)).ok().flatten(),
-            Err(_) => None,
+            Ok(answer) => match serde_json::from_value::<Option<Facts>>(answer.get("facts").cloned().unwrap_or(Value::Null)) {
+                Ok(Some(facts)) => Asked::Facts(facts),
+                Ok(None) => Asked::NoSuchProject,
+                Err(_) => Asked::Unanswered,
+            },
+            Err(_) => Asked::Unanswered,
         }
     }
 
@@ -272,7 +453,28 @@ impl Placements {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         self.update(id, |p| { p.state = State::Checking; p.progress = None; });
-        let facts = self.ask_facts(&placement).await;
+        let asked = self.ask_facts(&placement).await;
+        self.work_with(id, asked).await;
+    }
+
+    /// Goes on with `id` from what the computer it's on said of it.
+    async fn work_with(&self, id: &str, asked: Asked) {
+        let Some(placement) = self.get(id) else { return };
+        let facts = match asked {
+            Asked::Facts(facts) => Some(facts),
+            Asked::Unanswered => None,
+            // (It answered, and it has no such project: nothing to wait for, until it's tried again.)
+            Asked::NoSuchProject => {
+                let placed = placement.directory.as_deref().is_some_and(|folder| Path::new(folder).is_dir()) && placement.placed.is_some();
+                self.update(id, |p| if placed {
+                    p.state = State::Ready; p.current = None; p.progress = None;
+                } else {
+                    p.state = State::Failed; p.progress = None; p.waiting = None;
+                    p.error = Some(Failure { code: FailCode::ProjectGone, message: String::new() });
+                });
+                return;
+            }
+        };
         let checked = facts.is_some();
         if let Some(facts) = &facts {
             self.update(id, |p| {
@@ -284,7 +486,7 @@ impl Placements {
             });
         }
         let placement = self.get(id).unwrap_or(placement);
-        let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
+        let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir() && placement.placed.is_some());
         match here {
             Some(folder) => self.sync(&placement, &folder, facts.as_ref()).await,
             None => self.first(&placement, facts.as_ref(), checked).await,
@@ -319,14 +521,15 @@ impl Placements {
             }
         }
         if !checked {
-            self.update(id, |p| { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::NoRemoteAndMacAway }); });
+            self.update(id, |p| { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::ComputerAway }); });
             return;
         }
         self.copy_here(placement).await;
     }
 
     async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), String> {
-        let folder = self.new_folder(&placement.name);
+        let reserved = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
+        let folder = reserved.clone().unwrap_or_else(|| self.new_folder(&placement.name));
         self.update(&placement.id, |p| { p.state = State::Cloning; p.how = Some(How::Clone); p.directory = Some(folder.to_string_lossy().into_owned()); });
         let mut given = Map::new();
         given.insert("name".into(), json!(placement.name));
@@ -345,7 +548,10 @@ impl Placements {
                 Ok(())
             }
             Err((_, why)) => {
-                self.update(&placement.id, |p| { p.directory = None; p.how = None; });
+                match reserved {
+                    Some(folder) => { Self::emptied(&folder); self.update(&placement.id, |p| p.how = None); }
+                    None => { self.update(&placement.id, |p| { p.directory = None; p.how = None; }); }
+                }
                 Err(why)
             }
         }
@@ -357,7 +563,7 @@ impl Placements {
         self.update(id, |p| {
             p.state = State::Waiting;
             p.progress = None;
-            p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::NoRemoteAndMacAway });
+            p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::ComputerAway });
         });
     }
 
@@ -380,8 +586,13 @@ impl Placements {
     /// Pulls pack `built` from `key` into this placement's own folder, on from what's there of it
     /// already: [`WINDOW`] chunks on their way at once, each written in order as it comes.
     async fn pull(&self, link: &Link, key: ComputerKey, id: &str, built: &pack::Built) -> Result<PathBuf, Pull> {
+        self.pull_into(link, key, &self.staging(id), built, |done, total| self.progress(id, done, total)).await
+    }
+
+    /// Pulls pack `built` from `key` into `staging`, on from what's there of it already.
+    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
         use std::io::Write as _;
-        let staging = self.staging(id);
+        let staging = staging.to_owned();
         std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
         let part = staging.join(format!("{}.part", built.id));
         // (Parts of other packs, from before: never pulled on.)
@@ -396,7 +607,7 @@ impl Placements {
             file.set_len(0).map_err(|error| Pull::Failed(error.to_string()))?;
             done = 0;
         }
-        self.progress(id, done, Some(built.size));
+        progress(done, Some(built.size));
         let mut asking = FuturesOrdered::new();
         let mut next = done;
         loop {
@@ -413,7 +624,7 @@ impl Placements {
             }
             file.write_all(&bytes).map_err(|error| Pull::Failed(error.to_string()))?;
             done += u64::from(len);
-            self.progress(id, done, Some(built.size));
+            progress(done, Some(built.size));
         }
         file.sync_all().map_err(|error| Pull::Failed(error.to_string()))?;
         drop(file);
@@ -478,9 +689,10 @@ impl Placements {
         let applied = match applied {
             Ok(applied) => applied,
             Err(why) => {
-                if first && made_here { let _ = std::fs::remove_dir_all(&folder); }
+                // (A first copy leaves nothing behind; a folder its sessions are in stays, empty.)
+                if first && made_here { let _ = std::fs::remove_dir_all(&folder); } else if first { Self::emptied(&folder); }
                 let _ = std::fs::remove_dir_all(&staging);
-                self.update(id, |p| { p.pulling = None; if first { p.directory = None; p.how = None; } });
+                self.update(id, |p| { p.pulling = None; if first { p.how = None; if made_here { p.directory = None; } } });
                 return self.copy_failed(id, why);
             }
         };
@@ -595,7 +807,8 @@ impl Placements {
         let mut told = Vec::new();
         for placement in self.all() {
             let changes = self.changes(&placement).await;
-            told.push(self.shown(&placement, changes, false));
+            let brought = self.brought_current(&placement).await;
+            told.push(self.shown(&placement, changes, brought));
         }
         told
     }
@@ -604,7 +817,8 @@ impl Placements {
     pub async fn told_one(&self, id: &str) -> Option<Value> {
         let placement = self.get(id)?;
         let changes = self.changes(&placement).await;
-        Some(self.shown(&placement, changes, false))
+        let brought = self.brought_current(&placement).await;
+        Some(self.shown(&placement, changes, brought))
     }
 
     /// What another computer asks of this one's projects, or of a placement here.
@@ -620,6 +834,15 @@ impl Placements {
             let have: pack::Ask = serde_json::from_value(asked.clone()).map_err(|_| "That isn't what a pack is asked with.")?;
             let built = pack::build(&self.home, directory, &from, &have).await?;
             return Ok(json!({"pack": built}));
+        }
+        if let Some(asked) = ask.get("bringBack") {
+            return self.bring_asked(&from, asked).await;
+        }
+        if let Some(told) = ask.get("brought") {
+            return self.brought(&from, told);
+        }
+        if ask.get("projects").is_some() {
+            return Ok(json!({"projects": self.own_projects()}));
         }
         if let Some(decided) = ask.get("envDecided") {
             let directory = decided["directory"].as_str().ok_or("Name the folder.")?;
@@ -701,6 +924,42 @@ enum Pull {
     Failed(String),
 }
 
+/// Sessions started here in another computer's project (`POST kuvo/sessions` with `project`
+/// `{from, source, remote?}`).
+impl kuvo_engine::ProjectPlaces for Placements {
+    fn place(&self, project: &Value) -> Result<kuvo_engine::Placed, kuvo_server::Refusal> {
+        use http::StatusCode;
+        let refusal = |status: StatusCode, why: &str| kuvo_server::Refusal::new(status, why.to_owned());
+        let (Some(from), Some(source)) = (project["from"].as_str(), project["source"].as_str()) else {
+            return Err(refusal(StatusCode::BAD_REQUEST, "Say which computer the project is on and its folder there (project: {from, source})."));
+        };
+        let remote = project["remote"].as_str().map(str::to_owned);
+        let placement = Placements::place(self, from, source, remote).map_err(|refused| match refused {
+            Refused::Unknown(why) => refusal(StatusCode::NOT_FOUND, &why),
+            // (This computer's own project: it's started here as any other is.)
+            Refused::Here => refusal(StatusCode::CONFLICT, "That project is on this computer: start it by its folder."),
+            Refused::Unreadable => refusal(StatusCode::SERVICE_UNAVAILABLE, "What's kept of projects put here is from a newer Kuvo Code."),
+            Refused::NotYet => refusal(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."),
+        })?;
+        let folder = self.reserve(&placement.id)
+            .ok_or_else(|| refusal(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't make the project's folder here."))?;
+        let ready = self.get(&placement.id).is_some_and(|p| !p.holds());
+        Ok(kuvo_engine::Placed { id: placement.id, folder, ready })
+    }
+
+    fn hold(&self, id: &str, session: &str) {
+        self.update(id, |p| if !p.sessions.iter().any(|s| s == session) { p.sessions.push(session.to_owned()); });
+    }
+
+    fn session_project<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<Value>> {
+        Box::pin(Placements::session_project(self, session))
+    }
+
+    fn holds(&self, session: &str) -> bool {
+        self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
+    }
+}
+
 impl From<Unanswered> for Pull {
     fn from(unanswered: Unanswered) -> Self {
         match unanswered {
@@ -775,14 +1034,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let from = encode(&[7u8; 32]);
         let here = placements(home.path());
-        let placement = here.place(&from, "/Users/someone/app", None).unwrap();
+        let placement = here.place_member(&from, "/Users/someone/app", None);
         assert_eq!(placement.state, State::Checking);
         let waiting = settled(&here, &placement.id).await;
         assert_eq!(waiting.state, State::Waiting);
-        assert_eq!(waiting.waiting, Some(Waiting { computer: from.clone(), reason: WaitReason::NoRemoteAndMacAway }));
+        assert_eq!(waiting.waiting, Some(Waiting { computer: from.clone(), reason: WaitReason::ComputerAway }));
         assert!(!waiting.from_checked);
         // Asked again: the same placement, not a second one.
-        let again = here.place(&from, "/Users/someone/app", None).unwrap();
+        let again = here.place_member(&from, "/Users/someone/app", None);
         assert_eq!(again.id, placement.id);
         settled(&here, &placement.id).await;
         let kept = placements(home.path()).all();
@@ -805,12 +1064,41 @@ mod tests {
     async fn cancelled_stays_cancelled_and_retry_runs_it_again() {
         let home = tempfile::tempdir().unwrap();
         let here = placements(home.path());
-        let placement = here.place(&encode(&[7u8; 32]), "/Users/someone/app", None).unwrap();
+        let placement = here.place_member(&encode(&[7u8; 32]), "/Users/someone/app", None);
         settled(&here, &placement.id).await;
         assert_eq!(here.cancel(&placement.id).unwrap().state, State::Cancelled);
         assert_eq!(placements(home.path()).get(&placement.id).unwrap().state, State::Cancelled);
         here.retry(&placement.id).unwrap();
         assert_eq!(settled(&here, &placement.id).await.state, State::Waiting);
+    }
+
+    #[tokio::test]
+    async fn a_project_its_computer_no_longer_has_ends_there_and_isnt_asked_for_again() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let placement = here.place_member(&encode(&[7u8; 32]), "/Users/someone/app", Some("https://example.invalid/app.git".into()));
+        settled(&here, &placement.id).await;
+        here.update(&placement.id, |p| p.state = State::Checking);
+        here.work_with(&placement.id, Asked::NoSuchProject).await;
+        let ended = here.get(&placement.id).unwrap();
+        assert_eq!(ended.state, State::Failed);
+        assert_eq!(ended.error.map(|e| e.code), Some(FailCode::ProjectGone));
+        assert!(!looks_again(&here.get(&placement.id).unwrap(), || true), "never run again by itself");
+        // (Only one waiting for its computer is, once that's back; one waiting for a key isn't.)
+        let mut waiting = here.get(&placement.id).unwrap();
+        waiting.state = State::Waiting;
+        waiting.waiting = Some(Waiting { computer: waiting.from.clone(), reason: WaitReason::ComputerAway });
+        assert!(looks_again(&waiting, || true) && !looks_again(&waiting, || false));
+        waiting.waiting = Some(Waiting { computer: waiting.from.clone(), reason: WaitReason::NoKey });
+        assert!(!looks_again(&waiting, || true));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_placed_before_this_computer_knows_its_setup() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        assert_eq!(here.place(&encode(&[7u8; 32]), "/Users/someone/app", None).unwrap_err(), Refused::NotYet);
+        assert!(here.all().is_empty());
     }
 
     #[test]

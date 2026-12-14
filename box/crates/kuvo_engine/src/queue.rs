@@ -1532,6 +1532,10 @@ async fn advance_batch(
     {
         return Ok(true);
     }
+    // (Waiting for its project to be here: nothing goes, sent now or not.)
+    if engine.project_holds(session) {
+        return Ok(true);
+    }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
     let current = engine
         .queues
@@ -3296,7 +3300,7 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
 
 /// Returns whether there is no remaining retry for the head of this queue.
 /// The caller owns the session turn while reading and advancing it.
-async fn drain(
+pub(crate) async fn drain(
     engine: &Engine,
     target: Target<'_>,
     session: &str,

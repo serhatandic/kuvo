@@ -123,7 +123,7 @@ fn split_z(said: &str) -> impl Iterator<Item = &str> {
     said.split('\0').filter(|path| !path.is_empty())
 }
 
-async fn git_long(folder: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git_long(folder: &Path, args: &[&str]) -> Result<String, String> {
     let output = safe::run(folder, args, safe::Intent::Own, &[], GIT_FOR).await?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -354,7 +354,7 @@ pub struct Applied {
     pub env_copied: bool,
 }
 
-fn unpack(pack: &Path, into: &Path) -> io::Result<Manifest> {
+pub(super) fn unpack(pack: &Path, into: &Path) -> io::Result<Manifest> {
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into)?;
     let gz = flate2::read::GzDecoder::new(io::BufReader::new(File::open(pack)?));

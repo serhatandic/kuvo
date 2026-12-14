@@ -32,6 +32,7 @@ mod ownership;
 mod parts;
 pub use parts::parts_metadata;
 mod plan_meters;
+mod project_places;
 mod proxy;
 mod queue;
 mod raw_prompts;
@@ -100,6 +101,7 @@ pub use external_asks::{
 };
 pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
+pub use project_places::{Placed, ProjectPlaces};
 pub use queue::{WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
 pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in};

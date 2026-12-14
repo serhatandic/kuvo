@@ -176,7 +176,7 @@ pub async fn run(
         let runtime = kuvo_agents::runtime::Runtime::for_home(&agent_home);
         match kuvo_agents::resident::ResidentAgents::start(runtime.clone(), factories).await {
             Ok((agents, failures)) => {
-                let agents = agents.with_feed(feed).with_subagents(
+                let agents = agents.with_feed(feed.clone()).with_subagents(
                     kuvo_agents::custom_subagents::Source::new(
                         home.to_owned(),
                         if kind == ComputerKind::Mac {
@@ -1388,7 +1388,12 @@ pub async fn run(
                 placements.keys_changed();
             }
         });
-        Some((answering, looking, keys))
+        // (Each session in a placement hears of its changes: its page's `project` is read again.)
+        let feed = feed.clone();
+        let told = tokio::spawn(work.placements.clone().tell_sessions(move |session, directory| {
+            feed.emit_from("project.updated", serde_json::json!({"sessionID": session}), directory);
+        }));
+        Some((answering, looking, keys, told))
     });
     work_queue.serve_archives(archives.clone(), dispatcher.clone());
     let archive_source = tokio::spawn({
