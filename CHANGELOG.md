@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker keeps new and renamed OpenCode models up to date, even after OpenCode stops.
+
 - Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.
 
 - When saved items change on an open Vault request, number keys pause briefly so a key meant for one item can’t give another.
