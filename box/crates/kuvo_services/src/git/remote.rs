@@ -33,13 +33,20 @@ pub fn cloneable(address: &str) -> bool {
 pub fn of(folder: &Path) -> Option<String> {
     let config = std::fs::read_to_string(folder.join(".git/config")).ok()?;
     let address = origin(&config)?;
-    let address = match address.strip_prefix("https://") {
-        Some(rest) => {
-            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-            format!("https://{host}/{path}")
-        }
-        None => address,
+    let address = if let Some(rest) = address.strip_prefix("https://") {
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        format!("https://{host}/{path}")
+    } else if let Some(rest) = address.strip_prefix("ssh://") {
+        // (The user ssh signs in as stays; a password after it never does.)
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = match host.rsplit_once('@') {
+            Some((user, host)) => format!("{}@{host}", user.split(':').next().unwrap_or_default()),
+            None => host.to_owned(),
+        };
+        format!("ssh://{host}/{path}")
+    } else {
+        address
     };
     cloneable(&address).then_some(address)
 }
