@@ -181,6 +181,7 @@ impl StandIn {
                 };
                 let id = kuvo_box::paths::segment(found["value"]["id"].as_str().unwrap_or_default());
                 let (method, path, sent) = match *action {
+                    "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
                     "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
                     "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),
                     "rename" => ("PATCH", format!("kuvo/agents/api/kuvo/accounts/{id}"), Some(json!({ "label": body["values"]["label"] }))),
@@ -243,26 +244,11 @@ impl StandIn {
             Ok(catalog) => catalog,
             Err(why) => return json!({ "id": "accounts", "title": "Accounts", "groups": [unavailable("coding-agents", "Coding Agents", &why.unwrap_or_else(|| "Accounts couldn’t be read.".into()))] }),
         };
-        let here = !self.state().elsewhere;
-        let mut groups = Vec::new();
-        let agents = catalog["agents"].as_array().cloned().unwrap_or_default();
-        let (listed, removed): (Vec<Value>, Vec<Value>) = agents.into_iter().partition(|entry| entry["section"] != "addCodingAgent");
-        let mut coding: Vec<Value> = listed.iter().map(|entry| account_row(entry, here, "agents")).collect();
-        if let Some(why) = catalog["agentsDown"]["message"].as_str() {
-            coding.insert(0, json!({ "id": "coding-agents-unavailable", "title": why, "kind": "status", "tone": "warning", "revision": "r1" }));
+        let mut page = kuvo_protocol::settings_pages::accounts::page(&catalog, !self.state().elsewhere);
+        for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
+            row["revision"] = json!(format!("{}-{}", row["id"], row["value"]["state"]));
         }
-        groups.push(json!({ "id": "coding-agents", "title": "Coding Agents", "rows": coding }));
-        if !removed.is_empty() {
-            groups.push(json!({ "id": "add-agent", "title": "Add a Coding Agent", "rows": removed.iter().map(|entry| account_row(entry, here, "agents")).collect::<Vec<_>>() }));
-        }
-        let apart: Vec<Value> = catalog["engine"].as_array().into_iter().flatten().map(|entry| account_row(entry, here, "engine")).collect();
-        if !apart.is_empty() {
-            groups.push(json!({ "id": "providers", "title": "Plans and Providers", "rows": apart }));
-        }
-        if let Some(why) = catalog["engineDown"]["message"].as_str() {
-            groups.push(unavailable("engine", "OpenCode’s Providers", why));
-        }
-        json!({ "id": "accounts", "title": "Accounts", "groups": groups })
+        page
     }
 
     fn models_page(&self) -> Value {
@@ -330,59 +316,4 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
 /// Every row of a page, a group's in turn.
 fn rows(page: &Value) -> impl Iterator<Item = &Value> {
     page["groups"].as_array().into_iter().flatten().flat_map(|group| group["rows"].as_array().into_iter().flatten())
-}
-
-/// An account as a described row, as the box writes it (`model_settings::account_row`).
-fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
-    let id = entry["id"].as_str().unwrap_or_default();
-    let name = entry["name"].as_str().unwrap_or_default();
-    let side = entry["side"].as_str().unwrap_or(fallback_side);
-    let update = &entry["metadata"]["programUpdate"];
-    let version = update["version"].as_str().or_else(|| entry["metadata"]["version"].as_str());
-    // (What needs the box's own computer is offered only to an app there.)
-    let offered: Vec<&Value> = entry["actions"].as_array().into_iter().flatten().filter(|action| (here || action["here"] != true) && entry["state"] != "unchecked" && entry["metadata"]["unchecked"] != true).collect();
-    let mut others = offered.iter().filter(|action| action["id"] != "update");
-    let more = entry["state"] == "signedIn" && others.next().is_some_and(|first| first["confirm"].is_null() || others.next().is_some());
-    let actions: Vec<Value> = offered.iter().map(|action| {
-        let act = action["id"].as_str().unwrap_or_default();
-        let menu = (more && act != "update") || (act == "remove" && entry["added"] != true);
-        let mut title = action["label"].as_str().unwrap_or_default().to_owned();
-        if menu && (!action["confirm"].is_null() || matches!(act, "signIn" | "signInAgain" | "addAnother" | "rename")) && !title.ends_with('…') {
-            title.push('…');
-        }
-        let busy = match act {
-            "install" => "Installing…", "update" => "Starting update…", "disconnect" => "Disconnecting…",
-            "signOut" => "Signing out…", "remove" => "Removing…", "rename" => "Renaming…", _ => "Signing in…",
-        };
-        let mut said = json!({ "id": act, "title": title, "placement": if menu { "menu" } else { "button" },
-            "style": if matches!(act, "disconnect" | "signOut" | "remove") { "destructive" } else { "default" }, "busyWords": busy });
-        if matches!(act, "signIn" | "signInAgain" | "addAnother") {
-            said["accountAction"] = json!({ "kind": if act == "addAnother" && side == "agents" { "addAccount" } else { "signIn" }, "account": id, "side": side, "name": name,
-                "label": entry["metadata"]["accountLabel"].as_str().unwrap_or(name), "sheetTitle": action["sheetTitle"] });
-        }
-        if act == "rename" {
-            said["form"] = json!({ "title": format!("Rename {name}"), "submit": "Rename", "fields": [{ "id": "label", "title": "Name", "kind": "text", "value": entry["metadata"]["accountLabel"].as_str().unwrap_or(name) }] });
-        }
-        if let Some(confirm) = action.get("confirm").filter(|confirm| confirm.is_object()) {
-            said["confirm"] = json!({ "title": confirm["title"], "body": confirm["message"], "button": confirm["label"] });
-        }
-        said
-    }).collect();
-    let mut row = json!({ "id": format!("account-{side}-{id}"), "title": name, "line": entry["line"], "kind": "actions", "actions": actions,
-        "value": { "id": id, "side": side, "state": entry["state"], "label": entry["metadata"]["accountLabel"] }, "revision": format!("{id}-{}", entry["state"]) });
-    if let Some(mark) = entry.get("service") {
-        row["mark"] = mark.clone();
-    }
-    if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
-        row["tone"] = json!("warning");
-    }
-    if let Some(notice) = kuvo_protocol::settings_pages::accounts::update_failed_notice(name, update) {
-        row["notice"] = notice;
-    } else if update["state"] == "updating" {
-        row["busy"] = json!("Updating…");
-    }
-    if let Some(version) = version.filter(|_| side == "agents" && entry["added"] != true) {
-        row["versionWords"] = json!(version);
-    }
-    row
 }

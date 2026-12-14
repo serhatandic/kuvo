@@ -646,6 +646,9 @@ impl Settings {
                     let name = original.split_once(" · ").map_or(original, |(base, _)| base);
                     let label = body["label"].as_str().unwrap_or_default();
                     account["name"] = json!(format!("{name} · {label}"));
+                    if let Some((identity, _)) = account["metadata"]["accountShortName"].as_str().and_then(|s| s.rsplit_once(" · ")) {
+                        account["metadata"]["accountShortName"] = json!(format!("{identity} · {label}"));
+                    }
                     account["metadata"]["accountLabel"] = json!(label);
                     return Some((200, json!({})));
                 }
@@ -701,7 +704,7 @@ impl Settings {
                         // Only what the catalog says of an account: its label, version and update.
                         let said = &account["metadata"];
                         let mut metadata = json!({});
-                        for name in ["accountLabel", "version"] {
+                        for name in ["accountLabel", "accountShortName", "version"] {
                             if said[name].is_string() {
                                 metadata[name] = said[name].clone();
                             }

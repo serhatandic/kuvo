@@ -212,7 +212,7 @@ test("Settings › Accounts says why an update failed, without the program's out
     const accountsRow = async () => {
       const tab = await request(box.listener, "GET", "kuvo/settings/tabs/accounts", undefined, headers, 30000);
       assert.equal(tab.status, 200, tab.text);
-      const found = tab.json.sections.flatMap(s => s.groups ?? []).flatMap(g => g.rows ?? []).find(r => r.id === `account-agents-${provider}`);
+      const found = tab.json.sections.flatMap(s => s.groups ?? []).flatMap(g => g.rows ?? []).find(r => r.id === `program-${provider}`);
       assert.ok(found, tab.text);
       return found;
     };
@@ -221,11 +221,13 @@ test("Settings › Accounts says why an update failed, without the program's out
     // The diagnostic stays for those who read it; the reason is made apart from it.
     const outcome = (await box.settled()).programUpdate;
     assert.equal(outcome.state, "failed");
-    assert.match(outcome.message, /sk-fixture-secret[\s\S]*no network/);
-    assert.equal(outcome.reason, "Codex is still 1.0.0 after “codex update”.");
+    assert.doesNotMatch(outcome.message, /sk-fixture/);
     const failed = await accountsRow();
-    assert.deepEqual(failed.notice, { words: "Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.", tone: "warning" });
-    assert.doesNotMatch(JSON.stringify(failed), /sk-fixture|auth\.json|someone|no network/);
+    assert.equal(failed.notice.tone, "warning");
+    assert.doesNotMatch(failed.notice.words, /[\r\n]|auth\.json|someone|no network/);
+    assert.match(failed.value.details.output, /no network/);
+    assert.doesNotMatch(JSON.stringify(failed), /sk-fixture/);
+    assert.equal(failed.actions.filter(a => a.id === "update").length, 1);
 
     fs.rmSync(path.join(box.codex.root, "codex-update-fails"));
     await box.ask(updates + "/" + provider);

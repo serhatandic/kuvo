@@ -1,5 +1,4 @@
-//! What Settings › Accounts says of a coding agent's program update, from what the box keeps of it
-//! (an account's `metadata.programUpdate`).
+//! The computer's Accounts page, shared by the resident and the stand-in.
 
 use serde_json::{Value, json};
 
@@ -11,15 +10,287 @@ fn failure_reason(update: &Value) -> Option<&str> {
     (!reason.is_empty() && !reason.contains(['\n', '\r'])).then_some(reason)
 }
 
-/// The row's notice once `name`'s update failed: "Couldn’t update {name}", then its reason on a line
-/// of its own where the box gave one. None while it hasn't failed.
-pub fn update_failed_notice(name: &str, update: &Value) -> Option<Value> {
+fn update_failed_notice(name: &str, update: &Value) -> Option<Value> {
     if update["state"] != "failed" {
         return None;
     }
-    let words = match failure_reason(update) {
-        Some(reason) => format!("Couldn’t update {name}\n{reason}"),
-        None => format!("Couldn’t update {name}"),
-    };
+    let words = failure_reason(update).map(str::to_owned).unwrap_or_else(|| format!("Couldn’t update {name}"));
     Some(json!({ "words": words, "tone": "warning" }))
+}
+
+pub fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
+    let id = entry["id"].as_str().unwrap_or_default();
+    let name = entry["name"].as_str().unwrap_or_default();
+    let side = entry["side"].as_str().unwrap_or(fallback_side);
+    let update = &entry["metadata"]["programUpdate"];
+    let version = update["version"]
+        .as_str()
+        .or_else(|| entry["metadata"]["version"].as_str());
+    let detail = entry["line"].as_str().unwrap_or_default();
+    let offered: Vec<_> = entry["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| {
+            (here || a["here"] != true)
+                && entry["state"] != "unchecked"
+                && entry["metadata"]["unchecked"] != true
+        })
+        .collect();
+    let mut others = offered.iter().filter(|a| a["id"] != "update");
+    let more = entry["state"] == "signedIn"
+        && others
+            .next()
+            .is_some_and(|first| first["confirm"].is_null() || others.next().is_some());
+    let actions: Vec<_> = offered.into_iter().map(|a| {
+        let action = a["id"].as_str().unwrap_or_default();
+        let menu = (more && action != "update") || (action == "remove" && entry["added"] != true);
+        let mut title = a["label"].as_str().unwrap_or_default().to_owned();
+        if menu && (!a["confirm"].is_null() || matches!(action,"signIn"|"signInAgain"|"addAnother"|"rename")) && !title.ends_with('…') {
+            title.push('…');
+        }
+        let mut result = json!({"id":action,"title":title,"placement":if menu {"menu"} else {"button"},
+            "style":if matches!(action,"disconnect"|"signOut"|"remove") {"destructive"} else {"default"},
+            "busyWords":match action {
+                "install"=>"Installing…","update"=>"Starting update…","disconnect"=>"Disconnecting…",
+                "signOut"=>"Signing out…","remove"=>"Removing…","rename"=>"Renaming…",_=>"Signing in…"
+            }});
+        if matches!(action,"signIn"|"signInAgain"|"addAnother") {
+            result["accountAction"] = json!({"kind":if action == "addAnother" && side == "agents" {"addAccount"} else {"signIn"},"account":id,"side":side,"name":name,"label":entry["metadata"]["accountLabel"].as_str().unwrap_or(name)});
+        }
+        if action == "rename" {
+            result["form"] = json!({"title":format!("Rename {name}"),"submit":"Rename","fields":[{"id":"label","title":"Name","kind":"text","value":entry["metadata"]["accountLabel"].as_str().unwrap_or(name)}]});
+        }
+        if let Some(confirm) = a.get("confirm") { result["confirm"] = json!({"title":confirm["title"],"body":confirm["message"],"button":confirm["label"]}); }
+        if result.get("accountAction").is_some() && let Some(title) = a.get("sheetTitle") { result["accountAction"]["sheetTitle"] = title.clone(); }
+        result
+    }).collect();
+    let mut row = json!({"id":format!("account-{side}-{id}"),"title":name,"line":detail,"kind":"actions","actions":actions,"value":{"id":id,"side":side,"state":entry["state"],"label":entry["metadata"]["accountLabel"]}});
+    if let Some(mark) = entry.get("service") {
+        row["mark"] = mark.clone();
+    }
+    if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
+        row["tone"] = json!("warning");
+    }
+    if let Some(notice) = update_failed_notice(name, update) {
+        row["notice"] = notice;
+    } else if update["state"] == "updating" {
+        row["busy"] = json!("Updating…");
+    } else if side == "engine" && entry["metadata"]["unchecked"] == true {
+        // (Last confirmed, and being read again: in its row, with nothing to do until then.)
+        row["busy"] = json!("Checking…");
+    }
+    if version.is_none()
+        && entry["metadata"]["versionChecked"].is_boolean()
+        && side == "agents"
+        && entry["added"] != true
+        && entry["section"] != "addCodingAgent"
+        && entry["state"] != "notInstalled"
+    {
+        row["versionWords"] = json!(if entry["metadata"]["versionChecked"] == true {
+            "Version couldn’t be checked"
+        } else {
+            "Checking version…"
+        });
+    }
+    if let Some(version) = version.filter(|_| side == "agents" && entry["added"] != true) {
+        row["versionWords"] = json!(version);
+    }
+    row
+}
+
+/// Keep the last confirmed local roster through a restart. Provider connections
+/// are read separately, so use the current ones even when the agents are down.
+pub fn remember_agents(catalog: &mut Value, last: &mut Vec<Value>) {
+    let down = catalog["agentsDown"].is_object();
+    let Some(rows) = catalog["agents"].as_array_mut() else { return };
+    if down {
+        rows.retain(|r| r["side"] == "engine");
+        rows.extend(last.iter().cloned());
+    } else {
+        *last = rows.iter().filter(|r| r["side"] != "engine").cloned().collect();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateDetails {
+    pub label: String,
+    pub title: String,
+    pub summary: String,
+    pub output: String,
+    pub copy: String,
+    pub close: String,
+}
+
+fn actions(row: &mut Value) -> &mut Vec<Value> {
+    row["actions"].as_array_mut().expect("account actions")
+}
+
+fn sign_in(entry: &Value, here: bool) -> Value {
+    let mut row = account_row(entry, here, "agents");
+    let engine = entry["side"] == "engine";
+    let state = entry["state"].as_str().unwrap_or_default();
+    let name = entry["name"].as_str().unwrap_or_default();
+    let line = entry["line"].as_str().unwrap_or_default();
+    let short = entry["metadata"]["accountShortName"].as_str().filter(|s| *s != name && !s.is_empty());
+    let title = if engine {
+        name.strip_prefix("OpenCode · ").unwrap_or(name)
+    } else if state == "signedIn" && entry["metadata"]["unchecked"] != true {
+        short.unwrap_or(line)
+    } else if matches!(state, "problem" | "ended") {
+        short.or_else(|| entry["metadata"]["accountLabel"].as_str()).unwrap_or("")
+    } else {
+        ""
+    };
+    row["section"] = json!("signIn");
+    row["title"] = json!(title);
+    if !title.is_empty() && state == "problem" && let Some(reason) = line.strip_suffix(&format!(" · {title}")) {
+        row["line"] = json!(reason);
+    } else if title == line || (!engine && state == "signedIn" && entry["metadata"]["unchecked"] != true) {
+        row["line"] = json!("");
+    }
+    if state == "unchecked" {
+        row["tone"] = json!("warning");
+    }
+    for key in ["versionWords", "notice"] {
+        row.as_object_mut().unwrap().remove(key);
+    }
+    if !engine {
+        row.as_object_mut().unwrap().remove("busy");
+    }
+    actions(&mut row).retain_mut(|a| {
+        let id = a["id"].as_str().unwrap_or_default();
+        if id == "update" || id == "remove" && entry["added"] != true || id == "addAnother" && !engine {
+            return false;
+        }
+        if !matches!(id, "signIn" | "signInAgain") || state == "signedIn" {
+            a["placement"] = json!("menu");
+            if let Some(title) = a["title"].as_str().filter(|t| !t.ends_with('…') && a["confirm"].is_object()) {
+                a["title"] = json!(format!("{title}…"));
+            }
+        }
+        true
+    });
+    row
+}
+
+fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value) -> Value {
+    let id = own["id"].as_str().unwrap_or_default();
+    let engine = own["service"] == "opencode";
+    let mut head = account_row(own, here, "agents");
+    head["id"] = json!(format!("program-{id}"));
+    head["section"] = json!("program");
+    head["line"] = json!("");
+    head.as_object_mut().unwrap().remove("tone");
+    let mut accounts = Vec::new();
+    if !engine && (own["state"] != "signedOut" || children.is_empty()) {
+        accounts.push(sign_in(own, here));
+    }
+    accounts.extend(children.iter().map(|entry| sign_in(entry, here)));
+    let failed = head["notice"].is_object();
+    actions(&mut head).retain_mut(|a| match a["id"].as_str() {
+        Some("update") => {
+            if failed { a["title"] = json!("Try Again"); }
+            true
+        }
+        Some("remove") => true,
+        _ => false,
+    });
+
+    // The catalog can put addAnother on the first added slot when the
+    // terminal sign-in is unused. Keep its sign-in target and sheet.
+    let add_id = if engine { "signIn" } else { "addAnother" };
+    let empty = children.is_empty() && own["state"] == "signedOut";
+    if engine && engine_down.is_object() {
+        if engine_down["reason"] != "providersRefreshing" && let Some(why) = engine_down["message"].as_str() {
+            head["line"] = json!(why);
+            head["tone"] = json!("warning");
+        }
+    } else if engine && empty {
+        accounts.push(sign_in(own, here));
+    } else if !empty && own["state"] != "unchecked" && own["metadata"]["unchecked"] != true {
+        let add = std::iter::once(own).chain(children.iter().copied())
+            .filter(|r| r["side"] != "engine")
+            .find_map(|entry| actions(&mut account_row(entry, here, "agents")).iter().find(|a| a["id"] == add_id).cloned());
+        if let Some(mut add) = add {
+            add["title"] = json!(if engine { "Add Provider" } else { "Add Account" });
+            add["placement"] = json!("button");
+            actions(&mut head).push(add);
+        }
+    }
+    if engine && !empty && !engine_down.is_object()
+        && let Some(problem) = own["line"].as_str().filter(|s| !s.is_empty() && *s != "Installed")
+    {
+        head["line"] = json!(problem);
+        head["tone"] = json!("warning");
+    }
+    if failed {
+        let update = &own["metadata"]["programUpdate"];
+        let name = own["name"].as_str().unwrap_or_default();
+        let summary = head["notice"]["words"].as_str().unwrap_or_default();
+        let message = update["message"].as_str().unwrap_or(summary);
+        let output = message.strip_prefix(summary).and_then(|s| s.strip_prefix("\n\n")).unwrap_or(message);
+        head["value"]["details"] = json!(UpdateDetails {
+            label: "Details".into(), title: format!("Couldn’t update {name}"),
+            summary: summary.into(), output: output.into(), copy: "Copy".into(), close: "Close".into(),
+        });
+    }
+    let mut rows = vec![head];
+    rows.extend(accounts);
+    json!({"id":format!("agent-{id}"), "rows":rows})
+}
+
+pub fn page(catalog: &Value, here: bool) -> Value {
+    const ORDER: [&str;6] = ["claude","codex","antigravity","cursor","grok","opencode"];
+    let entries = catalog["agents"].as_array().into_iter().flatten();
+    let mut programs: Vec<_> = entries.clone().filter(|r| r["side"] != "engine" && r["added"] != true).collect();
+    programs.sort_by_key(|r| ORDER.iter().position(|s| r["service"] == *s).unwrap_or(ORDER.len()));
+    let mut groups = Vec::new();
+    let mut more = Vec::new();
+    let down = catalog["agentsDown"].is_object();
+    if let Some(why) = catalog["agentsDown"]["message"].as_str() {
+        let action = &catalog["agentsDown"]["action"];
+        let retry = action["label"].as_str().filter(|_| action["route"] == "kuvo/agents/start")
+            .map(|label| json!({"id":"startAgents","title":label,"placement":"button","busyWords":"Restarting…"}));
+        groups.push(json!({"id":"agents-status","rows":[{"id":"coding-agents-unavailable","title":why,
+            "section":"agentsDown","kind":"actions","tone":"warning","actions":retry.into_iter().collect::<Vec<_>>()}]}));
+    }
+    if down && !programs.iter().any(|r| r["service"] == "opencode") {
+        let rows: Vec<_> = entries.clone().filter(|r| r["side"] == "engine").map(|r| sign_in(r, here)).collect();
+        if !rows.is_empty() {
+            groups.push(json!({"id":"agent-opencode-agent","title":"OpenCode","rows":rows}));
+        }
+    }
+    for own in programs {
+        if own["section"] == "addCodingAgent" || own["state"] == "notInstalled" {
+            more.push(account_row(own, here, "agents"));
+            continue;
+        }
+        let children = entries.clone().filter(|r| {
+            if own["service"] == "opencode" {
+                r["side"] == "engine"
+            } else {
+                r["added"] == true && r["side"] != "engine" && r["service"] == own["service"]
+            }
+        }).collect::<Vec<_>>();
+        groups.push(agent_card(own, &children, here, &catalog["engineDown"]));
+    }
+    if let Some(first) = groups.iter_mut().find(|g| g["rows"][0]["section"] == "program") {
+        first["title"] = json!("Coding Agents");
+    }
+    if down {
+        for row in groups.iter_mut().flat_map(|g| g["rows"].as_array_mut().unwrap()).chain(&mut more) {
+            if row["section"] == "agentsDown" { continue; }
+            row["actions"] = json!([]);
+            row.as_object_mut().unwrap().remove("busy");
+        }
+    }
+    let other: Vec<_> = catalog["engine"].as_array().into_iter().flatten().map(|r| account_row(r, here, "engine")).collect();
+    if !other.is_empty() {
+        groups.push(json!({"id":"providers","title":"Other Accounts","rows":other}));
+    }
+    if !more.is_empty() {
+        groups.push(json!({"id":"add-agent","title":"More Coding Agents","rows":more}));
+    }
+    json!({"id":"accounts","title":"Accounts","groups":groups})
 }

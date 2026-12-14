@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts groups sign-ins under each coding agent, with one version and Update button per agent. OpenCode providers appear together. Stalled downloads retry once, and Details shows what went wrong.
+
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
 - Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
 
