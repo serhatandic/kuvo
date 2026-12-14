@@ -1,7 +1,7 @@
 //! Real files, subprocess-owned locks, and SQLite connections in scratch homes.
 
 use kuvo_store::{
-    declarations::{Backup, DATA_DECLARATIONS, Owner, Restore, data},
+    declarations::{Backup, Conflict, DATA_DECLARATIONS, Owner, Restore, data},
     files,
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
@@ -546,6 +546,8 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
         "localWorkQueuePreferences",
         "the local app's Work Queue visibility is mirrored for agents on this computer",
     ),
+    ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
+    ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
 ];
 
 #[test]
@@ -580,7 +582,20 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 57);
+    assert_eq!(families.len(), 59);
+
+    for (kind, family) in [
+        ("browserTabs", "Browser tabs"),
+        ("deletedBrowserDownloads", "Deleted browser downloads"),
+    ] {
+        let row = data(kind).unwrap();
+        assert_eq!(row.families, &[family]);
+        assert_eq!(row.owner.owner(None), Some(Owner::LocalComputer));
+        assert_eq!(row.conflict, Conflict::OwnerOrder);
+        assert_eq!(row.backup, Backup::Disabled);
+        assert_eq!(row.restore, Restore::MachineLocal);
+        assert!(row.shared.is_none());
+    }
 
     for (kind, owner) in [
         ("localSettingsAndPermissions", Owner::LocalComputer),
