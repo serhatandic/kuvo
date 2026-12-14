@@ -375,10 +375,8 @@ pub async fn run(
             .filter(|root| !root.is_empty())
             .map(std::path::PathBuf::from),
     );
-    if let Err(error) = engine.reconcile_attachments().await {
-        eprintln!("Kuvo could not reconcile conversation attachments: {error}");
-    }
-    stamp("attachments reconciled");
+    // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
+    let attachments_engine = engine.clone();
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -1457,6 +1455,11 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
     let queue_stop = tokio_util::sync::CancellationToken::new();
     let queue_load = work_queue.load(queue_stop.clone());
+    let attachments_swept = tokio::spawn(async move {
+        if let Err(error) = attachments_engine.reconcile_attachments().await {
+            eprintln!("Kuvo could not reconcile conversation attachments: {error}");
+        }
+    });
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1477,6 +1480,8 @@ pub async fn run(
         })
         .await;
     queue_stop.cancel();
+    // (What it didn't sweep yet is swept at the next start.)
+    attachments_swept.abort();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {

@@ -1826,6 +1826,7 @@ fn write_messages_retaining(
     pictures: Option<(&Path, &str)>,
     defer_checkpoint: bool,
 ) -> io::Result<()> {
+    let mut references = None;
     let settled = rows.iter().rev().find(|row| row["type"] == "idle")
         .and_then(|row| row["id"].as_str()).map(str::to_owned);
     let destination = folder.join(TRANSCRIPT);
@@ -1943,10 +1944,14 @@ fn write_messages_retaining(
                     rewriting = Some(rewrites::begin(folder));
                 }
             }
+            let encoded = serde_json::to_string(&body)?;
+            if references.is_none() && encoded.contains("attachments") {
+                references = Some(kuvo_store::attachment_changes::begin());
+            }
             write
                 .execute((
                     id,
-                    serde_json::to_string(&body)?,
+                    encoded,
                     encoded_projection(&body, projection::View::Insight)?,
                     encoded_projection(&body, projection::View::Artifacts)?,
                 ))

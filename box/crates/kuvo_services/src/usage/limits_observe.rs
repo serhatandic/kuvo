@@ -610,6 +610,15 @@ impl Service {
                 }
             }
             if let Some(trail) = local {
+                // A newer turn interrupts consecutive failures without changing the
+                // direct reader's retry deadline or clearing a sign-in problem.
+                let reading = &trail.current;
+                if reading.source == super::super::readings::Source::Turn
+                    && reading.fresh(now)
+                    && entry.facts.checked.is_some_and(|checked| reading.read > checked)
+                {
+                    entry.refusals = 0;
+                }
                 entry.trails.insert(trail.current.id.clone(), trail);
             }
         }

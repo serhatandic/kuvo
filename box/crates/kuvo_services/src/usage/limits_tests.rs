@@ -522,6 +522,53 @@ mod notice_and_peer_tests {
         }).collect()
     }
 
+    fn check_turn_freshness(service: Service, account: Account) {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemReason};
+        let fail = |at| {
+            service.observe_facts(account.clone(), vec![], Some(Facts {
+                checked: Some(at),
+                problem: Some(Problem::failed(ProblemReason::Timeout, "Timed out")),
+                ..Default::default()
+            }), at).unwrap();
+        };
+        let turn = |at, used| {
+            service.observe(account.clone(), vec![weekly(at, used)], at).unwrap();
+        };
+        let current = |at| {
+            let shown = ag_shown(&service, at);
+            let &(fresh, read, used, _) = shown.values().next().unwrap();
+            assert_eq!((read, used), (START + 2000, 0.91));
+            fresh
+        };
+        turn(START, 0.90);
+        fail(START + 1000);
+        turn(START + 2000, 0.91);
+        fail(START + 5000);
+        assert!(current(START + 5000));
+        // Replaying the same log record cannot interrupt consecutive failures.
+        turn(START + 2000, 0.91);
+        fail(START + 6000);
+        assert!(!current(START + 6000));
+    }
+
+    #[tokio::test]
+    async fn codex_turn_freshness() {
+        let (_home, service, codex) = codex_fixture().await;
+        check_turn_freshness(service, codex);
+    }
+
+    #[tokio::test]
+    async fn claude_turn_freshness() {
+        let (_home, service, _) = codex_fixture().await;
+        check_turn_freshness(service, account());
+    }
+
+    #[tokio::test]
+    async fn antigravity_turn_freshness() {
+        let (_home, service, ag) = ag_fixture().await;
+        check_turn_freshness(service, ag);
+    }
+
     /// agy answered for all four limits, but three stayed grey with their old time. The
     /// untouched 5-hour limits had rolled forward and Gemini's week reset a second earlier.
     #[tokio::test]

@@ -156,6 +156,7 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _change = crate::attachment_changes::publishing(path, bytes);
     let replaced = (|| {
         crate::fence::check()?;
         let folder = parent(path)?;
@@ -201,6 +202,7 @@ pub fn write_atomic_batch(
     }
     let entries: Vec<(PathBuf, bool)> = drafts.iter().map(|(temp, _)| (temp.to_path_buf(), false)).collect();
     sync_entries(&entries, folder)?;
+    let _change = writes.iter().find_map(|(path, bytes)| crate::attachment_changes::publishing(path, bytes));
     for (temp, path) in drafts {
         crate::fence::check()?;
         cut("rename", path)?;
@@ -240,6 +242,7 @@ fn publish(
     through: Option<&Path>,
     operation: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    let _change = crate::attachment_changes::publishing(path, bytes);
     publish_prepared(path, through, operation, platform::private_file, |file| {
         file.write_all(bytes)
     })

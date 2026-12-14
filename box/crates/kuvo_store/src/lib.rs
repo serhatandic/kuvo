@@ -1,5 +1,6 @@
 //! The box's home, on-disk encodings and durable storage primitives.
 
+pub mod attachment_changes;
 pub mod background;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
