@@ -92,10 +92,14 @@ fn string_map(body: &Value, name: &str) -> Option<BTreeMap<String, String>> {
 }
 
 impl MarketplaceService {
-    pub(super) async fn custom(&self, body: &Value) -> (u16, Value) {
+    pub(super) async fn custom(&self, request: &kuvo_server::DispatchRequest, body: &Value) -> (u16, Value) {
         let new_flow = body.get("input").is_some();
         let input = str_at(body, "input").trim();
         let check = body["check"] == true;
+        let keyed = body.get("apiKey").is_some();
+        if keyed && (check || !new_flow || !input.starts_with("https://") || !body["apiKey"].is_object()) {
+            return no(400,"Only send a key when adding an HTTPS address.");
+        }
         if new_flow && input.is_empty() {
             return no(400, "Enter a link or a command.");
         }
@@ -158,12 +162,15 @@ impl MarketplaceService {
         };
         if headers.values().any(|value| value.contains("{file:"))
             || headers.iter().any(|(name, value)| {
-                name.eq_ignore_ascii_case("Authorization") && !authorization_reference(value)
+                let lower = name.to_ascii_lowercase();
+                let credential = matches!(lower.as_str(), "authorization" | "api-key" | "x-api-key" | "x-auth-token" | "x-access-token");
+                !kuvo_setup::marketplace_data::VaultHeader::allowed(name)
+                    || (credential && !authorization_reference(value))
             })
         {
             return no(
                 400,
-                "Use an environment reference for Authorization, for example Bearer {env:NAME}. File references aren't supported.",
+                "Use the API key field for credentials. File references aren’t supported.",
             );
         }
         if !body["codemode"].is_null() && !body["codemode"].is_boolean() {
@@ -180,6 +187,7 @@ impl MarketplaceService {
             logo: None,
             headers,
             codemode: body["codemode"].as_bool().filter(|on| *on),
+            vault_header: None,
             installation: None,
         };
         if has_authorization(&app) {
@@ -192,7 +200,7 @@ impl MarketplaceService {
         // server demanding authentication may not expose its name until later.
         let mut probed = false;
         let mut challenge = None;
-        if new_flow && explicit_name.is_none() && !has_authorization(&app) && (!check || app.headers.is_empty()) {
+        if !keyed && new_flow && explicit_name.is_none() && !has_authorization(&app) && (!check || app.headers.is_empty()) {
             match self.connections.probe_app(&app).await {
                 Ok((oauth, name, logo)) => {
                     probed = true;
@@ -229,11 +237,14 @@ impl MarketplaceService {
             duplicates.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
         if check {
-            let mut value = json!({"kind":"web","ready":true,"title":app.title,"name":app.title,"id":id,"url":app.url,
+            let mut value = json!({"keySupported":true,"kind":"web","ready":true,"title":app.title,"name":app.title,"id":id,"url":app.url,
                 "nameTaken":catalog_taken || installed_taken});
             if let Some(address) = super::super::integrations::display_address(&app.url) { value["address"] = json!(address); }
             if let Ok(url) = Url::parse(&app.url) {
-                if let Some(host) = url.host_str() { value["host"] = json!(host); }
+                if let Some(host) = url.host_str() {
+                    value["host"] = json!(host);
+                    if let Some(item) = self.suggest_key(host.to_owned()).await { value["suggestedKey"] = item; }
+                }
             }
             if !duplicates.is_empty() { value["duplicates"] = json!(duplicates); }
             if !unchecked.is_empty() { value["uncheckedComputers"] = json!(unchecked); }
@@ -243,6 +254,7 @@ impl MarketplaceService {
         let reuse = same.is_some() && body["duplicateAction"] == "replace";
         if catalog_taken && !reuse { return no(409, "A catalog app already uses that name."); }
         if installed_taken && new_flow && !reuse { return no(409, "An app already uses that name."); }
+        if keyed && reuse { return no(409,"Choose a new name for this integration."); }
         if reuse { app = same.unwrap().clone(); challenge = None; }
         // The extra fields are understood only by the new projection. Don't save fields
         // an older main computer could silently discard, or project a keyed link there
@@ -262,7 +274,14 @@ impl MarketplaceService {
                 ),
             );
         }
-        if new_flow && !reuse && !probed && !has_authorization(&app) {
+        let saved_key = if keyed {
+            if state.apps.len() >= 60 && duplicates.is_empty() { return no(413,"Remove an integration first."); }
+            match self.bind_key(request,&mut app,&body["apiKey"]).await {
+                Ok(item) => Some(item),
+                Err(pair) => return pair,
+            }
+        } else { None };
+        if !keyed && new_flow && !reuse && !probed && !has_authorization(&app) {
             match self.connections.probe_app(&app).await {
                 Ok((oauth, _, logo)) => {
                     if oauth.is_some() { app.auth = "oauth".into(); }
@@ -273,20 +292,29 @@ impl MarketplaceService {
             }
         }
         // Resolve the provider before saving: if it needs a key instead, keep
-        // the Add sheet open so the user can supply one under Advanced.
+        // the Add sheet open and focus the masked field.
         let discovery = if let Some(challenge) = challenge {
             match self.connections.discover_oauth(&app, challenge).await {
                 Ok(discovered) => Some(discovered),
+                Err(e) if e.needs_key => return (409,json!({"message":e.message,"needsKey":true,"host":crate::vault::site_of(&app.url)})),
                 Err(e) => return conn_pair(e),
             }
         } else { None };
         let (status, mut value) = self.save_web_app(&app,&duplicates,&unchecked,new_flow && !reuse).await;
+        if status != 200 && let Some(item) = saved_key {
+            // A failed acknowledgement is not proof of a failed write. Never delete
+            // an item that another computer may already have installed.
+            if self.require_app(&id).is_ok_and(|kept| kept == app) {
+                return (200,json!({"id":id,"kind":"web","installed":true}));
+            }
+            return (409,json!({"message":"The key is in the Vault. Check the integration and try again.","savedKey":item}));
+        }
         if let Some(out) = value.as_object_mut() {
             out.insert("id".into(), json!(id));
         }
         if status == 200 && new_flow {
             value["kind"] = json!("web");
-            if let Ok(kept) = self.require_app(&id) && kept.auth == "open" {
+            if let Ok(kept) = self.require_app(&id) && (kept.auth == "open" || kept.vault_header.is_some()) {
                 if let Err(e) = self.connections.enable_here(&kept).await { return conn_pair(e); }
             }
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {

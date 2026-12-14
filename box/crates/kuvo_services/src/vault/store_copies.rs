@@ -1050,3 +1050,15 @@ mod scenarios {
         assert!(pending.accepted(&committed));
     }
 }
+
+#[cfg(test)]
+impl Vault {
+    pub(crate) fn receive_test_copy(&mut self, mut item: Item, values: Values) -> Result<()> {
+        item.origin = Some("main".into());
+        item.fleet_setup = Some("setup-a".into());
+        item.revision = Some("r1".into());
+        let catalogue = Catalogue { items: vec![item.clone()], ..Default::default() };
+        self.set_fleet_fence("setup-a", "here", &catalogue)?;
+        self.install_fleet_copy(item, values, Some(vec![]), None, false, "here")
+    }
+}

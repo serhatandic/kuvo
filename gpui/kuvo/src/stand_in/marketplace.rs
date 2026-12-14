@@ -244,14 +244,21 @@ impl Market {
             let title = title.or_else(|| discovered.map(str::to_owned)).unwrap_or_else(|| host.clone());
             let id: String = title.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
             if body["headers"].as_object().is_some_and(|headers| headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("authorization") && !value.as_str().unwrap_or_default().contains("{env:"))) {
-                return (400, json!({ "message": "Use an environment reference for Authorization, for example Bearer {env:NAME}. File references aren't supported." }));
+                return (400, json!({ "message": "Enter the key in API key." }));
             }
             let catalog = self.catalog_app(&id).is_some();
             let taken = catalog || self.apps.iter().any(|(app, _)| app["id"] == json!(id));
             if check {
                 let mut answer = json!({ "kind": "web", "ready": true, "title": title, "name": title, "id": id, "url": input, "host": host });
+                answer["keySupported"] = json!(true);
+                if matches!(host.as_str(), "stats.example.com" | "shared.example.com") {
+                    answer["suggestedKey"] = json!({"name":"Stats","id":"v_stats","changed":12,"shared":host == "shared.example.com"});
+                }
                 answer["nameTaken"] = json!(taken);
                 return (200, answer);
+            }
+            if host == "stats.example.com" && body["apiKey"].is_null() {
+                return (409,json!({"needsKey":true,"host":host}));
             }
             if taken {
                 return (409, json!({ "message": "An app already uses that name." }));

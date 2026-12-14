@@ -412,6 +412,7 @@ impl Bot {
 
 impl Identity {
     pub fn grant(&self, item: &Item, grants: &[Grant], even_seat: bool) -> Option<How> {
+        if !item.for_agents() { return None; }
         let mut selected: Option<(u8, How)> = None;
         for grant in grants.iter().filter(|grant| grant.item == item.id) {
             let specificity = match &grant.who {

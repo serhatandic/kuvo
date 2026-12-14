@@ -383,7 +383,7 @@ impl Vault {
     }
 
     /// Hold the same writer lock for the version check and secret read.
-    pub(super) fn values_for_use(&mut self, expected: &Item) -> Result<Values> {
+    pub(crate) fn values_for_use(&mut self, expected: &Item) -> Result<Values> {
         self.read_values(&expected.id, Some(expected))
     }
 
@@ -657,6 +657,9 @@ impl Vault {
         let mut current: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let previous = current.iter().find(|item| item.id == id).ok_or_else(missing)?.clone();
         let mut item = previous.clone().apply(&given, &current, now)?;
+        if !item.integration_approvals.is_empty() && self.read_for_change::<Vec<Grant>>(File::Grants)?.unwrap_or_default().iter().any(|grant| grant.item == id) {
+            return Err(Error::refused(409, "Bots can read this key in commands. Paste a fresh key."));
+        }
         let changes = items::changes(given.remove("values"), true)?;
         let mut edit = None;
         if !changes.is_empty() || given.contains_key("generate") {
@@ -741,7 +744,10 @@ impl Vault {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
-        items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        let item = items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        if how.is_some() && !item.integration_approvals.is_empty() {
+            return Err(Error::refused(409, "Set access in Integrations."));
+        }
         let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
         grants.retain(|grant| grant.item != id || (grant.who != who && !(replace_scope && grant.who.broad())));
         if let Some(how) = how {

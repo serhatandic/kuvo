@@ -915,6 +915,9 @@ impl Fleet {
                     return Err(conflict());
                 }
             }
+            if !item.integration_approvals.is_empty() && catalogue.grants.iter().any(|g| g.item == item.id) {
+                return Err(Error::refused(409, "Bots can read this key in commands. Paste a fresh key."));
+            }
             catalogue.items.retain(|old| old.id != item.id);
             catalogue.items.push(item.clone());
             if proposal.migrated_from.is_some() {
@@ -1066,6 +1069,9 @@ impl Fleet {
         let mut catalogue = Catalogue::of(&setup)?;
         if catalogue.item(&change.item).is_none() {
             return Err(super::store::missing());
+        }
+        if change.how.is_some() && catalogue.item(&change.item).is_some_and(|i| !i.integration_approvals.is_empty()) {
+            return Err(Error::refused(409, "Set access in Integrations."));
         }
         if change.accepted(&catalogue) {
             return Ok(());

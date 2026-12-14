@@ -248,10 +248,14 @@ impl Drop for Finishing<'_> {
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
-pub struct ConnectionError { pub status: u16, pub message: String, transport: bool }
+pub struct ConnectionError { pub status: u16, pub message: String, pub(super) needs_key: bool }
 impl ConnectionError {
-    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), transport: false } }
-    fn transport(message: impl Into<String>) -> Self { Self { status: 502, message: message.into(), transport: true } }
+    fn needs_key() -> Self {
+        Self { status:409, message:"This service needs a key.".into(), needs_key:true }
+    }
+
+    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), needs_key:false } }
+    fn transport(message: impl Into<String>) -> Self { Self { status: 502, message: message.into(), needs_key:false } }
 }
 
 /// Keep the OS's address order when IPv6 has a route. On an IPv4-only
@@ -294,7 +298,7 @@ fn tls_failure(error: &reqwest::Error) -> bool {
 
 pub struct Connections {
     installations: Arc<InstallationsStore>,
-    vault: Arc<VaultResident>,
+    pub(super) vault: Arc<VaultResident>,
     config: ConfigPaths,
     computer_name: String,
     endpoint_file: PathBuf,
@@ -335,7 +339,7 @@ impl Connections {
             {
                 builder.no_proxy().add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("test-tls/ca.pem")).expect("fixture CA"))
             } else { builder };
-            builder.build().unwrap_or_default()
+            builder.build().expect("HTTPS client with redirects disabled")
         };
         let discovery_client = client(true);
         let relay_client = client(false);
@@ -384,8 +388,22 @@ impl Connections {
         let app = app.clone();
         self.vault.with_vault(move |v| {
             let app = &app;
-            if !v.made() { return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false }); }
+            if !v.made() && app.vault_header.is_none() {
+                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
+            }
             if v.locked() { return Ok(Connection { state: ConnectionState::Locked, signed_in_at: None, problem: None, removed: false }); }
+            if let Some(key) = &app.vault_header {
+                let item = if v.made() { v.item(&key.item)? } else { None };
+                let ready = item.as_ref().is_some_and(|i| i.integration_approvals.contains(&super::routes::keys::approval(app))
+                    && crate::vault::site_of(&app.url).is_some_and(|host| i.sites.contains(&host)))
+                    && !v.grants()?.iter().any(|g| g.item == key.item)
+                    && v.paused_for(None,None)?.is_none() && v.item_paused(&key.item)?.is_none();
+                return Ok(Connection {
+                    state: if ready { ConnectionState::Connected } else { ConnectionState::Unavailable },
+                    signed_in_at: item.map(|i| i.changed),
+                    problem: (!ready).then(|| "Waiting for the current API key on this computer.".into()), removed:false
+                });
+            }
             let Some(item) = v.named(&credentials_name(app))? else {
                 return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
             };
@@ -516,16 +534,18 @@ impl Connections {
         }
         let digest: [u8; 32] = Sha256::new().chain_update(app.id.as_bytes()).chain_update([0]).chain_update(app.url.as_bytes())
             .chain_update([0]).chain_update(token.as_bytes()).finalize().into();
-        if let Ok(mut checked) = self.checked.lock() {
+        if app.vault_header.is_none() && let Ok(mut checked) = self.checked.lock() {
             checked.retain(|(_, at)| at.elapsed() < CHECKED_FOR);
             if checked.iter().any(|(kept, _)| kept == &digest) { return Ok(()); }
         }
-        let refused = || ConnectionError::new(422, format!("{} refused this token.", app.title));
+        let refused = || if app.vault_header.is_some() {
+            ConnectionError::new(422, format!("{} refused this key. Check it or choose another.",app.title))
+        } else { ConnectionError::new(422, format!("{} refused this token.", app.title)) };
         let unreached = || ConnectionError::new(502, format!("Couldn’t reach {} to check the token. Try again.", app.title));
-        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| refused())?;
+        let (key_name, bearer) = credential_header(app, token).ok_or_else(refused)?;
         let send = |message: Value, session: Option<&HeaderValue>| -> Result<reqwest::RequestBuilder, ConnectionError> {
             let mut headers = app_headers(app, &self.config.home)?;
-            headers.insert("authorization", bearer.clone());
+            headers.insert(key_name.clone(), bearer.clone());
             if let Some(session) = session { headers.insert("mcp-session-id", session.clone()); }
             Ok(self.relay_client.post(&app.url).headers(headers).header("accept", "application/json, text/event-stream")
                 .timeout(Duration::from_secs(10)).json(&message))
@@ -552,7 +572,7 @@ impl Connections {
         };
         // (Within the time another computer waits for this one's answer.)
         tokio::time::timeout(Duration::from_secs(15), check).await.unwrap_or_else(|_| Err(unreached()))?;
-        if let Ok(mut checked) = self.checked.lock() { checked.push((digest, Instant::now())); }
+        if app.vault_header.is_none() && let Ok(mut checked) = self.checked.lock() { checked.push((digest, Instant::now())); }
         Ok(())
     }
 
@@ -568,7 +588,7 @@ impl Connections {
     }
 
     pub async fn disconnect(&self, app: &InstalledApp) -> Result<(), ConnectionError> {
-        if app.auth == "open" { return Ok(()); }
+        if app.auth == "open" || app.vault_header.is_some() { return Ok(()); }
         let _gate = self.gate.lock().await;
         {
             let flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
@@ -621,7 +641,7 @@ impl Connections {
                 }
                 // Refuse first if a grant can't be removed safely. This ensures a
                 // later Add cannot accidentally revive the removed grant.
-                if app.auth != "open" && v.made() {
+                if app.auth != "open" && app.vault_header.is_none() && v.made() {
                     if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to remove the integration.")); }
                     if let Some(item) = v.named(&credentials_name(app))? { v.remove(&item.id)?; }
                 }
@@ -718,7 +738,7 @@ impl Connections {
         let mut transport = None;
         match tokio::time::timeout(Duration::from_secs(45), self.discover_metadata(app, challenge, &mut transport)).await {
             Ok(result) => result,
-            Err(_) => Err(transport.unwrap_or_else(|| ConnectionError::new(502, "The service didn’t provide a sign-in page."))),
+            Err(_) => Err(transport.unwrap_or_else(|| ConnectionError::transport("The sign-in check timed out. Try again."))),
         }
     }
 
@@ -736,7 +756,13 @@ impl Connections {
         let mut protected_resource = None;
         for url in resources.into_iter().filter(|url| seen.insert(url.clone())) {
             let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
-            if let Err(e) = &response && e.transport { *transport = Some(e.clone()); }
+            match &response {
+                Err(e) => *transport = Some(e.clone()),
+                Ok(r) if r.status().is_server_error() || r.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    *transport = Some(ConnectionError::transport("Couldn’t check for a sign-in page. Try again."));
+                }
+                _ => {}
+            }
             if let Ok(r) = response
                 && r.status().is_success()
                 && let Ok(v) = r.json::<Value>().await
@@ -777,7 +803,13 @@ impl Connections {
         addresses.push(format!("{as_origin}/.well-known/openid-configuration"));
         for url in addresses {
             let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
-            if let Err(e) = &response && e.transport { *transport = Some(e.clone()); }
+            match &response {
+                Err(e) => *transport = Some(e.clone()),
+                Ok(r) if r.status().is_server_error() || r.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    *transport = Some(ConnectionError::transport("Couldn’t check for a sign-in page. Try again."));
+                }
+                _ => {}
+            }
             if let Ok(r) = response
                 && r.status().is_success()
                 && let Ok(mut m) = r.json::<OAuthMetadata>().await
@@ -785,17 +817,14 @@ impl Connections {
                 && m.issuer.as_deref().is_none_or(|said| said.trim_end_matches('/') == issuer.trim_end_matches('/'))
             {
                 if m.registration_endpoint.as_deref().is_none_or(str::is_empty) {
-                    return Err(ConnectionError::new(400, format!(
-                        "{} needs a key instead of a sign-in. Add a personal access token as an Authorization header under Advanced (for example, Bearer {{env:NAME}}).",
-                        app.title
-                    )));
+                    return Err(ConnectionError::needs_key());
                 }
                 m.resource = protected_resource;
                 let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { challenge.scope };
                 return Ok(OAuthDiscovery { metadata: m, scope });
             }
         }
-        Err(transport.take().unwrap_or_else(|| ConnectionError::new(502, "The service didn’t provide a sign-in page.")))
+        Err(transport.take().unwrap_or_else(ConnectionError::needs_key))
     }
 
     fn initialize(&self, app: &InstalledApp) -> Result<reqwest::RequestBuilder, ConnectionError> {
@@ -814,8 +843,7 @@ impl Connections {
         let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
         match response.status() {
             StatusCode::UNAUTHORIZED => Ok((Some(oauth_challenge(&response)), None, None)),
-            StatusCode::FORBIDDEN if response.headers().get("www-authenticate").and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer")) =>
+            StatusCode::FORBIDDEN =>
                 Ok((Some(oauth_challenge(&response)), None, None)),
             status if status.is_success() => {
                 let metadata = mcp_answer(response, 1).await.and_then(|answer| answer["result"].get("serverInfo").cloned());
@@ -1357,7 +1385,7 @@ impl Connections {
         let given = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
         let legacy = format!("Bearer {}", legacy_app_key(&rec.key, &app));
         let matches = |key: &str| given.len() == key.len() && given.as_bytes().ct_eq(key.as_bytes()).unwrap_u8() == 1;
-        if !host_ok || query.is_some() || (!matches(&expected) && !matches(&legacy)) {
+        if !host_ok || query.is_some() || (!matches(&expected) && (app.vault_header.is_some() || !matches(&legacy))) {
             return empty_status(StatusCode::NOT_FOUND);
         }
         let method = req.method().clone();
@@ -1368,7 +1396,25 @@ impl Connections {
         for n in ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"] {
             if let Some(v) = req.headers().get(n) { fwd.insert(n, v.clone()); }
         }
-        let token = if app.auth == "open" {
+        let Ok(body) = Limited::new(req.into_body(), MAX_RELAY_BODY).collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); };
+        let mut guard = None;
+        let token = if app.vault_header.is_some() {
+            let current = app.clone();
+            let store = self.installations.clone();
+            let secret = self.vault.with_vault(move |v| {
+                if store.removed_here(&current) || !store.read().is_ok_and(|s| s.apps.contains(&current)) {
+                    return Err(crate::vault::Error::refused(409,"The integration changed."));
+                }
+                super::routes::keys::read(v,&current,None)
+            }).await;
+            let Ok((secret,at)) = secret else { return empty_status(StatusCode::FORBIDDEN); };
+            if Some(at) != signed_in_at { return empty_status(StatusCode::FORBIDDEN); }
+            let Some((name,value)) = credential_header(&app,secret.expose()) else { return empty_status(StatusCode::FORBIDDEN); };
+            fwd.insert(name,value);
+            fwd.insert("accept-encoding", HeaderValue::from_static("identity"));
+            guard = Some(secret);
+            None
+        } else if app.auth == "open" {
             None
         } else {
             if connection.is_some_and(|c| c.state != ConnectionState::Connected) {
@@ -1380,7 +1426,6 @@ impl Connections {
             if let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}")) { fwd.insert("authorization", v); }
             Some(token)
         };
-        let Ok(body) = Limited::new(req.into_body(), MAX_RELAY_BODY).collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); };
         let mut up = self.relay_client.request(method.clone(), &app.url).headers(fwd).timeout(Duration::from_secs(300));
         if method == Method::POST { up = up.body(body); }
         let Ok(upstream) = up.send().await else { return plain(StatusCode::BAD_GATEWAY, "The app could not be reached."); };
@@ -1391,8 +1436,16 @@ impl Connections {
         }
         let kept_headers: Vec<_> = ["content-type", "mcp-session-id", "mcp-protocol-version"].into_iter()
             .filter_map(|n| Some((n, upstream.headers().get(n)?.clone()))).collect();
-        let stream = upstream.bytes_stream().map_ok(Frame::data).map_err(std::io::Error::other);
-        let mut resp = Response::new(StreamBody::new(stream).boxed_unsync());
+        let body = if let Some(secret) = guard {
+            if upstream.headers().contains_key("content-encoding")
+                || kept_headers.iter().any(|(_,v)| contains(v.as_bytes(),secret.expose().as_bytes())) {
+                return empty_status(StatusCode::BAD_GATEWAY);
+            }
+            guarded_body(upstream,secret)
+        } else {
+            StreamBody::new(upstream.bytes_stream().map_ok(Frame::data).map_err(std::io::Error::other)).boxed_unsync()
+        };
+        let mut resp = Response::new(body);
         *resp.status_mut() = status;
         for (n, v) in kept_headers { resp.headers_mut().insert(n, v); }
         resp
@@ -1478,4 +1531,85 @@ fn parse_www_auth(h: &str) -> (Option<String>, Option<String>) {
         Some(h[s..s + h[s..].find('"')?].to_owned())
     };
     (get("resource_metadata"), get("scope"))
+}
+
+fn credential_header(app: &InstalledApp, key: &str) -> Option<(http::HeaderName, HeaderValue)> {
+    let (name, bearer) = app
+        .vault_header
+        .as_ref()
+        .map_or(("authorization", true), |h| (h.header.as_str(), h.bearer));
+    let key = if bearer {
+        key.strip_prefix("Bearer ").unwrap_or(key)
+    } else {
+        key
+    };
+    if !(4..=8192).contains(&key.len()) || key.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
+        return None;
+    }
+    let mut value = if bearer {
+        HeaderValue::from_str(&format!("Bearer {key}"))
+    } else {
+        HeaderValue::from_str(key)
+    }
+    .ok()?;
+    value.set_sensitive(true);
+    Some((http::HeaderName::from_bytes(name.as_bytes()).ok()?, value))
+}
+
+fn contains(bytes: &[u8], secret: &[u8]) -> bool {
+    bytes.windows(secret.len()).any(|part| part == secret)
+}
+
+/// Drop reflected credentials even when a response splits one across chunks.
+/// Hold only a possible prefix, so an open SSE stream delivers complete events.
+fn guarded_body(upstream: reqwest::Response, secret: crate::vault::Secret) -> RelayBody {
+    let stream = futures_util::stream::try_unfold(
+        (upstream, secret, Vec::new()),
+        |(mut response, secret, mut pending)| async move {
+            let needle = secret.expose().as_bytes();
+            loop {
+                let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| std::io::Error::other("Integration response failed"))?
+                else {
+                    return Ok::<_, std::io::Error>((!pending.is_empty()).then(|| {
+                        (
+                            Frame::data(Bytes::from(pending)),
+                            (response, secret, Vec::new()),
+                        )
+                    }));
+                };
+                pending.extend_from_slice(&chunk);
+                if contains(&pending, needle) {
+                    return Err(std::io::Error::other("Unsafe integration response"));
+                }
+                let keep = (1..needle.len().min(pending.len() + 1))
+                    .rev()
+                    .find(|&n| pending.ends_with(&needle[..n]))
+                    .unwrap_or(0);
+                if pending.len() > keep {
+                    let tail = pending.split_off(pending.len() - keep);
+                    return Ok(Some((
+                        Frame::data(Bytes::from(pending)),
+                        (response, secret, tail),
+                    )));
+                }
+            }
+        },
+    );
+    StreamBody::new(stream).boxed_unsync()
+}
+
+#[tokio::test]
+async fn marketplace_vault_header_blocks_a_split_echo_without_delaying_safe_events() {
+    let chunks = futures_util::stream::iter([
+        Ok::<_,std::io::Error>(Bytes::from_static(b"data: safe\n\nfixture-")),
+        Ok(Bytes::from_static(b"secret")),
+    ]);
+    let response = reqwest::Response::from(http::Response::new(reqwest::Body::wrap_stream(chunks)));
+    let mut body = guarded_body(response,crate::vault::Secret::new("fixture-secret".into()));
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(first,Bytes::from_static(b"data: safe\n\n"));
+    assert!(body.frame().await.unwrap().is_err());
 }

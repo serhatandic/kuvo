@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo uses less bandwidth while another computer is asleep or offline.
 - A Mac’s Overview now shows which permissions Kuvo Helper needs and opens the right pane in System Settings.
 - Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
+- Add Integration can save an API key in the Vault or use one already saved for the same host. Bots can use the integration without seeing the key.
 
 - Claude errors now show when a token has expired while keeping the token hidden.
 

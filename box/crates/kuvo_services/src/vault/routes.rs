@@ -47,6 +47,7 @@ pub struct Resident {
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
+    pub(crate) integrations: OnceLock<Weak<crate::marketplace::routes::MarketplaceService>>,
     pub(super) imports: Arc<super::import::Imports>,
 }
 
@@ -171,6 +172,7 @@ impl Resident {
             fleet: OnceLock::new(),
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
+            integrations: OnceLock::new(),
             imports: super::import::Imports::new(),
         })
     }
@@ -212,6 +214,21 @@ impl Resident {
         let request = request.clone();
         let by = self.block(move |local| local.client(&request)).await?;
         self.add_item(by, given).await
+    }
+
+    pub(crate) async fn approve_integration(self: &Arc<Self>, client: VerifiedVaultClient, id: Option<String>, given: Map<String, Value>) -> Result<Value> {
+        let by = client.0;
+        let Some(id) = id else { return self.add_chosen(by, given, Some(Vec::new())).await; };
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            return fleet.edit(self, by, super::copies::Edit::Change(id, given)).await;
+        }
+        let value = self.block(move |local| {
+            local.require_unlocked()?;
+            let item = local.vault.change_logged(&id, given, millis(), Some(by))?;
+            Ok(json!({"item":item.public()}))
+        }).await?;
+        self.vault_changed();
+        Ok(value)
     }
 
     pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
@@ -653,7 +670,15 @@ impl Resident {
                             value["grants"] = json!(grants);
                         }
                     }
-                    if list { resident.label_items(&mut value); }
+                    if list {
+                        resident.label_items(&mut value);
+                        if let Some(service) = resident.integrations.get().and_then(Weak::upgrade)
+                            && let Some(items) = value["items"].as_array_mut()
+                            && items.iter().any(|item| item["integrationOnly"] == true)
+                        {
+                            service.label_key_uses(items);
+                        }
+                    }
                     if list || grants_list { resident.label_grants(&mut value); }
                     if call.request.method != http::Method::GET { resident.vault_changed(); }
                     typed::<R, 200>(value)
@@ -697,7 +722,10 @@ impl From<Error> for Refusal {
 }
 
 pub(super) fn body(request: &DispatchRequest) -> Map<String, Value> {
-    serde_json::from_slice(&request.body).unwrap_or_default()
+    let mut given: Map<String, Value> = serde_json::from_slice(&request.body).unwrap_or_default();
+    // Only Marketplace may authorize a destination after testing the credential.
+    given.remove("integrationApproval");
+    given
 }
 
 /// Add's `who`: a list of `{bot}`, `{project}`, `{bots: true}` or `{everyone: true}`, each of

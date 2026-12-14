@@ -138,6 +138,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         fields.0.to_mut().extend([
             Field { name:"name".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field { name:"address".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
+            Field { name:"keySupported".into(), optional:true, shape:serde_json::from_value(json!("bool"))? },
+            Field { name:"suggestedKey".into(), optional:true, shape:serde_json::from_value(json!({"object":{"id":"string","name":"string","changed":"number","shared":"bool","computer?":"string"}}))? },
             Field { name:"host".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field {
                 name: "duplicates".into(),

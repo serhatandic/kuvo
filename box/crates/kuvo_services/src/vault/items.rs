@@ -26,6 +26,10 @@ pub struct Item {
     pub kind: Kind,
     pub name: String,
     pub sites: Vec<String>,
+    /// Exact installations approved by the person. Retain command protection
+    /// after uninstall, even when the last installation has gone away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) integration_approvals: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     pub fields: Vec<String>,
@@ -81,6 +85,7 @@ impl Item {
             kind,
             name: String::new(),
             sites: Vec::new(),
+            integration_approvals: Vec::new(),
             username: None,
             fields: Vec::new(),
             ssh_public_key: None,
@@ -121,6 +126,12 @@ impl Item {
                 return Err(Error::refused(409, crate::config::CHANGED_SINCE));
             }
             self.changed = now.max(self.changed.saturating_add(1));
+        }
+        if let Some(approval) = given.get("integrationApproval").and_then(Value::as_str) {
+            if self.kind != Kind::Key || approval.len() != 64 || !approval.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::refused(400, "Invalid integration."));
+            }
+            self.integration_approvals.push(approval.into());
         }
         if let Some(only) = given.get("onlyHere") {
             let only = only.as_bool().ok_or_else(|| Error::refused(400, "Only on this computer is on or off."))?;
@@ -193,13 +204,16 @@ impl Item {
             }
             self.file_size = Some(size as u64);
         }
+        if !self.integration_approvals.is_empty() && (self.ssh_public_key.is_some() || !values.contains_key("value")) {
+            return Err(Error::refused(400, "This integration needs an API key."));
+        }
         self.fields = values.keys().cloned().collect();
         Ok(())
     }
 
     /// Whether an agent may be offered it at all: an integration's own token never is.
     pub(super) fn for_agents(&self) -> bool {
-        !self.integration_credential()
+        self.integration_approvals.is_empty() && !self.integration_credential()
     }
 
     /// Whether `vault_run` may hand it to a command: an API key, a file, a note, or a sign-in
@@ -240,6 +254,7 @@ impl Item {
     pub(super) fn public(&self) -> Value {
         let mut value = serde_json::to_value(self).expect("vault item serializes");
         let object = value.as_object_mut().expect("vault item object");
+        if object.remove("integrationApprovals").is_some() { object.insert("integrationOnly".into(), Value::Bool(true)); }
         for field in ["fleetSetup", "revision", "localOriginal"] { object.remove(field); }
         if let Some(description) = self.ssh_description() {
             let fields = serde_json::to_value(description).expect("SSH description serializes");

@@ -172,6 +172,7 @@ marketplace.skills.editor
 marketplace.skills.remove
 marketplace.token-copies
 marketplace.tokens
+marketplace.vault-key
 messages.compaction-words
 messages.send
 messages.session-news

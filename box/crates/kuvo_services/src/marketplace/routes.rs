@@ -42,6 +42,8 @@ use super::{
 
 #[path = "checklist.rs"]
 mod checklist;
+#[path = "keys.rs"]
+pub(super) mod keys;
 #[path = "custom.rs"]
 pub(super) mod custom;
 #[path = "fleet.rs"]
@@ -70,6 +72,7 @@ pub struct MarketplaceComputer {
     pub present: bool,
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
+    pub supports_vault_key: bool,
     pub supports_fleet: bool,
     pub supports_remote_sign_in: bool,
     pub supports_app_snapshot: bool,
@@ -101,7 +104,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -241,7 +244,7 @@ impl MarketplaceService {
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
         self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| InstalledApp {
-            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None,
+            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None,
         })
     }
 
@@ -257,13 +260,14 @@ impl MarketplaceService {
         let status = match (installed, conn) {
             (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
+            (true, Some("unavailable")) if app.vault_header.is_some() => Some(json!({"words":"Waiting for the key","tone":"quiet"})),
             (true, Some("locked")) => Some(json!({ "words": "Vault locked", "tone": "warning" })),
             (true, Some("sign-in")) => Some(json!({ "words": "Needs sign-in", "tone": "warning" })),
             _ => None,
         };
         let actions = if installed {
             let mut list = Vec::new();
-            if app.auth != "open" {
+            if app.auth != "open" && app.vault_header.is_none() {
                 list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Sign In" }, "enabled": conn != Some("locked") }));
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
@@ -385,7 +389,7 @@ impl MarketplaceService {
         let mut app_list = state.apps.clone();
         for a in cat.apps.iter().filter(|a| a.auth != "broker").cloned() {
             if !app_list.iter().any(|x| x.id == a.id) {
-                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
+                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None });
             }
         }
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
@@ -539,7 +543,7 @@ impl MarketplaceService {
                 }
                 state.removed_apps.extend(existing.iter().filter_map(|e| e["id"].as_str().map(str::to_owned)));
                 if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
-                    if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.headers != app.headers || b.codemode != app.codemode {
+                    if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.vault_header != app.vault_header || b.headers != app.headers || b.codemode != app.codemode {
                         return Err(no(409, "An app already uses that name."));
                     }
                     if existing.is_empty() { return Err((200,json!({"installed":true}))); }
@@ -550,7 +554,8 @@ impl MarketplaceService {
                 if state.apps.len() >= 60 { return Err(no(413, "Remove an app before adding another.")); }
                 // Only the main assigns the new identity. First-time installs keep the
                 // beta.57 credential format; re-adds must not inherit an old sign-in.
-                app.installation = state.removed_apps.remove(&app.id).then(random_uuid_v4);
+                let readded = state.removed_apps.remove(&app.id);
+                if app.vault_header.is_none() { app.installation = readded.then(random_uuid_v4); }
                 state.apps.push(app);
                 Ok(state)
             }
@@ -1465,7 +1470,12 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
         Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
     });
-    reg!(routes, svc, post_kuvo_marketplace_apps_custom::Spec, |s, _q, b| s.custom(&b).await);
+    let _ = svc.connections.vault.integrations.set(Arc::downgrade(&svc));
+    let custom = svc.clone();
+    routes.register::<post_kuvo_marketplace_apps_custom::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = custom.clone();
+        async move { reply(service.custom(&call.request, &parse_body(&call.request.body)).await) }
+    });
     {
         let s = svc.clone();
         routes.register::<get_kuvo_marketplace_apps_id_logo::Spec, _, _>(Access::DesktopOrPaired, move |call| {
@@ -1528,6 +1538,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             // (A decision about its duplicates is still carried out.)
             Some(a) if st.apps.iter().any(|x| x.id == a.id) && !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
                 (200, json!({"id": a.id, "installed": true, "alreadyAdded": true})),
+            // Local removal leaves the installation and its approval intact.
+            Some(a) if a.vault_header.is_some() && s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+                s.connections.enable_here(&a).await.map_or_else(conn_pair, |problems| (200, json!({"id":a.id,"installed":true,"problems":problems}))),
             Some(a) => {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {

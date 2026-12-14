@@ -36,7 +36,7 @@ struct Network {
     legacy_lab: AtomicBool,
     cant_keep_lab: AtomicBool,
     keys: Mutex<HashMap<String, String>>,
-    removal_reply: Mutex<Option<(u16, Value)>>,
+    app_write_reply: Mutex<Option<(u16, Value)>>,
     /// The computers a token was sent to, in order.
     tokens_sent: Mutex<Vec<String>>,
 }
@@ -56,6 +56,8 @@ impl MarketplacePeers for Peer {
                 present: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
                 supports_integrations: true,
+                supports_vault_key: crate::marketplace::FEATURES.contains(&"marketplace.vault-key")
+                    && (name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst)),
                 supports_fleet: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
@@ -82,8 +84,8 @@ impl MarketplacePeers for Peer {
         })
     }
     fn forward<'a>(&'a self, key: &'a str, act: PeerAct) -> PeerActFuture<'a> {
-        if act.item == "remove-app"
-            && let Some(reply) = self.network.removal_reply.lock().unwrap().clone()
+        if matches!(act.item.as_str(), "remove-app" | "save-app")
+            && let Some(reply) = self.network.app_write_reply.lock().unwrap().clone()
         {
             return Box::pin(async move { reply });
         }
@@ -164,6 +166,9 @@ impl Provider {
                 _ => return reply(404, json!({})),
             }
         }
+        if self.refused.load(Ordering::SeqCst) && path.starts_with("/.well-known/") {
+            return reply(404, json!({}));
+        }
         match path.as_str() {
             "/metadata" => reply(200, json!({
                 "jsonrpc":"2.0","id":1,"result":{
@@ -220,6 +225,7 @@ impl Provider {
                         Some(_) if self.sessions.lock().unwrap().get(&session) != Some(&auth) => {
                             return reply(404, json!({"error":"No such session"}));
                         }
+                        Some("reflect") => return reply(200,json!({"result":auth})),
                         Some("tools/list") => {
                             json!({"tools":[{"name":"lookup","description":"Look up the example.","inputSchema":{"type":"object","properties":{}}}]})
                         }
@@ -456,6 +462,7 @@ async fn ask_at(
     use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
     let mut routes = Registry::new();
     register(&mut routes, svc.clone());
+    svc.connections.vault.register(&mut routes);
     crate::skills::store::register(&mut routes, svc.skills.clone());
     let dispatch = routes.build(LineTiming::default());
     let path = path.to_owned();
@@ -487,7 +494,7 @@ async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() 
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider_with_recording(true).await;
@@ -517,7 +524,7 @@ async fn marketplace_add_still_reports_a_server_that_never_connects() {
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -542,7 +549,7 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -596,7 +603,7 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -653,7 +660,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         legacy_lab: AtomicBool::new(true),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1244,7 +1251,7 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (_, client, server) = provider().await;
@@ -1352,7 +1359,7 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Mutex::new(HashMap::from([("Studio".into(), primary_key), ("Desk".into(), member_key)])),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     (main, member, network)
@@ -1452,13 +1459,13 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
         (200, json!({"installed":false})),
         (200, json!({"installationSnapshot":old_snapshot,"receipt":removed["receipt"]})),
     ] {
-        *network.removal_reply.lock().unwrap() = Some(reply);
+        *network.app_write_reply.lock().unwrap() = Some(reply);
         let (status, result) = ask(&b, http::Method::DELETE, "example", None).await;
         assert_eq!(status, 409, "a refusal or uncommitted answer must not be success: {result}");
         assert_eq!(ask(&a, http::Method::GET, "example", None).await.0, 200);
         assert_eq!(catalog(), connected, "an unconfirmed removal must not remove the member's integration tools");
     }
-    *network.removal_reply.lock().unwrap() = None;
+    *network.app_write_reply.lock().unwrap() = None;
     assert_eq!(ask(&b, http::Method::DELETE, "example", None).await.0, 200);
     assert_eq!(catalog(), json!({}), "confirmed removal withdraws the member's integration tools");
     let (_, check) = ask(&b, http::Method::POST, "custom", Some(json!({"input":"https://example.test/mcp","title":"Example","check":true}))).await;
@@ -1486,7 +1493,7 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (_, client, server) = provider().await;
@@ -1516,7 +1523,7 @@ async fn marketplace_names_custom_servers_and_removes_an_integration_only_here()
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1583,14 +1590,14 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (svc, vault, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
     let app = InstalledApp {
         id: "example".into(), title: "Example".into(), category: "tools".into(), summary: "".into(),
         url: "https://example.test/mcp".into(), auth: "token".into(), origin: "custom".into(), logo: None,
-        headers: Default::default(), codemode: None, installation: None,
+        headers: Default::default(), codemode: None, vault_header: None, installation: None,
     };
     let prompt = Duration::from_secs(5);
 
@@ -1658,7 +1665,7 @@ async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1749,7 +1756,7 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1831,7 +1838,7 @@ async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(true),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1890,7 +1897,7 @@ async fn a_computer_whose_own_check_fails_is_the_only_row_that_does() {
         legacy_lab: AtomicBool::new(false),
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
-        removal_reply: Default::default(),
+        app_write_reply: Default::default(),
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
@@ -1952,7 +1959,7 @@ mod older_skills {
             legacy_lab: AtomicBool::new(false),
             cant_keep_lab: AtomicBool::new(false),
             keys: Default::default(),
-            removal_reply: Default::default(),
+            app_write_reply: Default::default(),
             tokens_sent: Default::default(),
         })
     }
@@ -2973,5 +2980,313 @@ async fn probe_private_move_into_shared_package() {
     assert!(desk.installations.read().unwrap().skills.is_empty());
     a.stop().await;
     b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_header() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        app_write_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, vault, a_relay) =
+        computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, other, b_relay) =
+        computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    provider.refused.store(true, Ordering::SeqCst);
+    let mut form = json!({"input":format!("{}/mcp",provider.origin),"name":"Stats"});
+    let (status, answer) = ask(&a, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(
+        (status, answer["needsKey"].as_bool()),
+        (409, Some(true)),
+        "{answer}"
+    );
+    let secret = "fixture-stats-vault-key";
+    form["apiKey"] = json!({"name":"Stats read only","value":secret});
+    network.legacy_lab.store(true, Ordering::SeqCst);
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(form.clone()))
+            .await
+            .0,
+        409
+    );
+    network.legacy_lab.store(false, Ordering::SeqCst);
+    let mut collision = form.clone();
+    collision["headers"] = json!({"aUtHoRiZaTiOn":"Bearer {env:KEY}"});
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(collision))
+            .await
+            .0,
+        400
+    );
+    let mut command = form.clone();
+    command["input"] = json!("npx example");
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(command)).await.0,
+        400
+    );
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(form.clone()))
+            .await
+            .0,
+        422
+    );
+    assert!(!vault.with_vault(|v| Ok(v.made())).await.unwrap());
+    assert!(a.read_state().unwrap().apps.is_empty());
+    provider.refused.store(false, Ordering::SeqCst);
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    let app = a.require_app("stats").unwrap();
+    let key_id = app.vault_header.as_ref().unwrap().item.clone();
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(list["items"][0]["id"], key_id);
+    assert_eq!(list["items"][0]["integrations"][0]["id"], app.id);
+    assert_eq!(list["grants"], json!([]));
+    let grant = json!({"item":key_id,"who":{"bots":true},"how":"own"});
+    assert_eq!(
+        ask_at(&a, http::Method::POST, "kuvo/vault/grants", Some(grant))
+            .await
+            .0,
+        409
+    );
+    assert!(!list.to_string().contains(secret));
+    let preview = json!({"input":app.url,"name":"Other","check":true});
+    let (_, checked) = ask(&a, http::Method::POST, "custom", Some(preview)).await;
+    assert_eq!(checked["suggestedKey"]["id"], key_id);
+    assert!(!checked.to_string().contains(secret));
+    let mut changed = app.clone();
+    changed.url.push_str("/new");
+    assert_ne!(a.connections.connection_state(&changed).await, "ready");
+    let (_, different) = ask(
+        &a,
+        http::Method::POST,
+        "custom",
+        Some(json!({"input":"https://other.invalid/mcp","name":"Other","check":true})),
+    )
+    .await;
+    assert!(different["suggestedKey"].is_null());
+    assert_eq!(
+        b.shared_mutation("save-app", &json!({"app":app})).await.0,
+        200
+    );
+    assert_eq!(b.connections.connection_state(&app).await, "unavailable");
+    let (item, values) = vault
+        .with_vault(move |v| Ok((v.item(&key_id)?.unwrap(), v.values(&key_id)?)))
+        .await
+        .unwrap();
+    other
+        .with_vault(move |v| v.receive_test_copy(item, values))
+        .await
+        .unwrap();
+    assert_eq!(b.connections.connection_state(&app).await, "ready");
+    b.connections.project_apps(None).await;
+    let proxies: Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("Desk/box/marketplace/mcp-tools-v1.json")).unwrap(),
+    )
+    .unwrap();
+    let proxy = &proxies["marketplace-stats"];
+    assert!(!proxies.to_string().contains(secret));
+    let post = |message: Value| {
+        client
+            .post(proxy["url"].as_str().unwrap())
+            .header(
+                "authorization",
+                proxy["headers"]["Authorization"].as_str().unwrap(),
+            )
+            .json(&message)
+    };
+    let answer = post(json!({"id":1,"method":"initialize"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    let session = answer.headers()["mcp-session-id"].clone();
+    let answer = post(json!({"id":2,"method":"tools/list"}))
+        .header("mcp-session-id", session.clone())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(answer["result"]["tools"][0]["name"], "lookup");
+    assert!(!answer.to_string().contains(secret));
+    let reflected = post(json!({"id":3,"method":"reflect"}))
+        .header("mcp-session-id", session)
+        .send()
+        .await;
+    if let Ok(response) = reflected {
+        assert!(!response.text().await.unwrap_or_default().contains(secret));
+    }
+    assert_eq!(ask(&b, http::Method::DELETE, "stats", Some(json!({"scope":"here"}))).await.0, 200);
+    let (status, card) = ask(&b, http::Method::GET, "stats", None).await;
+    assert_eq!(status, 200);
+    let here = &card["signIns"][0];
+    assert_eq!(here["here"], true);
+    assert_eq!(here["focus"], true);
+    assert_eq!(here["actions"][0]["id"], "add");
+    assert_eq!(ask(&b, http::Method::POST, "stats/add", Some(json!({"computer":here["computer"]}))).await.0, 200);
+    assert_eq!(b.connections.connection_state(&app).await, "ready");
+    assert_eq!(b.require_app("stats").unwrap(), app);
+    let reuse = json!({"input":format!("{}/other-mcp",provider.origin),"name":"Second","apiKey":{"item":checked["suggestedKey"]["id"],"changed":checked["suggestedKey"]["changed"]}});
+    // The dispatcher denies an untrusted process and a revoked pairing before
+    // either can use the existing item in a check, read it or change it.
+    {
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Pairing, Registry, Transport};
+        let mut routes = Registry::new();
+        register(&mut routes, a.clone());
+        vault.register(&mut routes);
+        let dispatch = routes.build(LineTiming::default());
+        let count = provider.calls.lock().unwrap().len();
+        let path = format!("kuvo/vault/items/{}", checked["suggestedKey"]["id"].as_str().unwrap());
+        let (status, shown) = ask_at(&a, http::Method::GET, &format!("{path}/values"), None).await;
+        assert_eq!(status, 200);
+        assert!(shown["values"]["value"] == secret);
+        for caller in [
+            Caller::Local(Transport::Ssh { internal: false }),
+            Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: true }),
+            Caller::Paired { transport: Transport::Relay, pairing: Pairing::verified([2;32], "paired".into(), "Paired".into(), true, || true) },
+        ] {
+            let req = DispatchRequest { method: http::Method::GET, path: format!("{path}/values"),
+                headers: Default::default(), caller, body: Bytes::new() };
+            let reply = dispatch.dispatch(req, tokio_util::sync::CancellationToken::new()).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        }
+        for caller in [
+            Caller::Local(Transport::Http { origin: LocalOrigin::Direct, internal: false }),
+            Caller::Paired { transport: Transport::Relay, pairing: Pairing::verified([1;32], "old".into(), "Old".into(), true, || false) },
+        ] {
+            for (method, path, body) in [
+                (http::Method::POST, "kuvo/marketplace/apps/custom".to_owned(), reuse.clone()),
+                (http::Method::GET, format!("{path}/values"), Value::Null),
+                (http::Method::PATCH, path.clone(), json!({"values":{"value":"changed-key"}})),
+            ] {
+                let req = DispatchRequest { method, path, headers: Default::default(), caller: caller.clone(),
+                    body: if body.is_null() { Bytes::new() } else { Bytes::from(body.to_string()) } };
+                let reply = dispatch.dispatch(req, tokio_util::sync::CancellationToken::new()).await;
+                assert_eq!(reply.status, StatusCode::FORBIDDEN);
+            }
+        }
+        assert_eq!(provider.calls.lock().unwrap().len(), count);
+    }
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(reuse)).await.0,
+        200
+    );
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["items"][0]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    let path = format!(
+        "kuvo/vault/items/{}",
+        app.vault_header.as_ref().unwrap().item
+    );
+    assert_eq!(
+        ask_at(
+            &a,
+            http::Method::PATCH,
+            &path,
+            Some(json!({"values":{"value":"rotated-example"}}))
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(
+        list["items"][0]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(ask_at(&a, http::Method::DELETE, &path, None).await.0, 200);
+    assert_ne!(a.connections.connection_state(&app).await, "ready");
+    // An existing API key with command grants can be suggested by name,
+    // but can't be linked even if a client skips the warning.
+    let (status, created) = ask_at(
+        &a,
+        http::Method::POST,
+        "kuvo/vault/items",
+        Some(
+            json!({"kind":"key","sites":["localhost"],"name":"Existing","values":{"value":secret}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, check) = ask(
+        &a,
+        http::Method::POST,
+        "custom",
+        Some(json!({"input":app.url,"name":"Other","check":true})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(check["suggestedKey"]["id"], created["item"]["id"]);
+    assert_eq!(check["suggestedKey"]["shared"], true);
+    let linked = json!({"input":format!("{}/another",provider.origin),"name":"Denied",
+        "apiKey":{"item":created["item"]["id"],"changed":created["item"]["changed"]}});
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(linked)).await.0,
+        409
+    );
+    for entry in walkdir(root.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes()),
+            "{}",
+            entry.display()
+        );
+    }
+    a_relay.stop().await;
+    b_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
+    let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
+    let key = "fixture-retry-key";
+    provider.issued.lock().unwrap().push(key.into());
+    let mut form = json!({"input":format!("{}/mcp", provider.origin),"name":"Stats","apiKey":{"value":key}});
+    *network.app_write_reply.lock().unwrap() = Some((503, json!({})));
+    let (status, failed) = ask(&b, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(status, 409);
+    assert!(!failed.to_string().contains(key));
+    assert!(a.read_state().unwrap().apps.is_empty());
+    let saved = &failed["savedKey"];
+    let id = saved["id"].as_str().unwrap();
+    *network.app_write_reply.lock().unwrap() = None;
+    form["apiKey"] = json!({"item":id,"changed":saved["changed"]});
+    assert_eq!(ask(&b, http::Method::POST, "custom", Some(form)).await.0, 200);
+    assert_eq!(a.require_app("stats").unwrap().vault_header.unwrap().item, id);
+    assert_eq!(ask(&b, http::Method::DELETE, "stats", None).await.0, 200);
+    assert!(a.read_state().unwrap().apps.is_empty());
+    let (status, list) = ask_at(&b, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["id"], id);
+    assert_eq!(list["items"][0]["integrationOnly"], true);
+    assert_eq!(list["grants"], json!([]));
+    let path = format!("kuvo/vault/items/{id}/values");
+    let (status, shown) = ask_at(&b, http::Method::GET, &path, None).await;
+    assert_eq!(status, 200);
+    assert!(shown["values"]["value"] == key);
+    b_relay.stop().await;
+    a_relay.stop().await;
     server.abort();
 }
