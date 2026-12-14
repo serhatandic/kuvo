@@ -963,7 +963,11 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (The box's words; an older box's time, by the same countdown rule.)
-            let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::relative(at, now, time::Direction::Future).short)));
+            let resets = match meter.resets_at {
+                Some(at) => kuvo_box::display_words::meter_reset(at, now)
+                    .map(|time| meter.resets.clone().unwrap_or(time.words)),
+                None => meter.resets.clone(),
+            };
             div()
                 .debug_selector(move || selector)
                 .flex()

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings stops showing a usage reset countdown when it reaches zero.
+
 - Vault now explains when an item changed while you were editing it and only says a save failed after you press Save.
 
 - A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
