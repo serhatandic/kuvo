@@ -441,6 +441,14 @@ impl Client {
         Ok(Some((observed, reply.takeover_in)))
     }
 
+    /// How much longer `observation` stays good, judged as `Observation::fresh` does: none once it
+    /// isn't (lapsed, not started yet, or too old to say).
+    pub(crate) fn fresh_for(&self, observation: &Observation) -> Option<Duration> {
+        observation
+            .fresh(&self.clock)
+            .then(|| Duration::from_millis(observation.remaining(&self.clock)))
+    }
+
     pub fn expired(observation: &Observation) -> bool {
         observation.duration == 0
     }

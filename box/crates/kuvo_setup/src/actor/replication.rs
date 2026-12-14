@@ -104,6 +104,15 @@ impl Owner {
     }
 
     async fn observe_lease(&mut self) -> Result<(), Error> {
+        let observed = self.read_lease().await;
+        if observed.is_err() {
+            // (No word now on who is main.)
+            *self.handle.lease_holder.lock().unwrap() = None;
+        }
+        observed
+    }
+
+    async fn read_lease(&mut self) -> Result<(), Error> {
         let Ok(setup) = self.link.setup().cloned() else {
             return Ok(());
         };
@@ -186,10 +195,10 @@ impl Owner {
             })
             .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
-        if let Some((seen, _)) = observation.as_ref() {
-            *self.handle.lease_holder.lock().unwrap() =
-                (!lease::Client::expired(seen)).then(|| decode_exact::<32>(&seen.holder)).flatten();
-        }
+        *self.handle.lease_holder.lock().unwrap() = observation.as_ref().and_then(|(seen, _)| {
+            let until = std::time::Instant::now() + self.lease.fresh_for(seen)?;
+            Some((decode_exact::<32>(&seen.holder)?, until))
+        });
         let in_charge = setup.role == Role::Primary && self.lease.holds(&self.link);
         let changed = self
             .lease
