@@ -643,7 +643,8 @@ impl Service {
 /// A Go response always includes all three windows. A read timestamp differs
 /// across computers, but each usage fraction and reset belongs to the plan.
 fn go_snapshot(entry: &Entry, now: u64) -> Option<[(u64, Option<u64>); 3]> {
-    if entry.account.service != Provider::Opencode || entry.account.identity.is_none()
+    // Console sign-ins were already grouped by member and workspace, even across token renewals.
+    if !entry.facts.go_api_key || entry.account.service != Provider::Opencode || entry.account.identity.is_none()
         || entry.account.account.is_some() || entry.trails.len() != 3 || entry.facts.partial
     {
         return None;
@@ -891,6 +892,7 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
         facts.shift_remove("windowSetRead");
         facts.shift_remove("valuesRead");
         facts.shift_remove("goEntitlement");
+        facts.shift_remove("goApiKey");
         facts.shift_remove("consecutiveFailures");
         local.as_object_mut().expect("account").extend(facts);
     }

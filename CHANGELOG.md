@@ -32,7 +32,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Projects lists your worktrees while Git checks them. Storage checks which ones are safe to remove without waiting for folder sizes.
 - Each conversation remembers whether its side panel is open, how wide it is and which tab you last used, even after you restart Kuvo. New conversations start with the panel closed.
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
-- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
+- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. OpenCode Go keys with matching usage share one row across computers. Different Console workspaces stay separate.
 
 - Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
 - Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.

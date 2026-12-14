@@ -897,6 +897,7 @@ impl Reader {
                 } else {
                     // A successful API-key usage response establishes the
                     // Go product family, but does not name an individual tier.
+                    facts.go_api_key = true;
                     facts.plan = Some("Go".into());
                 }
                 Ok((windows, facts, who))
