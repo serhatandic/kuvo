@@ -217,6 +217,8 @@ fn bot_move_from_other_computers_uses_the_bots_source(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     stand_in.move_bot("bot_mira", "devbox");
     let devbox = stand_in.peer_box("key_devbox").unwrap();
+    // The sidebar lists Mira here, but her page comes from the source computer.
+    devbox.add_bot("bot_mira", "Mira", json!({"color":"sky","shape":"round","face":"calm"}));
     devbox.set_move_scenario(Scenario::Failed);
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -236,9 +238,9 @@ fn bot_move_from_other_computers_uses_the_bots_source(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // It opens into its chat, as a bot here does; its settings are a click away.
     click(cx, "elsewhere-bot_mira");
     click(cx, "bot-chat-settings");
+    click(cx, "bot-tab-settings");
     assert!(cx.debug_bounds("bot-computer").is_some());
     click(cx, "bot-computer-menu");
     assert!(cx.debug_bounds("menu-item-devbox").is_some());
@@ -264,6 +266,8 @@ fn bot_move_settings_row_is_below_the_header(cx: &mut TestAppContext) {
     click(cx, "bot-bot_mira");
     assert!(cx.debug_bounds("bot-computer-menu").is_none());
     click(cx, "bot-chat-settings");
+    assert!(cx.debug_bounds("bot-computer").is_none());
+    click(cx, "bot-tab-settings");
     let chat = cx.debug_bounds("bot-chat").expect("Chat button");
     let row = cx
         .debug_bounds("bot-computer")
