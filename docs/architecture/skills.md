@@ -85,8 +85,13 @@ delivery copies separate from the originals:
 | Antigravity | Generated, marked copies in its managed profile's `config/skills`; existing native files are not claimed. The account profile is shared across conversations, so it reflects the computer's switch, not an individual turn's narrower permission list. |
 | OpenCode | The Kuvo skill store and settings in its launch configuration; a quiet restart refreshes a changed skill generation. |
 
-In Antigravity's `config/skills` only a folder with Kuvo's mark (`.kuvo-delivered-skill`) is
-Kuvo's: those are replaced and removed as the skills change. Earlier releases copied skills there
+In Antigravity's `config/skills`, Kuvo keeps the delivery stamp (`.kuvo-delivered-skill`)
+and records the files it wrote in `.kuvo-delivered-files.json`. Updates and removals take
+back only files that still match their recorded fingerprints. Added files, edits and links
+stay in place. Kuvo removes a folder only when empty. For an older stamp alone, Kuvo can
+reconstruct the list only if the delivered files still match the complete stamp.
+
+Earlier releases copied skills there
 without a mark and listed them in its `.kuvo-code`, but listed a folder that already had the name
 in the same way. So neither an entry there nor the same files as its source shows whose a folder
 is. Unmarked folders and that record are never marked, moved, changed or removed. Where one has

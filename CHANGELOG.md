@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Vault now explains when an item changed while you were editing it and only says a save failed after you press Save.
 - Cursor finishes your current turn before switching to SDK 1.6.0 for your next message.
 
+- Antigravity keeps files you add or edit in a skill folder when Kuvo updates or removes the skill.
 - A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
 - You can add a computer over SSH even if it has Kuvo Code 0.7 sessions. Those sessions stay where they are.
 - When you remove a computer-only skill, Kuvo names the computer and leaves skills with the same name on other computers alone.

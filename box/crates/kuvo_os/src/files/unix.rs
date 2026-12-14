@@ -350,6 +350,53 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     single_file(file)
 }
 
+pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(open(path, flags, Mode::empty())?.into())
+}
+
+impl super::PinnedDirectory {
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+        self.check_child(name)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        single_file(openat(&self.handle, name, flags, Mode::empty())?.into())
+    }
+
+    pub fn remove_file(&self, name: &str) -> io::Result<()> {
+        use rustix::fs::{AtFlags, unlinkat};
+        self.check_child(name)?;
+        unlinkat(&self.handle, name, AtFlags::empty())?;
+        Ok(())
+    }
+
+    pub fn publish(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
+        use std::io::{Read, Write};
+        self.check_child(name)?;
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let draft = format!(".kuvo-write-{}", hex::encode(nonce));
+        let dir = &self.handle;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let mut file = File::from(openat(dir, draft.as_str(), flags, Mode::from_raw_mode(0o600))?);
+        let result = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            self.check()?;
+            let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
+            renameat_with(dir, draft.as_str(), dir, name, flags)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(dir, draft.as_str(), AtFlags::empty());
+        }
+        result?;
+        dir.sync_all()
+    }
+}
+
 /// Open one fixed child without following a link at either the folder or the file.
 pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open, openat};
@@ -546,7 +593,17 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
-    remove_after_check(anchor, relative, expected, idle, |_| Ok(()))
+    remove_after_check(anchor, relative, expected, idle, |_| Ok(true), |_| Ok(()))
+}
+
+/// Recheck the claimed file through its pinned parent before unlinking it.
+pub fn remove_verified_file(
+    anchor: &Path,
+    relative: &Path,
+    expected: &super::FileStamp,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    remove_after_check(anchor, relative, expected, |_, _| Ok(true), verify, |_| Ok(()))
 }
 
 fn remove_after_check(
@@ -554,6 +611,7 @@ fn remove_after_check(
     relative: &Path,
     expected: &super::FileStamp,
     idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+    verify: impl FnOnce(&File) -> io::Result<bool>,
     before_unlink: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<bool> {
     use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags};
@@ -631,7 +689,11 @@ fn remove_after_check(
         {
             return Ok(false);
         }
-        let now = open(private.as_ref())?.metadata()?;
+        let claimed = open(private.as_ref())?;
+        if !verify(&claimed)? {
+            return Ok(false);
+        }
+        let now = claimed.metadata()?;
         if now.nlink() != 1 || stamp(&now) != stamp(&moved) {
             return Ok(false);
         }
@@ -747,6 +809,7 @@ fn download_folder_moved_during_idle_check_is_not_cleaned() {
             }
             Ok(true)
         },
+        |_| Ok(true),
         |_| Ok(()),
     );
     assert!(!matches!(result, Ok(true)));
@@ -768,6 +831,7 @@ fn download_directory_swap_after_check_preserves_both_files() -> io::Result<()> 
         name,
         &expected,
         |_, _| Ok(true),
+        |_| Ok(true),
         |private| {
             fs::rename(&folder, &outside)?;
             fs::create_dir(&folder)?;
@@ -804,6 +868,7 @@ fn download_parent_swap_preserving_the_downloads_inode_stops_removal() -> io::Re
             }
             Ok(true)
         },
+        |_| Ok(true),
         |_| Ok(()),
     )?;
     assert!(!result);
