@@ -221,6 +221,17 @@ it goes to that computer's Recently Deleted with no setup-wide record, so restor
 back there alone. A removal whose record has no `managed` (a skill that was never shared, or a
 built-in one) says nothing about whose copy is whose, and still goes by name on every computer.
 
+A restore sends files only when both the archive and the matching removal identify a shared skill.
+An archive without that scope stays local. The move record keeps its original folder and a local
+deletion uses an empty key. Older entries with no record return under their folder name. A marker
+under `box/marketplace/local-skills` protects the top-level folder from automatic import.
+A restore cannot put the folder inside another skill.
+
+When the shared skill comes back, a computer uses the shared revision. It keeps its own archive
+in Recently Deleted if the shared entry is missing or its files differ from both the restored
+package and the revision it last installed. This also protects edits on a computer that missed
+the removal while offline.
+
 Older client routes remain available for compatibility while old clients
 use them. The Marketplace's old form PATCH now writes only shared packages
 through the existing shared peer mutation for older main computers; it no longer edits local

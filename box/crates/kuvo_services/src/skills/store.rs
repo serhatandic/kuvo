@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::integrations::routes::EngineClient;
+use crate::marketplace::skill_sources::{ArchivedSkill, archive_skill, archived_skill_checked, local_only, owned_skill_path, restore_archive};
 
 use super::names::{
     decode_uri_component, is_item_id, is_relative_file, is_skill_folder,
@@ -69,7 +70,7 @@ pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPacka
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadKind { Folder, Legacy, GitHubArchive }
+enum ReadKind { Folder, Legacy, GitHubArchive, Managed }
 
 pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
     read_package(folder, ReadKind::Folder)
@@ -77,6 +78,20 @@ pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
 
 pub(crate) fn github_archive(folder: &Path) -> Result<SkillPackage, SkillFailure> {
     read_package(folder, ReadKind::GitHubArchive)
+}
+
+/// A marker identifies the last installed revision, not necessarily the bytes
+/// on disk. Only replace a copy we can verify against it or the restored files.
+pub(crate) fn replaceable_copy(folder: &Path, wanted: &kuvo_setup::marketplace_data::InstalledSkill) -> bool {
+    let Ok(mut package) = read_package(folder, ReadKind::Managed) else { return false };
+    if legacy_source(folder) != wanted.source { return false; }
+    package.files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut previous = wanted.clone();
+    previous.files.sort_by(|a, b| a.path.cmp(&b.path));
+    if package.files == previous.files { return true; }
+    previous.files = package.files;
+    let revision = kuvo_setup::marketplace_data::skill_revision(&previous);
+    files::text_of(&folder.join(MARKETPLACE_SKILL)).as_deref() == Some(revision.as_str())
 }
 
 fn read_package(folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFailure> {
@@ -98,12 +113,15 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
             // An older skill's own: where it came from (read apart), and Finder's folder notes.
             let file = entry.file_type().is_ok_and(|kind| kind.is_file());
             let known = file && ((prefix.is_empty() && name == SKILL_SOURCE_FILE) || name == ".DS_Store");
+            if kind == ReadKind::Managed && !(file && prefix.is_empty() && matches!(name.as_str(), MARKETPLACE_SKILL | SKILL_SOURCE_FILE)) {
+                return Err(SkillFailure::new(422, "The skill has additional hidden files."));
+            }
             if kind == ReadKind::Legacy && !known { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
             continue;
         }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = entry.file_type().map_err(|e| SkillFailure::new(422, e.to_string()))?;
-        if !is_relative_file(&rel) || (kind != ReadKind::GitHubArchive && rel.split('/').count() > 12) || (!ft.is_dir() && !ft.is_file()) {
+        if !is_relative_file(&rel) || (!matches!(kind, ReadKind::GitHubArchive | ReadKind::Managed) && rel.split('/').count() > 12) || (!ft.is_dir() && !ft.is_file()) {
             return Err(SkillFailure::new(422, "Skill folders can contain regular files and folders only."));
         }
         if ft.is_dir() {
@@ -124,7 +142,7 @@ fn read_regular_nofollow(path: &Path, count: usize, size: usize, kind: ReadKind)
     let mut file = opts.open(path).map_err(|_| only())?;
     let meta = file.metadata().map_err(|_| only())?;
     let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-    let (max_files, max_bytes) = if kind == ReadKind::GitHubArchive {
+    let (max_files, max_bytes) = if matches!(kind, ReadKind::GitHubArchive | ReadKind::Managed) {
         use kuvo_setup::marketplace_data::{GITHUB_FILES, GITHUB_BYTES};
         (GITHUB_FILES, GITHUB_BYTES)
     } else { (SKILL_MAX_FILES, SKILL_FILE_LIMIT) };
@@ -316,6 +334,9 @@ impl SkillStore {
             _ => return Err(SkillFailure::new(409, "This old skill is not a regular folder.")),
         }
         if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() { return Ok(None); }
+        if require_absent(&local_only(&self.home, name)).is_err() {
+            return Err(SkillFailure::new(409, "This skill was restored only on this computer."));
+        }
         let mut list = Vec::new();
         let mut size = 0;
         read_local_dir(&folder, "", &mut list, &mut size, ReadKind::Legacy)?;
@@ -406,11 +427,7 @@ impl SkillStore {
     /// One of this computer's own skills into its Recently Deleted, with no setup-wide record:
     /// it's restored as it was, on this computer only. The mutation lock is held.
     fn put_away(&self, folder: &Path, name: &str) -> io::Result<()> {
-        fs::create_dir_all(&self.trash_dir)?;
-        let mut when = now_secs();
-        while self.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
-        seal_package(folder)?;
-        files::replace_synced(folder, &self.trash_dir.join(format!("{name}-{when}")))
+        archive_skill(&self.home, &self.skills_dir, &self.trash_dir, folder, name, "")
     }
 
     /// `put_away` for a skill kept after a shared one of its name was removed.
@@ -447,10 +464,10 @@ impl SkillStore {
     pub async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
         let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
         let away = self.trash_dir.join(id);
-        if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err((StatusCode::NOT_FOUND, json!({}))); }
+        if !fs::symlink_metadata(&away).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) { return Err((StatusCode::NOT_FOUND, json!({}))); }
         let name = parsed.folder;
-        let back = self.skills_dir.join(&name);
-        if back.exists() { return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
+        let id = id.to_owned();
+        if self.skills_dir.join(&name).exists() { return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
         let prefix = format!("{}{}", self.skills_dir.display(), std::path::MAIN_SEPARATOR);
         if let Some(other) = self.engine_skills().await.into_iter().find(|e| e.id == name && !e.path.as_deref().is_some_and(|p| p.starts_with(&prefix))) {
             return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(other.path.as_deref()))));
@@ -465,8 +482,27 @@ impl SkillStore {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = store.mutation_lock().map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            if back.exists() { return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
-            fs::create_dir_all(&store.skills_dir).and_then(|()| seal_package(&away)).and_then(|()| files::replace_synced(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            let bad_record = || refused(StatusCode::CONFLICT, "This skill’s record in Recently Deleted can’t be read, so it can’t be restored.");
+            // Older local entries have only a name and deletion time.
+            let record = archived_skill_checked(&store.trash_dir, &id).map_err(|_| bad_record())?
+                .unwrap_or_else(|| ArchivedSkill {
+                    name: name.clone(), folder: store.skills_dir.join(&name).to_string_lossy().into_owned(),
+                    key: String::new(), managed: false,
+                });
+            if record.managed && !record.key.is_empty() {
+                return Err(refused(StatusCode::CONFLICT, "Restore this shared skill in Marketplace."));
+            }
+            let back = Path::new(&record.folder);
+            if !owned_skill_path(&store.home, &store.skills_dir, back)
+                || require_absent(back).is_err() || require_absent(&store.skills_dir.join(&name)).is_err()
+            {
+                return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one.")));
+            }
+            restore_archive(&store.home, &store.skills_dir, &store.trash_dir, &id, &record)
+                .map_err(|e| {
+                    let status = if e.kind() == io::ErrorKind::AlreadyExists { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
+                    refused(status, e.to_string())
+                })?;
             Ok(name)
         }).await.map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?
     }

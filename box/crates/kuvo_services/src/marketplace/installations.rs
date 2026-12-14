@@ -17,7 +17,7 @@ use crate::{
     config::ConfigPaths,
     skills::{
         names::is_item_id,
-        store::{MARKETPLACE_SKILL, SkillPackage, SkillStore},
+        store::{MARKETPLACE_SKILL, SkillPackage, SkillStore, replaceable_copy},
     },
 };
 
@@ -210,10 +210,20 @@ impl InstallationsStore {
             archives.sort_by(|a, b| b.0.cmp(&a.0));
             let mut returned = HashSet::new();
             for (id, rec) in archives {
-                if !owned_skill_path(&self.home, &self.skills.skills_dir, Path::new(&rec.folder)) || !restored.contains_key(rec.key.as_str()) || !returned.insert(rec.folder.clone()) { continue; }
-                // The archive's old marker describes its own bytes. Let the
-                // ordinary package projection replace it if the setup now
-                // wants a different revision.
+                if !restored.get(rec.key.as_str()).is_some_and(|r| r.name == rec.name)
+                    || !owned_skill_path(&self.home, &self.skills.skills_dir, Path::new(&rec.folder))
+                    || !returned.insert(rec.folder.clone()) { continue; }
+                // A by-name removal can catch a different marked skill. Without
+                // a library entry it would be retired immediately. A separately
+                // edited copy would be overwritten. Leave both in Recently Deleted.
+                let wanted = state.skills.iter().find(|s| s.name == rec.name);
+                if rec.managed {
+                    let Some(skill) = wanted else { continue };
+                    if !replaceable_copy(&self.skills.trash_dir.join(&id), skill) { continue; }
+                } else if wanted.is_some() {
+                    // An older computer archived a private folder by name.
+                    continue;
+                }
                 if restore_archive(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &id, &rec).is_err() {
                     problems.push(format!("Couldn’t restore {} on this computer.", rec.name));
                     // An older archive can still refer to a location already
@@ -248,7 +258,7 @@ impl InstallationsStore {
                 && fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir())
                 && kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL)).is_some()
             {
-                let res = match removals.get(name.as_str()) {
+                let res = match removals.get(name.as_str()).or_else(|| restored.values().find(|r| r.name == name)) {
                     Some(rem) => archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &folder, &name, &rem.key),
                     None => self.skills.retire_managed(&name),
                 };
@@ -261,9 +271,32 @@ impl InstallationsStore {
 
         for skill in &state.skills {
             let rev = skill_revision(skill);
-            if kuvo_store::files::text_of(&self.skills.skills_dir.join(&skill.name).join(MARKETPLACE_SKILL)).as_deref() == Some(rev.as_str()) { continue; }
-            let pkg = SkillPackage { name: skill.name.clone(), files: skill.files.clone(), source: skill.source.clone() };
-            if let Err(err) = self.skills.write_skill_package(&pkg, Some(&rev)) { problems.push(err.message); }
+            let folder = self.skills.skills_dir.join(&skill.name);
+            let marker = kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL));
+            // A computer that missed the removal may still have edits under
+            // the very same revision marker. Check once per restore, so that
+            // later reconciliations leave edits made after the restore alone.
+            let receipt = self.marketplace_dir.join("restored-skills").join(&skill.name);
+            let restore = restored.values().find(|r| r.name == skill.name)
+                .filter(|r| kuvo_store::files::text_of(&receipt).as_deref() != Some(r.key.as_str()));
+            let mut current = marker.as_deref() == Some(rev.as_str());
+            if let Some(rem) = restore && marker.is_some() && !replaceable_copy(&folder, skill) {
+                if archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &folder, &skill.name, &rem.key).is_err() {
+                    problems.push(format!("Couldn’t move {} to Recently Deleted on this computer.", skill.name));
+                    continue;
+                }
+                current = false;
+            }
+            if !current {
+                let pkg = SkillPackage { name: skill.name.clone(), files: skill.files.clone(), source: skill.source.clone() };
+                if let Err(err) = self.skills.write_skill_package(&pkg, Some(&rev)) {
+                    problems.push(err.message);
+                    continue;
+                }
+            }
+            if let Some(rem) = restore && let Err(e) = kuvo_store::files::write_atomic(&receipt, rem.key.as_bytes()) {
+                problems.push(format!("Couldn’t record the restore of {}: {e}", skill.name));
+            }
         }
         problems
     }

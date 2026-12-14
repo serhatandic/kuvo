@@ -20,7 +20,7 @@ use crate::{
     config::{ConfigPaths, SettingsChanged, SettingsRead},
     skills::{
         library::SkillLibrary,
-        names::{decode_uri_component, is_item_id, is_skill_folder, skill_about, skill_name, skill_trash_entry},
+        names::{decode_uri_component, is_item_id, is_skill_folder, skill_about, skill_name},
         store::{MARKETPLACE_SKILL, SkillFailure, SkillFile, SkillStore, local_skill, now_secs, sha256_hex},
     },
 };
@@ -472,7 +472,8 @@ impl MarketplaceService {
                 let mut seen_folders = HashSet::new();
                 let deleted: Vec<Value> = h.deleted.into_iter().filter(|item| {
                     let Some(arch) = archived_skill(&self.skills.trash_dir, str_at(item, "id")) else { return true };
-                    removal_for(&state, &arch.name).is_some_and(|r| r.key == arch.key) && seen_folders.insert(arch.folder)
+                    arch.key.is_empty() || !arch.managed || state.removed_skills.iter().flatten()
+                        .any(|r| r.name == arch.name && r.key == arch.key && (r.restored == Some(true) || seen_folders.insert(arch.folder.clone())))
                 }).collect();
                 let places: Vec<Value> = h.places.iter().enumerate().map(|(i, p)| json!({ "id": i.to_string(), "title": p })).collect();
                 json!({
@@ -1153,21 +1154,41 @@ impl MarketplaceService {
         if let Some(arch) = archived_skill(&self.skills.trash_dir, id) {
             if !owned_skill_path(&self.home, &self.skills.skills_dir, Path::new(&arch.folder)) { return no(409, "This skill was stored outside Kuvo’s skills folder. Kuvo can’t restore it there."); }
             let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
-            let Some(removed) = removal_for(&state, &arch.name).filter(|r| r.key == arch.key) else {
-                return no(409, "This skill has already been restored or installed again.");
-            };
-            if std::fs::symlink_metadata(&arch.folder).is_ok() { return no(409, "A skill already uses that folder."); }
-            let files = if removed.managed.is_some() {
-                let read = if removed.managed.as_ref().is_some_and(|m| m.origin == "github") {
-                    crate::skills::store::github_archive
-                } else { local_skill };
-                match read(&self.skills.trash_dir.join(id)) { Ok(pkg) => Some(pkg.files), Err(e) => return no(e.status, &e.message) }
-            } else { None };
-            return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
-        }
-        // (A setup-wide one whose record can't be read isn't put back as a plain folder skill.)
-        if skill_trash_entry(id).is_some() && self.skills.trash_record_path(id).exists() {
-            return no(409, "This skill’s record in Recently Deleted can’t be read, so it can’t be restored.");
+            if state.skills.iter().any(|s| s.name == arch.name) || std::fs::symlink_metadata(&arch.folder).is_ok() {
+                return no(409, "A skill already uses that folder.");
+            }
+            let removed = removal_for(&state, &arch.name).filter(|r| r.key == arch.key);
+            // A shared removal used to take every folder by name. Only a marked
+            // archive of a managed removal can supply files to the library.
+            if arch.managed && !arch.key.is_empty() {
+                let Some(managed) = removed.and_then(|r| r.managed.as_ref()) else {
+                    return no(409, "This skill’s removal changed. Read it again first.");
+                };
+                let read = if managed.origin == "github" { crate::skills::store::github_archive } else { local_skill };
+                // The trash ID can be reused after a move. Check its identity
+                // under the same lock as the package read, before sending it.
+                let files = {
+                    let _guard = match self.skills.mutation_lock() {
+                        Ok(guard) => guard,
+                        Err(e) => return no(502, &e.to_string()),
+                    };
+                    let folder = self.skills.trash_dir.join(id);
+                    if archived_skill(&self.skills.trash_dir, id).as_ref() != Some(&arch)
+                        || !std::fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok_and(|m| kuvo_store::skills::real_file(&m))
+                    {
+                        return no(409, "This skill’s removal changed. Read it again first.");
+                    }
+                    match read(&folder) {
+                        Ok(pkg) => pkg.files,
+                        Err(e) => return no(e.status, &e.message),
+                    }
+                };
+                return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
+            }
+            if removed.is_some_and(|r| r.managed.is_none()) {
+                // Undo a removal by name without sending any of the folder.
+                return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key }), &[]).await;
+            }
         }
         match self.skills.restore_trashed(id).await {
             Ok(_) => {
