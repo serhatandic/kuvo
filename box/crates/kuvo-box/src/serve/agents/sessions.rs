@@ -1236,6 +1236,9 @@ pub(crate) fn register(
             Ok(RouteReply::json::<200>(transcript::Status200 {
                 data: engine.shown_page(&id, page.messages).await,
                 cursor: Cursor { next },
+                // (A conversation in a project put here from another computer says so on the
+                // page the box it's read through fills in.)
+                project: None,
             }))
         }
     });
