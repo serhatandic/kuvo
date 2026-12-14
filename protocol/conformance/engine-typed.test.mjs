@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { firstTold, request, until, write } from "./adapter.mjs";
+import { assertPrompts, request, until, write } from "./adapter.mjs";
 import { seedGrokAuth } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 
@@ -82,7 +82,7 @@ test("typed and draft sends restore the words while its agent needs a sign-in", 
   }
   await until(() => here.agents.prompts().length === 2, "The drafts never reached the agent.", 20000);
   // (The first behind the Work Queue's line, as a conversation's first prompt is (f078275de).)
-  assert.deepEqual(here.agents.prompts(), [firstTold("/goal ship it"), "! ls"]);
+  assertPrompts(here.agents.prompts(), ["/goal ship it", "! ls"]);
   assert.deepEqual(await here.agents.users(record, conversation), ["msg_slash", "msg_bang"]);
 });
 

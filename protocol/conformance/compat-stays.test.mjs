@@ -143,7 +143,7 @@ test("a message a 0.7 Mac wrote the blocks of itself keeps its parts", { timeout
   const own = await add({ id: "msg_own", text, delivery: "steer" });
   assert.equal(own.status, 200, own.text);
   // (As a conversation's first, behind the Work Queue's line (f078275de).)
-  await until(() => here.agents.prompts().includes(firstTold(text)), () => `It never heard it as written: ${JSON.stringify(here.agents.prompts())}`, 20000, 100);
+  await until(() => firstTold(here.agents.prompts()[0], text), () => `It never heard it as written: ${JSON.stringify(here.agents.prompts())}`, 20000, 100);
   // Kept as written, with the parts clients draw it by beside it; a plain one has none.
   const plain = await add({ id: "msg_plain", text: "Just words" });
   assert.equal(plain.status, 200, plain.text);
