@@ -128,8 +128,11 @@ elsewhere.
 - A conversation's card for a `vault_ask` that names a `kind` offers only items of that kind (an API
   key is a key without an SSH private key). An authenticated client with an unlocked Vault also
   gets an inline form for a new item of that kind. The requested name is a suggestion, numbered
-  if already taken. A site can order the choices but never selects one. Giving an existing item
+  if it matches a known name or ID, including items listed before their copy arrives. The
+  suggested name and site go through the same value checks as the reason before the request is
+  recorded. A site can order the choices but never selects one. Giving an existing item
   requires its ID. The owner verifies the live caller and reserves the request before the save.
+  It excludes IDs already present locally or in its accepted catalogue from the save receipt.
   Decline, withdrawal and Save compete for that same decision. A definite refusal releases
   the reservation. Across a restart or lost acknowledgement the journal holds only a notice
   of interrupted consent, never a reusable permission. The masked field keeps no undo history

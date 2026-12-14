@@ -879,7 +879,7 @@ mod tests {
                 body: Default::default(),
                 caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
             };
-            for name in ["Missing", "Existing"] {
+            for name in ["Missing", "Existing", old.id.as_str()] {
                 let args = json!({"kind":kind,"name":name,"need":"a new item","why":"Test"});
                 let (id, _) = leave(&resident, "vault_ask", args).await;
                 let path = format!("kuvo/vault/asks/{id}");
@@ -895,6 +895,7 @@ mod tests {
                 };
                 let suggested = form["name"].as_str().expect("inline entry");
                 assert_ne!(suggested, old.name);
+                assert_ne!(suggested, old.id, "the old ID takes precedence in lookup by name");
                 if name == "Missing" { assert_eq!(suggested, name); }
                 assert_eq!(post(&routes, &path, json!({"answer":"once"})).await.0, 400);
                 assert_eq!(post(&routes, &path, json!({"answer":"reserveKey","session":SESSION,"ticket":"test"})).await.0, 200);
@@ -985,6 +986,7 @@ mod tests {
         assert!(resident.authorize(&replacement, &scout(), &Where::default(), false, &CancellationToken::new()).await.unwrap().is_err());
     }
 
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_standing_grant_never_answers_another_item_request() {
         let root = tempfile::tempdir().unwrap();
@@ -1018,5 +1020,38 @@ mod tests {
             let (asked, _) = ask(root.path(), &here, "vault_ask", args, asks::Answer::default()).await;
             assert!(!asked.everywhere.contains(value), "value escaped through {field}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_catalogued_key_still_arriving_is_already_taken() {
+        use super::super::{copies::{Catalogue, Edit}, pool_load_tests::post};
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let root = tempfile::tempdir().unwrap();
+        let (resident, routes, id) = inline_request(root.path()).await;
+        let given = json!({"kind":"key","name":"Staging","values":{"value":TOKEN}});
+        let proposal = resident.with(|local| local.vault.prepare_fleet_edit(
+            "setup", "main", &Catalogue::default(), "mac".into(), Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))
+        )).unwrap();
+        let old = proposal.item.unwrap();
+        let catalogue = Catalogue { items: vec![old.clone()], ..Default::default() };
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        let request = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{SESSION}/asks"),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let cards = resident.session_asks(&[SESSION.to_owned()], &request).await.ok().unwrap();
+        let path = format!("kuvo/vault/asks/{id}");
+        assert_eq!(post(&routes, &path, json!({"answer":"reserveKey","session":SESSION,"ticket":"test"})).await.0, 200);
+        resident.with(|local| local.vault.install_fleet_copy(
+            old.clone(), proposal.values.unwrap(), Some(vec![]), None, false, "peer"
+        )).unwrap();
+        let finish = json!({"answer":"allowKey","ticket":"test","item":old.id,"changed":old.changed,"revision":old.revision});
+        let status = post(&routes, &path, finish).await.0;
+        assert!(!resident.broker.has_once(&scout(), &old, false), "existing copy accepted as new");
+        assert_eq!(status, 409);
+        assert_eq!(serde_json::to_value(&cards[0].card).unwrap()["addApiKey"]["name"], "Staging (2)");
     }
 }

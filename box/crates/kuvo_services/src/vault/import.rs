@@ -806,14 +806,15 @@ pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet
             return candidate;
         }
     }
-    for n in 2..=10_000 {
+    // Distinct suffixes: one more candidate than there are taken names must fit.
+    for n in 2..=existing.len() + 2 {
         let suffix = format!(" ({n})");
         let candidate = append_within_limit(&base, &suffix, 120);
         if !existing.contains(&candidate.to_lowercase()) {
             return candidate;
         }
     }
-    base
+    unreachable!("more candidates than names")
 }
 
 pub(super) fn append_within_limit(base: &str, suffix: &str, limit: usize) -> String {

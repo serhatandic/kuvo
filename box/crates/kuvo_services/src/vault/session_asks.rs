@@ -1,5 +1,5 @@
 //! Vault-owned session cards and replies. The engine owns session visibility.
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use http::{Method, StatusCode};
 use kuvo_protocol::{
@@ -111,9 +111,18 @@ impl Resident {
                 .check_client(&mut local.vault, &viewer, viewer.method != Method::POST)
                 .is_some();
             let locked = local.vault.locked();
+            let mut taken = HashSet::new();
             let items =
                 if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    local.vault.items()?
+                    let items = local.vault.items()?;
+                    // Lookup by name also accepts IDs, with an exact ID taking precedence.
+                    for (id, name) in items.iter().map(|item| (item.id.as_str(), item.name.as_str()))
+                        .chain(local.vault.listed_items())
+                    {
+                        taken.insert(name.to_lowercase());
+                        taken.insert(id.to_owned());
+                    }
+                    items
                 } else {
                     Vec::new()
                 };
@@ -122,7 +131,7 @@ impl Resident {
                 .filter_map(|ask| {
                     Some(VaultAsk {
                         at: ask.at,
-                        card: card(ask, ask.session.clone()?, client, locked, &items),
+                        card: card(ask, ask.session.clone()?, client, locked, &items, &taken),
                         caller: VaultAskCaller {
                             session: ask.caller_session.clone(),
                             bot: ask.bot.clone(),
@@ -347,7 +356,7 @@ pub(super) fn title(ask: &Question) -> String {
     }
 }
 
-fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[Item]) -> VaultCard {
+fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[Item], taken: &HashSet<String>) -> VaultCard {
     let who = ask.bot_name.as_deref().unwrap_or("this project");
     let always = ask.always && ask.group.is_none();
     let need = match ask.kind {
@@ -408,7 +417,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
             }
             AskKind::Item if locked => Some(LOCKED.into()),
             AskKind::Item => {
-                if let Some(offer) = inline_offer(ask, who, items) {
+                if let Some(offer) = inline_offer(ask, who, taken) {
                     if offer.kind == Input::ApiKey {
                         add_api_key = Some(offer.form);
                     } else {
@@ -474,7 +483,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
 }
 
 /// A requested name is a suggestion for a new item, never a selection or an overwrite.
-fn inline_offer(ask: &Question, who: &str, items: &[Item]) -> Option<AddItem> {
+fn inline_offer(ask: &Question, who: &str, taken: &HashSet<String>) -> Option<AddItem> {
     let (kind, placeholder) = match ask.want_kind.as_deref()? {
         "api-key" => (Input::ApiKey, "Paste API key"),
         "sign-in" => (Input::SignIn, "Password"),
@@ -484,8 +493,7 @@ fn inline_offer(ask: &Question, who: &str, items: &[Item]) -> Option<AddItem> {
         _ => return None,
     };
     let name = ask.want_name.as_deref().map(|name| {
-        let taken = items.iter().map(|item| item.name.to_lowercase()).collect();
-        super::import::unique_name(name, None, &taken)
+        super::import::unique_name(name, None, taken)
     }).unwrap_or_default();
     let need = ask.need.as_deref().unwrap_or("a Vault item");
     Some(AddItem {
@@ -576,7 +584,7 @@ mod tests {
             always: true,
             ..Question::default()
         };
-        let shown = card(&question, "ses_runner".into(), true, false, &[]);
+        let shown = card(&question, "ses_runner".into(), true, false, &[], &HashSet::new());
         assert_eq!(shown.title, "Runner wants to run a command with “OPENAI_API_KEY” and “Deploy notes”");
         assert_eq!(shown.command, question.command);
         assert!(matches!(&shown.message, Nullable::Value(why) if why == "Deploy the release."));
@@ -584,7 +592,7 @@ mod tests {
         let help = |at: usize| match &shown.choices[at].help { Nullable::Value(help) => help.clone(), _ => String::new() };
         assert_eq!(help(0), "Runs this command with “OPENAI_API_KEY” and “Deploy notes”, this once");
         assert_eq!(help(1), "Runs it, and lets Runner use “Deploy notes” from now on without asking for them. Commands are still asked about.");
-        let only_mode = card(&Question { always: false, item_names: vec!["OPENAI_API_KEY".into()], ..question.clone() }, "ses_runner".into(), true, false, &[]);
+        let only_mode = card(&Question { always: false, item_names: vec!["OPENAI_API_KEY".into()], ..question.clone() }, "ses_runner".into(), true, false, &[], &HashSet::new());
         assert_eq!(only_mode.choices.len(), 2);
         assert_eq!(only_mode.title, "Runner wants to run a command with “OPENAI_API_KEY”");
     }
@@ -593,7 +601,7 @@ mod tests {
     fn only_an_unlocked_client_can_add_an_api_key_for_an_api_key_request() {
         let mut question = Question { kind: AskKind::Item, want_kind: Some("api-key".into()), ..Question::default() };
         let offers = |ask: &Question, client, locked| {
-            let shown = card(ask, "ses_runner".into(), client, locked, &[]);
+            let shown = card(ask, "ses_runner".into(), client, locked, &[], &HashSet::new());
             serde_json::to_value(shown).unwrap()["addApiKey"].is_object()
         };
         assert!(!offers(&question, false, false));
@@ -795,5 +803,14 @@ mod tests {
         waiting.changed().await.unwrap();
         assert!(waiting.borrow().is_empty());
         assert!(answer.await.unwrap().unwrap().decision == Decision::No);
+    }
+
+    #[test]
+    fn numbered_suggestion_stays_available_after_ten_thousand_names() {
+        let mut taken = HashSet::from(["existing".to_owned()]);
+        taken.extend((2..=10_000).map(|n| format!("existing ({n})")));
+        let ask = Question { kind: AskKind::Item, want_name: Some("existing".into()), want_kind: Some("api-key".into()), ..Default::default() };
+        let offer = inline_offer(&ask, "Scout", &taken).unwrap();
+        assert_eq!(offer.form.name, "existing (10001)");
     }
 }

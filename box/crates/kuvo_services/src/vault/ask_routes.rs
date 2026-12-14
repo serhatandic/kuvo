@@ -140,7 +140,8 @@ async fn inline_key(
         return resident.block(move |local| {
             local.require_unlocked()?;
             local.vault.check_whole()?;
-            let existing = local.vault.items()?.into_iter().map(|item| item.id).collect();
+            let existing = local.vault.fleet_items()?.into_iter().map(|item| item.id)
+                .chain(local.vault.listed_items().map(|(id, _)| id.to_owned())).collect();
             book.reserve_key(&id, ticket, existing, runtime)
         }).await;
     }
