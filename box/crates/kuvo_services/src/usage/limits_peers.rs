@@ -253,6 +253,7 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
             entitlement
         });
     let facts = Facts {
+        cursor_merged: None,
         partial: value["partial"] == true,
         window_set_read: time(&value["windowSetRead"]).map(|t| clock(t, offset, now)),
         go_entitlement,
