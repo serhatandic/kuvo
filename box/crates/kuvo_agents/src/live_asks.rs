@@ -451,18 +451,18 @@ async fn run(
                 joined = waiting;
                 None
             }
-            Command::Answer(key, reply, result) => {
+            Command::Answer(key, mut reply, result) => {
                 let outcome = match pending.get(&key) {
                     Some(entry) if matches!((&entry.ask, &reply),
                         (Ask::Permission(_), Reply::Permission(_)) |
                         (Ask::Question(_), Reply::Question(_))) => {
-                        match replies::keep(sessions.as_deref(), &key, &reply).await {
-                            Ok(()) => {
+                        match replies::prepare(sessions.as_deref(), &key, &entry.ask, &mut reply).await {
+                            Ok(durable) => {
                                 answered = Some((key.clone(), reply.clone()));
                                 let delivered = deliver(pending.remove(&key), reply);
                                 // A durable answer belongs to the native ask even if the
                                 // adapter detached while the file was being sealed.
-                                if sessions.is_some() { Ok(()) } else { delivered }
+                                if durable { Ok(()) } else { delivered }
                             }
                             Err(error) => Err(error),
                         }

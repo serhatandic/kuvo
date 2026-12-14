@@ -2020,6 +2020,66 @@ describe("Codex in the session's modes, and MCP asks", () => {
     }
   });
 
+  test("masked integration answers reach the server without a replay file", { timeout: 60000 }, async () => {
+    for (const itemId of ["private-card", "private-form"]) {
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "token", mode: "form",
+        requestedSchema: { type: "object", required: ["token"], properties: { token: { type: "string", format: "password" } } },
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], itemId);
+      const answers = { token: "fixture-private-value" };
+      if (itemId === "private-form") {
+        assert.equal((await box.codex.replyForm(id, card.id, answers)).status, 200);
+      } else {
+        await answerSessionAsk(box.codex.listener, id, card.id, { answer: "accept", answers });
+      }
+      assert.deepEqual((await box.codex.answeredFor(itemId)).result, { action: "accept", content: answers });
+      await box.codex.idles(id);
+      const folder = path.join(box.codex.home, "agents/sessions", id, "ask-replies");
+      assert.deepEqual(fs.existsSync(folder) ? fs.readdirSync(folder) : [], []);
+    }
+  });
+
+  test("ambiguous integration choices stay dismissible through both routes", { timeout: 60000 }, async () => {
+    for (const [itemId, constraint] of [
+      ["duplicate", { oneOf: [{ const: "a", title: "A" }, { const: "a", title: "B" }] }],
+      ["null", { enum: null }],
+    ]) {
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "x", mode: "form",
+        requestedSchema: { type: "object", properties: { x: { type: "string", ...constraint } } },
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], itemId);
+      assert.equal(card.kind, "other");
+      assert.equal((await box.codex.replyForm(id, card.id, { x: "a" })).status, 400);
+      await answerSessionAsk(box.codex.listener, id, card.id, { dismiss: true });
+      assert.equal((await box.codex.answeredFor(itemId)).result.action, "decline");
+      await box.codex.idles(id);
+    }
+  });
+
+  test("the native form route keeps an invalid integration answer pending", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+      itemId: "typed", serverName: "tickets", message: "number", mode: "form",
+      requestedSchema: { type: "object", required: ["x"], properties: { x: { type: "integer", minimum: 1, maximum: 9007199254740992 } } },
+    }] }]);
+    const [form] = await until(async () => {
+      const forms = await box.codex.forms(id);
+      return forms.length && forms;
+    }, id);
+    const path = `kuvo/sessions/${id}/asks/${encodeURIComponent(form.id)}`;
+    const invalid = await request(box.codex.listener, "POST", path,
+      { answer: "accept", answers: { x: 1.5 } }, headers);
+    assert.equal(invalid.status, 400);
+    for (const answer of [{ x: 1.5 }, { x: "1.5" }, {}, { x: 0 }, { x: 2, y: false }, { x: "9007199254740993" }]) {
+      assert.equal((await box.codex.replyForm(id, form.id, answer)).status, 400);
+      assert.equal((await box.codex.forms(id))[0].id, form.id);
+    }
+    assert.equal((await box.codex.replyForm(id, form.id, { x: "42" })).status, 200);
+    assert.deepEqual((await box.codex.answeredFor("typed")).result, { action: "accept", content: { x: 42 } });
+    await box.codex.idles(id);
+  });
+
   test("what an MCP server asks is its form, and the answers go back typed as it asked", { timeout: 60000 }, async () => {
     const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", { itemId: "fm1", serverName: "tickets", message: "Which ticket?", mode: "form",
       requestedSchema: { type: "object", required: ["number"], properties: { number: { type: "integer", title: "Number" }, urgent: { type: "boolean", title: "Urgent" } } } }] }]);

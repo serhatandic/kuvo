@@ -251,7 +251,7 @@ impl Form {
                 json!({"kind":"question","title":title,"questions":questions}),
                 Answer::Questions(self.fields, questions),
             )
-        } else if let Some((card, request)) = Elicitation::card(&self, title) {
+        } else if let Some((card, request)) = elicitation::card(&self, title) {
             (card, Answer::Elicitation(request))
         } else {
             (
@@ -306,7 +306,7 @@ impl Ask {
                 ));
             }
             Answer::Elicitation(request) => match (given["answer"].as_str(), given["dismiss"] == true) {
-                (Some("accept"), false) => request.accept(given)?,
+                (Some("accept"), false) => request.accept(given).map_err(invalid)?,
                 (Some("decline"), false) => return Ok((Method::DELETE, form, None)),
                 (Some("cancel"), _) | (None, true) => {
                     return Ok((Method::DELETE, format!("{form}?message=cancel"), None));

@@ -696,7 +696,9 @@ show `fields` by `key`, using each title, description, required flag and optiona
 only `format: "password"`. Send `{answer:"accept", answers:{…}}` with JSON strings, numbers,
 integers, booleans and enum option values (not labels). Include every required key even when
 its value is false. Omit unused optional keys. The owner checks types, choices, lengths and
-bounds against the pending request. A 400 leaves it open. Never log values or keep drafts.
+bounds against the pending request, including on the older form reply route. A 400 leaves it
+open. Never log values or keep drafts. A form with a password goes directly to the waiting
+agent. Its answer has no replay file and can be requested again after a restart.
 For `mode: "url"`, show the HTTPS destination and open it only on request. Send
 `{answer:"accept"}` without fields when opened. Either mode takes `{answer:"decline"}` or
 `{answer:"cancel"}` (also `{dismiss:true}`). Unsupported forms stay `other`, dismissal only.
