@@ -1139,6 +1139,27 @@ mod tests {
         }
     }
 
+    /// Another computer may say a project's `.env`-style files stay here (a placement there that
+    /// ended unasked), never that they go: that's the person's word, on this computer.
+    #[tokio::test]
+    async fn another_computer_can_say_env_files_stay_but_never_that_they_go() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let directory = project.to_string_lossy().into_owned();
+        let projects = json!({"version": 1, "projects": [{"directory": &directory, "name": "app"}]});
+        std::fs::write(home.path().join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let copy_env = || kuvo_services::git::read_projects(home.path()).unwrap_or_default().into_iter()
+            .find(|each| each.get("directory").and_then(Value::as_str) == Some(directory.as_str()))
+            .and_then(|each| each.get("copyEnv").and_then(Value::as_bool));
+        let here = placements(home.path());
+        let _ = here.answer([7u8; 32], json!({"envDecided": {"directory": &directory, "copy": true}})).await;
+        assert_ne!(copy_env(), Some(true));
+        let _ = here.answer([7u8; 32], json!({"envDecided": {"directory": &directory, "copy": false}})).await;
+        assert_eq!(copy_env(), Some(false));
+    }
+
     #[test]
     fn only_a_refused_way_in_waits_for_a_key() {
         for said in ["git@github.com: Permission denied (publickey).", "remote: Repository not found.",

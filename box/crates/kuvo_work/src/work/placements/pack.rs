@@ -476,4 +476,29 @@ mod tests {
         for fine in ["README.md", "src/main.rs", ".github/workflows/ci.yml", ".env"] { assert!(safe_path(fine), "{fine}"); }
         for not in ["", "../x", "/etc/passwd", "a/../../b", ".git/config", "src/.git/hooks/pre-commit", "./x"] { assert!(!safe_path(not), "{not}"); }
     }
+
+    /// A `.env` file git doesn't ignore (new, never committed) goes with a copy only where the
+    /// project says its `.env`-style files may, like one git ignores.
+    #[tokio::test]
+    async fn an_env_file_git_doesnt_ignore_goes_only_where_the_project_says() {
+        let test = tempfile::tempdir().unwrap();
+        let (folder, home) = (test.path().join("app"), test.path().join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(folder.join("README.md"), "app\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(folder.join(".env"), "TOKEN=secret\n").unwrap();
+        std::fs::write(folder.join("notes.txt"), "new\n").unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": folder.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let built = build(&home, folder.to_str().unwrap(), "mac", &Ask::default()).await.unwrap();
+        let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked")).unwrap();
+        assert!(manifest.files.contains_key("notes.txt"));
+        assert!(!manifest.files.contains_key(".env"), "{:?}", manifest.files.keys().collect::<Vec<_>>());
+    }
 }
