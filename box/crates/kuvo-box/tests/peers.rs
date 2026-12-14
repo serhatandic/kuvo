@@ -5961,3 +5961,45 @@ async fn projects_lists_large_worktrees_before_checking_them() {
         }
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
+    // A later leadership count asks the real main for a reply digest, fencing each round.
+    async fn exchange(peer: &mut Relay, have: &[Value]) -> Vec<documents::Document> {
+        let mail = json!({"docs":{"have":have},"at":system_clock()});
+        peer.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        let mut given = Vec::new();
+        loop {
+            let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() else { continue };
+            let Some(docs) = envelope.0.get("docs") else { continue };
+            if docs["reply"] == true { return given; }
+            for row in docs["give"].as_array().into_iter().flatten() {
+                given.push(documents::verify(serde_json::from_value(row.clone()).unwrap()).unwrap());
+            }
+        }
+    }
+    time::timeout(Duration::from_secs(30), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        let _relay = run_leased(listener, Destinations::default());
+        let (_resident, _) = start(home.path()).await;
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mut have = vec![json!([signing_key(1), Kind::Leadership, 2, "later"])];
+        let mut known = HashMap::new();
+        while known.len() < 3 {
+            for doc in exchange(&mut peer, &have).await {
+                if matches!(doc.kind, Kind::Phones | Kind::Peers | Kind::SetupShared) {
+                    known.insert(doc.kind, json!([encode(&doc.origin), doc.kind, doc.n, doc.digest()]));
+                }
+            }
+        }
+        have.extend([known[&Kind::Phones].clone(), known[&Kind::Peers].clone()]);
+        let missing = exchange(&mut peer, &have).await;
+        assert_eq!(missing.iter().map(|doc| doc.kind).collect::<Vec<_>>(), [Kind::SetupShared]);
+        let replica = &missing[0];
+        have.push(json!([encode(&replica.origin), replica.kind, replica.n, replica.digest()]));
+        assert_eq!(exchange(&mut peer, &have).await.len(), 0);
+    }).await.unwrap();
+}

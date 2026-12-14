@@ -204,6 +204,7 @@ impl PreparedSetup {
             next: Some(Instant::now()),
             next_edits: Some(Instant::now()),
             next_digest: Instant::now(),
+            member_documents: HashMap::new(),
             activity: activity.clone(),
         };
         actor.write_card()?;
