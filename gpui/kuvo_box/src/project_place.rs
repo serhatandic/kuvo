@@ -37,7 +37,7 @@ pub struct Project {
 /// has something to decide or fix.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Shown {
-    /// `info`, `warning`, `error` or `success`.
+    /// `quiet`, `working` (under way), `attention` (needs the person) or `done`.
     pub tone: String,
     /// One sentence: what, then why after its first ": ".
     pub words: String,

@@ -102,11 +102,8 @@ pub fn said(place: &Entity<ProjectPlace>, cx: &App) -> (Vec<Said>, Vec<AnyElemen
     let (mut lines, mut cards) = (Vec::new(), Vec::new());
     let Some(project) = shown.project.as_ref() else { return (lines, cards) };
     for (id, said) in project.said() {
-        let under_way = match id {
-            "project-place" => !matches!(project.state.as_str(), "ready" | "failed" | "cancelled"),
-            "project-bring-back" => project.bring_back.as_ref().is_some_and(|bring| matches!(bring.state.as_str(), "fetching" | "applying")),
-            _ => false,
-        };
+        // (Under way as its box says it: a small spinner in its icon's place.)
+        let under_way = said.tone == "working";
         let busy = shown.asking.as_ref().is_some_and(|(asking, _)| *asking == id);
         let tone = tone(&said.tone);
         if id == "project-env" {
@@ -167,11 +164,11 @@ fn button(place: &Entity<ProjectPlace>, id: &'static str, action: &Action, busy:
         .into_any_element()
 }
 
+/// Its box's tone (`quiet`, `working`, `attention`, `done`) as the notice draws it.
 fn tone(tone: &str) -> Tone {
     match tone {
-        "error" => Tone::Error,
-        "warning" => Tone::Warning,
-        "success" => Tone::Success,
+        "attention" => Tone::Warning,
+        "done" => Tone::Success,
         _ => Tone::Info,
     }
 }

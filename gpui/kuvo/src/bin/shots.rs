@@ -6035,19 +6035,19 @@ fn main() -> anyhow::Result<()> {
                 use serde_json::json;
                 let mut project = json!({ "placement": "plc_1", "computer": "key_sb_Sandbox", "directory": "/home/kuvo/website", "state": "copying",
                     "progress": { "doneBytes": 45, "totalBytes": 100 }, "waiting": null, "error": null, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null,
-                    "shown": { "tone": "info", "words": "Getting website ready on Sandbox… 45%", "short": "Getting website ready on Sandbox… 45%", "card": false } });
+                    "shown": { "tone": "working", "words": "Getting website ready on Sandbox… 45%", "short": "Getting website ready on Sandbox… 45%", "card": false } });
                 match screen.slug {
                     "project-place-ready" => {
-                        project["env"] = json!({ "found": [".env", ".env.local"], "asked": false, "copied": false, "shown": { "tone": "info", "words": "website has files Git doesn’t keep: .env and .env.local stay on This Mac unless you copy them. Kuvo remembers this for website.", "short": "website has files Git doesn’t keep", "card": true, "action": { "id": "copy_env", "label": "Also copy .env files" } } });
+                        project["env"] = json!({ "found": [".env", ".env.local"], "asked": false, "copied": false, "shown": { "tone": "quiet", "words": "website has files Git doesn’t keep: .env and .env.local stay on This Mac unless you copy them. Kuvo remembers this for website.", "short": "website has files Git doesn’t keep", "card": true, "action": { "id": "copy_env", "label": "Also copy .env files" } } });
                     }
                     "project-place-key" => {
                         project["state"] = json!("waiting");
-                        project["shown"] = json!({ "tone": "info", "words": "Waiting for This Mac to copy website: Sandbox can’t get it from GitHub without an SSH key bots may use. Add one to the Vault, or open Kuvo on This Mac.", "short": "Waiting for This Mac to copy website", "card": true, "action": { "id": "add_key", "label": "Add SSH Key…" } });
+                        project["shown"] = json!({ "tone": "working", "words": "Waiting for This Mac to copy website: Sandbox can’t get it from GitHub without an SSH key bots may use. Add one to the Vault, or open Kuvo on This Mac.", "short": "Waiting for This Mac to copy website", "card": true, "action": { "id": "add_key", "label": "Add SSH Key…" } });
                     }
                     _ => {
                         project["state"] = json!("ready");
                         project["shown"] = serde_json::Value::Null;
-                        project["bringBack"] = json!({ "id": "bb_1", "state": "done", "branch": "sandbox/website-dec-14", "commits": 1, "files": 3, "error": null, "shown": { "tone": "success", "words": "Brought to This Mac: on the new branch sandbox/website-dec-14", "short": "Brought to This Mac", "card": false } });
+                        project["bringBack"] = json!({ "id": "bb_1", "state": "done", "branch": "sandbox/website-dec-14", "commits": 1, "files": 3, "error": null, "shown": { "tone": "done", "words": "Brought to This Mac: on the new branch sandbox/website-dec-14", "short": "Brought to This Mac", "card": false } });
                     }
                 }
                 stand_in.set_project("ses_dark", Some(project));
