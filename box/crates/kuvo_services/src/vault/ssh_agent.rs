@@ -204,6 +204,8 @@ impl Caller {
                 }
                 (holder.clone(), vec![session.clone()], false)
             }
+            // (No conversation: ambiguous, so only a grant that needs none lets it sign.)
+            Registration::Clone { id, .. } => (format!("clone-{id}"), Vec::new(), true),
             Registration::OpenCode { id, .. } => {
                 let record: kuvo_agents::opencode::server::Record = serde_json::from_slice(
                     &fs::read(resident.broker.home.join("run/agents/opencode/server.json")).ok()?,

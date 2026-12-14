@@ -451,6 +451,10 @@ pub(crate) fn listed(box_home: &Path, linked: &LinkedTrees) -> Result<Value, Uns
         let name = project.get("name").and_then(Value::as_str);
         let shown = kuvo_store::projects::project_name(name, &folder).unwrap_or(&folder).to_owned();
         project.insert("displayName".into(), Value::String(shown));
+        // (Where another computer clones it from.)
+        if let Some(remote) = super::remote::of(Path::new(&folder)) {
+            project.insert("remote".into(), Value::String(remote));
+        }
     }
     Ok(serde_json::json!({ "projects": projects, "worktrees": worktrees }))
 }

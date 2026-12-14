@@ -3,6 +3,7 @@
 // starting the resident. The debug guest's idle interval is shortened, not bypassed; its real
 // route, terminal and turn activity still decides whether the broker can stop it.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -621,6 +622,36 @@ test('a sandbox sleeps after the idle time its broker gives: never while it says
     idle.seconds=60;
     await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},'the sandbox slept after a minute idle',60000,1000);
   } finally { await pair.cleanup(); await broker.close(); }
+});
+
+test('a project on the Mac lists its remote with nothing secret in it, and clones onto the sandbox from that remote', {timeout:300000}, async () => {
+  const remote='https://example.invalid/team/app.git';
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  let made={};
+  const pair=await grantedPair('clone-to-sandbox',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},main=>{
+    // The Mac's project, with its origin written with a sign-in in it, and the repository it came
+    // from: the sandbox reaches that address as this bare copy (no network git).
+    const folder=path.join(path.dirname(main.home),'Projects','app');fs.mkdirSync(folder,{recursive:true});
+    run(folder,'init','-q');write(path.join(folder,'README.md'),'app\n');run(folder,'add','.');run(folder,'commit','-qm','first');
+    run(folder,'remote','add','origin','https://someone:secret-token@example.invalid/team/app.git');
+    const bare=path.join(path.dirname(main.home),'origin','app.git');fs.mkdirSync(path.dirname(bare),{recursive:true});
+    run(path.dirname(bare),'clone','-q','--bare',folder,bare);
+    made={folder,bare,head:run(folder,'rev-parse','HEAD')};
+  },guest=>{
+    fs.appendFileSync(guest.env.GIT_CONFIG_GLOBAL,`[url "file://${made.bare}"]\n\tinsteadOf = ${remote}\n`);
+  });
+  const {main,guest}=pair;
+  try {
+    const added=await main.ask('POST','kuvo/projects/new',{name:'app',folder:made.folder});assert.equal(added.status,201,added.text);
+    const listed=(await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder);
+    assert.equal(listed.remote,remote);
+    const folder=path.join(path.dirname(guest.home),'Projects','app');
+    const cloned=await guest.ask('POST','kuvo/projects/new',{name:'app',folder,clone:listed.remote},120000);
+    assert.equal(cloned.status,201,cloned.text);
+    assert.equal(run(folder,'rev-parse','HEAD'),made.head);
+    const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===folder);
+    assert.equal(there.remote,remote);
+  } finally { await pair.cleanup(); }
 });
 
 const stored=(home,title)=>{
