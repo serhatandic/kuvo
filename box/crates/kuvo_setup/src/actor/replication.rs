@@ -195,10 +195,8 @@ impl Owner {
             })
             .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
-        *self.handle.lease_holder.lock().unwrap() = observation.as_ref().and_then(|(seen, _)| {
-            let until = std::time::Instant::now() + self.lease.fresh_for(seen)?;
-            Some((decode_exact::<32>(&seen.holder)?, until))
-        });
+        *self.handle.lease_holder.lock().unwrap() =
+            observation.as_ref().map(|(seen, _)| self.lease.reading(seen));
         let in_charge = setup.role == Role::Primary && self.lease.holds(&self.link);
         let changed = self
             .lease

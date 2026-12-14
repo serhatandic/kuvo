@@ -23,6 +23,7 @@ pub(crate) struct Timestamp {
     uptime: f64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Clock {
     started: Instant,
     offset_file: Option<Files>,
@@ -96,6 +97,22 @@ impl Observation {
                 .is_some_and(|age| age < self.duration)
                 && (0.0..self.duration as f64).contains(&(now.uptime - start.uptime))
         })
+    }
+}
+
+/// A lease reading kept for later. Whether it's still fresh is judged when asked, by the lease's
+/// own clock: by wall time and uptime both, so a sleep since it was read counts (a monotonic
+/// clock alone stops while a computer sleeps).
+#[derive(Clone)]
+pub(crate) struct Reading {
+    observation: Observation,
+    clock: Clock,
+}
+
+impl Reading {
+    /// The holder of the lease, while this reading is still fresh.
+    pub(crate) fn holder(&self) -> Option<&str> {
+        self.observation.fresh(&self.clock).then_some(self.observation.holder.as_str())
     }
 }
 
@@ -441,12 +458,9 @@ impl Client {
         Ok(Some((observed, reply.takeover_in)))
     }
 
-    /// How much longer `observation` stays good, judged as `Observation::fresh` does: none once it
-    /// isn't (lapsed, not started yet, or too old to say).
-    pub(crate) fn fresh_for(&self, observation: &Observation) -> Option<Duration> {
-        observation
-            .fresh(&self.clock)
-            .then(|| Duration::from_millis(observation.remaining(&self.clock)))
+    /// `observation`, kept to say later who holds the lease, by this lease's own clock.
+    pub(crate) fn reading(&self, observation: &Observation) -> Reading {
+        Reading { observation: observation.clone(), clock: self.clock.clone() }
     }
 
     pub fn expired(observation: &Observation) -> bool {
@@ -611,7 +625,7 @@ mod freshness_tests {
     use super::*;
 
     /// A computer names the holder of its last lease reading as main on its account calls for as
-    /// long as that reading stays fresh (`SetupHandle::lease_holder`, from `Client::fresh_for`).
+    /// long as that reading stays fresh (`SetupHandle::lease_holder`, from `Client::reading`).
     /// A Mac that read the lease as its own and then slept past that reading has no word on who is
     /// main when it wakes: a sandbox may have taken main and been stopped as main meanwhile. Its
     /// wall clock moved on while it slept (the test clock stands in for that); its uptime didn't,
@@ -633,11 +647,12 @@ mod freshness_tests {
             high: 0, number_floor: None, relay_host: false, since: now, valid_after: now,
             duration: MAX_TIME, roster_digest: None,
         };
-        let named_until = std::time::Instant::now() + client.fresh_for(&reading).expect("fresh as read");
+        let kept = client.reading(&reading);
+        assert_eq!(kept.holder(), Some("mac"), "fresh as read");
 
         // Asleep for three minutes, longer than any reading stays fresh.
         files.write("run/test-setup-clock.json", &serde_json::json!({"offset": 180_000})).unwrap();
         assert!(!reading.fresh(&client.clock));
-        assert!(std::time::Instant::now() >= named_until, "the reading from before the sleep still names a main");
+        assert_eq!(kept.holder(), None, "the reading from before the sleep still names a main");
     }
 }

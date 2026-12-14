@@ -91,10 +91,10 @@ pub struct SetupHandle {
     /// stopped since. Only it has what it wrote as main, so this one can't take main back until it
     /// runs again to hand main over.
     pub(crate) main_lapsed_elsewhere: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
-    /// The holder of the relay's lease as last read here, and until when that reading stays fresh:
+    /// The relay's lease as last read here, naming its holder while that reading is still fresh:
     /// the computer that's main now, on the relay's word rather than this computer's own records.
     /// Cleared when a read fails.
-    pub(crate) lease_holder: Arc<std::sync::Mutex<Option<([u8; 32], std::time::Instant)>>>,
+    pub(crate) lease_holder: Arc<std::sync::Mutex<Option<crate::lease::Reading>>>,
     activity: activity::Sender,
     pub(crate) files: Files,
     /// COMPAT(2027-03-11): A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
@@ -358,9 +358,9 @@ impl SetupHandle {
     /// The main computer on the relay's word: the holder of its lease, from a reading still fresh
     /// (none while it's lapsed, the last read failed, or it's too old to say who is main now).
     pub fn lease_holder(&self) -> Option<[u8; 32]> {
-        self.lease_holder.lock().unwrap()
-            .filter(|(_, until)| std::time::Instant::now() < *until)
-            .map(|(holder, _)| holder)
+        self.lease_holder.lock().unwrap().as_ref()
+            .and_then(crate::lease::Reading::holder)
+            .and_then(kuvo_wire::keys::decode_exact::<32>)
     }
 
     /// Whether this computer is the setup's main computer now.
