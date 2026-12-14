@@ -28,6 +28,9 @@ pub struct Command {
     /// A coding agent's: read through their bridge.
     #[serde(default)]
     pub agents: bool,
+    /// Only Grok can stop this task, using this ID.
+    #[serde(rename = "grokTask")]
+    pub grok_task: Option<String>,
 }
 
 /// A subagent at work under a conversation.

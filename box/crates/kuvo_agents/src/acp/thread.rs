@@ -23,7 +23,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    background::{Helper, WorkOrder},
+    background::{AgentTask, Helper, WorkOrder},
     hold::TurnNote,
     rpc::{Failure, RpcError},
     runtime::AdapterCall,
@@ -1568,16 +1568,24 @@ impl Actor {
     }
 
     fn publish_tasks(&self) {
-        let helpers = self
+        let tasks = self
             .tasks
             .iter()
-            .map(|(task, started, order)| Helper {
-                id: task.id.clone(),
-                since: *started,
-                order: Some(order.clone()),
+            .map(|(task, started, order)| AgentTask {
+                helper: Helper {
+                    id: task.id.clone(),
+                    since: *started,
+                    order: Some(order.clone()),
+                },
+                // (What its agent says of it, where it names no command.)
+                command: [&task.command, &task.description]
+                    .into_iter()
+                    .flatten()
+                    .find(|words| !words.trim().is_empty())
+                    .map_or_else(|| "Background task".into(), |words| words.trim().to_owned()),
             })
             .collect();
-        self.background.set_tasks(&self.session, helpers);
+        self.background.set_agent_tasks(&self.session, tasks);
     }
 
     /// The agent's request, answered off this task so what it says meanwhile still comes.

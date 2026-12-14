@@ -2516,7 +2516,16 @@ impl ActivityCard {
         let meta = div().debug_selector(move || format!("activity-processes-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{count} running")).into_any_element();
         let mut rows: Vec<AnyElement> = commands.iter().take(INLINE_ROWS).map(|command| self.process_row(bars, command, now, cx)).collect();
         rows.extend(self.show_all_row(Listed::Processes, count, cx));
+        rows.extend(self.grok_hint(bars, cx));
         Some(self.section(bars, Section::Processes, Some(meta), None, rows, cx))
+    }
+
+    fn grok_hint(&self, bars: &WorkBars, cx: &App) -> Option<AnyElement> {
+        bars.background.commands.iter().any(|command| command.grok_task.is_some()).then(|| {
+            div().debug_selector(|| "activity-grok-hint".into()).px(space::S2)
+                .text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint)
+                .child("Ask Grok to stop a task by its ID.").into_any_element()
+        })
     }
 
     /// A command's row, its middle giving way (its end tells it from the others), opening its
@@ -2524,7 +2533,10 @@ impl ActivityCard {
     fn process_row(&self, bars: &WorkBars, command: &kuvo_box::background::Command, now: f64, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let id = command.id.clone();
-        let line = command.command.lines().next().unwrap_or("").to_owned();
+        let line = match &command.grok_task {
+            Some(task) => format!("Grok task {task}"),
+            None => command.command.lines().next().unwrap_or("").to_owned(),
+        };
         let mut row = TextRow::truncated(format!("activity-process-{id}"), line.clone())
             .debug_selector(format!("activity-process-{id}"))
             .mono(true)
@@ -2532,6 +2544,9 @@ impl ActivityCard {
             .leading(slot(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)));
         if let Some(uptime) = Some(crate::time::relative(command.started, now, crate::time::Direction::Past).short).filter(|uptime| !uptime.is_empty()) {
             row = row.trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(uptime));
+        }
+        if command.grok_task.is_some() {
+            return unlit_row(row, cx).into_any_element();
         }
         let (session, opened) = (bars.session.clone(), command.clone());
         popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
@@ -2603,6 +2618,7 @@ impl ActivityCard {
                     .child(div().debug_selector(move || format!("activity-all-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())),
             )
             .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5)).child(rows))
+            .when(listed == Listed::Processes, |d| d.children(self.grok_hint(bars, cx)))
             .into_any_element()
     }
 

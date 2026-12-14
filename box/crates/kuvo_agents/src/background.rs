@@ -107,6 +107,23 @@ pub struct Work {
     /// What else its agent keeps going.
     #[serde(default)]
     pub tasks: Vec<Helper>,
+    /// Those of `tasks` listed among its processes, each by the id its row has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<Running>,
+}
+
+/// A task an agent keeps going and names itself, listed among its session's processes.
+#[derive(Clone, PartialEq)]
+pub(crate) struct AgentTask {
+    /// Its id is the agent's own: another session's task may have the same.
+    pub helper: Helper,
+    pub command: String,
+}
+
+/// The id a task's row has: its session's and its agent's, so no two sessions share one, and the
+/// same after a restart.
+fn agent_task_id(session: &str, task: &str) -> String {
+    format!("task:{session}:{task}")
 }
 
 impl Work {
@@ -136,6 +153,8 @@ struct SessionTasks {
     live: Vec<Helper>,
     pending: Vec<Helper>,
     routed: Vec<Helper>,
+    /// Those of `live` listed as processes.
+    listed: Vec<AgentTask>,
 }
 
 struct ChildWork {
@@ -332,6 +351,17 @@ impl Background {
         })
     }
 
+    /// Whether `id` is a task its agent still keeps going. It's listed only: a file its agent
+    /// says it prints to is just a path, not shown to be the task's, so it's never opened; and
+    /// no request is confirmed to end one task (`session/cancel` ends the whole turn).
+    pub fn is_agent_task(&self, id: &str) -> bool {
+        self.read(|state| {
+            state.tasks.iter().any(|(session, tasks)| {
+                tasks.listed.iter().any(|task| agent_task_id(session, &task.helper.id) == id)
+            })
+        })
+    }
+
     /// Stop it, if it still runs. False for one not known here.
     pub async fn stop(&self, id: &str) -> bool {
         let Some((source, running)) = self.read(|state| {
@@ -458,8 +488,18 @@ impl Background {
         pending: Vec<Helper>,
         routed: Vec<Helper>,
     ) {
-        let empty = live.is_empty() && pending.is_empty() && routed.is_empty();
-        let tasks = (!empty).then_some(SessionTasks { live, pending, routed });
+        self.keep_tasks(session, SessionTasks { live, pending, routed, listed: Vec::new() });
+    }
+
+    /// The tasks an agent names itself, whole at each change: at work, and among the processes.
+    pub(crate) fn set_agent_tasks(&self, session: &str, listed: Vec<AgentTask>) {
+        let live = listed.iter().map(|task| task.helper.clone()).collect();
+        self.keep_tasks(session, SessionTasks { live, pending: Vec::new(), routed: Vec::new(), listed });
+    }
+
+    fn keep_tasks(&self, session: &str, tasks: SessionTasks) {
+        let empty = tasks.live.is_empty() && tasks.pending.is_empty() && tasks.routed.is_empty();
+        let tasks = (!empty).then_some(tasks);
         if self.read(|state| state.tasks.get(session) == tasks.as_ref()) {
             return;
         }
@@ -516,7 +556,18 @@ impl Background {
                     .push(child.helper.clone());
             }
             for (session, tasks) in &state.tasks {
-                all.entry(session.clone()).or_default().tasks = helpers(tasks);
+                let work = all.entry(session.clone()).or_default();
+                work.tasks = helpers(tasks);
+                work.processes = tasks
+                    .listed
+                    .iter()
+                    .map(|task| Running {
+                        id: agent_task_id(session, &task.helper.id),
+                        command: task.command.clone(),
+                        started: task.helper.since,
+                        order: task.helper.order.clone(),
+                    })
+                    .collect();
             }
         });
         all.retain(|_, work| !work.is_empty());
@@ -673,5 +724,45 @@ mod tests {
         assert_eq!(background.work(false)["ses_b"].tasks.len(), 1);
         background.set_tasks("ses_b", Vec::new());
         assert!(background.work(false).is_empty());
+    }
+
+    /// Two sessions' agents can name their tasks alike: each is its own session's process, and one
+    /// ending (or a command stopped) leaves the others.
+    #[tokio::test]
+    async fn an_agents_tasks_are_its_own_sessions_processes() {
+        let task = |id: &str, command: &str| AgentTask {
+            helper: Helper { id: id.into(), since: 5, order: None },
+            command: command.into(),
+        };
+        let background = Background::default();
+        let shell = background.add("ses_a", "/work", "make", Arc::new(Printing("", 0)), 1, WorkOrder::next(), false);
+        background.set_agent_tasks("ses_a", vec![task("bg1", "npm run dev"), task("bg2", "npm test")]);
+        background.set_agent_tasks("ses_b", vec![task("bg1", "cargo watch")]);
+
+        let listed = |session: &str| -> Vec<(String, String)> {
+            let work = background.work(true).remove(session).unwrap_or_default();
+            work.processes.into_iter().map(|row| (row.id, row.command)).collect()
+        };
+        let (a, b) = (listed("ses_a"), listed("ses_b"));
+        assert_eq!(a.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["npm run dev", "npm test"]);
+        assert_eq!(b.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["cargo watch"]);
+        assert_ne!(a[0].0, b[0].0);
+        // Counted once, as tasks; the command it left running stays a command.
+        let work = background.work(true);
+        assert_eq!((work["ses_a"].commands.len(), work["ses_a"].tasks.len()), (1, 2));
+
+        // What a task prints isn't known here; the command's still is.
+        assert!(background.output(&a[0].0, 0, None).await.is_none());
+        assert!(background.output(&shell, 0, None).await.is_some());
+
+        // One ends: its sibling, the other session's of the same name and the command go on.
+        background.set_agent_tasks("ses_a", vec![task("bg2", "npm test")]);
+        assert!(!background.is_agent_task(&a[0].0));
+        assert!(background.is_agent_task(&a[1].0) && background.is_agent_task(&b[0].0));
+        assert!(background.command(&shell).unwrap().running);
+        // Its agent let go of: none of its tasks stay listed.
+        background.set_tasks("ses_a", Vec::new());
+        assert!(listed("ses_a").is_empty());
+        assert_eq!(listed("ses_b"), b);
     }
 }

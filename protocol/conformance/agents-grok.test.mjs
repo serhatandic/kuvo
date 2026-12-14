@@ -280,6 +280,57 @@ describe("Grok", () => {
     assertMatch(work, { tasks: 1 });
   });
 
+  test("its background tasks are listed under their own conversation, and never stopped by ending it", { timeout: 60000 }, async () => {
+    const started = new Date(Date.now() - 5000).toISOString();
+    // A harmless file of nobody's task, which Grok names as where one prints.
+    const elsewhere = path.join(acp.home, "projects", "not-the-tasks.txt");
+    write(elsewhere, "a dummy line from outside the task\n");
+    const task = (task_id, command, more = {}) => ({ task_id, status: "running", command, started_at: started, ...more });
+    const tell = (...tasks) => ({ ext: ["_x.ai/session/update", { update: { sessionUpdate: "background_tasks", tasks } }] });
+    const ends = `ends-${pool.plain[0]}`;
+    // Two conversations whose tasks Grok names alike.
+    const first = await begin([
+      words("Started both."),
+      tell(task("bg1", "npm run dev", { output_file: elsewhere }), task("bg2", "npm test")),
+      { own: { until: ends, steps: [tell(task("bg2", "npm test"))] } },
+    ]);
+    const second = await begin([words("Started one."), tell(task("bg1", "cargo watch"))]);
+    await acp.idles(first);
+    await acp.idles(second);
+    const rows = async (session) => (await request(acp.listener, "GET", `kuvo/work/background/${session}`, undefined, headers)).json.commands;
+    const listed = (session, commands) => until(async () => {
+      const now = await rows(session);
+      return JSON.stringify(now.map((row) => row.command).sort()) === JSON.stringify(commands) && now;
+    }, async () => `${session} never listed ${commands}: ${JSON.stringify(await rows(session))}`);
+    const ours = await listed(first, ["npm run dev", "npm test"]);
+    const [other] = await listed(second, ["cargo watch"]);
+    assert.equal(new Set([...ours, other].map((row) => row.id)).size, 3, "Two tasks share an id.");
+
+    const dev = ours.find((row) => row.command === "npm run dev");
+    // The path is only Grok's word: that file is never opened, and the output is said to be unread.
+    const output = await request(acp.listener, "GET", `kuvo/work/background/${first}/commands/${encodeURIComponent(dev.id)}/output`, undefined, headers);
+    assertMatch(output.json, { output: "", state: "unread" });
+    const shell = await request(acp.listener, "GET", `kuvo/agents/api/shell/${encodeURIComponent(dev.id)}/output`, undefined, headers);
+    assert.equal(shell.status, 404, shell.text);
+    assert.doesNotMatch(output.text + shell.text, /dummy line/);
+
+    // No request is confirmed to stop one of its tasks: Stop says so, and ends nothing else in its place.
+    const cancels = acp.sent("session/cancel").length;
+    const stop = await request(acp.listener, "POST", `kuvo/shell/${encodeURIComponent(dev.id)}/stop`, {}, headers);
+    assert.equal(stop.status, 409, stop.text);
+    assert.equal(dev.grokTask, "bg1");
+    assert.equal(output.json.command.grokTask, dev.grokTask);
+    assert.equal(acp.sent("session/cancel").length, cancels, "Stopping a task cancelled its conversation.");
+    await listed(first, ["npm run dev", "npm test"]);
+
+    // One ends: its sibling and the other conversation's of the same name stay.
+    acp.go(ends);
+    await listed(first, ["npm test"]);
+    assert.deepEqual((await rows(second)).map((row) => row.id), [other.id]);
+    const gone = await request(acp.listener, "POST", `kuvo/shell/${encodeURIComponent(dev.id)}/stop`, {}, headers);
+    assert.equal(gone.status, 404, gone.text);
+  });
+
   test("its wake-ups are a coding agent's: set by its tools or from the app, kept as its", { timeout: 60000 }, async () => {
     const id = "ses_grokWakeOne";
     if (process.platform !== "win32") {
