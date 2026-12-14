@@ -17,6 +17,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Keep operations on direct children tied to one real directory. Unix uses
+/// descriptor-relative operations. Windows denies directory deletion and
+/// renaming for the lifetime of the handle.
+pub struct PinnedDirectory {
+    handle: File,
+    path: PathBuf,
+}
+
+impl PinnedDirectory {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self { handle: imp::hold_directory(path)?, path: path.to_owned() })
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        let current = imp::hold_directory(&self.path)?;
+        let a = opened_file_stamp(&self.handle)?;
+        let b = opened_file_stamp(&current)?;
+        if (a.device, a.file) != (b.device, b.file) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
+    fn check_child(&self, name: &str) -> io::Result<()> {
+        if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(':') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.check()
+    }
+}
+
 /// Native identity and revision of an input to a resumable local index.
 /// Replacing a file changes identity even when its size and mtime are kept.
 #[derive(Clone, Debug, Eq, PartialEq)]

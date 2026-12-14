@@ -507,7 +507,7 @@ impl SkillSet {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => break None,
                         Err(e) => return Err(e),
                         Ok(_) => {
-                            if let Some(copy) = antigravity::Manifest::load(&target) {
+                            if let Some(copy) = antigravity::ManagedCopy::load(&target) {
                                 break Some(copy);
                             }
                         }
@@ -522,7 +522,7 @@ impl SkillSet {
         for child in fs::read_dir(&folder)? {
             let child = child?;
             if !wanted.contains_key(&child.file_name().to_string_lossy().into_owned())
-                && let Some(copy) = antigravity::Manifest::load(&child.path())
+                && let Some(copy) = antigravity::ManagedCopy::load(&child.path())
             {
                 copy.remove(&child.path())?;
             }
@@ -537,25 +537,6 @@ impl SkillSet {
 mod antigravity;
 
 const COPY_MARKER: &str = ".kuvo-delivered-skill";
-fn generated_stamp(path: &Path) -> Option<String> {
-    if !path
-        .symlink_metadata()
-        .is_ok_and(|meta| kuvo_store::skills::real_directory(&meta))
-    {
-        return None;
-    }
-    let marker = path.join(COPY_MARKER);
-    if !marker
-        .symlink_metadata()
-        .is_ok_and(|meta| kuvo_store::skills::real_file(&meta) && meta.len() == 64)
-    {
-        return None;
-    }
-    fs::read_to_string(marker)
-        .ok()
-        .filter(|stamp| stamp.len() == 64 && stamp.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
 fn reuse_snapshot(folder: &Path) -> io::Result<bool> {
     match folder.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -1137,6 +1118,54 @@ mod antigravity_tests {
         assert!(computer.native("moving/scripts").is_symlink());
     }
 
+    #[cfg(unix)]
+    fn swap_skill_folder(update: bool) {
+        let computer = Computer::new();
+        let own = computer.own("moving", "v1");
+        computer.deliver();
+        let before = tree(&computer.native("moving"));
+        let outside = computer.profile.join("outside");
+        fs::create_dir(&outside).unwrap();
+        for name in [".kuvo-delivered-files.json", COPY_MARKER] {
+            fs::write(outside.join(name), [7, 8]).unwrap();
+        }
+        let untouched = tree(&outside);
+        if update {
+            computer.own("moving", "v2");
+        } else {
+            fs::remove_dir_all(own).unwrap();
+        }
+        let set = SkillSet {
+            global_enabled: discover(computer.home.root()).unwrap(),
+            ..SkillSet::default()
+        };
+        antigravity::AFTER_READ.set(Some(|path| {
+            if path.ends_with("moving/SKILL.md") {
+                let folder = path.parent().unwrap();
+                fs::rename(folder, folder.with_file_name("old-moving")).unwrap();
+                std::os::unix::fs::symlink("../../outside", folder).unwrap();
+            }
+        }));
+        let result = set.antigravity(&computer.home, &computer.profile);
+        antigravity::AFTER_READ.set(None);
+        assert!(computer.native("moving").is_symlink());
+        assert_eq!(tree(&outside), untouched);
+        assert_eq!(tree(&computer.native("old-moving")), before);
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapping_the_skill_folder_for_a_link_stops_removal() {
+        swap_skill_folder(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapping_the_skill_folder_for_a_link_stops_update() {
+        swap_skill_folder(true);
+    }
+
     #[test]
     fn kuvos_marked_copies_are_delivered_replaced_and_removed() {
         let computer = Computer::new();
@@ -1148,7 +1177,7 @@ mod antigravity_tests {
         for _ in 0..2 {
             computer.deliver();
             assert_eq!(text(&computer.native("notes")), words("notes", "first"));
-            assert!(generated_stamp(&computer.native("notes")).is_some());
+            assert!(antigravity::ManagedCopy::load(&computer.native("notes")).is_some());
         }
         // Also where an older bridge listed the name.
         computer.list("notes", &own);

@@ -547,7 +547,35 @@ pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
     open_payload(&folder.join(name))
 }
 
-fn hold_directory(path: &Path) -> io::Result<File> {
+impl super::PinnedDirectory {
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        self.check_child(name)?;
+        open_payload(&self.path.join(name))
+    }
+
+    pub fn remove_file(&self, name: &str) -> io::Result<()> {
+        self.check_child(name)?;
+        fs::remove_file(self.path.join(name))
+    }
+
+    pub fn publish(&self, name: &str, bytes: &[u8], replace_existing: bool) -> io::Result<()> {
+        use std::io::Write;
+        self.check_child(name)?;
+        let mut draft = tempfile::NamedTempFile::new_in(&self.path)?;
+        draft.write_all(bytes)?;
+        draft.as_file().sync_all()?;
+        let draft = draft.into_temp_path();
+        self.check()?;
+        let target = self.path.join(name);
+        if replace_existing {
+            replace(&draft, &target)
+        } else {
+            publish_new(&draft, &target)
+        }
+    }
+}
+
+pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,

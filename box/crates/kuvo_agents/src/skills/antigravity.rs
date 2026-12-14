@@ -1,6 +1,7 @@
 //! Antigravity shares its skill folders with the user. A marker identifies a
 //! delivery, but only unchanged files from that delivery can be taken back.
 use super::*;
+use kuvo_os::files::PinnedDirectory;
 use kuvo_store::skills::{plain_store_root, real_file};
 use std::path::Component;
 
@@ -14,7 +15,7 @@ thread_local! {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Manifest {
+struct Manifest {
     version: u32,
     folder: String,
     stamp: String,
@@ -49,15 +50,35 @@ fn legacy_name_matches(name: &str, readme: &SkillFile) -> bool {
 }
 
 impl Manifest {
+    fn publish(&self, dir: &PinnedDirectory, replace: bool) -> io::Result<()> {
+        kuvo_store::fence::check()?;
+        dir.publish(MANIFEST, &serde_json::to_vec(self)?, replace)?;
+        dir.publish(COPY_MARKER, self.stamp.as_bytes(), replace)
+    }
+}
+
+pub(super) struct ManagedCopy {
+    dir: PinnedDirectory,
+    manifest: Manifest,
+}
+
+impl ManagedCopy {
     pub(super) fn load(folder: &Path) -> Option<Self> {
-        let stamp = generated_stamp(folder)?;
+        let dir = PinnedDirectory::open(folder).ok()?;
+        let marker = dir.open_file(COPY_MARKER).ok()?;
+        let stamp = String::from_utf8(read_open_file(&marker, 64).ok()?.bytes).ok()?;
+        if stamp.len() != 64 || !stamp.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let name = folder.file_name()?.to_str()?;
-        let path = folder.join(MANIFEST);
-        match path.symlink_metadata() {
-            Ok(meta) if real_file(&meta) && meta.len() <= MAX_BYTES as u64 => {
-                let manifest: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-                (manifest.version == 1 && manifest.folder == name && manifest.stamp == stamp)
-                    .then_some(manifest)
+        let manifest = match dir.open_file(MANIFEST) {
+            Ok(file) => {
+                let bytes = read_open_file(&file, MAX_BYTES).ok()?.bytes;
+                let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
+                if manifest.version != 1 || manifest.folder != name || manifest.stamp != stamp {
+                    return None;
+                }
+                manifest
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Older deliveries stamped the complete set of non-hidden files.
@@ -67,7 +88,7 @@ impl Manifest {
                 if fingerprint(&files) != stamp || !legacy_name_matches(name, readme) {
                     return None;
                 }
-                let manifest = Self {
+                let manifest = Manifest {
                     version: 1,
                     folder: name.to_owned(),
                     stamp,
@@ -76,15 +97,19 @@ impl Manifest {
                         .map(|(p, f)| (p.clone(), digest(p, f)))
                         .collect(),
                 };
-                files::write_new(&path, &serde_json::to_vec(&manifest).ok()?).ok()?;
-                Some(manifest)
+                kuvo_store::fence::check().ok()?;
+                dir.publish(MANIFEST, &serde_json::to_vec(&manifest).ok()?, false)
+                    .ok()?;
+                manifest
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        dir.check().ok()?;
+        Some(Self { dir, manifest })
     }
 
     fn clear_files(&self, folder: &Path) -> io::Result<()> {
-        for (relative, expected) in &self.files {
+        for (relative, expected) in &self.manifest.files {
             // A profile can be edited or copied. Never follow a link or use
             // an absolute, parent or hidden path supplied by its manifest.
             if !relative.components().all(|c| {
@@ -113,6 +138,7 @@ impl Manifest {
             if let Some(after_read) = AFTER_READ.get() {
                 after_read(&path);
             }
+            self.dir.check()?;
             if digest(relative, &file) != *expected {
                 continue;
             }
@@ -138,8 +164,9 @@ impl Manifest {
 
     pub(super) fn remove(self, folder: &Path) -> io::Result<()> {
         self.clear_files(folder)?;
-        fs::remove_file(folder.join(MANIFEST))?;
-        fs::remove_file(folder.join(COPY_MARKER))?;
+        self.dir.remove_file(COPY_MARKER)?;
+        self.dir.remove_file(MANIFEST)?;
+        drop(self.dir);
         match fs::remove_dir(folder) {
             Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
             result => result,
@@ -151,11 +178,11 @@ pub(super) fn deliver(
     folder: &Path,
     name: &str,
     skill: &Skill,
-    previous: Option<Manifest>,
+    previous: Option<ManagedCopy>,
 ) -> io::Result<()> {
     if previous
         .as_ref()
-        .is_some_and(|old| old.stamp == skill.stamp)
+        .is_some_and(|old| old.manifest.stamp == skill.stamp)
     {
         return Ok(());
     }
@@ -169,6 +196,7 @@ pub(super) fn deliver(
     };
     if let Some(old) = previous {
         old.clear_files(&target)?;
+        old.dir.check()?;
         for (relative, file) in &source {
             let path = target.join(relative);
             let parent = path.parent().expect("skill file has a parent");
@@ -182,8 +210,7 @@ pub(super) fn deliver(
                 .files
                 .insert(relative.clone(), digest(relative, file));
         }
-        files::write_atomic(&target.join(MANIFEST), &serde_json::to_vec(&manifest)?)?;
-        files::write_atomic(&target.join(COPY_MARKER), skill.stamp.as_bytes())?;
+        manifest.publish(&old.dir, true)?;
     } else {
         let staging = tempfile::Builder::new()
             .prefix(".kuvo-skill-")
@@ -193,11 +220,7 @@ pub(super) fn deliver(
             .iter()
             .map(|(p, f)| (p.clone(), digest(p, f)))
             .collect();
-        files::write_new(
-            &staging.path().join(MANIFEST),
-            &serde_json::to_vec(&manifest)?,
-        )?;
-        files::write_new(&staging.path().join(COPY_MARKER), skill.stamp.as_bytes())?;
+        manifest.publish(&PinnedDirectory::open(staging.path())?, false)?;
         fs::rename(staging.path(), target)?;
     }
     Ok(())

@@ -350,6 +350,53 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     single_file(file)
 }
 
+pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(open(path, flags, Mode::empty())?.into())
+}
+
+impl super::PinnedDirectory {
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+        self.check_child(name)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        single_file(openat(&self.handle, name, flags, Mode::empty())?.into())
+    }
+
+    pub fn remove_file(&self, name: &str) -> io::Result<()> {
+        use rustix::fs::{AtFlags, unlinkat};
+        self.check_child(name)?;
+        unlinkat(&self.handle, name, AtFlags::empty())?;
+        Ok(())
+    }
+
+    pub fn publish(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
+        use std::io::{Read, Write};
+        self.check_child(name)?;
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let draft = format!(".kuvo-write-{}", hex::encode(nonce));
+        let dir = &self.handle;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let mut file = File::from(openat(dir, draft.as_str(), flags, Mode::from_raw_mode(0o600))?);
+        let result = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            self.check()?;
+            let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
+            renameat_with(dir, draft.as_str(), dir, name, flags)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(dir, draft.as_str(), AtFlags::empty());
+        }
+        result?;
+        dir.sync_all()
+    }
+}
+
 /// Open one fixed child without following a link at either the folder or the file.
 pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open, openat};
