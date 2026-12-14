@@ -30,6 +30,25 @@ fn main() -> anyhow::Result<()> {
         bind_keys(cx);
     });
 
+    if only.iter().any(|s| s == "activity") {
+        use kuvo_gallery::drafts::activity::Activity;
+        use kuvo_ui::limits::Handle;
+        let drafts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../drafts");
+        std::fs::create_dir_all(&drafts)?;
+        for (slug, handle) in [("a", Handle::Tick), ("b", Handle::Round)] {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                cx.update(|cx| Theme::set_appearance(appearance, cx));
+                let window = cx.open_window(size(px(1376.), px(548.)), |_, cx| cx.new(|_| Activity(handle)))?;
+                let any = window.into();
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                cx.capture_screenshot(any)?.save(drafts.join(format!("{slug}-{}.png", appearance.slug())))?;
+                cx.update_window(any, |_, window, _| window.remove_window())?;
+                cx.run_until_parked();
+            }
+        }
+    }
     for &block in Block::ALL {
         if !block.is_built() || !block.is_page_shot() || (!only.is_empty() && !only.iter().any(|s| s == block.slug())) {
             continue;
