@@ -200,7 +200,7 @@ impl Voices {
                 Some(json!({"kuvo":{"news":[news]}}))
             }
             // (Shown as its words; the group it's from kept with it, for what its turn asks.)
-            (None, Some(group)) => Some(json!({"kuvo":{"groupCard":group}})),
+            (None, Some(group)) => Some(json!({"kuvo":{"groupCard":group,"groupWork":true}})),
             (None, None) => None,
         };
         if let (Some(metadata), Some(members)) = (&mut metadata, &told.handout_members) {

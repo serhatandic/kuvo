@@ -273,6 +273,9 @@ pub enum Mail {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkGiven {
+    /// An older host cannot distinguish a lead's go signal from the user's.
+    #[serde(default)]
+    pub user_started: bool,
     pub task: String,
     pub wrap_up: String,
     pub chat: String,
@@ -1036,6 +1039,7 @@ impl Network {
             self.take_work(
                 key,
                 WorkGiven {
+                    user_started: false,
                     task,
                     chat: work.chat,
                     wrap_up: work.wrap_up,
@@ -1137,6 +1141,9 @@ impl Network {
                 network.change_work(|all| all.insert(id.clone(), kept.clone()))?;
                 network.receipt(key, letter, true).await;
                 if send {
+                    if !work.user_started {
+                        return Err(io::Error::other("Start this work from the group chat first."));
+                    }
                     let told = Told {
                         from,
                         text: work.text,

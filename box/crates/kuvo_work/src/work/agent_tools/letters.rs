@@ -662,14 +662,14 @@ impl Work {
                         && setup.is_some()
                         && bot.field("primarySetup") == setup.as_deref()
                 });
-                let allowed = target.bot && caller.and_then(|c| c.bot.as_ref()).is_some_and(|sender| {
-                    crate::wakes::folder::names(&self.bots).iter().any(|id| {
-                        kuvo_engine::work_source(&self.bots, id, &target.session, &sender.id)
+                let listed = target.bot && caller.and_then(|c| c.bot.as_ref()).is_some_and(|sender| {
+                    self.bot_of_conversation(&target.session).is_some_and(|recipient| {
+                        kuvo_engine::work_source(&self.bots, &recipient.id, &target.session, &sender.id)
                     })
                 });
-                let hint = kuvo_engine::work_hint(allowed, kuvo_engine::letter_hint(from, &data, chief, false));
-                let letter = format!("[Message from {sender} · {from}] ({hint})\n\n{words}");
-                let parts = kuvo_engine::parts_metadata(&letter);
+                let immediate = LetterText::from_agent(
+                    &sender, from, words, &data, chief, target.bot.then_some(listed), false,
+                );
                 let id = match got["message"].as_str().filter(|_| again) {
                     Some(id) => Some(id.to_owned()),
                     None => self.list.engine().letter_id().ok(),
@@ -685,10 +685,7 @@ impl Work {
                 }
                 let prompt = LetterPrompt {
                     id: id.clone(),
-                    immediate: LetterText {
-                        text: letter,
-                        metadata: Some(parts),
-                    },
+                    immediate,
                     when_queued: None,
                     from: sender.clone(),
                     words: words.to_owned(),

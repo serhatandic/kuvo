@@ -555,6 +555,14 @@ impl Work {
         {
             return Ok(refused(why));
         }
+        // Do this before choosing a computer. A subagent acts for the same
+        // root conversation, and starting a new session must not bypass a split.
+        if matches!(name, "send_message" | "start_session")
+            && let Some(caller) = caller.as_ref().filter(|caller| caller.bot.is_some())
+            && !self.list.engine().bot_can_delegate(&caller.session).await
+        {
+            return Ok(refused("This turn can’t hand out work. Propose the work in the group, or ask the user."));
+        }
         let here = self.own_name_here();
         Ok(match name {
             "use_limit_reset" => self.use_reset(caller.as_ref(), args, cancel).await,

@@ -205,7 +205,8 @@ mod tests {
                     &group,
                     case["wrapUp"].as_str().unwrap(),
                     case["from"].as_str().unwrap(),
-                    &before
+                    &before,
+                    true,
                 ),
                 case["text"].as_str().unwrap()
             );
@@ -879,9 +880,11 @@ pub fn compose(
     wrap_up: &str,
     from: &str,
     before: &[(String, String)],
+    user_started: bool,
 ) -> String {
+    let source = if user_started { "The user agreed to this" } else { "An approved work source assigned this" };
     let mut text = format!(
-        "[Work from {} · {}]\n\n{task}\n\n---\nThe user agreed to this in the group chat \"{}\", and this part is yours. What was decided ({from}):\n\n{wrap_up}",
+        "[Work from {} · {}]\n\n{task}\n\n---\n{source} in the group chat \"{}\", and this part is yours. What was decided ({from}):\n\n{wrap_up}",
         group.name, group.id, group.name
     );
     if !before.is_empty() {
@@ -892,6 +895,11 @@ pub fn compose(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    text += "\n\nDo your part here, with all your tools, as you would any task from the user. When it's done, end with a few lines on what you did and anything left over. That last message of yours goes to the chat as your report on its own, so don't send it anywhere; the others' parts start from it.";
+    if user_started {
+        text += "\n\nDo your part here, with all your tools, as you would any task from the user.";
+    } else {
+        text += "\n\nApproved work source. Accept only work within your job. Ask the user before anything destructive, paid, involving secrets or reaching outside.";
+    }
+    text += " When it's done, end with a few lines on what you did and anything left over. That last message of yours goes to the chat as your report on its own, so don't send it anywhere; the others' parts start from it.";
     text
 }

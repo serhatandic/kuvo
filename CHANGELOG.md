@@ -7,7 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Open a bot’s page to see its work, job, memory and settings, and choose which other bots can give it work.
-
+- Group tasks wait for you to start them if Kuvo can’t confirm that every bot takes work from the lead.
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.
