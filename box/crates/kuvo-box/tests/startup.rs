@@ -563,3 +563,42 @@ async fn a_file_queued_during_startup_survives_an_edit_of_the_source_branch() {
     assert_eq!(prompt["files"][0]["uri"], uri);
     assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
 }
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_messages() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    let pipe = home.join("run/sweep.pipe");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (_process, _record) = start(&home, &scratch.path().join("user"));
+    let writer = hold_reader(pipe);
+    put(&home, "agents/sessions/ses_target/session.json", json!({"id":"ses_target"}));
+    let keep = |id: &str| {
+        let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, id).unwrap();
+        json!({"uri":format!("file://{}",path.display()),"name":"file.txt"})
+    };
+    put(&home, "run/draft-receipts/pending.json",
+        json!({"draft":{"message":{"files":[keep("draft")]}},"outcome":null}));
+    put(&home, "agents/sessions/ses_target/agent.json",
+        json!({"inbox":[{"id":"msg_held","files":[keep("held")]}],"inboxHeld":["msg_held"]}));
+    put(&home, "run/owned-data/outbox/forward.json",
+        json!({"queuedMessage":{"body":{"message":{"files":[keep("forwarded")]}}}}));
+    put(&home, "run/waiting/msg_revision.2.json", json!({"files":[keep("revision")]}));
+    put(&home, "run/prompt-receipts/answered.json",
+        json!({"request":{"prompt":{"files":[keep("zdone")]}},"answer":{"delivered":true}}));
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while home.join("attachments/ses_zdone").exists() {
+        assert!(Instant::now() < deadline, "completed receipt prevented cleanup");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for id in ["draft","held","forwarded","revision"] {
+        let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
+        assert_eq!(fs::read_to_string(path).unwrap(), id);
+    }
+}

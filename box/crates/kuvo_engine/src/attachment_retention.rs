@@ -66,7 +66,19 @@ pub(crate) async fn sweep(
             return Ok(());
         }
         // Copied paths can also appear outside a branch's recorded lineage.
-        let mut referenced = BTreeSet::new();
+        let home = engine.home.clone();
+        let pending = candidates.clone();
+        let mut referenced = tokio::task::spawn_blocking(move || {
+            let mut retained = BTreeSet::new();
+            attachment_changes::saved_payloads(&home, |text| {
+                find_text(text, &pending, &mut retained);
+            })?;
+            Ok::<_, io::Error>(retained)
+        })
+        .await??;
+        if referenced.len() == candidates.len() {
+            return Ok(());
+        }
         for id in inventory {
             for row in source.transcript(&id).await? {
                 find_references(&row, &candidates, &mut referenced);
@@ -140,8 +152,10 @@ fn find_references(value: &Value, candidates: &BTreeSet<String>, retain: &mut BT
 }
 
 fn find_text(text: &str, candidates: &BTreeSet<String>, retain: &mut BTreeSet<String>) {
-    let mut text = text.replace('\\', "/");
+    let decoded = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
+    let mut text = decoded.replace('\\', "/");
     text.make_ascii_lowercase();
+    let text = text.replace("//", "/");
     for file in candidates {
         if text.contains(&format!("attachments/{}/", file.to_ascii_lowercase())) {
             retain.insert(file.clone());

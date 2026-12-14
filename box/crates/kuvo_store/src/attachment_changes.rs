@@ -4,6 +4,7 @@ use std::sync::{
     RwLock, RwLockReadGuard,
     atomic::{AtomicU64, Ordering},
 };
+use std::{fs, io, path::Path};
 
 static CHANGES: RwLock<()> = RwLock::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -35,4 +36,133 @@ impl Drop for Change {
 pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
     let _guard = CHANGES.try_write().ok()?;
     (revision() == before).then(detach)
+}
+
+// The same list drives the scan and invalidation during publication. Include
+// both the current queue payload and older readers' projection, and records
+// retained for retries, undo, agent inboxes and forwarding to another computer.
+const DIRECTORIES: &[&str] = &[
+    "run/waiting",
+    "run/queue-removals",
+    "run/prompt-receipts",
+    "run/draft-receipts",
+    "run/owned-data/submissions",
+    "run/owned-data/outbox",
+    "run/owned-data/message-receipts",
+    "run/owned-data/accepted",
+    "run/owned-data/mutations",
+    "run/outbox/sending",
+    "run/outbox/answers-owed",
+    "run/replies",
+    "run/agents/hold",
+    "run/agents/hold/evidence",
+];
+const RECORDS: &[&str] = &[
+    "run/queues.json",
+    "groups/peer-turns.json",
+    "groups/peer-work.json",
+    "groups/peer-outbox.json",
+    "groups/peer-memory.json",
+];
+
+fn payload(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let name = path.file_name().and_then(|n| n.to_str());
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("journal") => {
+            parent.ends_with("run/agents/hold") || parent.ends_with("run/agents/hold/evidence")
+        }
+        Some("answer-reply") => parent.ends_with("run/replies"),
+        Some("json") => {
+            matches!(
+                name,
+                Some("agent.json" | "session.json" | "edit-resend-v1.json" | "messages.json")
+            ) || parent.ends_with("ask-replies")
+                || DIRECTORIES.iter().any(|dir| parent.ends_with(dir))
+                || RECORDS.iter().any(|file| path.ends_with(file))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn publishing(path: &Path, bytes: &[u8]) -> Option<Change> {
+    (payload(path) && may_reference(bytes)).then(begin)
+}
+
+fn may_reference(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.contains("attachments") || text.contains("Attachments") || text.contains("%2Fses_")
+}
+
+/// Read one saved payload at a time. An unreadable store stops reclamation.
+/// The roster covers transcript databases separately, including older copies.
+pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()> {
+    fn entries(dir: &Path, mut each: impl FnMut(fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
+        let files = match fs::read_dir(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        for file in files {
+            each(file?)?;
+        }
+        Ok(())
+    }
+    let mut inspect = |path: &Path| -> io::Result<()> {
+        let Some(bytes) = crate::files::read(path)? else {
+            return Ok(());
+        };
+        if !may_reference(&bytes) {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        // A completed send or draft receipt answers retries without replaying
+        // the body. Its live copy is in the queue, agent inbox or transcript.
+        if let Some(parent) = path.parent() {
+            let field = if parent.ends_with("run/prompt-receipts") {
+                Some("answer")
+            } else if parent.ends_with("run/draft-receipts") {
+                Some("outcome")
+            } else {
+                None
+            };
+            if let Some(field) = field {
+                let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
+                if !receipt[field].is_null() {
+                    return Ok(());
+                }
+            }
+        }
+        // Holder journals are newline-delimited, sometimes with nested JSON.
+        visit(&text.replace("\\/", "/"));
+        Ok(())
+    };
+    for file in RECORDS {
+        inspect(&home.join(file))?;
+    }
+    let mut directory = |dir: &Path| {
+        entries(dir, |file| {
+            let path = file.path();
+            if payload(&path) && file.file_type()?.is_file() {
+                inspect(&path)?;
+            }
+            Ok(())
+        })
+    };
+    for dir in DIRECTORIES {
+        directory(&home.join(dir))?;
+    }
+    for root in ["agents/sessions", "groups"] {
+        entries(&home.join(root), |entry| {
+            if entry.file_type()?.is_dir() {
+                directory(&entry.path())?;
+                if root == "agents/sessions" {
+                    directory(&entry.path().join("ask-replies"))?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
