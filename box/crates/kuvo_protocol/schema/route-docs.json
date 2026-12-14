@@ -1941,6 +1941,34 @@
     "GET kuvo/worktrees/where": {
       "area": "worktrees",
       "description": "Where new worktrees go, as the engine reads it, with each project's folder for them."
+    },
+    "POST kuvo/projects/place": {
+      "area": "projects",
+      "description": "Put another computer's project on this one (from: its computer, source: its folder there): cloned from its remote where this computer can, else copied from there. Asked again for one already here, it is brought up to date where nothing of its own here would be lost."
+    },
+    "GET kuvo/projects/placements": {
+      "area": "projects",
+      "description": "The projects put on this computer from your others, and where each stands."
+    },
+    "GET kuvo/projects/placements/events": {
+      "area": "projects",
+      "description": "The placements again whenever one changes (its progress at most twice a second)."
+    },
+    "POST kuvo/projects/placements/:id/retry": {
+      "area": "projects",
+      "description": "Try a placement on this computer again."
+    },
+    "POST kuvo/projects/placements/:id/action": {
+      "area": "projects",
+      "description": "An action on a placement on the computer named (this one or another): retry, cancel, or copy_env with copy (whether the project's .env-style files go with it; kept on the computer the project is on)."
+    },
+    "POST kuvo/projects/bring-back": {
+      "area": "projects",
+      "description": "Bring what was done to a project on another computer (from) back to this one, on a new branch; the working folder here is never changed."
+    },
+    "GET kuvo/projects/bring-back/:id": {
+      "area": "projects",
+      "description": "Where a bring-back stands, and the branch it made."
     }
   }
 }
