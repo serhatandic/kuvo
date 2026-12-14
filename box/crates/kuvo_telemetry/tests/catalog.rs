@@ -21,6 +21,10 @@ fn the_published_page_lists_exactly_the_events_in_the_code() {
     let docs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
     let path = docs.join("telemetry.md");
     let text = std::fs::read_to_string(&path).expect("docs/telemetry.md");
+    let app = catalog::Spec::find("app_started").unwrap();
+    assert_eq!(app.surface, catalog::Surface::Desktop);
+    assert_eq!(app.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["window_ms", "first_list_ms"]);
+    assert!(catalog::Spec::find("relay_capacity").is_none());
     let architecture = std::fs::read_to_string(docs.join("architecture/telemetry.md")).unwrap();
     let (_, retention, _) = section(&architecture, "retention");
     let (head, _, rest) = section(&text, "retention");

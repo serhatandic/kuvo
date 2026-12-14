@@ -133,7 +133,7 @@ impl BoxClient {
         self.value(&with_method("PUT", "kuvo/analytics", body))
     }
 
-    /// The app's own events (`update_now_shown`, `notification_acted`), sent through this box,
+    /// The app's own events, sent through this box,
     /// which takes only those on the published list (docs/telemetry.md).
     pub fn app_events(&self, events: Value) -> Result<Value> {
         self.value(&with_method("POST", "kuvo/analytics/events", json!({ "events": events })))
