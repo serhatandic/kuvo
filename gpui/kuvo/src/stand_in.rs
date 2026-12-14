@@ -24,6 +24,8 @@ pub mod bot_import;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
+#[cfg(feature = "shots")]
+pub mod buy_row;
 mod contract;
 pub mod first_run;
 pub mod permissions;

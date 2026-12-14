@@ -397,6 +397,10 @@ impl PlansView {
     /// can be bought.
     fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let id = plan.id.clone();
+        #[cfg(feature = "shots")]
+        if let Some(draft) = cx.try_global::<crate::stand_in::buy_row::BuyRow>() {
+            return draft.draw(plan, self.billing, self.count_of(&id), cx);
+        }
         let most = room.unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
         let style = if plan.recommended { ButtonStyle::Accent } else { ButtonStyle::Secondary };
