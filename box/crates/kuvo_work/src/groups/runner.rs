@@ -2163,6 +2163,7 @@ mod tests {
         busy_until: Option<Arc<tokio::sync::Notify>>,
         /// Its conversation stopped by you while the message waits.
         stopped: bool,
+        lead_handout: Option<rules::Handout>,
         /// Each bot ends every answer naming the other.
         naming: bool,
         posted: std::sync::Mutex<Vec<(String, Vec<String>, Posted)>>,
@@ -2227,6 +2228,7 @@ mod tests {
                 Ok(rules::Said {
                     text: text.into(),
                     passed: text.is_empty(),
+                    handout: if bot == "bot_a" { self.lead_handout.clone() } else { None },
                     rows: vec![format!("row_{bot}")],
                     ..Default::default()
                 })
@@ -2290,6 +2292,29 @@ mod tests {
                 snapshot.kept.messages.iter().map(|message| &message.text).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn bot_page_unlisted_group_lead_needs_user_approval_before_starting_work() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        Store::new(home.path()).create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices {
+            lead_handout: Some(serde_json::from_value(json!({
+                "parts":[{"name":"Ben","task":"Review the notes"}], "go":true
+            })).unwrap()),
+            ..Default::default()
+        });
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        chat.ask(Request::Send {
+            text: "Plan only. Do not start work.".into(), named: None, pasted: None,
+        }).await.unwrap();
+        settled(&chat, |s| !s.state.discussing && s.kept.record.pending_handout.is_none()
+            && s.kept.messages.iter().any(|m| m.tasks.is_some())).await;
+        let snapshot = chat.snapshot();
+        let task = &snapshot.kept.messages.iter().find_map(|m| m.tasks.as_ref()).unwrap()[0];
+        assert_eq!(task.bot, "bot_b");
+        assert_eq!(task.state, super::super::store::TaskState::Proposed, "{:?}", voices.told());
     }
 
     #[tokio::test]

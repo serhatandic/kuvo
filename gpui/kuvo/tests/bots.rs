@@ -1270,6 +1270,30 @@ mod live {
     }
 
     #[gpui::test]
+    fn a_queued_profile_field_waits_when_the_owner_goes_offline(cx: &mut TestAppContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        page.update(cx, |page, cx| {
+            page.name_field().update(cx, |field, cx| field.set_text("Docs Two", cx));
+            page.job_fields().0.update(cx, |field, cx| field.set_text("Draft notes", cx));
+            page.save_editor(cx);
+            local.bot_computer_away("bot_docs", Some(NOW - 60000.));
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        assert!(!shown(cx, "bot-job-line"));
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
+        assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
+    }
+
+    #[gpui::test]
     fn profile_saves_keep_a_new_draft_while_a_response_is_pending(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         let (page, cx) = host(cx, &stand_in);

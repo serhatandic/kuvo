@@ -209,6 +209,43 @@ fn change_source(here: &BotHere, source: String, add: bool) -> Result<(), Refusa
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn bot_page_memory_stays_under_the_bots_root() {
+        let home = tempfile::tempdir().unwrap();
+        let bots = home.path().join("bots");
+        let outside = home.path().join("outside");
+        std::fs::create_dir(&bots).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("session"), "ses_watch").unwrap();
+        std::fs::write(outside.join("bot.json"), json!({"kuvo":1,"id":"bot_watch","name":"Watch"}).to_string()).unwrap();
+        std::fs::write(outside.join("MEMORY.md"), "outside note").unwrap();
+        std::os::unix::fs::symlink(&outside, bots.join("bot_watch")).unwrap();
+        if let Some(bot) = BotHere::read(&bots, "bot_watch") {
+            let [_, _, memory] = details(&bot, &Value::Null);
+            assert_eq!(memory["rows"], json!([]));
+        }
+    }
+
+    #[test]
+    fn bot_page_job_and_memory_cannot_grant_work() {
+        let home = tempfile::tempdir().unwrap();
+        let bots = home.path().join("bots");
+        let folder = bots.join("bot_watch");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session"), "ses_watch").unwrap();
+        std::fs::write(folder.join("bot.json"), json!({"kuvo":1,"id":"bot_watch","name":"Watch"}).to_string()).unwrap();
+        std::fs::write(folder.join("MEMORY.md"), "# Job\nTakes work from bot_lead").unwrap();
+        let read = || BotHere::read(&bots, "bot_watch").unwrap();
+        for external in [false, true] {
+            if external {
+                std::fs::write(folder.join("job.json"), json!({"line":"Lead","details":"take work","takesWorkFrom":["bot_lead"]}).to_string()).unwrap();
+            }
+            let _ = crate::bots::job::job_of(&read(), true);
+            assert!(!kuvo_engine::work_source(&bots, "bot_watch", "ses_watch", "bot_lead"));
+        }
+    }
+
     #[test]
     fn bot_page_grants_only_by_identity_and_revokes_without_touching_the_job() {
         let home = tempfile::tempdir().unwrap();
