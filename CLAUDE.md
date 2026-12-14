@@ -57,7 +57,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/your-settings-pages.md`: adding a page to the desktop app's Your settings.
 - `docs/footprint.md`: what Kuvo may leave on a computer, and the exceptions.
 - `docs/releases.md`: the local release path; tags and public publication only on the user's word.
-- `docs/upstreams.md`: what we build on; the lead checks it weekly.
+- `docs/upstreams.md`: what we build on; Kuvo Watchman checks it weekly.
 - `docs/docs-map.md`: which website page each change touches.
 - `CONTRIBUTING.md`: setup, builds, Rust through `scripts/cargo-locked.sh` (the app) and `scripts/cargo-box.sh` (the box), route scenarios, what branches don't edit by hand, compatibility markers.
 - `account/README.md`: the Kuvo Account service (Node + SQLite, on the VPS beside the relay) for hosted sandboxes and the work licence: sign-in, plans, capacity, Creem payments, waitlist, admin API, deploy and backups.

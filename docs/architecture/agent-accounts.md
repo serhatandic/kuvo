@@ -47,14 +47,14 @@ reading usage. The box owns the list; clients draw it (the account picker, first
 
 ## Usage
 
-The usage reader asks the agent itself, in the account's folder. It only fingerprints a sign-in to
-notice when it changes, and never sends a token anywhere.
+The usage reader fingerprints each account's sign-in to notice when it changes.
 - **Codex:** a short `codex app-server`: `account/rateLimits/read` gives windows, credits, reset
   credits and account. `account/rateLimitResetCredit/consume` spends a reset, with the box
   journal's request as Codex's idempotency key.
 - **Grok:** a short `grok agent stdio`: ACP `_x.ai/billing`, after `authenticate`.
-- **Claude:** the Agent SDK's usage call with `skipBehaviors`, on the account's sign-in. Resets
-  read Claude Code's `.credentials.json` where it keeps one (Linux): there is no reset request.
+- **Claude:** Kuvo asks the installed Claude Code CLI for `get_usage` with `skip_behaviors` set to
+  true. Where Claude Code keeps OAuth credentials in a file, Kuvo can also check and use reset
+  grants through Anthropic's API.
 - **Cursor:** with the account's SDK key.
 - **Antigravity (`agy`):** only its own server while it runs (`RetrieveUserQuotaSummary`,
   `GetUserStatus` on its loopback port, with the CSRF token `agy` started it with), no credential
@@ -111,9 +111,8 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 | Antigravity (`agy`) | `AGY_CLI_DISABLE_AUTO_UPDATE=1` | Google's feed `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<arch>.json` (`version`) |
 | Cursor SDK | n/a: a library inside Kuvo | updates with Kuvo's releases; no notice |
 
-**Two pinned libraries ship inside Kuvo, not as programs you install:** Cursor's SDK
-(`@cursor/sdk`, no Terminal program of its own) and the Claude Agent SDK (always runs *your*
-installed `claude`, never a copy). They are tested with Kuvo and update when Kuvo does.
+See [Coding agents](../upstreams.md#coding-agents) for Cursor's SDK pin and the programs
+Kuvo runs directly.
 
 ## First run and existing sign-ins
 

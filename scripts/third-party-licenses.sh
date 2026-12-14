@@ -1,5 +1,5 @@
 #!/bin/sh
-# Writes THIRD_PARTY_LICENSES.txt from Licenses/ and the release pins.
+# Writes THIRD_PARTY_LICENSES.txt from the source notices and release pins.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -25,14 +25,17 @@ HEADER
     section OpenUsage "(provider icons and usage readers)" https://github.com/robinebers/openusage \
         "Provider icons in gpui/assets/marks, unchanged; provider usage mapping and refresh logic adapted in box/crates/kuvo_services/src/usage and Codex window selection in box/crates/kuvo_agents/src/codex.rs." \
         Licenses/openusage.txt
+    section Lucide "(icons)" https://github.com/lucide-icons/lucide \
+        "Icons converted from lucide-static. See gpui/assets/icons/MAPPING.md for the version and sources." \
+        gpui/assets/icons/LICENSES
     section browser-use 0.4.2 https://github.com/browser-use/browser-use \
         "box/resources/browser/buildDomTree.js, unchanged." \
         Licenses/browser-use.txt
     section "Work Queue Markdown parser" 2.0.3 https://github.com/syntax-tree/mdast-util-from-markdown \
-        "Bundled in kuvo-link.js. Includes micromark and the runtime dependencies listed below." \
+        "Bundled only in the TypeScript bridge pack’s bin/kuvo-link.js. Includes micromark and the runtime dependencies listed below." \
         Licenses/work-queue-markdown.txt
     section "Model Context Protocol OAuth client" 1.32.2 https://github.com/modelcontextprotocol/typescript-sdk \
-        "Bundled in kuvo-link.js with the runtime dependencies listed below." \
+        "Bundled only in the TypeScript bridge pack’s bin/kuvo-link.js with the runtime dependencies listed below." \
         Licenses/marketplace-oauth.txt
     section models.dev "(logos, 2026-11-01)" https://models.dev \
         "Providers' logos in gpui/assets/marks/providers, unchanged. Each logo is its owner's trademark, shown only to name its provider." \
