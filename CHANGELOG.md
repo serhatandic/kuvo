@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
 - A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
