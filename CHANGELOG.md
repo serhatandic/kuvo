@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault now explains when an item changed while you were editing it and only says a save failed after you press Save.
+
 - A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
 - Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
 - Wake-up times, canceled wake-up summaries and Work Queue numbers stay on conversation steps when an agent rewords the reply.
