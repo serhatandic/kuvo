@@ -767,7 +767,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         let path = store.root.join("queues/usr_you.json");
-        let first = json!({"id":"wqi_00000000000000000001","title":"First","status":"todo"});
+        let first = json!({"id":"wqi_00000000000000000001","title":"First","status":"todo","restoreReview":"review-1"});
         let duplicate =
             json!({"id":"wqi_00000000000000000001","title":"Duplicate","status":"todo"});
         store::write(
@@ -795,6 +795,8 @@ mod tests {
             &[changed],
         )
         .unwrap();
-        assert_eq!(store.kept().unwrap()[0].title, "Edited");
+        let kept = store.kept().unwrap();
+        assert_eq!(kept[0].title, "Edited");
+        assert_eq!(kept[0].saved["restoreReview"], "review-1");
     }
 }

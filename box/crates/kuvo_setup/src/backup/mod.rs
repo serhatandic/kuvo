@@ -5,7 +5,6 @@ mod artifacts;
 mod attachments;
 mod destination;
 mod inventory;
-mod pending;
 mod projects;
 mod receipts;
 mod recovery;
@@ -26,7 +25,6 @@ use kuvo_store::{files, home::Home, locks::OwnedLock};
 use serde::{Deserialize, Serialize};
 
 pub use destination::{Destination, DestinationStore, DiskStore, SshStore};
-pub use pending::QueueReview;
 pub use receipts::ReceiptOwner;
 pub use recovery::{Authority, RecoveryResult, Standalone};
 pub use switch_copy::ready_for_rust;

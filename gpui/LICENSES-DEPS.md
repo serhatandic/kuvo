@@ -67,8 +67,9 @@ provider logos (MIT, Copyright (c) 2025 models.dev), unchanged, with their entry
 files say so. The license text is `Licenses/gpui.txt`, and GPUI has its entry in the repo's
 `THIRD_PARTY_LICENSES.txt` (written by `scripts/third-party-licenses.sh`).
 
-Assets: the icons in `assets/icons` are drawn for Kuvo and are Kuvo's own. No fonts are
-bundled: the UI uses the system's SF Pro and SF Mono.
+The icons in `assets/icons` come from [Lucide](assets/icons/MAPPING.md). Their
+[license notices](assets/icons/LICENSES) cover Lucide (ISC) and icons derived from
+Feather (MIT). The UI uses the system's SF Pro and SF Mono. No fonts are bundled.
 
 ## Brought in by GPUI, and not MIT or Apache-2.0
 

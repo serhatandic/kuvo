@@ -306,17 +306,18 @@ async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomp
 async fn a_relay_does_not_issue_a_key_it_cannot_keep() {
     let scratch = tempfile::tempdir().unwrap();
     let record = scratch.path().join("relay.json");
-    let (relay, port) = persisted_relay(&record, 23_000).await;
-    assert_eq!(relay.port().await.unwrap(), port);
+    let relay = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    relay.port().await.unwrap();
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(relay.relayed_tools("ses_one", 1).await.is_err(),
         "a key that cannot survive a restart must not be issued");
     std::fs::remove_dir(&record).unwrap();
-    let one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let mut one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
     relay.shutdown().await;
     let next = ToolRelay::new(Some(record), program("said", None)).unwrap();
-    next.port().await.unwrap();
+    // Keep the issued key even if the replacement had to bind a different port.
+    one.url = format!("http://127.0.0.1:{}/mcp", next.port().await.unwrap());
     next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
     let (status, answer) = call(&one, 1, None).await;
     assert_eq!(status, 200);

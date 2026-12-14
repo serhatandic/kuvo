@@ -1130,12 +1130,6 @@ impl Fleet {
         }))
     }
 
-    /// The same, for this setup now: what a restore checks once before it adds anything.
-    pub(super) fn main_waiting_for_update(&self) -> Result<Option<String>> {
-        let setup = self.setup.vault_setup().ok_or_else(offline)?;
-        self.main_without_chosen(&setup)
-    }
-
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let conditional = matches!(&edit, Edit::Change(_, body) if body.contains_key("expectedChanged"));
         match self.edit_item(resident, by, edit).await {
