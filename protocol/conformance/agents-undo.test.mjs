@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { request, until } from "./adapter.mjs";
-import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts } from "./claude.mjs";
+import { headers, result, scriptedClaude, steps, stopFixtureHolders, streams, texts } from "./claude.mjs";
 
 function gitOnFixture(claude) {
   if (process.platform === "win32") {
@@ -640,6 +640,12 @@ exec "$EDIT_REAL_GIT" "$@"
         try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_later.files); } catch { return false; }
       }, "Later snapshot did not finish.");
       assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, true);
+      if (scenario === "running-expired") {
+        // Text can arrive before the step's usage and finish. The turn stays
+        // at finish-edit while we expire its snapshot and compare the rows.
+        await until(async () => steps(await claude.rows(id)).some(row => row.time?.completed && row.finish === "end_turn"),
+          () => claude.log());
+      }
       if (scenario === "expired" || scenario === "running-expired") {
         const agent = JSON.parse(fs.readFileSync(saved, "utf8"));
         agent.snapshots[original.id].at = Date.now() - 8 * 86400000;
