@@ -1810,7 +1810,7 @@ fn assignee(body: &Value, assignees: &Assignees) -> Result<Option<Value>, Refusa
         all.iter().find(|row| row["id"] == text).or_else(|| {
             all.iter().find(|row| {
                 row["name"].as_str().is_some_and(|name| {
-                    name.to_lowercase() == text.trim_start_matches('&').to_lowercase()
+                    name.to_lowercase() == text.trim_start_matches('@').to_lowercase()
                 })
             })
         })

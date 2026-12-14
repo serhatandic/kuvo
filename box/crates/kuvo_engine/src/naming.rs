@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{Engine, disk, parts, session_list::LocalSessions};
 
 #[derive(Clone, Deserialize)]
-pub(crate) struct Name {
+pub struct Name {
     pub session: String,
     pub name: String,
     pub kind: Kind,
@@ -20,7 +20,7 @@ pub(crate) struct Name {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+pub enum Kind {
     Session,
     Bot,
 }
@@ -46,9 +46,15 @@ impl Naming {
             .iter()
             .map(|agent| agent.session.clone())
             .collect::<HashSet<_>>();
+        // A bot's own name comes before its session title. As in the picker, prefer
+        // a local row to a peer's older announcement for the same session.
+        let (bots, peers): (Vec<_>, Vec<_>) = (engine.mention_names)()
+            .into_iter()
+            .partition(|agent| agent.machine.is_none());
         known.agents.extend(
-            list.names(known.here.as_deref())
-                .into_iter()
+            bots.into_iter()
+                .chain(list.names(known.here.as_deref()))
+                .chain(peers)
                 .filter(|agent| existing.insert(agent.session.clone())),
         );
         known
@@ -63,7 +69,7 @@ impl Naming {
         excluding: &str,
         picked: &[&str],
     ) -> Result<Vec<&'a Name>, &'static str> {
-        if !text.contains('&') {
+        if !text.contains('@') {
             return Ok(Vec::new());
         }
         if picked
@@ -91,7 +97,7 @@ impl Naming {
         candidates.sort_by_key(|(key, _)| std::cmp::Reverse(key.graphemes(true).count()));
 
         // Each folded grapheme can span several letters. Match at whole grapheme boundaries
-        // so &Straße can match &Strasse without an interior part of ß matching separately.
+        // so @Straße can match @Strasse without an interior part of ß matching separately.
         let mut boundaries = BTreeMap::new();
         let mut normalized = String::new();
         let mut previous_word = false;
@@ -104,7 +110,7 @@ impl Naming {
         boundaries.insert(normalized.len(), (previous_word, false));
         let mut found: Vec<(usize, usize, &Name)> = Vec::new();
         for (key, agent) in candidates.into_iter().filter(|(key, _)| !key.is_empty()) {
-            let pattern = format!("&{key}");
+            let pattern = format!("@{key}");
             for (start, _) in normalized.match_indices(&pattern) {
                 let end = start + pattern.len();
                 let open = boundaries.get(&start).is_some_and(|(before, _)| !before);
@@ -156,6 +162,12 @@ impl Naming {
 }
 
 impl Engine {
+    /// Add the picker's bots and other computers' sessions to the local session titles.
+    pub fn with_mention_names(mut self, read: impl Fn() -> Vec<Name> + Send + Sync + 'static) -> Self {
+        self.mention_names = std::sync::Arc::new(read);
+        self
+    }
+
     /// The same directory and name matching ordinary sends use, captured for
     /// an edit. Previously selected addresses remain candidates and retain
     /// their original lines if absent from the current directory. Neither the
@@ -170,7 +182,7 @@ impl Engine {
     + Send
     + Sync
     + use<> {
-        let naming = if words.contains('&') {
+        let naming = if words.contains('@') {
             Naming::local(self, list).await
         } else {
             Naming::default()

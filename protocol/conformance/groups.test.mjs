@@ -45,7 +45,7 @@ test("group chats are made, discussed by their bots, retracted and deleted", { t
     assert.equal((await ask("PATCH",route,{members:[bots[0]]})).status,400);
     const mentions=await ask("GET",route+"/mentions?q=");
     assert.equal(mentions.status,200,mentions.text);
-    assert.deepEqual(mentions.json.mentions.slice(0,2).map(row=>row.title),["Ada","Ben"]);
+    assert.deepEqual(mentions.json.mentions.slice(0,2).map(row=>row.bot.id),bots);
     const line=await openLine(listener,"","kuvo/groups/events",headers,30000);
     const frames=line.frames();
     try {
@@ -553,7 +553,7 @@ test("the lead can hand out a plan without speaking and a member cannot start wo
   const second=await round("Anything else?",3);
   assert.deepEqual(second.messages.map(message=>[message.author??null,message.text]),[[null,"Plan the notes, but don't start."],["bot_ada",""],[null,"Anything else?"]]);
   assert.deepEqual(second.messages.flatMap(message=>message.tasks??[]).map(task=>task.id),work.map(task=>task.id));
-  const prose="&Ben: Draft another note\nGO";
+  const prose="@Ben: Draft another note\nGO";
   here.agents.script("Your turn, Ada",says(prose));
   const third=await round("What would that look like?",5);
   assert.equal(third.messages.at(-1).text,prose,"An ordinary reply is just a reply, not another hand-out.");
@@ -866,7 +866,7 @@ test("work handed to a bot on another computer waits in its line from the group,
   });
   const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
   const group=made.json.group.id,route=`kuvo/groups/${group}`;
-  assert.equal((await ask("POST",route,{text:"&Ben, Read the notes and do the work. Go ahead."})).status,200);
+  assert.equal((await ask("POST",route,{text:"@Ben, Read the notes and do the work. Go ahead."})).status,200);
   await until(()=>here.agents.prompts().some(prompt=>prompt.includes("Your turn, Ada")),()=>"The work was never handed out. "+log(),60000,200);
   const ben=(method,tail)=>request(remoteRecord,method,"kuvo/sessions/ses_ben/queue"+tail,method==="POST"?{}:undefined,headers,30000);
   // (Stopped, with nothing under way: what comes waits in its line, on this computer.)
@@ -1120,15 +1120,15 @@ test("recovery does not duplicate a bot answer already saved before the group re
 });
 
 // #5289: one message from you opens one round. The lead answers and each other bot adds once; a bot
-// named with & gets one reply, and a name inside that reply opens nothing. Then the chat waits for you.
+// named with @ gets one reply, and a name inside that reply opens nothing. Then the chat waits for you.
 test("after one message, two bots on two computers that name each other answer lead + 1 + 1 times, then wait",{timeout:180000},async t=>{
   const {ask,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada");
 
-    here.agents.script('[Group chat "Team"',says("&Ben, can you check the firewall?"));
+    here.agents.script('[Group chat "Team"',says("@Ben, can you check the firewall?"));
   },async there=>{
     await seedBot(there,"bot_ben","Ben");
-    there.agents.script('[Group chat "Team"',says("&Ada, the firewall is fine. Can you check DNS?"));
+    there.agents.script('[Group chat "Team"',says("@Ada, the firewall is fine. Can you check DNS?"));
   });
   const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
   const group=made.json.group.id,route=`kuvo/groups/${group}`;

@@ -297,7 +297,7 @@ impl Writer {
             .as_str()
             .unwrap_or_default()
             .trim()
-            .trim_start_matches('&')
+            .trim_start_matches('@')
             .trim();
         if to.is_empty() {
             return Err(bad(

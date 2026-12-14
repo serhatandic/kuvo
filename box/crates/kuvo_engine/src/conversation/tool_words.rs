@@ -628,7 +628,7 @@ fn own_words(name: &str, input: &Value) -> Words {
 const TARGET_LIMIT: usize = 40;
 
 fn target_line(value: &str) -> Option<String> {
-    let value = value.strip_prefix('&').unwrap_or(value);
+    let value = value.strip_prefix(['@', '&']).unwrap_or(value);
     let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let address = line.strip_prefix("ses_").is_some_and(|suffix| {
         (1..=60).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())

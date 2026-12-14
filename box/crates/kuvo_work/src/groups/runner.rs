@@ -1416,13 +1416,8 @@ impl Runner {
             }
             Ok(answer) if !answer.text.is_empty() => {
                 outcome = Outcome::Said;
-                let names = self
-                    .members()
-                    .into_iter()
-                    .map(|bot| bot.name)
-                    .collect::<Vec<_>>();
                 if let Ok(mut message) = Self::new_message(
-                    rules::ampersands(&answer.text, &names),
+                    answer.text,
                     if turn.wrap_up {
                         Kind::WrapUp
                     } else {
@@ -2219,8 +2214,8 @@ mod tests {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 let text = match (bot, self.naming) {
-                    ("bot_a", true) => "&Ben, can you check the firewall?",
-                    (_, true) => "&Ada, it's fine. Can you check DNS?",
+                    ("bot_a", true) => "@Ben, can you check the firewall?",
+                    (_, true) => "@Ada, it's fine. Can you check DNS?",
                     ("bot_a", false) => "We can do that.",
                     _ => "",
                 };

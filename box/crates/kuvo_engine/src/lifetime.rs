@@ -46,6 +46,7 @@ pub struct Engine {
     pub(crate) opencode_server: Option<std::sync::Arc<dyn crate::OpenCodeServer>>,
     pub(crate) external_asks: Option<std::sync::Arc<dyn crate::ExternalAsks>>,
     pub(crate) ownership: Option<std::sync::Arc<dyn crate::SessionOwnership>>,
+    pub(crate) mention_names: std::sync::Arc<dyn Fn() -> Vec<crate::MentionName> + Send + Sync>,
     pub(crate) bot_starter: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub(crate) peer_waiting:
         Option<tokio::sync::watch::Receiver<std::sync::Arc<Vec<crate::PeerWaiting>>>>,
@@ -142,6 +143,7 @@ impl Engine {
             opencode_server: None,
             external_asks: None,
             ownership: None,
+            mention_names: std::sync::Arc::new(Vec::new),
             bot_starter: std::sync::Arc::new(|_| false),
             peer_waiting: None,
             raw_prompts: crate::raw_prompts::RawPrompts::start(),

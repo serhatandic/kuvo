@@ -24,6 +24,7 @@ pub mod model_name;
 pub mod session_provider;
 mod models;
 mod naming;
+pub use naming::{Kind as MentionKind, Name as MentionName};
 mod notes;
 pub mod old_seat;
 mod opencode_server;

@@ -75,7 +75,7 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   for (const fields of [{ words: "  " }, { text: " " }]) assert.equal((await send(fields)).status, 400);
   const absent = await request(record, "POST", "kuvo/sessions/ses_missing/send", { words: "Here" }, desktop);
   assert.equal(absent.status, 404, absent.text);
-  const unlisted = await send({ id: "msg_unknown", words: "Ask &Nova", named: ["ses_nova"] });
+  const unlisted = await send({ id: "msg_unknown", words: "Ask @Nova", named: ["ses_nova"] });
   assert.equal(unlisted.status, 409, unlisted.text);
   assert.match(unlisted.json.message, /isn’t known|isn't known/);
   assert.deepEqual(here.agents.prompts(), []);

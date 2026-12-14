@@ -368,7 +368,7 @@ const OPENINGS: [&str; 5] = [
 /// would have it: the blocks after its words (a widget's answer, the agents
 /// named, comments on the changes, the attached files' note, from a phone),
 /// its parts with the new words, and its files. A part pasted is still marked
-/// where the same words are in the new ones; an agent no longer named with &
+/// where the same words are in the new ones; an agent no longer named with @
 /// is left out. Who it was from (another agent's letter) and a wake-up's card
 /// aren't kept: the new words are yours.
 fn carry_over(original: &Value, input: &mut Input, names: Option<&EditNameLookup>) {
