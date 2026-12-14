@@ -1528,6 +1528,13 @@ impl Service {
             let parts = kuvo_store::message_files::kept_parts(row.get("metadata")).cloned();
             let kept = kuvo_store::message_files::Kept::of_home(&self.settings.home);
             kuvo_store::message_files::mark(&mut row, parts.as_ref(), &kept).await;
+            if kuvo_store::message_files::carries(&row) && row.pointer("/metadata/kuvo/wake").is_none() {
+                match self.store.title_from_message(session, &row).await {
+                    Ok(Some(title)) => self.tell(session)(crate::turn_told::Told::Renamed(title)),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Kuvo could not save the conversation title: {error}"),
+                }
+            }
             row["canEdit"] = serde_json::json!(
                 self.store
                     .edit_available(session, id, true)

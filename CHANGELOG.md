@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
+
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.

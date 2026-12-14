@@ -35,6 +35,7 @@ mod projection;
 mod repair;
 mod rewrites;
 mod snapshot_notes;
+pub(crate) mod titles;
 pub(crate) use snapshot_notes::TurnSnapshots;
 
 pub use line::Line;
