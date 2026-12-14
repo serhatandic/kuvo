@@ -172,9 +172,12 @@ fn remove(home: &Path, name: &str, stamp: &FileStamp) -> io::Result<bool> {
     remove_idle_file(home, &Path::new("browser/downloads").join(name), stamp)
 }
 
-/// Pin the first file seen during progress. Chrome can rename it from
-/// GUID.crdownload to GUID before we receive the progress notification.
-pub struct Partial(FileStamp);
+/// Pin the first payload seen during progress. Chrome can briefly reserve
+/// GUID.crdownload with an empty file before moving its payload over it.
+pub struct Partial {
+    stamp: FileStamp,
+    reservation: Option<fs::File>,
+}
 
 fn valid_guid(guid: &str) -> bool {
     guid.len() == 36
@@ -207,16 +210,39 @@ impl Completion {
 }
 
 impl Partial {
-    pub fn observe(home: &Path, guid: &str) -> Option<Self> {
-        if !valid_guid(guid) {
+    fn matches(&self, stamp: &FileStamp) -> bool {
+        self.stamp.device == stamp.device
+            && self.stamp.file == stamp.file
+            && self.stamp.created_ns == stamp.created_ns
+    }
+
+    pub fn observe(home: &Path, guid: &str, previous: Option<&Self>) -> Option<Self> {
+        if previous.is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
             return None;
         }
         let folder = folder(home).ok()?;
-        let file = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => open_payload_in(&folder, guid).ok()?,
-            result => result.ok()?,
+        let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (open_payload_in(&folder, guid).ok()?, false),
+            result => (result.ok()?, true),
         };
-        Some(Self(opened_file_stamp(&file).ok()?))
+        let stamp = opened_file_stamp(&file).ok()?;
+        if let Some(first) = previous {
+            // Chrome creates the payload *before* reserving its name. Only
+            // progress can establish that identity, never completion alone.
+            // Check the original handle in case it grew between events.
+            if first.matches(&stamp) {
+                if stamp.size == 0 {
+                    return None;
+                }
+            } else if stamp.device != first.stamp.device
+                || stamp.created_ns? >= first.stamp.created_ns?
+                || first.reservation.as_ref()?.metadata().ok()?.len() != 0
+            {
+                return None;
+            }
+        }
+        let reservation = (previous.is_none() && temporary && stamp.size == 0).then_some(file);
+        Some(Self { stamp, reservation })
     }
 
     pub fn completed(
@@ -233,10 +259,7 @@ impl Partial {
         let stamp = opened_file_stamp(&file).ok()?;
         let created = file.metadata().ok()?.created().ok();
         if created.is_some_and(|time| time < started)
-            || partial.as_ref().is_some_and(|Self(first)| {
-                (first.device, first.file, first.created_ns)
-                    != (stamp.device, stamp.file, stamp.created_ns)
-            })
+            || partial.as_ref().is_some_and(|first| !first.matches(&stamp))
         {
             return None;
         }
