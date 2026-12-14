@@ -810,6 +810,7 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(waiting.waiting.reason,'computer_away');
     assert.equal(waiting.waiting.computer,mainKey);
     assert.equal(waiting.computer,pair.key);
+    assert.equal(waiting.from,mainKey);
     assert.ok(waiting.placement);
     assert.equal(waiting.shown.tone,'working');
     assert.equal(fs.existsSync(waiting.directory),true,'its folder is there, for the session to start in');
@@ -822,6 +823,13 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     const heard=()=>guest.agents.prompts().filter(text=>text.includes(words)).length;
     await new Promise(resolve=>setTimeout(resolve,3000));
     assert.equal(heard(),0,'nothing reaches the agent before the project is there');
+
+    // The sandbox starts again meanwhile: the message still waits.
+    await guest.stop();
+    await guest.start();
+    await new Promise(resolve=>setTimeout(resolve,5000));
+    assert.equal(heard(),0,'nothing reaches the agent as the sandbox starts again');
+    assert.equal((await project())?.state,'waiting');
 
     // The Mac is back: the project is copied, and the message goes, once.
     await main.start();
@@ -891,6 +899,19 @@ test('what was done to a Mac project on the sandbox is brought back to the Mac o
     await until(async()=>(await settled()).shown===null,()=>`the sandbox knows it was brought back: ${JSON.stringify(placement)}`,60000,300);
     write(path.join(placement.directory,'new.md'),'new, again\n');
     await until(async()=>(await settled()).shown?.action?.id==='bring_back','a later change is offered again',60000,300);
+
+    // Asked on the sandbox itself: it goes to the Mac, onto a branch of its own.
+    const there=await guest.ask('POST','kuvo/projects/bring-back',{from:key,directory:placement.directory});
+    assert.equal(there.status,202,there.text);
+    let again;
+    await until(async()=>{
+      again=(await main.ask('GET',`kuvo/projects/bring-back/${there.json.bringBack.id}`)).json?.bringBack;
+      return again&&['done','failed'].includes(again.state);
+    },()=>`the second bring-back ended: ${JSON.stringify(again)}`,180000,300);
+    assert.equal(again.state,'done',JSON.stringify(again));
+    assert.equal(again.branch,`${back.branch}-2`);
+    assert.equal(run(made.folder,'show',`${again.branch}:new.md`),'new, again');
+    assert.equal(fs.readFileSync(path.join(made.folder,'README.md'),'utf8'),'the Mac’s own edit\n');
   } finally { await pair.cleanup(); }
 });
 

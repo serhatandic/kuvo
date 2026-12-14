@@ -28,6 +28,8 @@ pub trait ProjectPlaces: Send + Sync {
     fn hold(&self, id: &str, session: &str);
     /// Whether what's sent to `session` waits for its project now.
     fn holds(&self, session: &str) -> bool;
+    /// Whether `session` works in a project put here (held now or before).
+    fn placed(&self, session: &str) -> bool;
     /// `session`'s project as its page tells it; none for one in no placement.
     fn session_project<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<Value>>;
 }
@@ -42,9 +44,27 @@ impl Engine {
         self.project_places.get()
     }
 
+    /// The sessions whose messages waited for their project when the box stopped, held as the
+    /// box starts until what puts projects here is attached (it says from then on).
+    pub fn hold_until_placed(&self, sessions: impl IntoIterator<Item = String>) {
+        if let Ok(mut held) = self.project_held_early.lock() {
+            held.extend(sessions);
+        }
+    }
+
     /// Whether what's sent to `session` waits for its project.
     pub(crate) fn project_holds(&self, session: &str) -> bool {
-        self.project_places.get().is_some_and(|places| places.holds(session))
+        match self.project_places.get() {
+            Some(places) => places.holds(session),
+            None => self.project_held_early.lock().is_ok_and(|held| held.contains(session)),
+        }
+    }
+
+    /// A session in a project put here with messages still waiting from when it held: a new one
+    /// waits behind them, so they go in order.
+    pub(crate) async fn project_backlog(&self, session: &str) -> bool {
+        self.project_places.get().is_some_and(|places| places.placed(session))
+            && self.queues.get(session).await.is_ok_and(|queue| queue.has_waiting())
     }
 
     /// `session`'s project as its page tells it (`project`), where it's one put here.
@@ -54,8 +74,11 @@ impl Engine {
 
     /// `session`'s project is here: what waited for it goes, in order. False where its coding
     /// agent can't be reached yet (it's tried again).
+    /// A session that isn't here any more (deleted, or moved) has nothing to go: true.
     pub async fn project_ready(&self, session: &str) -> io::Result<bool> {
+        if matches!(self.agent_session(session).await, Ok(None)) { return Ok(true); }
         let _turn = self.turn(session).await;
+        if self.queues.get(session).await.is_ok_and(|queue| !queue.has_waiting()) { return Ok(true); }
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else { return Ok(false) };
         let Some(place) = queue::Place::passive(self, session).await else { return Ok(false) };
         let saved = self.queues.get(session).await?;

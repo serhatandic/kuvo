@@ -184,6 +184,41 @@ impl Placements {
         Ok(self.bring_back_record(&id).unwrap_or_else(|| fresh_record(computer, directory, id)))
     }
 
+    /// The computer the project placed here in `directory` came from (its key).
+    pub(super) fn whose(&self, directory: &str) -> Option<String> {
+        self.all().into_iter().find(|p| p.directory.as_deref() == Some(directory)).map(|p| p.from)
+    }
+
+    /// `POST kuvo/projects/bring-back` on any of the person's computers: run on the one the
+    /// project came from, asked through the relay where that isn't this one.
+    pub async fn bring_back_anywhere(&self, computer: &str, directory: &str) -> Result<Value, (u16, String)> {
+        let starting = || (503, "This computer is still starting: try again in a moment.".to_owned());
+        let unanswered = |unanswered: Unanswered| match unanswered {
+            Unanswered::Away | Unanswered::Unknown => (503, "That computer isn't answering.".to_owned()),
+            Unanswered::Older => (409, "That computer needs a newer Kuvo Code.".to_owned()),
+            Unanswered::Refused(why) => (409, why),
+        };
+        let link = self.link.get().cloned().ok_or_else(starting)?;
+        let here = link.reader().view().roster.here.ok_or_else(starting)?;
+        let key = decode_exact::<32>(computer).filter(|key| *key == here || link.reader().view().roster.member(key).is_some())
+            .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        let from = if key == here {
+            self.whose(directory)
+        } else {
+            let asked = link.ask(key, json!({"whose": {"directory": directory}}), FACTS_WITHIN).await.map_err(unanswered)?;
+            asked["from"].as_str().map(str::to_owned)
+        };
+        let from = from.ok_or((404, "There's no such project there.".to_owned()))?;
+        if from == kuvo_wire::keys::encode(&here) {
+            let record = self.bring_back(computer, directory)?;
+            return Ok(self.bring_told(&record));
+        }
+        let source = decode_exact::<32>(&from).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        let asked = json!({"bringBackFor": {"computer": computer, "directory": directory}});
+        let answer = link.ask(source, asked, FACTS_WITHIN).await.map_err(unanswered)?;
+        Ok(answer["bringBack"].clone())
+    }
+
     /// Keeps `record` and tells the computer it's of (as it goes on: never waited for).
     fn bring_said(&self, key: ComputerKey, record: &Record) {
         self.keep_bring(record.clone());

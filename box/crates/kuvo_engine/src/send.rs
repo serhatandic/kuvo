@@ -469,6 +469,7 @@ async fn deliver(
                 Vec::new()
             };
             let force = engine.project_holds(session)
+                || engine.project_backlog(session).await
                 || !request.immediate && queue::limit::admit(engine, place.target(), session).await.map_err(disk_failure)?;
             admitted = engine
                 .queues

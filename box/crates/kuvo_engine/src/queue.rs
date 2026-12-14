@@ -705,6 +705,11 @@ impl QueueStore {
 }
 
 impl Queue {
+    /// Whether anything waits in it.
+    pub(crate) fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// Held at a limit, or after one for the person: nothing that waits goes by itself.
     pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
 

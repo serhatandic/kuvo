@@ -83,6 +83,14 @@ pub struct Placements {
 
 fn file(home: &Path) -> PathBuf { home.join("box/placements.json") }
 
+/// The sessions whose messages wait for a placement, as kept: read as the box starts, before
+/// the placements run ([`kuvo_engine::Engine::hold_until_placed`]).
+pub fn held_sessions(home: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(file(home)) else { return Vec::new() };
+    let Ok(kept) = serde_json::from_slice::<Kept>(&bytes) else { return Vec::new() };
+    kept.placements.into_iter().filter(Placement::holds).flat_map(|p| p.sessions).collect()
+}
+
 /// What the computer a project's on said of it.
 enum Asked {
     Facts(Facts),
@@ -219,14 +227,16 @@ impl Placements {
     fn release(&self, sessions: Vec<String>) {
         let Some(engine) = self.engine.get().cloned() else { return };
         if sessions.is_empty() { return; }
-        tokio::spawn(async move {
-            for session in sessions {
+        // (Each on its own: one whose agent isn't there yet never keeps the others waiting.)
+        for session in sessions {
+            let engine = engine.clone();
+            tokio::spawn(async move {
                 for _ in 0..RELEASE_TRIES {
                     if matches!(engine.project_ready(&session).await, Ok(true)) { break; }
                     tokio::time::sleep(RELEASE_AGAIN).await;
                 }
-            }
-        });
+            });
+        }
     }
 
     /// The folder `id` goes in here, decided (and made, empty) once: its sessions start in it
@@ -332,6 +342,7 @@ impl Placements {
         }
         project.insert("computer".into(), json!(here.unwrap_or_else(|| "here".into())));
         project.insert("placement".into(), json!(placement.id));
+        project.insert("from".into(), json!(placement.from));
         project.insert("bringBack".into(), self.placement_bring_told(&placement));
         Some(Value::Object(project))
     }
@@ -841,6 +852,15 @@ impl Placements {
         if let Some(told) = ask.get("brought") {
             return self.brought(&from, told);
         }
+        if let Some(asked) = ask.get("whose") {
+            let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
+            return Ok(json!({"from": self.whose(directory)}));
+        }
+        if let Some(asked) = ask.get("bringBackFor") {
+            let (Some(computer), Some(directory)) = (asked["computer"].as_str(), asked["directory"].as_str()) else { return Err("Name the computer and the folder.".into()) };
+            let record = self.bring_back(computer, directory).map_err(|(_, why)| why)?;
+            return Ok(json!({"bringBack": self.bring_told(&record)}));
+        }
         if ask.get("projects").is_some() {
             return Ok(json!({"projects": self.own_projects()}));
         }
@@ -957,6 +977,10 @@ impl kuvo_engine::ProjectPlaces for Placements {
 
     fn holds(&self, session: &str) -> bool {
         self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.holds() && p.sessions.iter().any(|s| s == session)))
+    }
+
+    fn placed(&self, session: &str) -> bool {
+        self.kept.lock().is_ok_and(|kept| kept.placements.iter().any(|p| p.sessions.iter().any(|s| s == session)))
     }
 }
 

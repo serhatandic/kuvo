@@ -140,6 +140,8 @@ pub async fn run(
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
+    // (What waited for a project put here keeps waiting until the placements run.)
+    engine.hold_until_placed(kuvo_work::work::placements::held_sessions(home));
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     if let Some(server) = &opencode { tool_engine.attach(server); }
     // Read the existing OpenCode server only if there is one; otherwise import the file.

@@ -68,8 +68,8 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
             let (Some(computer), Some(directory)) = (given["from"].as_str(), given["directory"].as_str()) else {
                 return Err(refusal(400, "Say which computer and its folder there (from, directory)."));
             };
-            let record = placements.bring_back(computer, directory).map_err(|(status, why)| refusal(status, why))?;
-            Ok(RouteReply::json_as_kept::<202>(json!({"bringBack": placements.bring_told(&record)})))
+            let told = placements.bring_back_anywhere(computer, directory).await.map_err(|(status, why)| refusal(status, why))?;
+            Ok(RouteReply::json_as_kept::<202>(json!({"bringBack": told})))
         }
     });
     let here = placements.clone();
