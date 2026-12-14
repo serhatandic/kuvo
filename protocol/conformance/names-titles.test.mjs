@@ -43,16 +43,30 @@ test("work names native accounts by plan and sign-in and retains an unknown prov
   const accounts = Object.fromEntries(answer.json.sessions.map(row => [row.session, row.account]));
   const catalog = await request(listener, "GET", "kuvo/agents/api/integration", undefined, app);
   assert.equal(catalog.status, 200, catalog.text);
-  const grok = catalog.json.data.find(row => row.id === "grok-cli").metadata;
+  const { name, metadata: grok } = catalog.json.data.find(row => row.id === "grok-cli");
   assert.equal(grok.accountID, "default");
   assert.ok(grok.plan == null);
   assert.ok(grok.accountShortName?.trim());
-  assert.equal(grok.accountName, `Grok · ${grok.accountShortName}`);
-  assert.deepEqual(accounts, {
-    ses_groknamed: { name: "Grok", title: grok.accountName, shortName: grok.accountShortName },
-    ses_named0: { name: "GitHub Copilot", title: "Copilot" },
-    ses_named1: { name: "Constructor Account", title: "Constructor Account" },
-    ses_named2: { name: "New Provider", title: "New Provider · Work", label: "Work" },
+  // The work row must carry both names from the same sign-in, whatever its current plan says.
+  assert.equal(accounts.ses_groknamed.name, name);
+  assert.equal(accounts.ses_groknamed.title, grok.accountName);
+  assert.equal(accounts.ses_groknamed.shortName, grok.accountShortName);
+  assert.equal(accounts.ses_groknamed.label, undefined);
+  for (const [index, model] of models.entries()) {
+    const account = accounts[`ses_named${index}`];
+    assert.equal(account.name, model.name);
+    assert.equal(account.label, model.metadata?.accountLabel.trim());
+    assert.equal(account.shortName, undefined);
+  }
+  await t.test("account titles by provider", () => {
+    const titles = Object.fromEntries(models.map(({ id }, index) => [id, accounts[`ses_named${index}`].title]));
+    assert.equal(name, "Grok");
+    assert.deepEqual({ ...titles, "grok-cli": grok.accountName }, {
+      "grok-cli": `${name} · ${grok.accountShortName}`,
+      "github-copilot": "Copilot",
+      constructor: models[1].name,
+      "new-provider": `${models[2].name} · ${models[2].metadata.accountLabel.trim()}`,
+    });
   });
 });
 

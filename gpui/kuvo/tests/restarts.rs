@@ -150,7 +150,12 @@ fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppCo
     app.write("half a thought");
     assert!(!app.shows("restart-to-update"), "no version waits");
     app.waits(Some("0.8.1"));
-    assert!(app.shows("fleet-chip") && !app.shows("update-chip"));
+    assert!(app.shows("restart-to-update") && app.shows("fleet-chip"));
+    assert!(!app.shows("update-chip"), "only one Updates menu");
+    app.click("fleet-chip");
+    assert!(app.shows("fleet-card"));
+    app.click("fleet-chip");
+    assert!(!app.shows("fleet-card"));
     app.click("restart-to-update");
     assert!(!app.shows("restart-question"), "nothing would be lost");
     let went = app.went.borrow().clone();

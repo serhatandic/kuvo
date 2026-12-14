@@ -1,5 +1,6 @@
 [
   {
+    "id": "add-computer",
     "question": "How do I add a new machine?",
     "path": [
       "Sidebar",
@@ -143,6 +144,7 @@
     ]
   },
   {
+    "id": "windows-accounts",
     "question": "Where do I see my accounts on Windows?",
     "path": [
       "Title bar",
@@ -270,19 +272,9 @@
       "mac",
       "linux",
       "windows"
-    ]
-  },
-  {
-    "question": "Where can I browse agents in Marketplace?",
-    "path": [
-      "Sidebar",
-      "Marketplace",
-      "Bots"
     ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
+    "alsoAsk": [
+      "Where can I browse agents in Marketplace?"
     ]
   },
   {
@@ -790,6 +782,7 @@
     ]
   },
   {
+    "id": "add-integration",
     "question": "Where can I add an integration?",
     "path": [
       "Sidebar",
@@ -801,6 +794,9 @@
       "mac",
       "linux",
       "windows"
+    ],
+    "alsoAsk": [
+      "How do I add an MCP server that needs an API key?"
     ]
   },
   {
@@ -920,6 +916,9 @@
       "mac",
       "linux",
       "windows"
+    ],
+    "alsoAsk": [
+      "How can I unlink a computer from my setup?"
     ]
   },
   {
@@ -929,20 +928,6 @@
       "Settings",
       "{computer}",
       "Remove…"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "How can I unlink a computer from my setup?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Unlink…"
     ],
     "platforms": [
       "mac",
@@ -1054,20 +1039,6 @@
       "Settings",
       "Updates",
       "Check Now"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "How do I add an MCP server that needs an API key?",
-    "path": [
-      "Sidebar",
-      "Marketplace",
-      "Integrations",
-      "Add Integration"
     ],
     "platforms": [
       "mac",

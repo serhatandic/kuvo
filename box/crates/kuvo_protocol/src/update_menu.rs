@@ -449,10 +449,8 @@ mod tests {
         let status = late.status("Studio", NEXT);
         let menu = heading(NEXT, &app, Some(("Studio", &status)));
         assert_eq!(menu.mark, Mark::Away);
-        assert_eq!(
-            menu.detail.as_deref(),
-            Some("Studio didn’t answer. Its version is unknown.")
-        );
+        assert_eq!(late, Read::Timeout);
+        assert_eq!(menu.detail, status.detail);
     }
 
     #[test]
@@ -465,15 +463,24 @@ mod tests {
                 Mark::Prepared
             );
         }
-        assert_eq!(
-            Read::Checking.status("Studio", NEXT).detail.as_deref(),
-            Some("Checking Studio…")
-        );
-        assert_eq!(
-            Read::Timeout.status("Studio", NEXT).detail.as_deref(),
-            Some("Studio didn’t answer. Its version is unknown.")
-        );
         assert_ne!(changes(NEXT), changes(OLD));
         assert!(changes("0.8.0-beta.650").is_empty());
+    }
+
+    #[test]
+    fn update_menu_words() {
+        for (read, detail) in [
+            (Read::Checking, "Checking Studio…"),
+            (Read::Timeout, "Studio didn’t answer. Its version is unknown."),
+        ] {
+            assert_eq!(read.status("Studio", NEXT).detail.as_deref(), Some(detail));
+        }
+        let app = Status::app(OLD, NEXT, Some(NEXT), None);
+        let work = Read::Checking.status("Studio", NEXT);
+        let menu = heading(NEXT, &app, Some(("Studio", &work)));
+        assert_eq!(app.label, "beta.64 · Restart needed");
+        assert_eq!(menu.title, format!("Restart Kuvo for {NEXT}"));
+        assert_eq!(menu.detail, app.detail);
+        assert_eq!(menu.detail.as_deref(), Some("Restart now or let Kuvo update next time you open it."));
     }
 }

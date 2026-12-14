@@ -1503,7 +1503,11 @@ describe("Claude Code's background commands", () => {
     assert.equal(bar.commands.length, 1);
     assertMatch(bar.commands[0], { command: "npm run dev", agents: true });
     // What's at work under it besides itself, as the session lists say: nothing.
-    assert.deepEqual(bar.activity, { working: 0, asking: 0, sessions: [], words: [] });
+    const { working, asking, sessions, words: pieces } = bar.activity;
+    assert.equal(working, 0);
+    assert.equal(asking, 0);
+    assert.deepEqual(sessions, []);
+    assert.ok(Array.isArray(pieces) && pieces.length === 0, "no count pieces for an idle session");
     // The Activity dot still shows the command; the conversation's own
     // Working row is driven by its turn, not the background feed.
     assert.equal(bar.atWork, true);
