@@ -654,6 +654,57 @@ test('a project on the Mac lists its remote with nothing secret in it, and clone
   } finally { await pair.cleanup(); }
 });
 
+test('the sandbox puts a Mac project there by itself, cloned from its remote, and brings it up to date when asked again', {timeout:300000}, async () => {
+  const remote='https://example.invalid/team/app.git';
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  let made={};
+  const pair=await grantedPair('place-on-sandbox',{KUVO_TEST_RENTAL_IDLE_MS:'3600000'},main=>{
+    const folder=path.join(path.dirname(main.home),'Projects','app');fs.mkdirSync(folder,{recursive:true});
+    run(folder,'init','-q');write(path.join(folder,'README.md'),'app\n');run(folder,'add','.');run(folder,'commit','-qm','first');
+    const bare=path.join(path.dirname(main.home),'origin','app.git');fs.mkdirSync(path.dirname(bare),{recursive:true});
+    run(path.dirname(bare),'clone','-q','--bare',folder,bare);
+    run(folder,'remote','add','origin',bare);run(folder,'fetch','-q','origin');
+    made={folder,bare};
+  },guest=>{
+    fs.appendFileSync(guest.env.GIT_CONFIG_GLOBAL,`[url "file://${made.bare}"]\n\tinsteadOf = ${remote}\n`);
+  });
+  const {main,guest,mainKey}=pair;
+  try {
+    // (Its origin is the bare copy; the Mac lists it as the address the sandbox reaches it by.)
+    run(made.folder,'remote','set-url','origin',remote);
+    fs.appendFileSync(path.join(made.folder,'.git','config'),`[url "file://${made.bare}"]\n\tinsteadOf = ${remote}\n`);
+    const added=await main.ask('POST','kuvo/projects/new',{name:'app',folder:made.folder});assert.equal(added.status,201,added.text);
+    const placed=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    assert.equal(placed.status,202,placed.text);
+    const id=placed.json.placement.id;
+    let placement;
+    const settled=async()=>{await until(async()=>{
+      placement=(await guest.ask('GET','kuvo/projects/placements')).json?.placements?.find(each=>each.id===id);
+      return placement&&['ready','waiting','failed','cancelled'].includes(placement.state);
+    },()=>`the placement settled: ${JSON.stringify(placement)}`,120000,300);return placement;};
+    await settled();
+    assert.equal(placement.state,'ready',JSON.stringify(placement));
+    assert.equal(placement.how,'clone');
+    assert.equal(placement.fromChecked,true);
+    assert.equal(placement.current,true);
+    assert.equal(placement.error,null);
+    assert.equal(run(placement.directory,'rev-parse','HEAD'),run(made.folder,'rev-parse','HEAD'));
+    const there=(await guest.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===placement.directory);
+    assert.deepEqual(there.placedFrom,{computer:mainKey,directory:made.folder});
+
+    // A new commit pushed on the Mac: asked again, the same placement is brought forward.
+    write(path.join(made.folder,'NEXT.md'),'next\n');run(made.folder,'add','.');run(made.folder,'commit','-qm','next');
+    run(made.folder,'push','-q','origin','main');
+    const again=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+    assert.equal(again.status,202,again.text);
+    assert.equal(again.json.placement.id,id);
+    await until(async()=>(await settled()).state==='ready'&&run(placement.directory,'rev-parse','HEAD')===run(made.folder,'rev-parse','HEAD'),'the sandbox caught up',60000,300);
+    assert.equal(placement.current,true);
+    const placements=(await guest.ask('GET','kuvo/projects/placements')).json.placements;
+    assert.equal(placements.length,1);
+  } finally { await pair.cleanup(); }
+});
+
 const stored=(home,title)=>{
   const folder=path.join(home,'agents','sessions');
   return (fs.existsSync(folder)?fs.readdirSync(folder):[]).flatMap(id=>{

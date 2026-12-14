@@ -1376,6 +1376,20 @@ pub async fn run(
             owners.clone(),
         )
     });
+    // Projects put on this computer from your others, and this one's given to them.
+    let _project_link = peers.relay_handle().and_then(|relay| {
+        let source = Arc::new(kuvo_work::work::placements::Given(work.placements.clone()));
+        let (link, answering) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source)?;
+        let looking = work.placements.attach(link);
+        // (A key added, or one shared with every bot: those waiting for one try again.)
+        let (mut keys, placements) = (vault.changes(), work.placements.clone());
+        let keys = tokio::spawn(async move {
+            while keys.changed().await.is_ok() {
+                placements.keys_changed();
+            }
+        });
+        Some((answering, looking, keys))
+    });
     work_queue.serve_archives(archives.clone(), dispatcher.clone());
     let archive_source = tokio::spawn({
         let peers = peers.clone();

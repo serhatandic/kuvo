@@ -8,6 +8,7 @@ pub mod answers;
 pub mod asks;
 pub mod bot;
 pub mod elsewhere;
+pub mod placements;
 pub mod policy;
 pub mod projects;
 mod read_rule;
@@ -63,6 +64,8 @@ pub struct Work {
     pub settings: WorkSettings,
     pub records: Records,
     pub unanswering: Unanswerings,
+    /// Projects put on this computer from your others.
+    pub placements: placements::Placements,
     home: PathBuf,
     late_delivery: std::sync::Arc<tokio::sync::Mutex<()>>,
     bots: PathBuf,
@@ -109,6 +112,7 @@ impl Work {
             reset_asks: reset_asks::ResetAsks::default(),
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
+            placements: placements::Placements::new(home, settings.clone()),
             settings,
             records: Records::new(&home.join("run")),
             unanswering: Unanswerings::new(&home.join("run")),
@@ -370,6 +374,7 @@ impl Work {
 
     pub fn register(&self, routes: &mut Registry) {
         self.register_tools(routes);
+        placements::routes::register(&self.placements, routes);
         let stops = std::sync::Arc::new(watch::Stops(self.clone()));
         self.list.engine().attach_work_stops(stops);
         let work = self.clone();
