@@ -1200,9 +1200,13 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        // Pin the first observation. A replacement never inherits completion.
-                        if tabs.downloads.contains_key(guid) && !tabs.partials.contains_key(guid)
-                            && let Some(partial) = downloads::Partial::observe(&self.home, guid)
+                        if tabs.downloads.contains_key(guid)
+                            && let Some(partial) = downloads::Partial::observe(
+                                &self.home,
+                                guid,
+                                tabs.partials.get_mut(guid),
+                                event.params["receivedBytes"].as_f64(),
+                            )
                         {
                             tabs.partials.insert(guid.into(), partial);
                         }
