@@ -43,6 +43,7 @@ bots.job-fields
 bots.make
 bots.make.job
 bots.now
+bots.page
 bots.peer-activity
 bots.primary
 bots.primary.dismiss

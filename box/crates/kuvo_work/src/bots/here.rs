@@ -85,6 +85,26 @@ impl BotHere {
         })
     }
 
+    /// Read only the bot's own file. Pin the directory while opening its child so
+    /// a link substituted after canonicalization can't redirect the read.
+    pub(super) fn memory(&self, limit: u64) -> io::Result<String> {
+        use std::io::Read;
+        let bots = kuvo_os::files::parent(&self.folder)?;
+        let root = kuvo_os::files::parent(bots)?.canonicalize()?
+            .join(bots.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        let folder = self.folder.canonicalize()?;
+        if folder != root.join(&self.id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let file = kuvo_os::files::open_payload_in(&folder, "MEMORY.md")?;
+        let mut memory = String::new();
+        file.take(limit.saturating_add(1)).read_to_string(&mut memory)?;
+        if memory.len() as u64 > limit {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(memory)
+    }
+
     pub fn name(&self) -> &str {
         self.described
             .get("name")
@@ -97,7 +117,7 @@ impl BotHere {
     pub(crate) fn listed_name(&self) -> String {
         match self.described.get("name").and_then(Value::as_str) {
             Some(name) => name.to_owned(),
-            None => text(&self.folder.join("MEMORY.md"))
+            None => self.memory(u64::MAX).unwrap_or_default()
                 .lines()
                 .next()
                 .and_then(|line| line.strip_prefix("# "))

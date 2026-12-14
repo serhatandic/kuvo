@@ -1,5 +1,7 @@
 //! `kuvo/bots` and its events: this box's bots, each with what it's doing now.
 
+mod page;
+
 use kuvo_protocol::{bot_words, display_words::{Direction, TimestampUnit}};
 use kuvo_os::timer_fires::{self, Timer};
 use std::{sync::Arc, time::Duration};
@@ -180,6 +182,9 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;
+            if body_of(&call).get("takesWorkFrom").is_some() {
+                return Err(Refusal::new(StatusCode::FORBIDDEN,"Use the bot’s page to choose who can give it work."));
+            }
             if bots.lives_elsewhere(&id) {
                 let given = held::Given::Change(body_of(&call));
                 let (_, held) = hold(&bots, &id, given, &call).await?;
@@ -237,6 +242,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
 }
 
 pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
+    page::register(&bots, routes);
     register_changes(&bots, routes, marketplace);
     let here = bots.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {

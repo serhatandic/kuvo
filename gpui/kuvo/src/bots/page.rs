@@ -1,5 +1,7 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
+mod overview;
+
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -22,7 +24,7 @@ use crate::model_picker::{Catalog, ModelPicker};
 use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
-const PAGE_WIDTH: f32 = 560.;
+const PAGE_WIDTH: f32 = 680.;
 /// The widest a row's value is drawn before it gives way.
 const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
@@ -59,6 +61,19 @@ impl BotsView {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
+            Item::Profile => {
+                let Some(bot)=self.bot() else{return div().into_any_element()};
+                div().pt(space::S5).child(self.profile_fields(self.avatar(&bot.id, Some(&bot.look),true,true,cx),true,cx)).into_any_element()
+            }
+            Item::Stale(line)=>crate::stale::bar("bot-stale",&line,false,cx.listener(|this,_,_,cx|this.act(Act::TryAgain,cx)),cx),
+            Item::Prose{memory,text}=>self.prose(memory,text,cx),
+            Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
+            Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
+            Item::Expand(id,label)=>ListRow::new(SharedString::from(format!("more-{id}")),label)
+                .selector(format!("more-{id}")).in_card(false,true).tab_stop().opens(cx.listener(move|this,_,_,cx|{
+                    this.overview.expanded.push(id.clone());
+                    this.rebuild(cx);
+                })).into_any_element(),
             Item::Head(bot) => self.head(&bot, cx),
             Item::ElsewhereHead { key, name, look, line, editable } => {
                 let moving = self.move_status(&key, cx);
@@ -107,6 +122,18 @@ impl BotsView {
                 .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx)))
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
+            Item::Note { key, words, .. } if key == "work-none" => Empty::new("work-none", words)
+                .action(Button::new("open-first-chat", "Open Chat").icon(IconName::Message)
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Act::Chat, cx))))
+                .into_any_element(),
+            Item::Note { key, words, .. } if key == "queue-empty" => Empty::new("queue-empty", words)
+                .action(Button::new("bot-add-item", "Add Item…").icon(IconName::Plus).disabled(self.read_only())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(bot) = this.bot() {
+                            cx.emit(super::BotsEvent::AddItem(bot.id.clone()));
+                        }
+                    })))
+                .into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
@@ -114,15 +141,6 @@ impl BotsView {
         };
         // Each item in a column as wide as a page's cards, in the middle.
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
-    }
-
-    fn head(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .debug_selector(|| "bot-head".into())
-            .pt(space::S8)
-            .child(self.profile_fields(self.avatar(&bot.id, Some(&bot.look), true, true, cx), true, cx))
-            .children(self.move_status(&bot.id, cx).map(|status| div().pt(space::S2).child(status)))
-            .into_any_element()
     }
 
     fn move_status(&self, bot: &str, cx: &App) -> Option<AnyElement> {
@@ -177,8 +195,8 @@ impl BotsView {
                 .child(div().flex_none().when(has_job, |d| d.pt(name_input_top())).child(avatar))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(PROFILE_FIELD_GAP)
                     .child(field("Name", "bot-name-field", &self.name, None))
-                    .when(has_job, |d| d.child(field("Job", "bot-job-line", &self.line, None)))))
-            .when(has_job, |d| d.child(field("Instructions", "bot-job-details", &self.details, Some(2))))
+                    .when(has_job, |d| d.child(field("Description", "bot-job-line", &self.line, None)))))
+            .when(has_job, |d| d.child(field("Job", "bot-job-details", &self.details, Some(2))))
             .when(!errors.is_empty() && self.sheet().is_none(), |d| {
                 d.child(div().debug_selector(|| "bot-edit-error".into())
                     .flex().flex_col()
@@ -373,7 +391,7 @@ impl BotsView {
     /// first choice, the box's, says), the model and effort it's made with.
     pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, new: Option<(String, String)>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let client = self.client().clone();
+        let client = self.owner_client();
         let view = this.clone();
         let for_form = new.is_some();
         let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
@@ -768,5 +786,6 @@ impl Render for BotsView {
             .child(page)
             .children(problem)
             .children(sheet)
+            .children(self.memory_sheet(cx))
     }
 }

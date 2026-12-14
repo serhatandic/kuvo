@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod bot_words;
+pub mod bot_page;
 pub mod browser;
 mod check;
 pub mod display_words;

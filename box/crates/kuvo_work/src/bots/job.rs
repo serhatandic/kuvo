@@ -146,8 +146,11 @@ pub(super) fn job_checked(here: &BotHere) -> io::Result<Job> {
     if let Some(kept) = read_job(&here.folder)? {
         return Ok(kept);
     }
-    let memory = kuvo_store::files::read(&here.folder.join("MEMORY.md"))?
-        .map(String::from_utf8).transpose().map_err(io::Error::other)?.unwrap_or_default();
+    let memory = match here.memory(u64::MAX) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
     Ok(match job_in_memory(&memory) {
         Some(memory) => Job {
             details: details_beyond(&memory.line, &memory.section),

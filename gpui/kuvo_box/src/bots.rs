@@ -722,3 +722,48 @@ mod tests {
         assert_eq!(work.sessions.iter().map(|session| session.state).collect::<Vec<_>>(), vec![WorkState::Asking, WorkState::Other]);
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct BotPage {
+    pub bot: Bot,
+    pub sections: Vec<PageSection>,
+    pub status: Option<String>,
+    pub old_status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PageSection {
+    pub id: String,
+    pub title: String,
+    pub note: Option<String>,
+    pub empty: Option<String>,
+    pub more: Option<String>,
+    pub rows: Vec<PageRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PageRow {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub meta: String,
+    pub old: Option<String>,
+    pub label: Option<String>,
+    pub action: Option<String>,
+}
+
+impl BoxClient {
+    pub fn bot_page(&self, id: &str) -> Result<BotPage> {
+        let page: BotPage = self.get(&format!("kuvo/bots/{}/page", crate::paths::segment(id)))?;
+        if page.bot.id != id {
+            return Err(Error::BadAnswer("The computer answered for another bot.".into()));
+        }
+        Ok(page)
+    }
+
+    pub fn bot_source(&self, bot: &str, id: &str, add: bool) -> Result<()> {
+        self.done(&Request::post(format!("kuvo/bots/{}/sources", crate::paths::segment(bot)), json!({"id":id,"add":add})))
+    }
+}

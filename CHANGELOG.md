@@ -34,6 +34,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - You can save a Vault item only on this computer while another computer is waiting for an update. Kuvo Code names the computer when shared changes have to wait.
 
 - You can fill out an integration’s form or open its sign-in link right in the conversation. Kuvo masks passwords as you type and leaves those answers out of saved replies and backups.
+- Open a bot’s page to see its work, job, memory and settings, and choose which other bots can give it work.
+- If a bot’s computer goes offline while you edit, Kuvo warns you and keeps your draft in Settings, even after you restart the app.
+- Group tasks wait for you to start them if Kuvo can’t confirm that every bot takes work from the lead.
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.

@@ -97,18 +97,6 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
             .tooltip("Bot Settings")
             .on_click(cx.listener(|this, _, window, cx| this.close_bot_chat(window, cx)))
     });
-    let bot_page = if workspace.area() == Area::Bots && workspace.bot_chat().is_none() {
-        workspace.area_view(Area::Bots)
-            .and_then(|area| area.read(cx).page())
-            .filter(|page| page.read(cx).bot().is_some())
-            .cloned()
-    } else {
-        None
-    };
-    let open_bot_chat = bot_page.map(|page| {
-        Button::icon_only("bot-chat", IconName::Message, "Open bot chat").ghost().tooltip("Open bot chat")
-            .on_click(move |_, _, cx| page.update(cx, |page, cx| page.act(crate::bots::Act::Chat, cx)))
-    });
     crate::chrome::mover(div().id("title-bar"))
         .flex()
         .flex_none()
@@ -166,7 +154,6 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
                 .children(bot_settings.map(buttons))
                 .child(notifications_bell(workspace, cx))
                 .children(in_sessions.then(|| workspace.conversation()).flatten().cloned().or(bot_chat).map(|view| buttons(view.read(cx).bars().clone())))
-                .children(open_bot_chat.map(buttons))
                 .children(panel_button.map(buttons)),
         )
         .children(crate::chrome::window_buttons(HEIGHT))

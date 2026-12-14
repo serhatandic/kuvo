@@ -143,6 +143,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;
             }
+            "GET kuvo/bots/:id/page" => {
+                add(answer, &["bot"], "modelWords", r#""string""#)?;
+            }
             "GET kuvo/bots" | "GET kuvo/bots/events" => {
                 for rows in ["bots", "elsewhere"] {
                     time(answer, &[rows, "*"], "wakesWords", "wakesShort")?;

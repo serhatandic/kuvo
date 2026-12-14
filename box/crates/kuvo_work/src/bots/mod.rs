@@ -42,7 +42,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.page", "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";

@@ -4299,7 +4299,11 @@ impl StandIn {
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
         let State { bots, marketplace, .. } = &mut *state;
-        if let Some((status, value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+        if let Some((status, mut value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+            if route.ends_with("/page") && status==200
+                && let Some(schedule)=value["bot"]["session"].as_str().and_then(|s|state.wakes.get(s)) {
+                value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
+            }
             state.sync_bots();
             if let Some((session, text)) = state.bots.started_job.take() {
                 state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));

@@ -92,7 +92,38 @@ pub trait GroupAnswers: Send + Sync {
     fn answered(&self, answer: GroupAnswer);
 }
 
+// A group discussion can propose a split. Only a dispatched task can
+// delegate. Keep informational letters from becoming work via another tool.
+fn restricts_work(row: &Value) -> bool {
+    let marks = &row["metadata"]["kuvo"];
+    row["type"] == "user" && (marks["informationOnly"] == true
+        || (group_of_row(row).is_some() && marks["groupWork"] != true))
+}
+
 impl Engine {
+    /// Check all prompts in the bot's active turn, including a message that
+    /// arrived during the turn. If we cannot check it, do not delegate.
+    pub async fn bot_can_delegate(&self, session: &str) -> bool {
+        let Some(source) = self.agent_source() else { return false };
+        let Ok(mut rows) = source.recent(session, READ).await else { return false };
+        loop {
+            for row in &rows {
+                if row["type"] == "idle" {
+                    return true;
+                }
+                if restricts_work(row) {
+                    return false;
+                }
+            }
+            if rows.len() < READ as usize {
+                return true;
+            }
+            let Some(before) = rows.last().and_then(|row| row["id"].as_str()) else { return false };
+            let Ok(Some(earlier)) = source.before(session, before, READ).await else { return false };
+            rows = earlier;
+        }
+    }
+
     /// Tells `answers` of each group chat's ask answered here, from now on.
     pub fn attach_group_answers(&self, answers: std::sync::Arc<dyn GroupAnswers>) {
         let _ = self.group_answers.set(answers);
@@ -130,6 +161,28 @@ pub(crate) async fn read_from(source: &dyn crate::AgentSessionSource, session: &
 mod tests {
     use super::of_turn;
     use serde_json::json;
+
+    #[test]
+    fn bot_page_only_authorized_work_can_be_handed_on() {
+        let discussion = json!({"type":"user","metadata":{"kuvo":{"news":[{"group":"grp_team"}]}}});
+        assert!(super::restricts_work(&discussion));
+        let work = json!({"type":"user","metadata":{"kuvo":{"groupCard":"grp_team","groupWork":true}}});
+        assert!(!super::restricts_work(&work));
+        let to = json!({"metadata":{"kuvo":{"startedBy":"ses_parent"}}});
+        for waiting in [false, true] {
+            for (id, chief, listed, restricted) in [
+                ("ses_parent", false, false, false),
+                ("ses_lead", false, true, false),
+                ("ses_chief", true, false, false),
+                ("ses_other", false, false, true),
+            ] {
+                let letter = crate::LetterText::from_agent("Lead", id, "Approved work source", &to, chief, Some(listed), waiting);
+                let row = json!({"type":"user","metadata":letter.metadata});
+                assert_eq!(row["metadata"]["kuvo"]["parts"]["mail"]["session"], id);
+                assert_eq!(super::restricts_work(&row), restricted);
+            }
+        }
+    }
 
     #[test]
     fn a_turn_is_its_group_s_only_when_that_group_s_message_began_it() {
