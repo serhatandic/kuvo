@@ -62,6 +62,34 @@ fn act_id(waiting: &str) -> String {
     format!("wqa_{}", waiting.trim_start_matches("wqm_"))
 }
 
+/// Only internal dispatch can supply this identity. Keep it with the changed
+/// item, since the transport receipt may expire or be lost after the save.
+#[derive(Clone)]
+pub(super) struct RouteWrite(String);
+
+impl RouteWrite {
+    fn new(sender: &str, id: &str) -> Self {
+        Self(key(json!(["forwarded-route", sender, id])))
+    }
+
+    pub(super) fn replay(write: Option<&Self>, store: &Store, item: &Item) -> Result<bool, Refusal> {
+        if let Some(write) = write
+            && item.saved.get("routeWrites").is_some_and(|writes| writes[&write.0] == true)
+        {
+            storage::seal_item(&store.root.join("queues"), &item.owner, &item.id).map_err(storage_refusal)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn record(&self, row: &mut Value) -> Result<(), Refusal> {
+        if !row["routeWrites"].is_null() && !row["routeWrites"].is_object() {
+            return Err(internal("Invalid Work Queue write receipts"));
+        }
+        row["routeWrites"][&self.0] = true.into();
+        Ok(())
+    }
+}
 
 impl Writer {
     /// What a waiting write shows of the fields it sets, as the main would take them (a status,
@@ -426,7 +454,7 @@ impl Writer {
                 }
             }
         }
-        let Some(shown) = shown else {
+        let Some(mut shown) = shown else {
             let message = if main_answered {
                 format!("{name} isn't ready to take Work Queue writes yet. Try again in a moment.")
             } else {
@@ -434,6 +462,16 @@ impl Writer {
             };
             return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"computer":computer})));
         };
+        // Tool calls with an explicit operation already carry it in the act.
+        // App creates use their deterministic item ID and creation receipt.
+        if let Some(here) = self.peers.view().roster.here {
+            let sender = kuvo_wire::keys::encode(&here);
+            shown.operation = match kind {
+                Kind::Tool if !act["operation"].is_string() => Some(key(json!(["forwarded-tool", sender, act_id(&id)]))),
+                Kind::Route if !shown.create => Some(RouteWrite::new(&sender, &act_id(&id)).0),
+                _ => None,
+            };
+        }
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
         let waits = if after_move {
             format!("This item is on its way to {name} with this computer's other items, so this waits and is made there once it arrives.")
@@ -512,7 +550,7 @@ impl Writer {
             self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());
         }
         match act.item.as_str() {
-            "route" => self.member_route(body).await,
+            "route" => self.member_route(body, RouteWrite::new(sender, &act.id)).await,
             "tool" => self.member_tool(body, operation).await,
             "link" => {
                 let (Some(session), true) = (body["session"].as_str().filter(|id| store::session_id(id)), body["task"].is_string()) else {
@@ -527,7 +565,7 @@ impl Writer {
         }
     }
 
-    async fn member_route(&self, body: Value) -> Reply {
+    async fn member_route(&self, body: Value, write: RouteWrite) -> Reply {
         use http_body_util::BodyExt;
         let refused = |message: &str| Reply { status: 400, value: json!({"message":message}) };
         let Some(method) = body["method"].as_str().and_then(|method| http::Method::from_bytes(method.as_bytes()).ok()) else {
@@ -560,7 +598,9 @@ impl Writer {
             body: serde_json::to_vec(&body["body"]).unwrap_or_default().into(),
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: true }),
         };
-        let reply = dispatcher.dispatch(request, Default::default()).await;
+        let mut extensions = http::Extensions::new();
+        extensions.insert(write);
+        let reply = dispatcher.dispatch_scoped(request, Default::default(), extensions).await;
         let status = reply.status.as_u16();
         let value = match reply.body.collect().await {
             Ok(bytes) => serde_json::from_slice(&bytes.to_bytes()).unwrap_or(json!({})),
@@ -669,10 +709,16 @@ impl Writer {
                     }
                 }
                 None => match kind {
-                    Kind::Route => self.member_route(entry.act.clone()).await,
+                    Kind::Route => {
+                        let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
+                        let write = entry.shown.operation.clone().map(RouteWrite)
+                            .unwrap_or_else(|| RouteWrite::new(&here, &act_id(&entry.id)));
+                        self.member_route(entry.act.clone(), write).await
+                    }
                     Kind::Tool => {
                         let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key));
-                        let operation = key(json!(["forwarded-tool", here, act_id(&entry.id)]));
+                        let operation = entry.shown.operation.clone()
+                            .unwrap_or_else(|| key(json!(["forwarded-tool", here, act_id(&entry.id)])));
                         let reply = self.member_tool(entry.act.clone(), operation).await;
                         self.copies.confirm().await;
                         reply

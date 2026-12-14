@@ -42,6 +42,9 @@ pub struct Shown {
     pub owner: Option<String>,
     #[serde(default)]
     pub fields: Fields,
+    /// The operation to look for in a copy that arrives before the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     /// A note it adds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -114,10 +117,34 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
 /// The waiting changes shown on the items they change, and the items they make, each marked as
 /// waiting for the main (`waitingFor`).
 pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
+    let mut pending = std::collections::HashSet::new();
     for entry in entries(store)? {
         let shown = &entry.shown;
-        let stamp = json!({"at":entry.at,"by":shown.by.clone()});
         let index = items.iter().position(|item| item.id == shown.item);
+        // A copy can beat the acknowledgement. Never add a provisional note or
+        // item again, or cover a newer edit with an already accepted change.
+        if entry.act.get("name").is_some() {
+            // The main gives a new item its final ID, so find it by operation.
+            if let Some(op) = entry.act["operation"].as_str().or(shown.operation.as_deref()) {
+                let accepted = |item: &Item| item.saved.get("toolReplies").is_some_and(|replies| replies.get(op).is_some());
+                let applied = if shown.create {
+                    items.iter().any(accepted)
+                } else {
+                    index.is_some_and(|i| accepted(&items[i]))
+                };
+                if applied || !pending.insert(op.to_owned()) {
+                    continue;
+                }
+            }
+        } else if let Some(index) = index {
+            let saved = &items[index].saved;
+            if shown.create && saved.contains_key("creationReceipt")
+                || shown.operation.as_ref().is_some_and(|op| saved.get("routeWrites").is_some_and(|writes| writes[op] == true))
+            {
+                continue;
+            }
+        }
+        let stamp = json!({"at":entry.at,"by":shown.by.clone()});
         let (mut row, owner, on_main) = match index {
             Some(index) => (
                 Value::Object((*items[index].saved).clone()),
@@ -171,6 +198,40 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_arriving_before_the_answer_only_shows_each_note_once() {
+        use crate::queue::copies::files::{self, Row};
+
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
+        let by = json!({"session":"ses_agent","name":"Agent"});
+        for (at, operation) in [(1, "first"), (2, "second")] {
+            stage(&store, &Waiting {
+                id: new_id(at).unwrap(), at, main: "Studio".into(), session: Some("ses_agent".into()),
+                act: json!({"name":"queue_update","operation":operation,"args":{"item":id,"note":"Same"}}),
+                shown: Shown { item: id.into(), by: by.clone(), note: Some("Same".into()), ..Shown::default() },
+            }).unwrap();
+        }
+        // Identical notes from separate calls both count. Only the first is in the copy.
+        let mut item = json!({"id":id,"status":"todo","title":"Task",
+            "notes":[{"at":3,"by":by,"text":"Same","id":"one"}],"toolReplies":{"first":{}}});
+        let copy = |item| files::apply(&store, vec![Row { owner: "usr_you".into(), item }], &[]).unwrap();
+        copy(item.clone());
+        let shown = store.items().unwrap();
+        assert_eq!(shown[0].notes.len(), 2);
+        assert_eq!(shown[0].notes[0]["id"], "one");
+        assert!(shown[0].waiting);
+
+        item["notes"].as_array_mut().unwrap().push(json!({"at":4,"by":by,"text":"Same","id":"two"}));
+        item["toolReplies"]["second"] = json!({});
+        copy(item);
+        let shown = store.items().unwrap();
+        assert_eq!(shown[0].notes.iter().map(|note| note["id"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two"]);
+        assert!(!shown[0].waiting);
+        assert_eq!(entries(&store).unwrap().len(), 2);
+    }
 
     #[test]
     fn a_waiting_change_shows_on_its_item_and_a_waiting_item_shows_without_a_number() {

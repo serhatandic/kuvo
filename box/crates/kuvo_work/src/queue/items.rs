@@ -5,6 +5,7 @@ mod edit;
 mod fences;
 mod importing;
 mod main_writes;
+use main_writes::RouteWrite;
 pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
@@ -228,7 +229,7 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Delete).await?;
+            let answer = here.change(name, Removal::Delete, call.extension::<RouteWrite>().cloned()).await?;
             here.copies.confirm().await;
             typed(answer)
         }
@@ -245,7 +246,7 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Restore).await?;
+            let answer = here.change(name, Removal::Restore, call.extension::<RouteWrite>().cloned()).await?;
             here.copies.confirm().await;
             typed(answer)
         }
@@ -1076,8 +1077,8 @@ impl Writer {
         Ok(item)
     }
 
-    async fn change(&self, name: String, removal: Removal) -> Result<Value, Refusal> {
-        self.change_as(name, removal, json!({"user":true}), None)
+    async fn change(&self, name: String, removal: Removal, write: Option<RouteWrite>) -> Result<Value, Refusal> {
+        self.change_as(name, removal, json!({"user":true}), None, write)
             .await
     }
 
@@ -1087,6 +1088,7 @@ impl Writer {
         removal: Removal,
         who: Value,
         operation: Option<String>,
+        write: Option<RouteWrite>,
     ) -> Result<Value, Refusal> {
         let guard = self.lock().await?;
         let writer = self.clone();
@@ -1108,6 +1110,10 @@ impl Writer {
                 ));
             };
             writer.admit(&item.owner)?;
+            if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
+                compaction.finish(&writer, now)?;
+                return Ok(view::mutation(item, &Assignees::read(&writer.store)));
+            }
             let mut file = writer.read_owner(&item.owner, now)?;
             let saved = file
                 .items
@@ -1166,6 +1172,9 @@ impl Writer {
                 }
             }
             saved["updated"] = stamp;
+            if let Some(write) = write {
+                write.record(saved)?;
+            }
             writer.observe_known(saved, &item.id);
             let response = Item::read(&item.owner, saved).expect("saved queue item");
             let answer = if agent {

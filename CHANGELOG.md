@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When the main computer catches up, Work Queue notes and items appear once, and a retried change leaves newer edits in place.
+
 - Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
 
 - Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.

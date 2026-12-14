@@ -34,7 +34,7 @@ impl Writer {
                 }
                 writer.summary_refusal(&reference).await?;
                 let local = local_work_queue_app(&call.request.caller);
-                let answer = writer.edit(reference, fields, local).await?;
+                let answer = writer.edit(reference, fields, local, call.extension::<RouteWrite>().cloned()).await?;
                 writer.copies.confirm().await;
                 typed(answer)
             }
@@ -46,6 +46,7 @@ impl Writer {
         reference: String,
         fields: Value,
         local: bool,
+        write: Option<RouteWrite>,
     ) -> Result<Value, Refusal> {
         let (fields, staged) =
             if fields.get("itemRelation").is_some() || fields.get("files").is_none() {
@@ -77,7 +78,9 @@ impl Writer {
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
             let people = Assignees::read(&writer.store);
-            let answer = if let Some(relation) = fields.get("itemRelation") {
+            let answer = if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
+                view::mutation(item, &people)
+            } else if let Some(relation) = fields.get("itemRelation") {
                 writer.relate(&all, item, relation, now, &people, &json!({"user":true}))?
             } else {
                 if item.removed.is_some() {
@@ -98,6 +101,9 @@ impl Writer {
                         who: &json!({"user":true}),
                     },
                     |row| {
+                        if let Some(write) = write {
+                            write.record(row)?;
+                        }
                         writer.observe_known(row, &item.id);
                         Ok(())
                     },
