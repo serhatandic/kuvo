@@ -4469,9 +4469,15 @@ impl StandIn {
             },
             // Once handed off, the conversation's queue answers edits and removals.
             (_, ["kuvo", "sessions", _, "delivery", _, ..]) => answer(404, json!({ "message": "That message isn’t waiting here." })),
-            ("POST", ["kuvo", "projects", "placements", _, "action"]) | ("POST", ["kuvo", "projects", "bring-back"]) => {
+            ("POST", ["kuvo", "projects", "placements", _, "action"]) => {
                 state.project_calls.push(json!({ "route": route, "body": body }));
-                answer(202, json!({}))
+                // (What its box says of it comes as the page's `project` again.)
+                answer(200, json!({ "placement": null }))
+            }
+            ("POST", ["kuvo", "projects", "bring-back"]) => {
+                state.project_calls.push(json!({ "route": route, "body": body }));
+                answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,
+                    "shown": { "tone": "info", "words": "Bringing the changes to This Mac…", "short": "Bringing…", "card": false } } }))
             }
             ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
