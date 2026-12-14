@@ -605,3 +605,39 @@ fn number_high(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
     }
     Ok((high.min(999_999), requested))
 }
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+
+    /// A computer names the holder of its last lease reading as main on its account calls for as
+    /// long as that reading stays fresh (`SetupHandle::lease_holder`, from `Client::fresh_for`).
+    /// A Mac that read the lease as its own and then slept past that reading has no word on who is
+    /// main when it wakes: a sandbox may have taken main and been stopped as main meanwhile. Its
+    /// wall clock moved on while it slept (the test clock stands in for that); its uptime didn't,
+    /// nor did `std::time::Instant`, which on macOS is CLOCK_UPTIME_RAW and stops while asleep.
+    #[tokio::test]
+    async fn a_reading_from_before_a_sleep_names_no_main_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path().to_owned());
+        let client = Client {
+            http: reqwest::Client::new(),
+            clock: Clock { started: Instant::now(), offset_file: Some(files.clone()) },
+            seen: None,
+            observed_here: true,
+            always_on: false,
+        };
+        let now = client.clock.now();
+        let reading = Observation {
+            setup: "setup".into(), holder: "mac".into(), sign: "sign".into(), term: 1, expires: 0,
+            high: 0, number_floor: None, relay_host: false, since: now, valid_after: now,
+            duration: MAX_TIME, roster_digest: None,
+        };
+        let named_until = std::time::Instant::now() + client.fresh_for(&reading).expect("fresh as read");
+
+        // Asleep for three minutes, longer than any reading stays fresh.
+        files.write("run/test-setup-clock.json", &serde_json::json!({"offset": 180_000})).unwrap();
+        assert!(!reading.fresh(&client.clock));
+        assert!(std::time::Instant::now() >= named_until, "the reading from before the sleep still names a main");
+    }
+}
