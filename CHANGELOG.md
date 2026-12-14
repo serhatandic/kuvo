@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
+- The model picker keeps new and renamed OpenCode models up to date, even after OpenCode stops.
 
 - Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.
 
