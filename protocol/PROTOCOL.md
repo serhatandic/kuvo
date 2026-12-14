@@ -471,6 +471,15 @@ is sent; the app writes it to the file its user picked, syncs it, then says
 `DELETE kuvo/account/rentals/:id/export` cancels it. Progress is the row's `sandbox.export`, whatever
 page is open. A file that isn't saved whole is removed by the app: the stream can't resume.
 
+A project put on another computer (`projects.place`) is kept there as a placement. A conversation
+in it carries `project` on its page (`GET kuvo/sessions/:session/open` and its later pages): the
+placement's standing there and the last bring-back of it here, filled in by the box the client is
+connected to. Whenever it changes, the conversation's event stream says
+`{type: "project.updated", data: {sessionID}}` (progress at most twice a second), and the client
+reads the page again. Every action goes to the box the client is connected to, naming the computer:
+`POST kuvo/projects/placements/:id/action`. Its first message waits for the project as for a wake,
+delivered once.
+
 ## Peers
 
 - **Lists.** Each box mails `setupLists` with its own rows only. A receiver takes only a complete,
