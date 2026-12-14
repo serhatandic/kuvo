@@ -62,16 +62,6 @@ pub fn agent_program(home: &Path, env: Environment) -> io::Result<(PathBuf, Envi
     Ok((executable, env))
 }
 
-/// Some old sign-ins were preserved in the protected source instead of
-/// being assigned to an unverifiable native provider.
-pub(crate) fn retained_sign_ins(home: &Path) -> bool {
-    kuvo_store::files::read_json::<Value>(&home.join("data/opencode-native-migration.json"))
-        .ok().flatten().is_some_and(|journal| {
-            journal["complete"] == true && (journal["legacy_auth_retained"] == true || journal["unknown_credentials_retained"] == true ||
-                journal["retained_credentials"].as_object().is_some_and(|rows| !rows.is_empty()))
-        })
-}
-
 /// OpenCode asks the box before the tools Ask First is about, and the box answers by the
 /// conversation's rules, as the engine applies them (a project's own settings can't let them
 /// through unasked). Its other tools keep OpenCode's own defaults, as on the engine.

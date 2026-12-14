@@ -123,8 +123,105 @@ fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl 
         .items_center()
         .gap(space::S1_5)
         .child(help)
+        .children(kuvo_computers(workspace, cx))
         .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, false, cx), rail_menu(None, workspace.rail_areas(), cx)))
         .children(crate::help::menu_popover(&menu))
+}
+
+/// Where the pointer is on the rail's computers-from-Kuvo button and its card, and whether the card
+/// is open (after [`CARD_DELAY`] on the button, kept for [`CARD_GRACE`] once it's on neither).
+#[derive(Default)]
+pub struct KuvoCard {
+    on_button: bool,
+    on_card: bool,
+    open: bool,
+    settle: Option<Task<()>>,
+}
+
+impl Workspace {
+    /// The pointer came onto or left the button (`button`) or the card.
+    fn kuvo_card_hovered(&mut self, button: bool, on: bool, cx: &mut Context<Workspace>) {
+        if button {
+            self.kuvo_card.on_button = on;
+        } else {
+            self.kuvo_card.on_card = on;
+        }
+        let card = &self.kuvo_card;
+        let (wait, open) = match (card.on_button || card.on_card, card.open) {
+            (true, false) => (CARD_DELAY, true),
+            (false, true) => (CARD_GRACE, false),
+            _ => {
+                self.kuvo_card.settle = None;
+                return;
+            }
+        };
+        self.kuvo_card.settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                let card = &mut this.kuvo_card;
+                if (card.on_button || card.on_card) == open {
+                    card.open = open;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens its card at once (shots).
+    pub fn open_kuvo_card(&mut self, cx: &mut Context<Workspace>) {
+        self.kuvo_card.open = true;
+        cx.notify();
+    }
+
+    /// The button pressed: Plans while it offers them, else its card, at once.
+    fn kuvo_card_pressed(&mut self, offer: bool, window: &mut Window, cx: &mut Context<Workspace>) {
+        if offer {
+            self.kuvo_card.open = false;
+            self.show_in_computers("plans", window, cx);
+        } else {
+            self.kuvo_card.open = !self.kuvo_card.open;
+            self.kuvo_card.settle = None;
+            cx.notify();
+        }
+    }
+}
+
+/// The button between Help and Settings offering computers from Kuvo, where the box rents them;
+/// it stays once one's rented. Its card opens on hover.
+fn kuvo_computers(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let rail = crate::plans::promo::rail(workspace.account().read(cx), workspace.computers_read())?;
+    let open = workspace.kuvo_card.open;
+    let offer = matches!(rail, crate::plans::promo::Rail::Offer { .. });
+    let card = open.then(|| {
+        let (plans, page) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let plans: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            plans.update(cx, |workspace, cx| {
+                workspace.kuvo_card.open = false;
+                workspace.show_in_computers("plans", window, cx);
+            })
+            .ok();
+        });
+        let page: Rc<dyn Fn(&str, &mut Window, &mut App)> = Rc::new(move |key, window, cx| {
+            page.update(cx, |workspace, cx| {
+                workspace.kuvo_card.open = false;
+                workspace.show_computer(key, None, window, cx);
+            })
+            .ok();
+        });
+        let drawn = crate::plans::promo::rail_card(&rail, plans, page, cx);
+        // (Its gap to the button is its own padding, so the pointer crosses no gap onto it.)
+        let card = div()
+            .id("rail-kuvo-computers-over")
+            .pl(space::S2)
+            .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(false, *on, cx)))
+            .child(drawn);
+        Popover::new("rail-kuvo-computers-motion", Placement::beside().align_end().flush(), card)
+    });
+    let button = crate::plans::promo::rail_button(BUTTON, open, cx)
+        .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(true, *on, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.kuvo_card_pressed(offer, window, cx)));
+    Some(div().relative().child(button).children(card).into_any_element())
 }
 
 /// The rail's menu, from a right-click on one of its areas: Hide that one, and which show.
@@ -1267,7 +1364,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
 fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> impl IntoElement {
     let account = &shown.ring;
     let framed = if shown.item.strip.is_empty() {
-        ledger_frame(one_card(account, &account.card, now, updating, state, cx), cx)
+        ledger_frame(one_card(&shown.item, account, &account.card, now, updating, state, cx), cx)
     } else {
         ledger_frame(many_card(&shown.item, &shown.members, now, updating, state, cx), cx).flex().flex_col().max_h(state.most)
     };
@@ -1411,7 +1508,7 @@ fn toned_words(words: &[CardWord], now: f64, muted: bool, cx: &App) -> gpui::Div
 /// An account's rest, under its windows: why there's nothing (or not all) to show, what the box
 /// offers to do about it (where `action`: a plan's line already carries it in an agent's card), and
 /// its resets.
-fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, action: bool, cx: &mut Context<Rings>) -> Vec<AnyElement> {
+fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, cx: &mut Context<Rings>) -> Vec<AnyElement> {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
     let note = card.note.clone().map(|note| {
@@ -1419,7 +1516,7 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, act
         div().debug_selector(move || selector).py(space::S1_5).px(LEDGER_PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()
     });
     // (What the box offers to do about it, Sign In, at the right of a row of its own.)
-    let action = card.action.as_ref().filter(|_| action).and_then(|action| action_button(&key, action)).map(|button| ledger_row().justify_end().child(button).into_any_element());
+    let action = card.action.as_ref().and_then(|action| action_button(&key, action)).map(|button| ledger_row().justify_end().child(button).into_any_element());
     let resets = card.resets.as_ref().zip(account.id.clone()).map(|(resets, row)| {
         // (Its question and its row in one place, as tall as the question: asking never changes
         // the card's height.)
@@ -1749,11 +1846,8 @@ fn window_row(account: &Account, line: &CardLine, now: f64, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-/// One of an agent's plans, on one line: its own name, the computers it's signed in on quietly
-/// after it, then the window the box says it shows (`line`), what it offers (Sign In), or why
-/// there's nothing yet. Its tooltip is the box's (`tip`). A click selects it: its details show
-/// under the list. The selected one keeps the selection's fill.
-fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: bool, pin: Option<Pin>, now: f64, cx: &mut Context<Rings>) -> AnyElement {
+/// Pick an account here. Its windows, status and actions belong below the list.
+fn account_row(account: &Account, card: &Card, selected: bool, pin: Option<Pin>, now: f64, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
     let row = account.id.clone().unwrap_or_default();
@@ -1768,19 +1862,9 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: boo
         .flex()
         .items_center()
         .gap(space::S2)
-        .child(div().flex_none().text_color(if card.stale { c.text_muted } else { c.text }).child(card.name.clone()))
+        .child(div().min_w_0().truncate().text_color(if card.stale { c.text_muted } else { c.text }).child(card.name.clone()))
         .when(!computers.is_empty(), |d| d.child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(computers)));
-    let action = card.action.as_ref().and_then(|action| action_button(&key, action));
-    let shown = line.and_then(|line| card.lines.iter().find(|each| each.window == line)).filter(|_| action.is_none());
-    let columns: Vec<AnyElement> = shown.map(|line| window_columns(account, line, &prefix, now, cx)).unwrap_or_default();
-    // (Nothing to count yet, or not now: the box's words for why, in the numbers' place; selected,
-    // its details say them in full.)
-    let note = card.note.clone().or_else(|| freshness(card, now).map(|words| words.header.clone()))
-        .filter(|_| !selected && shown.is_none() && action.is_none());
     let tip: Option<String> = (!card.tip.is_empty()).then(|| card.tip.iter().map(|word| written(word, now)).collect());
-    let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
-    let note_selector = format!("{prefix}-note");
-    let note = note.map(|note| div().debug_selector(move || note_selector).w(numbers_width()).flex_none().truncate().text_right().text_color(c.text_faint).child(note));
     let group = SharedString::from(format!("ledger-line-{row}"));
     let pointed = pin.as_ref().is_some_and(|pin| pin.pointed) && !selected;
     let pin = pin.map(|pin| pin_slot(pin, &key, group.clone(), cx));
@@ -1789,9 +1873,6 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: boo
         .group(group)
         .debug_selector(move || selector)
         .child(name)
-        .children(columns)
-        .children(note)
-        .children(action)
         .children(pin)
         .when_some(tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
         .on_click(cx.listener(move |this, _, _, cx| this.select_account(row.clone(), cx)))
@@ -1874,7 +1955,7 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
         .gap(space::S1)
         .text_ui(TypeSize::Caption)
         .whitespace_nowrap()
-        .child(div().flex_none().medium().text_color(c.text_muted).child(card.name.clone()))
+        .child(div().min_w_0().truncate().medium().text_color(c.text_muted).child(card.name.clone()))
         .when(!computers.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {computers}"))));
     let foot: Vec<AnyElement> = card
         .insights
@@ -1897,7 +1978,7 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
                 .children(window_rows(account, &card.lines, now, cx))
                 .children(foot),
         )
-        .children(account_rest(account, card, now, state, false, cx))
+        .children(account_rest(account, card, now, state, cx))
         .into_any_element()
 }
 
@@ -1935,7 +2016,7 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
 
 /// One account's card: its name, then its windows, open; its note and resets under them, and the
 /// foot naming what needs you.
-fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
+fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let rows = window_rows(account, &card.lines, now, cx);
     let status = freshness(card, now);
     let old = if status.is_none() { bare_time(card, now) } else { None };
@@ -1947,11 +2028,15 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
             first_written(&card.updated, now)
         }
     });
-    let rest = account_rest(account, card, now, state, true, cx);
+    let rest = account_rest(account, card, now, state, cx);
+    let choice = (!item.pin_options.is_empty()).then(|| {
+        account_row(account, card, true, Some(pin_of(item, account, card, state)), now, cx)
+    });
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&account.service, card.title.clone(), old, updated, None, state.refreshing, cx))
+        .child(ledger_head(&account.service, card.title.clone(), old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .children(choice)
         .children(rows)
         .children(rest)
         .children(ledger_foot(&card.insights, &[(account, card)], now, cx))
@@ -1967,23 +2052,20 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
 /// and reset controls in view.
 fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let service = members.first().map(|member| member.service.clone()).unwrap_or_default();
-    // (Each with the window its line shows, as the box says: `strip[].line`.)
-    let marked: Vec<(&Account, &Card, Option<&str>)> = item
-        .strip
-        .iter()
-        .filter_map(|mark| members.iter().find(|member| member.id.as_deref() == Some(mark.row.as_str())).map(|account| (account, mark.line.as_deref())))
-        .map(|(account, line)| (account, &account.card, line))
+    let marked: Vec<(&Account, &Card)> = item.strip.iter()
+        .filter_map(|mark| members.iter().find(|member| member.id.as_deref() == Some(mark.row.as_str())))
+        .map(|account| (account, &account.card))
         .collect();
-    let at = |row: &str| marked.iter().position(|(account, _, _)| account.id.as_deref() == Some(row));
+    let at = |row: &str| marked.iter().position(|(account, _)| account.id.as_deref() == Some(row));
     let selected = state.selected.as_deref().and_then(at).or_else(|| at(&item.ring)).unwrap_or(0);
     // (Where any can be pinned to the ring, each line keeps room for its pin, so they line up.)
     let pins = !item.pin_options.is_empty();
     let rows: Vec<AnyElement> = marked
         .iter()
         .enumerate()
-        .map(|(ix, (account, card, line))| {
+        .map(|(ix, (account, card))| {
             let pin = pins.then(|| pin_of(item, account, card, state));
-            account_row(account, card, *line, ix == selected, pin, now, cx)
+            account_row(account, card, ix == selected, pin, now, cx)
         })
         .collect();
     // (Just opened: from the list's top, the selected one in view, in the height the list has in
@@ -1992,11 +2074,11 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         let (plans, foot) = (state.plans.clone(), sized(ROW_HEIGHT) * (selected + 1) as f32);
         canvas(move |bounds, _, _| plans.set_offset(gpui::point(px(0.), -(foot - bounds.size.height).max(px(0.)))), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
     });
-    let details: Vec<AnyElement> = marked.iter().map(|(account, card, _)| plan_details(account, card, now, state, cx)).collect();
+    let details: Vec<AnyElement> = marked.iter().map(|(account, card)| plan_details(account, card, now, state, cx)).collect();
     let scroll = format!("ledger-rows-{}", item.key);
-    let updated = marked.get(selected).and_then(|(_, card, _)| freshness(card, now))
+    let updated = marked.get(selected).and_then(|(_, card)| freshness(card, now))
         .map(|words| words.header.clone()).or_else(|| {
-            if marked.iter().any(|(account, card, _)| card.lines.iter().any(|line| line_stale(account, line, now))) {
+            if marked.iter().any(|(account, card)| card.lines.iter().any(|line| line_stale(account, line, now))) {
                 None
             } else {
                 first_written(&item.updated, now)

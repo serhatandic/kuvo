@@ -100,8 +100,12 @@ Neither includes IDs, addresses or other details.
   minutes counted only while the window is in front and the pointer isn't over it) send `noted`,
   leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An install that never set `noted` is due too. A development build of the app shows no note
   and sends no events.
-- **The app's two events** go through its own box: `update_now_shown` when the update card shows
-  Update Now, and `notification_acted` when a notification is clicked, its `kind` the word the box
+- **The app's events** go through its own box. For launches with the Sessions sidebar visible,
+  `app_started` measures from entry to `main` to the first workspace frame after startup and
+  onboarding, and to the first frame showing the Sessions list (including a confirmed empty list).
+  Both times can be equal. Hiding the list before it loads cancels the sample.
+  The app sends `update_now_shown` when the update card shows Update Now, and
+  `notification_acted` when a notification is clicked, its `kind` the word the box
   put in the notice (`data.analyticsKind`, from `classify::notification`), left out where none.
 - **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
   agent's letter, a start another computer's agent asked for, a turn taken up again): the

@@ -328,7 +328,7 @@ impl Work {
         said(parts.join("\n\n"))
     }
 
-    /// The agent `wanted` names (its name, with "&" or not, or its address), and where it is; or
+    /// The agent `wanted` names (its name, with "@" or not, or its address), and where it is; or
     /// why it can't be written to (`reading`: read).
     async fn find_agent(
         &self,
@@ -339,7 +339,7 @@ impl Work {
         reading: bool,
     ) -> Result<(Agent, Place), Said> {
         let mut name = wanted.trim();
-        if name.starts_with('&') && !agents.iter().any(|agent| agent.name == name) {
+        if name.starts_with('@') && !agents.iter().any(|agent| agent.name == name) {
             name = &name[1..];
         }
         let address = session_id(name);
@@ -526,6 +526,42 @@ impl Work {
         Ok(id)
     }
 
+    /// A message can arrive before the receiving computer checks the account.
+    /// A refusal is saved before the prompt leaves the inbox. Read only the
+    /// immediate end after that exact prompt, never a later turn's failure.
+    pub(in crate::work) async fn report_letter_refusal(&self, session: &Value, event: &Value) {
+        let Some(sender) = event["message"]["metadata"]["kuvo"]["parts"]["mail"]["session"]
+            .as_str().filter(|id| session_id(id)) else { return };
+        let (Some(to), Some(prompt)) = (session["id"].as_str(), event["inboxID"].as_str()) else { return };
+        let Some(engine) = self.list.engine().agent_move() else { return };
+        let Ok(rows) = engine.messages_after(to, prompt, 1).await else { return };
+        let Some(end) = rows.first() else { return };
+        if end["type"] != "idle" || end["outcome"] != "failed"
+            || !matches!(end["error"]["type"].as_str(), Some("signin" | "folder" | "removed"))
+        {
+            return;
+        }
+        let Some(reason) = end["error"]["message"].as_str() else { return };
+        let view = self.peers.view();
+        let peer = match engine.lookup(sender).await {
+            Ok(Some(_)) => view.roster.here,
+            Ok(None) => self.box_of(sender, &view).map(|member| member.key),
+            Err(_) => return,
+        };
+        let Some(peer) = peer else { return };
+        let name = session["title"].as_str().unwrap_or(to);
+        let line = format!("{name} received your message but couldn’t start. {reason}");
+        let mut result = SendResult::failed(name);
+        result.words = line.clone();
+        if let Err(error) = self.leave_letter(json!({
+            "to":sender, "peer":kuvo_wire::keys::encode(&peer), "wait":false,
+            "text":format!("[Session failed] {line} (address {to})"),
+            "note":{"from":"Kuvo","line":line,"words":line,"delivery":"queue","sendResult":result}
+        })) {
+            eprintln!("Could not report the failed start in {to} to {sender}: {error}");
+        }
+    }
+
     /// send_message: a message from `caller` to the agent `args.to` names, wherever it runs. One
     /// cut short (`operation`) goes again under the id it had, so it's never there twice.
     pub(super) async fn send_message_tool(
@@ -608,6 +644,7 @@ impl Work {
         let not_sent = |why: String| {
             self.message_back(key, counted);
             Ok(Said {
+                wake: Default::default(),
                 send_result: Some(SendResult::not_sent(&target.name, "It couldn't be sent.")),
                 ..refused(why)
             })
@@ -626,9 +663,14 @@ impl Work {
                         && setup.is_some()
                         && bot.field("primarySetup") == setup.as_deref()
                 });
-                let hint = kuvo_engine::letter_hint(from, &data, chief, false);
-                let letter = format!("[Message from {sender} · {from}] ({hint})\n\n{words}");
-                let parts = kuvo_engine::parts_metadata(&letter);
+                let listed = target.bot && caller.and_then(|c| c.bot.as_ref()).is_some_and(|sender| {
+                    self.bot_of_conversation(&target.session).is_some_and(|recipient| {
+                        kuvo_engine::work_source(&self.bots, &recipient.id, &target.session, &sender.id)
+                    })
+                });
+                let immediate = LetterText::from_agent(
+                    &sender, from, words, &data, chief, target.bot.then_some(listed), false,
+                );
                 let id = match got["message"].as_str().filter(|_| again) {
                     Some(id) => Some(id.to_owned()),
                     None => self.list.engine().letter_id().ok(),
@@ -644,10 +686,7 @@ impl Work {
                 }
                 let prompt = LetterPrompt {
                     id: id.clone(),
-                    immediate: LetterText {
-                        text: letter,
-                        metadata: Some(parts),
-                    },
+                    immediate,
                     when_queued: None,
                     from: sender.clone(),
                     words: words.to_owned(),
@@ -696,12 +735,14 @@ impl Work {
                             self.note_sent(&caller.session, &target.session, words);
                         }
                         return Ok(Said {
+                            wake: Default::default(),
                             send_result: Some(SendResult::pending(&target.name)),
                             ..said(format!("Saved the message to {}, but its delivery couldn't be confirmed. Don't send it again.", target.name))
                         });
                     }
                     Err(LetterDeliveryError::Uncertain(_)) => {
                         return Ok(Said {
+                            wake: Default::default(),
                             send_result: Some(SendResult::pending(&target.name)),
                             ..said(format!("Delivery to {} couldn't be confirmed. It may have reached its conversation; check before trying again.", target.name))
                         });
@@ -712,22 +753,42 @@ impl Work {
                     data["id"] = json!(target.session);
                     self.note_told(&caller.session, &data);
                 }
-                delivery = match &went {
+                delivery = match &went.delivery {
                     LetterDelivery::Steered => Some("steered"),
                     LetterDelivery::Started => Some("started a turn"),
-                    LetterDelivery::Queued(_) if timing != LetterTiming::Now => Some("queued"),
+                    LetterDelivery::Queued(_) => Some("queued"),
                     _ => None,
                 };
-                match went {
-                    LetterDelivery::Accepted
-                    | LetterDelivery::Steered
-                    | LetterDelivery::Started => format!(
+                let now = kuvo_store::now_ms_u64();
+                let tool = went.step.map(|step| {
+                    let what = if step.command { "command" } else { "tool call" };
+                    match step.tool_started {
+                        Some(started) => format!(" Its current {what} has been running for {}.", elapsed_since(now, started)),
+                        None => format!(" It is running a {what}."),
+                    }
+                }).unwrap_or_default();
+                match went.delivery {
+                    LetterDelivery::Steered => format!(
+                        "{} received your message for its next step.{} Its answer, if it writes one, comes to you as a message.",
+                        target.name, tool
+                    ),
+                    LetterDelivery::Accepted | LetterDelivery::Started => format!(
                         "Sent to {}. Its answer, if it writes one, comes to you as a message.",
                         target.name
                     ),
                     LetterDelivery::Queued(reason) => {
                         result = SendResult::on_its_way(&target.name);
-                        named_reason(&reason, &target.name)
+                        if let Some(started) = went.turn_started {
+                            let until = if timing == LetterTiming::Turn {
+                                "the end of its current turn"
+                            } else {
+                                "its next available step or the end of this turn"
+                            };
+                            format!("Your message to {} is waiting for {until}. The turn has been running for {}.{tool}",
+                                target.name, elapsed_since(now, started))
+                        } else {
+                            format!("{}{tool}", named_reason(&reason, &target.name))
+                        }
                     },
                 }
             }
@@ -762,6 +823,7 @@ impl Work {
                         Err(LetterSaveError::Before(_)) => return not_sent(format!("It couldn't be sent to {}.", target.name)),
                         Err(LetterSaveError::Uncertain(_)) => {
                             return Ok(Said {
+                                wake: Default::default(),
                                 send_result: Some(SendResult::pending(&target.name)),
                                 ..said(format!("Delivery to {} couldn't be confirmed. It may be on its way; check before trying again.", target.name))
                             });
@@ -795,6 +857,7 @@ impl Work {
         }
         Ok(Said {
             delivery,
+            wake: Default::default(),
             send_result: Some(result),
             ..said(answer)
         })
@@ -1049,6 +1112,14 @@ fn starter_words(name: &str, data: &Value) -> String {
     format!(
         "Not sent: Kuvo sends {name} your result by itself, once you're done. Report by ending your turn when your work and checks are done, or {ask}."
     )
+}
+
+fn elapsed_since(now: u64, start: u64) -> String {
+    match now.saturating_sub(start) / 60_000 {
+        0 => "less than a minute".into(),
+        1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
 }
 
 /// Why a message waits, naming the conversation it waits in.

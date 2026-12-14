@@ -177,7 +177,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         .map(|n| storage::Tree {
             removal: json!({ "path": format!("{TREES}/kuvo/tree-{n}"), "was": { "uncommitted": false, "ahead": 0 } }),
             bytes: (!measuring).then_some(if n < 9 { 3_810_000_000 / 9 } else { 1_820_000_000 / 5 }),
-            safe: n < 9,
+            safe: Some(n < 9),
         })
         .collect();
     let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
@@ -195,11 +195,17 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         trees: Some(Ok(storage::Trees { trees, ready: true })),
         archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
         logs: 47_000_000,
-        downloads: Some(Ok(storage::Downloads { bytes: 42_000_000, count: 2, revision: "verified".into(), other: Some(12_000_000) })),
+        downloads: Some(Ok(storage::Downloads {
+            bytes: 42_000_000,
+            count: 2,
+            revision: "verified".into(),
+            deleted: None,
+            other: Some(12_000_000),
+        })),
         library_limit: 5 * 1024 * 1024 * 1024,
     });
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
-    let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), updated: json!(1_794_665_520_000_u64), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
+    let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), was: json!({"updated":1_794_665_520_000_u64,"archived":true}), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
     let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
     let archived = archived::page(&groups, Some(&json!({ "title": "Delete 1 archived session?", "message": "Its conversation goes from this Mac, for good.", "label": "Delete" })));
     vec![(described("git"), git), (described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]
@@ -646,6 +652,9 @@ impl Settings {
                     let name = original.split_once(" · ").map_or(original, |(base, _)| base);
                     let label = body["label"].as_str().unwrap_or_default();
                     account["name"] = json!(format!("{name} · {label}"));
+                    if let Some((identity, _)) = account["metadata"]["accountShortName"].as_str().and_then(|s| s.rsplit_once(" · ")) {
+                        account["metadata"]["accountShortName"] = json!(format!("{identity} · {label}"));
+                    }
                     account["metadata"]["accountLabel"] = json!(label);
                     return Some((200, json!({})));
                 }
@@ -701,7 +710,7 @@ impl Settings {
                         // Only what the catalog says of an account: its label, version and update.
                         let said = &account["metadata"];
                         let mut metadata = json!({});
-                        for name in ["accountLabel", "version"] {
+                        for name in ["accountLabel", "accountShortName", "version"] {
                             if said[name].is_string() {
                                 metadata[name] = said[name].clone();
                             }
@@ -1326,8 +1335,10 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from Kuvo Code on {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {
+            let login = listed.first().map(|connection| text(&connection["label"])).unwrap_or_default();
+            let title = kuvo_protocol::settings_pages::accounts::remove_account_title(&name, &text(&account["metadata"]["accountLabel"]), &login);
             actions.push(json!({ "id": "rename", "label": "Rename" }));
-            actions.push(json!({ "id": "remove", "label": "Remove Account", "confirm": { "title": format!("Remove {name}?"), "message": format!("This account is signed out and forgotten on {computer}: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in."), "label": "Remove Account" } }));
+            actions.push(json!({ "id": "remove", "label": "Remove Account", "confirm": { "title": title, "message": format!("This account is signed out and forgotten on {computer}: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in."), "label": "Remove Account" } }));
         }
     } else if said.is_empty() {
         if signs_in {

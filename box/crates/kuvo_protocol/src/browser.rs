@@ -52,3 +52,23 @@ pub fn passkey_card(ask: &Value) -> Option<PermissionCard> {
     }
     serde_json::from_value(card).ok()
 }
+
+pub mod overview {
+    pub const TITLE: &str = "Browser";
+    pub const TABS: &str = "Show tabs";
+    pub const CLOSE: &str = "Close tab";
+    pub const PIN: &str = "Pin tab";
+    pub const UNPIN: &str = "Unpin tab";
+    pub const LOADING: &str = "Loading preview…";
+    pub const FAILED: &str = "Preview unavailable";
+    pub const EMPTY: &str = "Search or enter an address to open a tab.";
+}
+
+pub fn page_label(title: &str, address: &str) -> String {
+    if !title.trim().is_empty() {
+        return title.trim().to_owned();
+    }
+    host_of(address)
+        .map(|host| host.trim_start_matches("http://").trim_start_matches("www.").to_owned())
+        .unwrap_or_else(|| "New tab".into())
+}

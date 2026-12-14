@@ -142,7 +142,7 @@ pub struct FormSheet {
     stale: bool,
     /// What it shows changed while it was open, and it was read again: which fields, and what
     /// became of what was typed in them (a quiet line where the refusals go).
-    reread: Option<String>,
+    reread: Option<(&'static str, String)>,
     /// Each field's value as it was read last (as it opened, or read again): what's been typed
     /// or picked since is what differs from it.
     opened: Map<String, Value>,
@@ -364,11 +364,18 @@ impl FormSheet {
         if vault_edit {
             self.submit_when_checked = false;
         }
-        self.reread = if adds { None } else { changed_words(&changed, &kept, saving || vault_edit, self.touched) };
+        self.reread = if adds {
+            None
+        } else if vault_edit && !saving && changed.is_empty() {
+            Some(("settings-form-reread", "This item changed while you were editing it. Check your changes before saving.".into()))
+        } else {
+            let selector = if saving && changed.is_empty() { "settings-form-not-saved" } else { "settings-form-reread" };
+            changed_words(&changed, &kept, saving, self.touched).map(|words| (selector, words))
+        };
         // (Read again twice in a row and changed again: it's changing as it's read. It says so, and
         // waits for what's typed next, or Save, rather than reading on and on.)
         if self.rereads > 2 {
-            self.reread = Some(KEEPS_CHANGING.into());
+            self.reread = Some(("settings-form-reread", KEEPS_CHANGING.into()));
             return;
         }
         self.send_when_checked = adds && saving && !std::mem::replace(&mut self.resent, true);
@@ -712,7 +719,7 @@ impl FormSheet {
 
     /// The line saying what changed while it was open, after it was read again.
     pub fn reread(&self) -> Option<&str> {
-        self.reread.as_deref()
+        self.reread.as_ref().map(|(_, words)| words.as_str())
     }
 
     /// The section whose page it was opened from.
@@ -1009,7 +1016,7 @@ impl Render for FormSheet {
         // quietly (Save is offered again).
         let line = match (self.refused.clone(), self.reread.clone()) {
             (Some(why), _) => Some(("settings-form-refused", IconName::Warning, c.danger, why)),
-            (None, Some(changed)) => Some(("settings-form-reread", IconName::Info, c.icon, changed)),
+            (None, Some((selector, changed))) => Some((selector, IconName::Info, c.icon, changed)),
             (None, None) => None,
         };
         let refused = line.map(|(selector, icon, tone, words)| {

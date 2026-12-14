@@ -81,7 +81,9 @@ should use the available setup readings and say when a path cannot be confirmed,
 not treat this artifact as a guarantee a button is visible.
 
 `questions.json` gives real how-to questions and independently expected paths,
-including exact platform sets. Generation fails if one of these paths or its
-platform set no longer matches the source; the Rust MCP scenario also checks
-the expected path is retrieved through the agent's tool. Do not derive the
-expected paths from the generated JSON: those fixtures are the drift guard.
+including exact platform sets. Keep one row per path. Put alternate questions in
+`alsoAsk` and give a destination an `id` when a scenario needs to refer to it.
+Generation fails if a path or its platform set no longer matches the source.
+The Rust MCP scenario also checks that the agent's tool returns the expected
+path. Keep expected paths independent of the generated JSON so the fixtures
+can catch drift.

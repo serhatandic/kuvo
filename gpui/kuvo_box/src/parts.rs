@@ -1,6 +1,6 @@
 //! A message's parts (PROTOCOL.md, "A message's parts", `messages.send`): what was written, and what
 //! went with it (the keyword it was sent with, the widget it answers, comments on the changes, files
-//! its note names, agents it names with "&", that it came from a phone, or that another agent wrote
+//! its note names, agents it names with "@", that it came from a phone, or that another agent wrote
 //! it). A client sends them as fields ([`Sending`], `kuvo/sessions/<id>/send`) and the box writes the
 //! text the agent reads; the box keeps them with the message (`metadata.kuvo.parts`), and reads them
 //! from the text of one from before (`kuvo/messages/parts`). A client draws from these, and parses
@@ -66,7 +66,7 @@ pub struct Parts {
     /// Files its note names that it doesn't carry: sent as paths, or left behind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// The agents it names with "&".
+    /// The agents it names with "@".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<Agent>,
     /// Sent from a phone.
@@ -343,7 +343,7 @@ pub enum Delivery {
 }
 
 /// What a client sends: what was written and what goes with it, as fields; the box writes the text
-/// the agent reads. `named`: the sessions picked from the "&" list as it was written.
+/// the agent reads. `named`: the sessions picked from the "@" list as it was written.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Sending {
     #[serde(skip_serializing_if = "Option::is_none")]

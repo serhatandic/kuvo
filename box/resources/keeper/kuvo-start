@@ -499,7 +499,10 @@ start-guard)
   valid_bin "$old" && valid_bin "$selected" && [ "$old" != "$selected" ] || { echo "No Kuvo release is on trial." >&2; exit 0; }
   release=${selected#versions/}; release=${release%/bin}
   version=${release%-*}; digest=${release##*-}
-  deadline=$(($(date +%s) + 120))
+  started_at=$(date +%s) || exit 1
+  deadline=$((started_at + 120))
+  # Use the trial clock for the log, as for the failure record below.
+  echo "$started_at Checking Kuvo $version ($digest)." >&2
   still_selected() {
     [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
       [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
@@ -511,7 +514,7 @@ start-guard)
       if worker_here "$pid" "$K/bin/kuvo-box serve"; then
         if reply=$(rust_command resident-info "$pid" 2>&1 >/dev/null </dev/null) && still_selected; then
           rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/previous"
-          echo "Kuvo confirmed the new release." >&2
+          echo "Kuvo confirmed release $version ($digest)." >&2
           exit 0
         fi
         reason=$(printf '%s' "$reply" | tr '\r\n' '  ' | cut -c 1-500)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Writes THIRD_PARTY_LICENSES.txt from Licenses/ and the release pins.
+# Writes THIRD_PARTY_LICENSES.txt from the source notices and release pins.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -25,14 +25,17 @@ HEADER
     section OpenUsage "(provider icons and usage readers)" https://github.com/robinebers/openusage \
         "Provider icons in gpui/assets/marks, unchanged; provider usage mapping and refresh logic adapted in box/crates/kuvo_services/src/usage and Codex window selection in box/crates/kuvo_agents/src/codex.rs." \
         Licenses/openusage.txt
+    section Lucide "(icons)" https://github.com/lucide-icons/lucide \
+        "Icons converted from lucide-static. See gpui/assets/icons/MAPPING.md for the version and sources." \
+        gpui/assets/icons/LICENSES
     section browser-use 0.4.2 https://github.com/browser-use/browser-use \
         "box/resources/browser/buildDomTree.js, unchanged." \
         Licenses/browser-use.txt
     section "Work Queue Markdown parser" 2.0.3 https://github.com/syntax-tree/mdast-util-from-markdown \
-        "Bundled in kuvo-link.js. Includes micromark and the runtime dependencies listed below." \
+        "Bundled only in the TypeScript bridge pack’s bin/kuvo-link.js. Includes micromark and the runtime dependencies listed below." \
         Licenses/work-queue-markdown.txt
     section "Model Context Protocol OAuth client" 1.32.2 https://github.com/modelcontextprotocol/typescript-sdk \
-        "Bundled in kuvo-link.js with the runtime dependencies listed below." \
+        "Bundled only in the TypeScript bridge pack’s bin/kuvo-link.js with the runtime dependencies listed below." \
         Licenses/marketplace-oauth.txt
     section models.dev "(logos, 2026-11-01)" https://models.dev \
         "Providers' logos in gpui/assets/marks/providers, unchanged. Each logo is its owner's trademark, shown only to name its provider." \
@@ -43,11 +46,14 @@ HEADER
     section option-ext 0.2.0 https://github.com/soc/option-ext \
         "Linked unmodified into the GPUI client through GPUI's font loading (font-kit, dirs). Its source is at the location above and on crates.io (crates.io/crates/option-ext)." \
         Licenses/option-ext.txt
-    section x25519-dalek 2.0.1 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek \
+    section x25519-dalek 3.0.0 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek \
         "BSD-3-Clause. In the GPUI client: the keys and handshake of its link to your other computers." \
         Licenses/x25519-dalek.txt
-    section curve25519-dalek 4.1.3 https://github.com/dalek-cryptography/curve25519-dalek \
-        "BSD-3-Clause. In the GPUI client, through x25519-dalek." \
+    section ed25519-dalek 3.0.0 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek \
+        "BSD-3-Clause. Verifies signatures on shared documents." \
+        Licenses/ed25519-dalek.txt
+    section curve25519-dalek 5.1.0 https://github.com/dalek-cryptography/curve25519-dalek \
+        "BSD-3-Clause. In the GPUI client, through x25519-dalek and ed25519-dalek." \
         Licenses/curve25519-dalek.txt
     section ring 0.17.14 https://github.com/briansmith/ring \
         "Apache-2.0 AND ISC. In the GPUI client: the cryptography of its TLS connection to the relay." \

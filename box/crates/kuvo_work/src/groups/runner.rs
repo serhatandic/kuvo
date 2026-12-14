@@ -5,7 +5,7 @@ use super::{
     changes, clock,
     discussion::{Discussion, Next, Outcome},
     rules,
-    store::{Kept, Kind, Message, Pasted, RemoteSettlement, RemoteTurning, Status, Store, Turning},
+    store::{Kept, Kind, Message, Pasted, RemoteSettlement, RemoteTurning, Status, Store, Turning, WorkSource},
     view::{self, Member, State},
     voice::{Port, Posted, Progress, Told, Watch},
 };
@@ -1379,6 +1379,7 @@ impl Runner {
             && round == self.round_message().as_ref()
             && self.context().is_lead(&turn.bot)
             && let (Ok(answer), Some(prompt)) = (&result, prompt.as_deref())
+            && !answer.passed
             && let Some(handout) = &answer.handout
         {
             self.keep_handout(&turn.bot, prompt, handout)?;
@@ -1416,13 +1417,8 @@ impl Runner {
             }
             Ok(answer) if !answer.text.is_empty() => {
                 outcome = Outcome::Said;
-                let names = self
-                    .members()
-                    .into_iter()
-                    .map(|bot| bot.name)
-                    .collect::<Vec<_>>();
                 if let Ok(mut message) = Self::new_message(
-                    rules::ampersands(&answer.text, &names),
+                    answer.text,
                     if turn.wrap_up {
                         Kind::WrapUp
                     } else {
@@ -1502,6 +1498,7 @@ impl Runner {
                 id: format!("gt_{}", hex::encode(bytes)),
                 bot: bot.id.clone(),
                 task: part.task.trim().to_owned(),
+                source: None,
                 state: if handout.go { TaskState::Waiting } else { TaskState::Proposed },
                 prompt: None,
                 started: None,
@@ -1514,6 +1511,18 @@ impl Runner {
             prompt: prompt.into(), round_message: self.round_message(), lead: lead.into(), tasks,
         });
         self.save()
+    }
+
+    // The lead can request work, never vouch for the user's consent. Only the
+    // recipient's computer knows its grants. Ask the user for a remote split.
+    fn accepts_work(&self, recipient: &str, lead: &str) -> bool {
+        if self.network.as_ref().is_some_and(|network| network.bot(recipient).is_some()) {
+            return false;
+        }
+        let bots = self.home.join("bots");
+        crate::bots::here::BotHere::read(&bots, recipient).is_some_and(|bot| {
+            !bot.moving() && kuvo_engine::work_source(&bots, recipient, &bot.session, lead)
+        })
     }
 
     /// Put the agreed work on the round's last message. Persist stable task IDs before starting
@@ -1533,9 +1542,18 @@ impl Runner {
         {
             // The task card belongs to a bot's message. If the lead only used tools and no bot
             // spoke, keep a message with just the tasks in the group, not in its conversation.
+            // Check the entire split before starting any part, including on replay.
+            let allowed = pending.tasks.iter().all(|task| {
+                task.state == super::store::TaskState::Waiting && self.accepts_work(&task.bot, &pending.lead)
+            });
             for task in &mut pending.tasks {
-                if task.state == super::store::TaskState::Waiting {
+                if allowed {
+                    task.source = Some(WorkSource::Lead(pending.lead.clone()));
                     task.started = Some(stamp());
+                } else {
+                    task.state = super::store::TaskState::Proposed;
+                    task.source = None;
+                    task.started = None;
                 }
             }
             let after = pending.round_message.as_ref()
@@ -1665,6 +1683,7 @@ impl Runner {
             return Ok(());
         };
         for task in tasks.iter_mut().filter(|task| task.state == Proposed) {
+            task.source = Some(WorkSource::User);
             task.state = Waiting;
             task.started = Some(stamp());
         }
@@ -1741,6 +1760,20 @@ impl Runner {
         let Some(message) = self.kept.messages.iter().find(|m| m.id == wrap_up) else {
             return Ok(());
         };
+        let user_started = task.source == Some(WorkSource::User);
+        // A dependency may finish long after the split was made. Recheck at
+        // dispatch, but keep following a prompt that was already delivered.
+        if task.prompt.is_none() && !user_started
+            && !matches!(&task.source, Some(WorkSource::Lead(lead)) if self.accepts_work(&task.bot, lead))
+        {
+            if let Some(task) = self.task_mut(wrap_up, id) {
+                task.state = super::store::TaskState::Proposed;
+                task.source = None;
+                task.started = None;
+            }
+            self.store.save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+            return Ok(());
+        }
         let before = message
             .tasks
             .as_ref()
@@ -1776,6 +1809,7 @@ impl Runner {
             &message.text,
             &from,
             &before,
+            user_started,
         );
         let former_peer = task.prompt.as_deref().and_then(|prompt| prompt.strip_prefix("peer:"))
             .and_then(kuvo_wire::keys::decode_exact::<32>);
@@ -1804,6 +1838,7 @@ impl Runner {
             let ticket = self.generation;
             self.working.insert(id.to_owned(), (ticket, cancel.clone()));
             let given = super::peer::WorkGiven {
+                user_started,
                 task: id.into(),
                 wrap_up: wrap_up.into(),
                 chat: self.kept.record.group.id.clone(),
@@ -2163,6 +2198,8 @@ mod tests {
         busy_until: Option<Arc<tokio::sync::Notify>>,
         /// Its conversation stopped by you while the message waits.
         stopped: bool,
+        lead_handout: Option<rules::Handout>,
+        lead_passed: bool,
         /// Each bot ends every answer naming the other.
         naming: bool,
         posted: std::sync::Mutex<Vec<(String, Vec<String>, Posted)>>,
@@ -2219,14 +2256,15 @@ mod tests {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 let text = match (bot, self.naming) {
-                    ("bot_a", true) => "&Ben, can you check the firewall?",
-                    (_, true) => "&Ada, it's fine. Can you check DNS?",
+                    ("bot_a", true) => "@Ben, can you check the firewall?",
+                    (_, true) => "@Ada, it's fine. Can you check DNS?",
                     ("bot_a", false) => "We can do that.",
                     _ => "",
                 };
                 Ok(rules::Said {
                     text: text.into(),
-                    passed: text.is_empty(),
+                    passed: text.is_empty() || (bot == "bot_a" && self.lead_passed),
+                    handout: if bot == "bot_a" { self.lead_handout.clone() } else { None },
                     rows: vec![format!("row_{bot}")],
                     ..Default::default()
                 })
@@ -2289,6 +2327,66 @@ mod tests {
                 snapshot.kept.record,
                 snapshot.kept.messages.iter().map(|message| &message.text).collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_page_unlisted_group_lead_needs_user_approval_before_starting_work() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        Store::new(home.path()).create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices {
+            lead_handout: Some(serde_json::from_value(json!({
+                "parts":[{"name":"Ben","task":"Review the notes"}], "go":true
+            })).unwrap()),
+            ..Default::default()
+        });
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        chat.ask(Request::Send {
+            text: "Plan only. Do not start work.".into(), named: None, pasted: None,
+        }).await.unwrap();
+        settled(&chat, |s| !s.state.discussing && s.kept.record.pending_handout.is_none()
+            && s.kept.messages.iter().any(|m| m.tasks.is_some())).await;
+        let snapshot = chat.snapshot();
+        let task = &snapshot.kept.messages.iter().find_map(|m| m.tasks.as_ref()).unwrap()[0];
+        assert_eq!(task.bot, "bot_b");
+        assert_eq!(task.state, super::super::store::TaskState::Proposed, "{:?}", voices.told());
+        let card = snapshot.kept.messages.iter().find(|m| m.tasks.is_some()).unwrap();
+        assert_eq!(task.source, None);
+        chat.ask(Request::StartWork(card.id.clone())).await.unwrap();
+        settled(&chat, |s| s.kept.messages.iter().flat_map(|m| m.tasks.iter().flatten()).any(|t| t.id == task.id && t.state == super::super::store::TaskState::Done)).await;
+        let snapshot = chat.snapshot();
+        let started = snapshot.kept.messages.iter().find(|m| m.id == card.id).unwrap();
+        assert_eq!(started.tasks.as_ref().unwrap()[0].source, Some(WorkSource::User));
+    }
+
+    #[tokio::test]
+    async fn bot_page_listed_lead_can_assign_work_but_a_pass_cannot() {
+        for passed in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let kept = kept_fixture(home.path());
+            std::fs::write(home.path().join("bots/bot_b/bot.json"),
+                json!({"kuvo":1,"id":"bot_b","name":"Ben","takesWorkFrom":["bot_a"]}).to_string()).unwrap();
+            Store::new(home.path()).create(&kept).unwrap();
+            let voices = Arc::new(FixtureVoices {
+                lead_passed: passed,
+                lead_handout: Some(serde_json::from_value(json!({
+                    "parts":[{"name":"Ben","task":"Review"}], "go":true
+                })).unwrap()),
+                ..Default::default()
+            });
+            let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+            chat.ask(Request::Send { text: "Review".into(), named: None, pasted: None }).await.unwrap();
+            settled(&chat, |s| !s.state.discussing && s.kept.record.pending_handout.is_none()
+                && (passed || s.kept.messages.iter().flat_map(|m| m.tasks.iter().flatten()).any(|t| t.state == super::super::store::TaskState::Done))).await;
+            let snapshot = chat.snapshot();
+            let card = snapshot.kept.messages.iter().find(|m| m.tasks.is_some());
+            assert_eq!(card.is_none(), passed);
+            if let Some(card) = card {
+                let part = &card.tasks.as_ref().unwrap()[0];
+                assert_eq!(part.source, Some(WorkSource::Lead("bot_a".into())));
+                assert_eq!(part.bot, "bot_b");
+            }
         }
     }
 

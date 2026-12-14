@@ -366,8 +366,6 @@ impl Workspace {
                 } else if let Some((service, path, color)) = result.provider.as_deref().and_then(crate::work_bars::session_mark) {
                     let mark = format!("{selector}-provider-{service}");
                     kuvo_ui::AvatarFrame::new(LEADING)
-                        .disc()
-                        .edge()
                         .selector(mark)
                         .child(Mark::new(path).size(px(11.)).color(color.unwrap_or(c.text)))
                         .into_any_element()

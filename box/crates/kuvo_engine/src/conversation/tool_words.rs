@@ -103,6 +103,7 @@ impl ToolWords {
         for row in messages.iter_mut().filter(|row| row["type"] == "assistant") {
             let starts = row["metadata"]["kuvo"]["startedSessions"].clone();
             let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
+            let results = row["metadata"]["kuvo"]["toolResults"].clone();
             let sends = row["metadata"]["kuvo"]["sendResults"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
@@ -126,8 +127,15 @@ impl ToolWords {
                     None => servers.words(name, &state["input"], &state["metadata"]),
                 };
                 let details = lookup.map(|input| lookup_details(input, state));
-                let wake_at = self.wake_at(name, state);
-                let (cancel_summary, queue_number) = tool_reply_fields(name, state);
+                // Even an empty result is authoritative (refusal or no number yet).
+                let (wake_at, (cancel_summary, queue_number)) = match step["id"].as_str().and_then(|id| results.get(id)) {
+                    Some(result) if state["status"] == "completed" => (
+                        result["wakeAt"].as_i64(),
+                        (result["cancelSummary"].as_str().map(str::to_owned), result["queueNumber"].as_u64()),
+                    ),
+                    Some(_) => (None, (None, None)),
+                    None => (self.legacy_wake_at(name, state), legacy_reply_fields(name, state)),
+                };
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
                 let integration = native_error
@@ -235,8 +243,8 @@ impl ToolWords {
     }
 
     /// When a wake-up a step scheduled is due, in milliseconds since the epoch: from the wake-up's
-    /// id, which this box made (new steps and old ones alike).
-    fn wake_at(&self, name: &str, state: &Value) -> Option<i64> {
+    /// id, which this box made.
+    fn legacy_wake_at(&self, name: &str, state: &Value) -> Option<i64> {
         if !own(name, "schedule_wake_up")
             || state["status"] != "completed"
         {
@@ -420,7 +428,7 @@ fn answer_step(step: &Value) -> bool {
 
 /// Old transcripts and the coding agents' text-only tool adapters carry these facts in the
 /// reply. Recognize only our completed tools and our confirmation format, once, on the box.
-fn tool_reply_fields(name: &str, state: &Value) -> (Option<String>, Option<u64>) {
+fn legacy_reply_fields(name: &str, state: &Value) -> (Option<String>, Option<u64>) {
     let tool = ["kuvo_browser_", "mcp__kuvo_browser__"]
         .iter().find_map(|prefix| name.strip_prefix(prefix))
         .or_else(|| kuvo_store::own_tools::tool(name));
@@ -628,7 +636,7 @@ fn own_words(name: &str, input: &Value) -> Words {
 const TARGET_LIMIT: usize = 40;
 
 fn target_line(value: &str) -> Option<String> {
-    let value = value.strip_prefix('&').unwrap_or(value);
+    let value = value.strip_prefix(['@', '&']).unwrap_or(value);
     let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let address = line.strip_prefix("ses_").is_some_and(|suffix| {
         (1..=60).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())

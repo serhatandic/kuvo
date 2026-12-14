@@ -11,9 +11,12 @@ import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
 export const CURSOR_PROVIDER = "cursor";
 // An older release (the TypeScript bridge, and Rust betas to beta.55) keeps the unversioned 1.0.35 layout.
-export const CURSOR_SDK_VERSION = "1.5.3";
+export const CURSOR_SDK_VERSION = "1.6.0";
+function cursorSdkVersion(binary) {
+  return binary.typescript ? "1.0.35" : binary.sdkVersion ?? CURSOR_SDK_VERSION;
+}
 export function cursorRuntimeFolder(home, binary = boxBinary()) {
-  return path.join(home, "agents", "runtime", binary.typescript ? "cursor" : `cursor-${CURSOR_SDK_VERSION}`);
+  return path.join(home, "agents", "runtime", binary.typescript ? "cursor" : `cursor-${cursorSdkVersion(binary)}`);
 }
 
 /** Resolve a real Bun binary when available, or write a small Node shim for environments without Bun. */
@@ -55,7 +58,7 @@ export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
   fs.mkdirSync(sdkDir, { recursive: true });
   fs.writeFileSync(
     path.join(sdkDir, "package.json"),
-    JSON.stringify({ name: "@cursor/sdk", version: binary.typescript ? "1.0.35" : CURSOR_SDK_VERSION, type: "module", main: "index.js" }),
+    JSON.stringify({ name: "@cursor/sdk", version: cursorSdkVersion(binary), type: "module", main: "index.js" }),
   );
   const rootLit = JSON.stringify(controlDir);
   const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

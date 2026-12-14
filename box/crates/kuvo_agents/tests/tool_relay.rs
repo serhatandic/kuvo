@@ -306,17 +306,18 @@ async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomp
 async fn a_relay_does_not_issue_a_key_it_cannot_keep() {
     let scratch = tempfile::tempdir().unwrap();
     let record = scratch.path().join("relay.json");
-    let (relay, port) = persisted_relay(&record, 23_000).await;
-    assert_eq!(relay.port().await.unwrap(), port);
+    let relay = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    relay.port().await.unwrap();
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(relay.relayed_tools("ses_one", 1).await.is_err(),
         "a key that cannot survive a restart must not be issued");
     std::fs::remove_dir(&record).unwrap();
-    let one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let mut one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
     relay.shutdown().await;
     let next = ToolRelay::new(Some(record), program("said", None)).unwrap();
-    next.port().await.unwrap();
+    // Keep the issued key even if the replacement had to bind a different port.
+    one.url = format!("http://127.0.0.1:{}/mcp", next.port().await.unwrap());
     next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
     let (status, answer) = call(&one, 1, None).await;
     assert_eq!(status, 200);
@@ -1183,4 +1184,49 @@ async fn a_box_that_never_starts_ends_the_wait_for_its_tools_with_a_failure() {
     let gone = agent.answer().await;
     assert_eq!(gone["id"], 2, "{gone}");
     assert!(gone["error"].is_object() && gone["result"].is_null(), "{gone}");
+}
+
+#[tokio::test]
+async fn long_integration_results_share_one_budget_and_keep_their_structure() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Arc::new(Connected::default());
+    let port = http_server(|_, body| {
+        let result = match body["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            Some("tools/list") => json!({"tools":(0..100).map(|i| json!({
+                "name":format!("note_{i}"),"inputSchema":{"type":"object","properties":{"id":{"type":"string"}}}
+            })).collect::<Vec<_>>()}),
+            Some("tools/call") => json!({
+                "content":[{"type":"text","text":"📁".repeat(900)},{"type":"text","text":"案".repeat(1200)}],
+                "structuredContent":{"ids":(0..2000).collect::<Vec<_>>()},
+                "isError":true
+            }),
+            _ => json!({}),
+        };
+        (200, json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+    }).await;
+    host.connect("ses_one", &remote("marketplace-notes", port, "t"));
+    let relay = ToolRelay::with_host(Some(root.path().join("relay.json")), program("said", None), host.clone()).unwrap();
+    relay.set_native(Arc::new(NoTools));
+    let agent = Agent::start(&relay, "ses_one").await;
+    let read = |answer: &Value| {
+        assert!(answer.to_string().len() < 6000);
+        let file = Path::new(answer["content"][0]["text"].as_str().unwrap().lines().last().unwrap());
+        assert!(file.starts_with(root.path()));
+        serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()
+    };
+    let list = agent.ask("tools/call", json!({"name":"integration_list","arguments":{}})).await;
+    assert_eq!(read(&list)[0]["tools"].as_array().unwrap().len(), 100);
+    let call = json!({"name":"integration_call","arguments":{"integration":"notes","tool":"note_1","arguments":{}}});
+    let answer = agent.ask("tools/call", call.clone()).await;
+    assert_eq!(answer["isError"], true);
+    assert!(answer.get("structuredContent").is_none());
+    let full = read(&answer);
+    assert_eq!(full["structuredContent"]["ids"][1999], 1999);
+    assert_eq!(full["content"][1]["text"].as_str().unwrap().len(), 3600);
+    host.blocked.store(true, Ordering::SeqCst);
+    let blocked = agent.ask("tools/call", call).await;
+    assert_eq!(blocked["isError"], true);
+    assert_eq!(std::fs::read_dir(root.path().join("tool-results")).unwrap().count(), 2);
+    relay.shutdown().await;
 }

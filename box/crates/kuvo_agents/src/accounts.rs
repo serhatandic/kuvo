@@ -173,7 +173,11 @@ pub fn display_account(base: &str, plan: Option<&str>, who: Option<&str>, label:
         if !parts.iter().any(|p| p == part) { parts.push(part.to_owned()); }
     }
     if (!present(who) || method.is_some()) && !present(label) {
-        parts.push(if slot == "default" { "Terminal account".into() } else { format!("Account {slot}") });
+        if slot != "default" {
+            parts.push(format!("Account {slot}"));
+        } else if !present(plan) && method.is_none() {
+            parts.push("Default account".into());
+        }
     }
     parts.join(" · ")
 }

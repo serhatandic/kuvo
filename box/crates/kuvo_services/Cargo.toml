@@ -19,7 +19,7 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 async-stream = "0.3"
 base64 = "0.22"
 bytes = "1"
-ed25519-dalek = { version = "2", features = ["pem"] }
+ed25519-dalek = { version = "3", features = ["pem"] }
 form_urlencoded = "1"
 futures-util = "0.3"
 flate2 = "1"
@@ -49,7 +49,7 @@ percent-encoding = "2"
 quick-xml = "0.42"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 regex = "1"
-rusqlite = { version = "0.37", features = ["functions"] }
+rusqlite = { version = "0.41", features = ["functions"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -62,14 +62,14 @@ tokio-util = { version = "0.7", features = ["rt"] }
 unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 zeroize = { version = "1", features = ["serde"] }
-zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 xz2 = { version = "0.1", features = ["static"] }
 
-ssh-key = { version = "0.6.7", features = ["ed25519", "p256", "p384", "p521"] }
+ssh-key = { version = "0.7", features = ["ed25519", "p256", "p384", "p521", "rsa"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-p256 = { version = "0.13", features = ["pem"] }
-p384 = { version = "0.13", features = ["pem"] }
-p521 = { version = "0.13", features = ["pem"] }
+p256 = { version = "0.14", features = ["pem"] }
+p384 = { version = "0.14", features = ["pem"] }
+p521 = { version = "0.14", features = ["pem"] }
 sha1 = { version = "0.11", features = ["oid"] }
 
 [dev-dependencies]

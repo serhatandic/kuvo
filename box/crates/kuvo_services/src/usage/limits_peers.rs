@@ -256,6 +256,7 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         partial: value["partial"] == true,
         window_set_read: time(&value["windowSetRead"]).map(|t| clock(t, offset, now)),
         go_entitlement,
+        go_api_key: service == Provider::Opencode && provider == "opencode-go" && value["goApiKey"] == true,
         no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
         plan_read: time(&value["planRead"]).map(|t| clock(t, offset, now)),

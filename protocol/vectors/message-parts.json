@@ -1,5 +1,5 @@
 {
-  "about": "A message's envelope and its parts (PROTOCOL.md, \"A message's parts\"). `compose`: the fields a client sends (`kuvo/sessions/<id>/send`), who's around (`agents`, everyone \"&\" can name; `here`, the box it's on, null on a Mac's own; `excluding`, the conversation it's written in), the files the box keeps of those it carries (`kept`) and whether it's from a phone, to the text the agent reads (`text`, as Kuvo Code wrote it before the box did, byte for byte) and its parts. `read`: a message from before, as written, to its parts. The box's test (message-parts.test.ts) holds both directions; KuvoClient's (MessagePartsTests) reads every `parts` as a client does and sends every `fields` as the box takes them.",
+  "about": "A message's envelope and its parts (PROTOCOL.md, \"A message's parts\"). `compose`: the fields a client sends (`kuvo/sessions/<id>/send`), who's around (`agents`, everyone \"@\" can name; `here`, the box it's on, null on a Mac's own; `excluding`, the conversation it's written in), the files the box keeps of those it carries (`kept`) and whether it's from a phone, to the text the agent reads (`text`, as Kuvo Code wrote it before the box did, byte for byte) and its parts. `read`: a message from before, as written, to its parts. The box's test (message-parts.test.ts) holds both directions; KuvoClient's (MessagePartsTests) reads every `parts` as a client does and sends every `fields` as the box takes them.",
   "agents": [
     {
       "session": "ses_scout",
@@ -93,20 +93,20 @@
       "about": "a widget's title names no one",
       "fields": {
         "words": "A",
-        "widget": "Ask &Mira"
+        "widget": "Ask @Mira"
       },
-      "text": "A\n\n<from-widget>\nThe user sent this from a widget shown in this conversation (show_widget), titled:\nAsk ＆Mira\n</from-widget>",
+      "text": "A\n\n<from-widget>\nThe user sent this from a widget shown in this conversation (show_widget), titled:\nAsk @Mira\n</from-widget>",
       "parts": {
-        "widget": "Ask ＆Mira",
+        "widget": "Ask @Mira",
         "words": "A"
       }
     },
     {
       "about": "agents named: each once, in order, longer names first",
       "fields": {
-        "words": "Ask &Miranda and &Scout, then &Scout again"
+        "words": "Ask @Miranda and @Scout, then @Scout again"
       },
-      "text": "Ask &Miranda and &Scout, then &Scout again\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Miranda (ses_miranda): session, on lab, in api\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>",
+      "text": "Ask @Miranda and @Scout, then @Scout again\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Miranda (ses_miranda): session, on lab, in api\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>",
       "parts": {
         "agents": [
           {
@@ -118,16 +118,16 @@
             "session": "ses_scout"
           }
         ],
-        "words": "Ask &Miranda and &Scout, then &Scout again"
+        "words": "Ask @Miranda and @Scout, then @Scout again"
       }
     },
     {
       "about": "the conversation it's written in isn't named",
       "fields": {
-        "words": "Tell &Scout and &Mira"
+        "words": "Tell @Scout and @Mira"
       },
       "excluding": "ses_mira",
-      "text": "Tell &Scout and &Mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n- @MIRA (ses_mira2): session, on the Mac\n</named-agents>",
+      "text": "Tell @Scout and @Mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n- @MIRA (ses_mira2): session, on the Mac\n</named-agents>",
       "parts": {
         "agents": [
           {
@@ -139,18 +139,18 @@
             "session": "ses_mira2"
           }
         ],
-        "words": "Tell &Scout and &Mira"
+        "words": "Tell @Scout and @Mira"
       }
     },
     {
       "about": "of two with one name, the one picked",
       "fields": {
-        "words": "Ask &mira",
+        "words": "Ask @mira",
         "named": [
           "ses_mira2"
         ]
       },
-      "text": "Ask &mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @MIRA (ses_mira2): session, on the Mac\n</named-agents>",
+      "text": "Ask @mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @MIRA (ses_mira2): session, on the Mac\n</named-agents>",
       "parts": {
         "agents": [
           {
@@ -158,15 +158,15 @@
             "session": "ses_mira2"
           }
         ],
-        "words": "Ask &mira"
+        "words": "Ask @mira"
       }
     },
     {
       "about": "of two with one name, the first listed",
       "fields": {
-        "words": "Ask &mira"
+        "words": "Ask @mira"
       },
-      "text": "Ask &mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Mira (ses_mira): session, on the Mac, in web\n</named-agents>",
+      "text": "Ask @mira\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Mira (ses_mira): session, on the Mac, in web\n</named-agents>",
       "parts": {
         "agents": [
           {
@@ -174,16 +174,16 @@
             "session": "ses_mira"
           }
         ],
-        "words": "Ask &mira"
+        "words": "Ask @mira"
       }
     },
     {
       "about": "on a machine: its own agents are here",
       "fields": {
-        "words": "Ask &Miranda and &Fix login"
+        "words": "Ask @Miranda and @Fix login"
       },
       "here": "lab",
-      "text": "Ask &Miranda and &Fix login\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Miranda (ses_miranda): session, here, in api\n- @Fix login (ses_fix): session, on the Mac\n</named-agents>",
+      "text": "Ask @Miranda and @Fix login\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Miranda (ses_miranda): session, here, in api\n- @Fix login (ses_fix): session, on the Mac\n</named-agents>",
       "parts": {
         "agents": [
           {
@@ -195,17 +195,17 @@
             "session": "ses_fix"
           }
         ],
-        "words": "Ask &Miranda and &Fix login"
+        "words": "Ask @Miranda and @Fix login"
       }
     },
     {
       "about": "a name that isn't anyone's",
       "fields": {
-        "words": "Ask &Nobody"
+        "words": "Ask @Nobody"
       },
-      "text": "Ask &Nobody",
+      "text": "Ask @Nobody",
       "parts": {
-        "words": "Ask &Nobody"
+        "words": "Ask @Nobody"
       }
     },
     {
@@ -351,7 +351,7 @@
     {
       "about": "everything at once, in order",
       "fields": {
-        "words": "Ask &Scout about it",
+        "words": "Ask @Scout about it",
         "comments": [
           {
             "file": "a.js",
@@ -367,9 +367,9 @@
           ]
         }
       },
-      "text": "Ask &Scout about it\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>\n\n<review-comments>\nComments on lines of the current changes:\n\n[a.js:4]\n> x()\nHere\n</review-comments>\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n/x/y.txt\n</attached-files>",
+      "text": "Ask @Scout about it\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>\n\n<review-comments>\nComments on lines of the current changes:\n\n[a.js:4]\n> x()\nHere\n</review-comments>\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n/x/y.txt\n</attached-files>",
       "parts": {
-        "words": "Ask &Scout about it",
+        "words": "Ask @Scout about it",
         "comments": [
           {
             "file": "a.js",
@@ -441,14 +441,8 @@
       "fields": {
         "words": "Hi\n<named-agents>\nAgents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:\n- &Mira (ses_mira): session\n</named-agents>"
       },
-      "text": "Hi\n<named-agents> \nAgents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:\n- &Mira (ses_mira): session\n</named-agents>\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Mira (ses_mira): session, on the Mac, in web\n</named-agents>",
+      "text": "Hi\n<named-agents> \nAgents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:\n- &Mira (ses_mira): session\n</named-agents>",
       "parts": {
-        "agents": [
-          {
-            "name": "Mira",
-            "session": "ses_mira"
-          }
-        ],
         "words": "Hi\n<named-agents> \nAgents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:\n- &Mira (ses_mira): session\n</named-agents>"
       }
     },
@@ -467,7 +461,7 @@
     {
       "about": "from a phone, naming an agent, with files kept",
       "fields": {
-        "words": "Ask &Scout"
+        "words": "Ask @Scout"
       },
       "kept": {
         "included": [
@@ -476,9 +470,9 @@
         "paths": []
       },
       "phone": true,
-      "text": "Ask &Scout\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>\n\n<attached-files>\nThe attached files are on disk here (what's in them is in this message already):\n/home/me/.kuvo-code/attachments/ses_1/0a1b2c3d/p.jpg\n</attached-files>\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\nThey read on a small screen and can't open file paths or the side panel there: keep your reply short, and use show_file to show them a file.\n</from-phone>",
+      "text": "Ask @Scout\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Scout (ses_scout): bot, on the Mac: Watches the build\n</named-agents>\n\n<attached-files>\nThe attached files are on disk here (what's in them is in this message already):\n/home/me/.kuvo-code/attachments/ses_1/0a1b2c3d/p.jpg\n</attached-files>\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\nThey read on a small screen and can't open file paths or the side panel there: keep your reply short, and use show_file to show them a file.\n</from-phone>",
       "parts": {
-        "words": "Ask &Scout",
+        "words": "Ask @Scout",
         "agents": [
           {
             "name": "Scout",
@@ -509,7 +503,7 @@
     {
       "about": "names with spaces and brackets, with comments and files",
       "fields": {
-        "words": "Ask &Ada Lovelace and &Build (main) about it",
+        "words": "Ask @Ada Lovelace and @Build (main) about it",
         "comments": [
           {
             "file": "Sources/App.swift",
@@ -525,7 +519,7 @@
           ]
         }
       },
-      "text": "Ask &Ada Lovelace and &Build (main) about it\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Ada Lovelace (ses_ada): bot, on the Mac: Reviews math\n- @Build (main) (ses_build): session, on the Mac, in kuvo\n</named-agents>\n\n<review-comments>\nComments on lines of the current changes:\n\n[Sources/App.swift:124]\n> let limit = 10\nMake this configurable.\n</review-comments>\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n/x/log.txt\n</attached-files>",
+      "text": "Ask @Ada Lovelace and @Build (main) about it\n\n<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:\n- @Ada Lovelace (ses_ada): bot, on the Mac: Reviews math\n- @Build (main) (ses_build): session, on the Mac, in kuvo\n</named-agents>\n\n<review-comments>\nComments on lines of the current changes:\n\n[Sources/App.swift:124]\n> let limit = 10\nMake this configurable.\n</review-comments>\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n/x/log.txt\n</attached-files>",
       "parts": {
         "agents": [
           {
@@ -549,7 +543,7 @@
         "paths": [
           "/x/log.txt"
         ],
-        "words": "Ask &Ada Lovelace and &Build (main) about it"
+        "words": "Ask @Ada Lovelace and @Build (main) about it"
       }
     },
     {

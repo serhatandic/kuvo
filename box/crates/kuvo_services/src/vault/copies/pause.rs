@@ -85,11 +85,6 @@ pub(in crate::vault) struct PendingPause {
 }
 
 impl Fleet {
-    fn capable_pause(&self, setup: &VaultSetup) -> Result<()> {
-        self.capable_setup(setup)?;
-        self.all_have(&[PAUSE_FEATURE])
-    }
-
     pub async fn pause(
         &self,
         resident: &Arc<Resident>,
@@ -99,7 +94,7 @@ impl Fleet {
     ) -> Result<()> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
-        self.capable_pause(&setup)?;
+        self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
         let catalogue = Catalogue::of(&setup)?;
         if !target.valid(&catalogue) {
@@ -160,7 +155,7 @@ impl Fleet {
             .vault_setup()
             .filter(|setup| setup.main_here && setup.id == change.setup)
             .ok_or_else(offline)?;
-        self.capable_pause(&setup)?;
+        self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;
         if from != change.sender || decode_exact::<16>(&change.revision).is_none() {

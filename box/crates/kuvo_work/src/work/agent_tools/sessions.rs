@@ -508,6 +508,7 @@ impl Work {
                     delivery: None,
                     started_session: None,
                     answered_session: None,
+                    wake: Default::default(),
                     send_result: None,
                 };
             }
@@ -528,6 +529,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                wake: Default::default(),
                 send_result: None,
             },
             None => said(format!(
@@ -597,6 +599,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                wake: Default::default(),
                 send_result: None,
             };
         }

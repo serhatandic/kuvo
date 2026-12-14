@@ -10,15 +10,12 @@ use kuvo_protocol::routes::get_kuvo_browser_view as route;
 use kuvo_server::socket::{Message, Socket};
 use kuvo_server::{Access, DispatchRequest, Registry, RouteReply, Transport};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+mod cast;
 use std::{
     collections::{HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tokio::{
@@ -98,25 +95,23 @@ struct View {
     key: ViewKey,
     fps: f64,
     class: Arc<Capture>,
-    last: Option<String>,
+    pictures: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
     inflight: HashSet<u64>,
     last_sent: Option<Instant>,
 }
 pub(super) struct Capture {
-    // Input must be able to request another picture while Chrome is still
-    // taking this one. Only other captures wait on the same class.
-    dirty: AtomicBool,
-    state: Mutex<CaptureState>,
+    latest: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
+    stop: CancellationToken,
 }
-struct CaptureState {
-    next: Instant,
-    floor: Instant,
-    last: Option<Arc<Picture>>,
-    quiet: u32,
+impl View {
+    fn restart(&mut self, live: &Arc<Living>) {
+        self.class = live.class(&self.key);
+        self.pictures = self.class.latest.clone();
+    }
 }
 struct Picture {
     jpeg: Vec<u8>,
-    digest: String,
+
     width: u32,
     height: u32,
     x: f64,
@@ -198,112 +193,8 @@ impl Living {
             }
         });
     }
-    fn class(&self, key: &ViewKey) -> Arc<Capture> {
-        let mut classes = self.captures.lock().unwrap_or_else(|e| e.into_inner());
-        classes.retain(|_, class| class.strong_count() > 0);
-        if let Some(class) = classes.get(key).and_then(Weak::upgrade) {
-            return class;
-        }
-        let class = Arc::new(Capture {
-            dirty: AtomicBool::new(true),
-            state: Mutex::new(CaptureState {
-                next: Instant::now(),
-                floor: Instant::now(),
-                last: None,
-                quiet: 0,
-            }),
-        });
-        classes.insert(key.clone(), Arc::downgrade(&class));
-        class
-    }
-    pub(super) fn dirty(&self, target: &str) {
-        for class in self
-            .captures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|(key, _)| key.target == target)
-            .filter_map(|(_, class)| class.upgrade())
-        {
-            class.dirty.store(true, Ordering::Relaxed);
-        }
+    pub(super) fn dirty(&self, _target: &str) {
         self.changed.notify_waiters();
-    }
-    async fn capture(&self, view: &View) -> io::Result<(Option<Arc<Picture>>, Instant)> {
-        let mut class = view.class.state.lock().await;
-        let due = if view.class.dirty.load(Ordering::Relaxed) {
-            class.floor
-        } else {
-            class.next
-        };
-        if due > Instant::now() {
-            return Ok((class.last.clone(), due));
-        }
-        if view.class.dirty.swap(false, Ordering::Relaxed) {
-            class.quiet = 0;
-        }
-        let target = &view.key.target;
-        let p = self.attach(target).await?;
-        let size = self
-            .tabs
-            .lock()
-            .await
-            .sizes
-            .get(target)
-            .copied()
-            .unwrap_or_default();
-        let scale = (view.key.width as f64 / size.width as f64)
-            .min(view.key.height as f64 / size.height as f64)
-            * (view.key.scale as f64 / 100.0);
-        let scale =
-            if view.key.local && (view.key.width, view.key.height) == (size.width, size.height) {
-                size.scale
-            } else {
-                scale.min(size.scale)
-            };
-        let metrics = self
-            .pipe
-            .call("Page.getLayoutMetrics", json!({}), Some(&p.session))
-            .await?;
-        let viewport = metrics
-            .get("cssVisualViewport")
-            .unwrap_or(&metrics["visualViewport"]);
-        let x = viewport["pageX"].as_f64().unwrap_or(0.0);
-        let y = viewport["pageY"].as_f64().unwrap_or(0.0);
-        let result=self.pipe.call("Page.captureScreenshot",json!({"format":"jpeg","quality":view.key.quality,"captureBeyondViewport":false,"clip":{"x":x,"y":y,"width":size.width,"height":size.height,"scale":scale/size.scale}}),Some(&p.session)).await?;
-        let data = STANDARD
-            .decode(text(&result["data"]))
-            .map_err(io::Error::other)?;
-        let mut digest = Sha256::new();
-        digest.update(&data);
-        digest.update(x.to_le_bytes());
-        digest.update(y.to_le_bytes());
-        let digest = hex::encode(digest.finalize());
-        // Same idle backoff as frame-policy.js in older keepers, without
-        // three extra DevTools calls per picture or a document-bound clock.
-        let now = Instant::now();
-        class.floor = now + Duration::from_secs_f64(1.0 / view.fps);
-        if class.last.as_ref().is_none_or(|last| last.digest != digest) {
-            class.quiet = 0;
-            class.next = class.floor;
-            class.last = Some(Arc::new(Picture {
-                jpeg: data,
-                digest,
-                width: (size.width as f64 * scale).round() as u32,
-                height: (size.height as f64 * scale).round() as u32,
-                x,
-                y,
-            }));
-        } else {
-            class.quiet = (class.quiet + 1).min(4);
-            class.next = now + Duration::from_millis(125 << class.quiet);
-        }
-        let next = if view.class.dirty.load(Ordering::Relaxed) {
-            class.floor
-        } else {
-            class.next
-        };
-        Ok((class.last.clone(), next))
     }
 }
 impl Browser {
@@ -388,6 +279,7 @@ async fn serve(
     let live = &lease.live;
     let stopping = live.pipe.stopping();
     live.refresh_targets().await?;
+    live.publish().await;
     let mut events = browser.events.subscribe();
     let connection = id();
     let mut tabs = live.tabs.lock().await;
@@ -421,18 +313,15 @@ async fn serve(
     let mut prompt_due = false;
     let mut expiry = tokio::time::interval(Duration::from_secs(1));
     let mut view: Option<View> = None;
-    let mut next: Option<Instant> = None;
+
     let mut frame_id = 0u64;
-    let mut revision = 0u64;
+
     let mut queue = VecDeque::<Value>::new();
     let mut actions = JoinSet::new();
-    let mut captures = JoinSet::new();
-    let mut sending_input = false;
+
     loop {
-        // Preserve command order, but let input reach Chrome during capture.
-        // Navigation and view changes still wait for a stable document.
+        // Frame delivery is independent of the ordered input and navigation calls.
         if actions.is_empty()
-            && (captures.is_empty() || queue.front().is_some_and(|m| m["method"] == "Kuvo.input"))
             && let Some(message) = queue.pop_front()
         {
             let live = live.clone();
@@ -440,7 +329,7 @@ async fn serve(
             let connection = connection.clone();
             let mut working_view = view.clone();
             let panel = panel.clone();
-            sending_input = message["method"] == "Kuvo.input";
+
             let replaces = message["method"] == "Kuvo.view";
             actions.spawn(async move {
                 let result = command(
@@ -459,7 +348,7 @@ async fn serve(
                 (message, replaces, working_view, result)
             });
         }
-        if prompt_due && actions.is_empty() && captures.is_empty() && queue.is_empty() {
+        if prompt_due && actions.is_empty() && queue.is_empty() {
             prompt_due = false;
             if let (Some(panel), Some(view)) = (panel.clone(), view.clone()) {
                 let live = live.clone();
@@ -481,7 +370,6 @@ async fn serve(
             },
             ()=cancel.cancelled()=>break Ok(()),
             ()=stopping.cancelled()=>break Ok(()),
-            ()=live.changed.notified()=>{if view.as_ref().is_some_and(|v|v.inflight.len()<2){next=Some(Instant::now());}},
             message=socket.receive.recv()=>{
                 let Some(message)=message else{break Ok(());};
                 let Message::Text(text)=message else {break Ok(());};
@@ -496,7 +384,6 @@ async fn serve(
                     if urgent {
                         let result=command(live,&socket.send,&connection,&message,&mut view,local,None).await;
                         reply(&socket,&message,result).await?;
-                        next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                     } else {
                         if queue.len()>=32 {
                             // A slow navigation or dialog can leave input waiting. Refuse
@@ -510,50 +397,54 @@ async fn serve(
                 }
             },
             completed=actions.join_next(),if !actions.is_empty()=>{
-                sending_input = false;
+
                 if let Some(Ok((message,replaces,working_view,result)))=completed {
-                    if replaces&&result.is_ok(){
-                        revision+=1;
-                        captures.abort_all();
+                    if replaces && result.is_ok() {
                         view=working_view;
+                        let mut tabs = live.tabs.lock().await;
+                        tabs.sharing.remove(&connection);
+                        if let Some(current) = &view
+                            && let Some(session) = message["params"]["session"].as_str().filter(|s| !s.is_empty())
+                            && tabs.panel_tabs.contains_key(&current.key.target)
+                        {
+                            tabs.sharing.insert(connection.clone(), (session.into(), current.key.target.clone()));
+                        }
                         prompt_due=panel.is_some() && view.is_some();
                     }
                     if message["method"]=="Kuvo.go" && result.is_ok() && panel.is_some() && view.is_some() {prompt_due=true;}
                     reply(&socket,&message,result).await?;
-                    next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                 }
             },
             said=events.recv()=>match said{Ok(value)=>{
                 if value["method"]=="Kuvo.pages" && panel.is_some() && view.is_some() { prompt_due=true; }
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
             },Err(broadcast::error::RecvError::Lagged(_))=>{prompt_due=panel.is_some()&&view.is_some();send(&socket,event("Kuvo.pages",live.page_facts().await)).await?;},Err(_)=>break Ok(())},
-            ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()&&(sending_input || (actions.is_empty()&&queue.is_empty()))=>{
-                let Some(viewing)=view.as_ref()else{next=None;continue;};
-                if viewing.inflight.len()>=2{next=None;continue;}
-                if let Some(last)=viewing.last_sent{let due=last+Duration::from_secs_f64(1.0/viewing.fps);if due>Instant::now(){next=Some(due);continue;}}
-                let live=live.clone();
-                let viewing=viewing.clone();
-                captures.spawn(async move{
-                    let result=tokio::time::timeout(Duration::from_secs(2),live.capture(&viewing)).await
-                        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut,"Browser capture timed out.")));
-                    (revision,result)
-                });
-                next=None;
-            },
-            captured=captures.join_next(),if !captures.is_empty()=>{
-                let Some(viewing)=view.as_mut()else{continue;};
-                match captured{
-                    Some(Ok((generation,Ok((picture,deadline))))) if generation==revision=>{
-                        // A wake-up during capture takes precedence over idle backoff.
-                        next.get_or_insert(deadline);
-                        if viewing.inflight.len()<2 && let Some(picture)=picture&&viewing.last.as_deref()!=Some(&picture.digest){
-                            frame_id+=1;let frame=frame_message(json!({"targetId":viewing.key.target,"frameId":frame_id,"width":picture.width,"height":picture.height,"scrollX":picture.x,"scrollY":picture.y}),&picture.jpeg);
-                            if relay&&picture.jpeg.len()>59000{if viewing.key.scale>100 {viewing.key.scale=(viewing.key.scale*80/100).max(100);}else{viewing.key.quality=viewing.key.quality.saturating_sub(10).max(20);}viewing.class=live.class(&viewing.key);viewing.last=None;next=Some(Instant::now()+Duration::from_millis(100));}
-                            else if socket.send.try_send(frame).is_ok(){viewing.last=Some(picture.digest.clone());viewing.last_sent=Some(Instant::now());viewing.inflight.insert(frame_id);}
-                        }
-                    },
-                    _=>{next=Some(Instant::now()+Duration::from_secs(1));}
+            picture=async {
+                let Some(current)=view.as_mut().filter(|v|v.inflight.len()<2) else {
+                    return std::future::pending().await;
+                };
+                if let Some(last)=current.last_sent {
+                    tokio::time::sleep_until(last+Duration::from_secs_f64(1.0/current.fps)).await;
                 }
+                if current.pictures.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+                current.pictures.borrow_and_update().clone()
+            }=>{
+                let (Some(viewing),Some(picture))=(view.as_mut(),picture) else {continue};
+                if relay && picture.jpeg.len()>59000 {
+                    if viewing.key.scale>100 { viewing.key.scale=(viewing.key.scale*80/100).max(100); }
+                    else if viewing.key.quality>20 { viewing.key.quality=viewing.key.quality.saturating_sub(10).max(20); }
+                    else { viewing.key.width=(viewing.key.width*4/5).max(100); viewing.key.height=(viewing.key.height*4/5).max(100); }
+                    viewing.restart(live);
+                    continue;
+                }
+                frame_id+=1;
+                let frame=frame_message(json!({"targetId":viewing.key.target,"frameId":frame_id,"width":picture.width,"height":picture.height,"scrollX":picture.x,"scrollY":picture.y}),&picture.jpeg);
+                if socket.send.try_send(frame).is_ok(){
+                    viewing.last_sent=Some(Instant::now());
+                    viewing.inflight.insert(frame_id);
+                } else {viewing.pictures.mark_changed();}
             }
         }
     }
@@ -581,6 +472,7 @@ impl Drop for Viewer {
         let connection = self.connection.clone();
         tokio::spawn(async move {
             let mut tabs = live.tabs.lock().await;
+            tabs.sharing.remove(&connection);
             tabs.viewers = tabs.viewers.saturating_sub(1);
             let count = tabs.viewers;
             let released_view = tabs
@@ -669,7 +561,7 @@ impl Panel {
             let tabs = live.tabs.lock().await;
             (
                 tabs.targets.iter().any(|t| &t.target_id == target),
-                tabs.loading.contains(target),
+                tabs.loading.contains_key(target),
             )
         };
         if !exists {
@@ -707,6 +599,74 @@ async fn command(
         .or_else(|| view.as_ref().map(|v| v.key.target.as_str()));
     match name {
         "Kuvo.pages" => return Ok(live.page_facts().await),
+        "Kuvo.preview" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let expected = params["url"].as_str().unwrap_or_default();
+            let page = live.attach(id).await?;
+            let size = live.tabs.lock().await.sizes.get(id).copied().unwrap_or_default();
+            let result = async {
+                if live.address(&page).await != expected {
+                    return None;
+                }
+                let metrics = live
+                    .pipe
+                    .call("Page.getLayoutMetrics", json!({}), Some(&page.session))
+                    .await
+                    .ok()?;
+                let viewport = &metrics["cssVisualViewport"];
+                let width = viewport["clientWidth"].as_f64().unwrap_or(size.width as f64).max(1.);
+                let height = viewport["clientHeight"].as_f64().unwrap_or(size.height as f64).max(1.);
+                let scale = (512. / width).min(384. / height).min(size.scale) / size.scale;
+                let clip = json!({"width":width,"height":height,"scale":scale,
+                    "x":viewport["pageX"].as_f64().unwrap_or_default(),"y":viewport["pageY"].as_f64().unwrap_or_default()});
+                let picture = live
+                    .pipe
+                    .call(
+                        "Page.captureScreenshot",
+                        json!({"format":"jpeg","quality":58,"captureBeyondViewport":false,"clip":clip}),
+                        Some(&page.session),
+                    )
+                    .await
+                    .ok()?;
+                if live.address(&page).await != expected {
+                    return None;
+                }
+                picture["data"]
+                    .as_str()
+                    .filter(|data| local || data.len() < 55000)
+                    .map(str::to_owned)
+            };
+            let data = tokio::time::timeout(Duration::from_secs(2), result)
+                .await
+                .ok()
+                .flatten();
+            return Ok(json!({"preview":{"targetId":id,"url":expected,"data":data}}));
+        }
+        "Kuvo.moveTab" | "Kuvo.pinTab" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let pin = if name == "Kuvo.pinTab" {
+                Some(
+                    params["pinned"]
+                        .as_bool()
+                        .ok_or_else(|| bad("Choose whether to pin the tab."))?,
+                )
+            } else {
+                None
+            };
+            let mut tabs = live.tabs.lock().await;
+            tabs.arrange(id, pin, params["before"].as_str())?;
+            drop(tabs);
+            live.publish().await;
+            return Ok(json!({}));
+        }
+        "Kuvo.closeTab" => {
+            let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
+            let _gate = live.panel_gate.lock().await;
+            if live.tabs.lock().await.open(id) {
+                live.close_page(id).await?;
+            }
+            return Ok(json!({}));
+        }
         "Kuvo.newPanelTab" => {
             let group = params["panel"]
                 .as_str()
@@ -786,9 +746,9 @@ async fn command(
                         } else {
                             view.key.quality = view.key.quality.saturating_sub(10).max(20);
                         }
-                        view.class = live.class(&view.key);
+                        view.restart(live);
                     }
-                    view.last = None;
+                    view.pictures.mark_changed();
                 }
             }
             return Ok(json!({}));
@@ -807,7 +767,13 @@ async fn command(
                 }
                 return Ok(json!({}));
             };
-            let p = live.use_page(target, None).await?;
+            // A viewer following another viewer or a bot must not steal
+            // selection back when a delayed resize arrives.
+            let p = if params["follow"] == true {
+                live.attach(target).await?
+            } else {
+                live.use_page(target, None).await?
+            };
             live.tabs.lock().await.seen.insert(target.to_owned());
             let width = finite(&params["width"], 1280., 100., 3840.).round() as u32;
             let height = finite(&params["height"], 800., 100., 2160.).round() as u32;
@@ -860,12 +826,12 @@ async fn command(
             *view = Some(View {
                 key,
                 fps: if local {
-                    finite(&params["maxFps"], 30., 1., 30.)
+                    finite(&params["maxFps"], 60., 1., 60.)
                 } else {
                     finite(&params["maxFps"], 15., 1., 15.)
                 },
+                pictures: class.latest.clone(),
                 class,
-                last: None,
                 inflight: HashSet::new(),
                 last_sent: None,
             });
@@ -876,6 +842,13 @@ async fn command(
     let target = target
         .ok_or_else(|| bad("That page is closed."))?
         .to_owned();
+    // Input belongs to this socket's installed view. Check before attaching
+    // or dispatching, including when there is no view or it was stopped.
+    if matches!(name, "Kuvo.input" | "Kuvo.upload" | "Kuvo.dialogAnswer")
+        && view.as_ref().is_none_or(|current| current.key.target != target)
+    {
+        return Err(bad("That tab isn’t shown here."));
+    }
     if !live
         .tabs
         .lock()
@@ -919,18 +892,9 @@ async fn command(
             };
             let _gate = live.panel_gate.lock().await;
             let mut tabs = live.tabs.lock().await;
-            let ok = !tabs.panel_tabs.contains_key(&target)
-                && tabs.claims.get(&target).is_none_or(|c| {
-                    c.session == session || c.used.elapsed() > Duration::from_secs(90)
-                });
+            let ok = tabs.available_to(&target, Some(session)) && !tabs.held.contains_key(&target);
             if ok {
-                tabs.claims.insert(
-                    target.clone(),
-                    super::Claim {
-                        session: session.into(),
-                        used: Instant::now(),
-                    },
-                );
+                tabs.use_for_session(&target, session);
             }
             drop(tabs);
             live.publish().await;
@@ -1011,12 +975,10 @@ async fn command(
             live.navigation_state(&p).await;
         }
         "Kuvo.input" => {
-            if view.as_ref().is_some_and(|v| v.key.target == target) {
-                if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
-                    viewer.used = Instant::now();
-                }
-                let _ = live.resize(&p, "viewer").await;
+            if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
+                viewer.used = Instant::now();
             }
+            let _ = live.resize(&p, "viewer").await;
             let kind = text(&params["kind"]);
             let method = match kind {
                 "mouse" | "wheel" => "Input.dispatchMouseEvent",

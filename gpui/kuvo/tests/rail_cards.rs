@@ -106,6 +106,7 @@ fn several_plans_show_the_rings_details_and_a_click_selects_another(cx: &mut Tes
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     assert!(shown(cx, "ring-0-count"), "its count beside it, as Antigravity's many");
     rest_on(cx, "ring-0");
+    assert!(!shown(cx, "ledger-claude-Max-toned") && !shown(cx, "ledger-claude-$20-toned"));
     // (Max, with room left, is the plan the box's ring shows; $20 is used up.)
     assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "ledger-claude-$20-unselected"), "the ring's plan selected at first");
     assert!(shown(cx, "ledger-details-claude-Max") && shown(cx, "card-claude-Max-line-five_hour"), "its details under the list");
@@ -294,18 +295,15 @@ fn a_card_shown_again_starts_at_the_rings_plan(cx: &mut TestAppContext) {
     assert!(shown(cx, "ledger-claude-Max-selected") && !shown(cx, "card-claude-$20-line-five_hour"));
 }
 
-/// An account with nothing to count yet: its row says why, in the box's words, where its numbers
-/// would be; each counted window says when it resets.
 #[gpui::test]
-fn an_account_with_nothing_counted_says_why_in_its_row(cx: &mut TestAppContext) {
-    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    rest_on(cx, "ring-2");
-    let row = bounds(cx, "ledger-antigravity-Lab 08").expect("Lab 08's row");
-    let note = bounds(cx, "ledger-antigravity-Lab 08-note").expect("why there's nothing");
-    // (Its name on the left, the note where numbers would be, then the place of its pin.)
-    assert!(row.contains(&note.center()) && note.left() > row.left() + row.size.width / 4., "in its numbers' place: {row:?} {note:?}");
-    assert!(!shown(cx, "ledger-antigravity-Lab 08-percent-calm"));
-    assert!(shown(cx, "ledger-antigravity-Lab 07-when"), "a counted one says when it resets");
+fn an_unread_accounts_note_only_appears_below_the_list_when_picked(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsPlans);
+    rest_on(cx, "ring-0");
+    assert!(!shown(cx, "ledger-claude-devbox-note") && !shown(cx, "card-claude-devbox-note"));
+    assert!(!shown(cx, "ledger-claude-serhat-mbp-when"));
+    click(cx, "ledger-claude-devbox");
+    let note = bounds(cx, "card-claude-devbox-note").unwrap();
+    assert!(bounds(cx, "ledger-rows").unwrap().bottom() <= note.top());
 }
 
 /// One account's card starts open: its windows, one line each, nothing to click first.
@@ -313,7 +311,8 @@ fn an_account_with_nothing_counted_says_why_in_its_row(cx: &mut TestAppContext) 
 fn a_single_account_starts_open(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-1");
-    assert!(!shown(cx, "ledger-codex") && !shown(cx, "ledger-rows"), "no plan line of its one");
+    assert!(shown(cx, "ledger-codex-pin-unpinned"));
+    assert!(bounds(cx, "ledger-codex").unwrap().bottom() <= bounds(cx, "card-codex-line-primary").unwrap().top());
     for window in ["primary", "secondary"] {
         let line = bounds(cx, &format!("card-codex-line-{window}")).unwrap();
         assert_eq!(line.size.height, px(32.), "{window}: one line");
@@ -322,14 +321,13 @@ fn a_single_account_starts_open(cx: &mut TestAppContext) {
     assert!(!shown(cx, "ledger-foot"), "nothing needs you, nothing at the foot");
 }
 
-/// A plan that needs attention shows it in its own colour on its line, and its details' foot names
-/// it with the box's estimate: $20 used up, Max on pace to run out.
+/// The selected plan has its own window colours and estimates.
 #[gpui::test]
 fn a_plan_that_needs_you_is_coloured_and_named_at_its_foot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-$20-percent-danger"), "used up, in its colour");
-    assert!(shown(cx, "ledger-claude-Max-percent-warning"), "running out, in its colour");
+    assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
+    assert!(!shown(cx, "ledger-claude-Max-percent-warning"));
     let foot = bounds(cx, "ledger-foot-claude-Max-five_hour").expect("Max's foot");
     assert!(foot.top() >= bounds(cx, "card-claude-Max-line-seven_day").unwrap().bottom(), "under its windows");
     assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"), "only the selected plan's");
@@ -577,35 +575,27 @@ fn without_the_box_word_nothing_is_muted(cx: &mut TestAppContext) {
 fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsFew);
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-antigravity-Studio-muted") && shown(cx, "ledger-antigravity-Studio-percent-muted"));
-    for name in ["Lab 07", "Lab 12", "Personal"] {
-        assert!(shown(cx, &format!("ledger-antigravity-{name}-toned")) && !shown(cx, &format!("ledger-antigravity-{name}-muted")), "{name}");
-    }
+    assert!(!shown(cx, "ledger-antigravity-Studio-muted"));
     click(cx, "ledger-antigravity-Studio");
     assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "card-antigravity-Studio-line-gemini-weekly-muted"));
 }
 
-/// What a plan's line shows, and what its foot names, are the box's (`strip[].line`, its card's
-/// `insights`), not this app's guess: Max, running out on its 5-hour, shows the week the box
-/// names, calm.
 #[gpui::test]
-fn a_plans_line_and_its_foot_say_what_the_box_says(cx: &mut TestAppContext) {
+fn only_the_selected_accounts_estimate_is_shown(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-Max-percent-calm") && !shown(cx, "ledger-claude-Max-percent-warning"), "the window the box names");
+    assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"));
     click(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-foot-claude-$20-five_hour"), "the selected plan's, as its card says");
 }
 
-/// An account whose sign-in has expired offers the box's Sign In in its row's numbers' place, and
-/// nothing to open (no chevron, as drawn); pressing it opens Accounts and leaves the row as it was.
 #[gpui::test]
 fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
-    let row = bounds(cx, "ledger-claude-$20").expect("$20's row");
+    click(cx, "ledger-claude-$20");
     let button = bounds(cx, "card-claude-$20-action").expect("Sign In");
-    assert!(row.contains(&button.center()) && button.left() > row.center().x, "in its numbers' place");
+    assert!(button.top() >= bounds(cx, "ledger-rows").unwrap().bottom());
     assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
     assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
     // (Accounts is read whole on a thread of its own: waited for on the wall's clock.)
@@ -617,9 +607,9 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();
     }
-    // (Shown again, it's as it was: Sign In on its line.)
+    leave_card(cx);
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-Max-selected"));
+    assert!(!shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-Max-selected"));
 }
 
 /// A row's tooltip and each window's reset are the box's words (`tip`, `resets`), the reset

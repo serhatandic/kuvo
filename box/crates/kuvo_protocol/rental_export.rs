@@ -39,12 +39,21 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let sandbox = object_in(list_in(fields.0.to_mut(), list).ok_or_else(mismatch)?, "sandbox").ok_or_else(mismatch)?;
         add(sandbox, &[
             ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
+            // (Kept past its window as its owner's main computer: deleted then anyway.)
+            ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
             ("granted", serde_json::json!("bool")),
             ("standby", serde_json::json!({"object":{"words":"string"}})),
             ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
-            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","heading?":"string"}})),
+            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","billingLabel?":"string","heading?":"string"}})),
             ("export", export_shape()),
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+            // Its plan as its page says it (price, renewal, a change at renewal), what needs doing
+            // about it (with the label of the billing action that does it), cancelling it (its row's heading
+            // and line, its button, the question that confirms it), its size.
+            ("planLine", serde_json::json!({"object":{"title":"string","words":"string"}})),
+            ("notice", serde_json::json!({"object":{"title":"string","words":"string","billingLabel?":"string"}})),
+            ("cancel", serde_json::json!({"object":{"label":"string","title":"string","message":"string","heading":"string","line":"string"}})),
+            ("size", serde_json::json!("string")),
         ])?;
         }
     }
@@ -64,9 +73,20 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Some(Shape::Compound(Compound::Object(sandbox))) = choices.to_mut().iter_mut().filter_map(Child::owned_mut).find(|choice| matches!(choice, Shape::Compound(Compound::Object(_)))) else { return Err(mismatch().into()) };
         add(sandbox, &[
             ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
+            // (Kept past its window as its owner's main computer: deleted then anyway.)
+            ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
             // (Said by the box, as on the Computers row: a granted plan's one line.)
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
         ])?;
+        // Every sandbox it bills (one checkout can buy several), each said the same way.
+        if let Some(listed) = list_in(subscription, "sandboxes") {
+            add_fields(listed, &[
+                ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
+            // (Kept past its window as its owner's main computer: deleted then anyway.)
+            ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
+                ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+            ])?;
+        }
     }
     Ok(())
 }

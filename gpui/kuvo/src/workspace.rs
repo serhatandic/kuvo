@@ -376,6 +376,8 @@ pub struct Workspace {
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
     panel_open: bool,
+    panel_key: Option<String>,
+    panels: std::collections::BTreeMap<String, crate::yours::PanelPlace>,
     /// Another card is over the window ([`Workspace::set_noted`]).
     noted: bool,
     /// What an agent showed in the side panel for a conversation not in view yet, by its session:
@@ -434,6 +436,8 @@ pub struct Workspace {
     /// The release Help was read again for, once all your computers were on it.
     help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
+    /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
+    pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
     whats_new_focus: FocusHandle,
     focus_whats_new: bool,
@@ -598,6 +602,13 @@ impl Workspace {
 
         area_subscriptions.extend(areas.iter().map(|(_, view)| {
             cx.subscribe_in(view, window, |this: &mut Workspace, view, go: &Go, window, cx| match go {
+                Go::AddBotItem(id) => {
+                    this.show_area(Area::Queue, window, cx);
+                    if let Some(queue) = this.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) {
+                        queue.update(cx, |queue, cx| queue.new_for_bot(id, cx));
+                    }
+                }
+                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
@@ -640,12 +651,6 @@ impl Workspace {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
-                Go::AddMachine => {
-                    if let Some(view) = this.area_view(Area::Computers).cloned() {
-                        view.update(cx, |view, cx| view.select(Some("add".into()), cx));
-                    }
-                    this.show_area(Area::Computers, window, cx);
-                }
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
@@ -681,6 +686,9 @@ impl Workspace {
             cx.notify();
         }));
         let side_panel = cx.new(|cx| SidePanel::new(client.clone(), live, cx));
+        area_subscriptions.push(cx.observe(&side_panel, |this: &mut Workspace, _, cx| {
+            if this.remember_panel(cx) { this.keep_place(cx); }
+        }));
         area_subscriptions.push(cx.subscribe_in(&side_panel, window, |this: &mut Workspace, _, event: &PanelEvent, window, cx| match event {
             PanelEvent::Close => {
                 if this.panel_open {
@@ -740,6 +748,8 @@ impl Workspace {
             card: Default::default(),
             panel: side_panel,
             panel_open: false,
+            panel_key: None,
+            panels: Default::default(),
             noted: false,
             panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
@@ -773,6 +783,7 @@ impl Workspace {
             help_asking: false,
             help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
+            kuvo_card: Default::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),
             focus_whats_new: false,
@@ -1044,7 +1055,6 @@ impl Workspace {
                             view.update(cx, |view, cx| view.read_list(cx));
                         }
                     }
-                    Area::Computers => self.read_computers(cx),
                     Area::Insights => self.insights.update(cx, |view, cx| view.read_again(cx)),
                     Area::Library => self.library.update(cx, |view, cx| view.read_again(cx)),
                     Area::Marketplace => self.marketplace.update(cx, |view, cx| view.read_again(cx)),
@@ -1492,7 +1502,7 @@ impl Workspace {
     /// Hands the Computers area what brings each of your other computers up to date from here
     /// (`update_offer`), and the box that does it.
     fn sync_offers(&self, cx: &mut Context<Self>) {
-        let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
+        let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
         let offers: HashMap<String, HeldUpdate> = self
             .switching
             .iter()
@@ -1511,9 +1521,9 @@ impl Workspace {
         });
     }
 
-    /// Shows a computer in Computers: Add a Machine with `add_at` typed in, else its page.
+    /// Shows a computer in Settings: Add a Computer with `add_at` typed in, else its Overview.
     pub fn show_computer(&mut self, key: &str, add_at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             if let Some(address) = add_at
                 && let Some(page) = view.read(cx).computers_page().cloned()
             {
@@ -1522,9 +1532,10 @@ impl Workspace {
             if let Some(page) = view.read(cx).computers_page().cloned() {
                 page.update(cx, |page, cx| page.tries_changed(cx));
             }
-            view.update(cx, |view, cx| view.select(Some(if add_at.is_some() { "add".into() } else { format!("computer:{key}") }), cx));
+            let place = if add_at.is_some() { "add".into() } else if key.is_empty() { "this".into() } else { format!("computer:{key}") };
+            view.update(cx, |view, cx| view.select(Some(place), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The box that lists your computers, which Update Now asks.
@@ -1637,10 +1648,10 @@ impl Workspace {
         if let Some(key) = key {
             return self.show_computer(key, None, window, cx);
         }
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
-            view.update(cx, |view, cx| view.select(None, cx));
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
+            view.update(cx, |view, cx| view.select(Some("this".into()), cx));
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     pub fn notifications_open(&self) -> bool {
@@ -1782,7 +1793,6 @@ impl Workspace {
         let reachability = match self.area {
             Area::Bots | Area::Queue => self.area_view(self.area)
                 .map_or(Reachability::Unanswered, |view| view.read(cx).reachability()),
-            Area::Computers => self.computers_reachability,
             Area::Insights => self.insights.read(cx).reachability(),
             Area::Library => self.library.read(cx).reachability(),
             Area::Marketplace => self.marketplace.read(cx).reachability(),
@@ -2433,6 +2443,7 @@ impl Workspace {
         }
         self.show_composer_on_screen(cx);
         self.refresh_bot_chat_reminder(cx);
+        self.place_panel(cx);
         if let Some(chat) = &self.bot_chat {
             window.focus(&chat.view.focus_handle(cx), cx);
         }
@@ -2713,7 +2724,11 @@ impl Workspace {
         let Some(bot) = self.bot_chat().map(|(bot, _)| bot.to_owned()) else { return };
         self.restoring.bot = None;
         self.in_bot_chat = false;
-        self.record(Nav::Area(Area::Bots, Some(format!("bot:{bot}"))), cx);
+        let key = if self.elsewhere_bot(&bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+        if let Some(page) = self.area_view(Area::Bots).and_then(|area| area.read(cx).page().cloned()) {
+            page.update(cx, |page, cx| page.read(cx));
+        }
+        self.record(Nav::Area(Area::Bots, Some(key)), cx);
         self.show_composer_on_screen(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2998,6 +3013,7 @@ impl Workspace {
     /// Opens or closes the side panel from its header button (or the View menu); its width stays as
     /// it was. In a window without room for it beside the Activity column, opening it closes Activity.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.place_panel(cx);
         if !self.panel_open && self.activity.is_some() && !self.panel_docks(self.last_wide, cx) {
             self.activity_open = false;
             self.show_activity(cx);
@@ -3010,16 +3026,45 @@ impl Workspace {
     /// where the two don't fit side by side.
     fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.panel_open = open;
-        self.place_panel(cx);
-        self.panel.update(cx, |panel, cx| panel.set_shown(open, cx));
+        self.show_current_panel(cx);
         self.keep_place(cx);
         cx.notify();
     }
 
+    fn remember_panel(&mut self, cx: &App) -> bool {
+        let Some(tab) = self.panel.read(cx).selection(cx) else { return false };
+        let state = crate::yours::PanelPlace {
+            open: self.panel_open,
+            width: (self.panel_width != panel::WIDTH).then(|| f32::from(self.panel_width)),
+            tab: Some(tab),
+        };
+        let key = self.panel_key.as_deref().unwrap_or_default();
+        if self.panels.get(key) == Some(&state) { return false; }
+        self.panels.insert(key.to_owned(), state);
+        true
+    }
+
+    fn show_current_panel(&mut self, cx: &mut Context<Self>) {
+        let saved = self.panels.get(self.panel_key.as_deref().unwrap_or_default());
+        self.panel.update(cx, |panel, cx| {
+            if self.panel_open && let Some(tab) = saved.and_then(|saved| saved.tab.as_ref()) {
+                panel.restore_selection(tab, cx);
+            }
+            panel.set_shown(self.panel_open, cx);
+        });
+    }
+
+    fn panel_group<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        if self.area != Area::Bots || self.bot_chat().is_some() { return None; }
+        let bots = self.area_view(Area::Bots)?.read(cx);
+        let key = bots.selected().filter(|key| crate::areas::is_group_key(key))?;
+        matches!(bots.groups()?.read(cx).shown(), crate::groups::Shown::Chat(_)).then_some(key)
+    }
+
     /// Whether the side panel goes beside what's in view: a conversation in Sessions (or the
-    /// landing view), or a bot's conversation in Bots.
-    pub fn panel_here(&self) -> bool {
-        self.area == Area::Sessions || self.bot_chat().is_some()
+    /// landing view), or a bot or group conversation in Bots.
+    pub fn panel_here(&self, cx: &App) -> bool {
+        self.area == Area::Sessions || self.bot_chat().is_some() || self.panel_group(cx).is_some()
     }
 
     /// Whether the window has another card over it, as it's drawn.
@@ -3029,19 +3074,17 @@ impl Workspace {
 
     /// Where what's in view has a composer: how tall the bar of its own over the conversation is (a group chat's).
     fn bar_over_conversation(&self, cx: &App) -> Option<Pixels> {
-        if self.panel_here() {
+        if self.area == Area::Sessions || self.bot_chat().is_some() {
             return Some(px(0.));
         }
-        let bots = self.area_view(Area::Bots).filter(|_| self.area == Area::Bots)?.read(cx);
-        let chat = bots.selected().is_some_and(crate::areas::is_group_key) && matches!(bots.groups()?.read(cx).shown(), crate::groups::Shown::Chat(_));
-        chat.then_some(crate::groups::STRIP)
+        self.panel_group(cx).map(|_| crate::groups::STRIP)
     }
 
     /// The conversation the side panel goes beside: a bot's in Bots, the open one in Sessions.
     fn panel_session(&self) -> Option<&str> {
         match self.bot_chat() {
             Some(_) => self.bot_chat.as_ref().map(|chat| chat.session.as_str()),
-            None => self.opened(),
+            None => self.opened().filter(|_| self.area == Area::Sessions),
         }
     }
 
@@ -3079,7 +3122,7 @@ impl Workspace {
     /// The Activity of the conversation the column goes beside: a bot's in Bots, the open one in
     /// Sessions (none: no conversation, or one not started yet).
     fn activity_bars(&self, cx: &App) -> Option<Entity<crate::work_bars::WorkBars>> {
-        (self.panel_here() && !self.client.gate().is_held() && self.sidebar_available(cx) && self.panel_session().is_some())
+        (self.panel_here(cx) && !self.client.gate().is_held() && self.sidebar_available(cx) && self.panel_session().is_some())
             .then(|| self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation()))
             .flatten()
             .map(|view| view.read(cx).bars().clone())
@@ -3148,8 +3191,20 @@ impl Workspace {
     /// worktree's, for one in a worktree; a bot's in Bots), or on the landing view the project a
     /// new one starts in.
     fn place_panel(&mut self, cx: &mut Context<Self>) {
-        let key = self.panel_session().map(str::to_owned);
+        let group = self.panel_group(cx).map(str::to_owned);
+        let key = group.clone().or_else(|| self.panel_session().map(str::to_owned));
+        let switching = key != self.panel_key;
+        if switching {
+            self.remember_panel(cx);
+            self.panel.update(cx, |panel, cx| panel.set_shown(false, cx));
+            self.panel_key = key.clone();
+            let saved = self.panels.get(key.as_deref().unwrap_or_default());
+            self.panel_open = saved.is_some_and(|state| state.open);
+            self.panel_width = saved.and_then(|state| state.width).map(|w| px(w).max(panel::NARROWEST)).unwrap_or(panel::WIDTH);
+            self.resizing = None;
+        }
         let place = match self.panel_session() {
+            None if group.is_some() => None,
             Some(session) => self.listing.facts(session).and_then(|facts| {
                 // (A chat's own folder, where it isn't its computer's chats folder: this one's, as its box says.)
                 let chats = facts.on.is_none().then(|| self.info.as_ref()?.chats.as_deref()).flatten();
@@ -3161,7 +3216,7 @@ impl Workspace {
             },
         };
         // (Another computer's session: its files, terminals, browser and Changes are that one's.)
-        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
+        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation().filter(|_| group.is_none()));
         let elsewhere = view
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
@@ -3183,6 +3238,9 @@ impl Workspace {
                 None => {}
             }
         });
+        if switching && self.panel_open {
+            self.show_current_panel(cx);
+        }
         if shown_opens && !self.panel_open {
             self.set_panel_open(true, cx);
         }
@@ -3575,7 +3633,7 @@ impl Workspace {
                     state => Some(state.clone()),
                 }
             });
-            if let Some(page) = self.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned()) {
+            if let Some(page) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) {
                 page.update(cx, |page, cx| page.set_pairing(pairing, cx));
             }
             self.switching = switching;
@@ -3774,8 +3832,8 @@ impl Workspace {
                     }
                     view.update(cx, |view, cx| view.shown(cx));
                 }
-                // Computers opens on the list as it is now, where it isn't followed.
-                if area == Area::Computers && self._computers_follow.is_none() {
+                // Settings opens on your computers as they are now, where they aren't followed.
+                if area == Area::Settings && self._computers_follow.is_none() {
                     self.read_computers(cx);
                 }
                 // The keyboard stays in the window, where the areas' keys are (in a bot's
@@ -3796,7 +3854,7 @@ impl Workspace {
         }
         self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
-        if matches!(area, Area::Settings | Area::Computers) {
+        if area == Area::Settings {
             self.note_settings_place(cx);
         }
         cx.notify();
@@ -4095,7 +4153,7 @@ impl Workspace {
         // Machines still joining, beside them in the Computers area (kept while a read fails), and
         // what the box said with them: the setup's one update, its main, the quiet offer.
         let read = read.map(|said| {
-            if let Some(view) = self.area_view(Area::Computers).cloned() {
+            if let Some(view) = self.area_view(Area::Settings).cloned() {
                 view.update(cx, |view, cx| {
                     view.set_joining(said.joining, cx);
                     view.set_said(said.setup_update, said.main_computer, said.offer_sandbox, cx);
@@ -4115,7 +4173,7 @@ impl Workspace {
                 run.update(cx, |run, cx| run.set_computers(computers, cx));
             }
             // (Bots: a bot on a computer that's away is drawn offline.)
-            for area in [Area::Computers, Area::Settings, Area::Bots] {
+            for area in [Area::Settings, Area::Bots] {
                 if let Some(view) = self.area_view(area).cloned() {
                     let computers = computers.clone();
                     view.update(cx, |view, cx| view.set_computers(computers, cx));
@@ -4151,7 +4209,7 @@ impl Workspace {
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
             view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
@@ -4161,14 +4219,7 @@ impl Workspace {
         self.restoring.bot = spot.bot;
         self.restoring.reading = spot.reading;
         // (Opened as it was, not toggled: that would keep a place before this one's restored.)
-        if spot.panel_open && !self.panel_open {
-            self.panel_open = true;
-            self.place_panel(cx);
-            self.panel.update(cx, |panel, cx| panel.set_shown(true, cx));
-        }
-        if let Some(width) = spot.panel_width {
-            self.panel_width = px(width).max(panel::NARROWEST);
-        }
+        self.panels = spot.panels;
         let area = spot.area.as_deref().and_then(|slug| Area::ALL.into_iter().find(|area| area.slug() == slug && *area != Area::Sessions));
         if let Some(area) = area {
             self.show_area_as_kept(area, window, cx);
@@ -4317,7 +4368,7 @@ impl Workspace {
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | "new-group") && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();
-        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
+        for area in [Area::Bots, Area::Queue, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
                 picked.insert(area.slug().to_owned(), selected.to_owned());
             }
@@ -4338,8 +4389,8 @@ impl Workspace {
             };
         }
         self.reading_kept = reading.clone();
-        let panel_width = (self.panel_width != panel::WIDTH).then(|| f32::from(self.panel_width));
-        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panel_open: self.panel_open, panel_width, settings: self.last_settings_place.clone() };
+        self.remember_panel(cx);
+        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panels: self.panels.clone(), settings: self.last_settings_place.clone() };
         crate::yours::keep(crate::yours::Moved::Spot(key, spot), cx);
     }
 
@@ -4484,7 +4535,8 @@ impl Workspace {
                 None => {
                     self.in_bot_chat = false;
                     if let Some(view) = self.area_view(Area::Bots).cloned() {
-                        view.update(cx, |view, cx| view.select(Some(format!("bot:{bot}")), cx));
+                        let key = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+                        view.update(cx, |view, cx| view.select(Some(key), cx));
                     }
                     self.show_area(Area::Bots, window, cx);
                 }
@@ -4550,8 +4602,7 @@ impl Workspace {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
             let area = self.area.name();
-            // (Computers names its place once: Computers, Plans or Add a Computer, no crumb.)
-            let beside = (title.as_ref() != area && self.area != Area::Computers).then(|| SharedString::from(area));
+            let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);
         }
         match self.opened() {
@@ -4566,9 +4617,10 @@ impl Workspace {
         }
     }
 
-    /// A place in Computers: Plans (`plans`, `plans:<subscription>`) or a computer's page.
+    /// A place of your computers', in Settings: Plans (`plans`, `plans:<subscription>`), Add a
+    /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`).
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.area_view(Area::Computers).cloned() {
+        if let Some(view) = self.area_view(Area::Settings).cloned() {
             // (Remove Kuvo or a sandbox's Cancel, asked from a computer's Advanced tab: its page,
             // what was asked open on it.)
             let asked = key.strip_prefix("remove:").map(|computer| (computer, false)).or_else(|| key.strip_prefix("cancel-sandbox:").map(|computer| (computer, true)));
@@ -4584,10 +4636,15 @@ impl Workspace {
                 None => view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx)),
             }
         }
-        self.show_area(Area::Computers, window, cx);
+        self.show_area(Area::Settings, window, cx);
     }
 
     /// The setup's account, as the box holds it.
+    /// Your computers, as the box last listed them.
+    pub(crate) fn computers_read(&self) -> &Reading<Vec<Computer>> {
+        &self.computers
+    }
+
     pub fn account(&self) -> &Entity<crate::plans::Account> {
         &self.account
     }
@@ -5058,7 +5115,8 @@ impl Workspace {
     pub fn show_bot_page(&mut self, bot: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.in_bot_chat = false;
         if let Some(view) = self.area_view(Area::Bots).cloned() {
-            view.update(cx, |view, cx| view.select(Some(format!("bot:{bot}")), cx));
+            let key = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
+            view.update(cx, |view, cx| view.select(Some(key), cx));
         }
         self.show_area(Area::Bots, window, cx);
     }
@@ -5435,7 +5493,7 @@ impl Workspace {
     }
 
     fn panel_shown(&self, cx: &App) -> bool {
-        self.panel_here() && self.panel_open && !self.client.gate().is_held()
+        self.panel_here(cx) && self.panel_open && !self.client.gate().is_held()
             && self.sidebar_available(cx)
     }
 
@@ -5620,7 +5678,7 @@ impl Render for Workspace {
         }
         // The side panel shows the tabs of the conversation beside it: a bot's in Bots, the open
         // one in Sessions (nothing changes where it's that one's already).
-        if self.panel_shown(cx) {
+        if self.panel_here(cx) && (self.panel_open || self.panel_key.as_deref() != self.panel_group(cx).or_else(|| self.panel_session())) {
             self.place_panel(cx);
         }
         let in_insights = self.area == Area::Insights;
@@ -5705,15 +5763,28 @@ impl Render for Workspace {
             };
             view.update(cx, |view, cx| view.set_sidebar_mode(mode, cx));
         }
-        // The quiet sandbox offer at the sidebar's foot, while nothing's rented (#5112): not in
-        // Computers or Settings, which list your sandboxes and plans already.
-        let any_sandbox = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.sandbox.is_some()));
-        let offer = (!compact && !matches!(sidebar_area, Area::Computers | Area::Settings) && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
-            let workspace = cx.entity().downgrade();
-            crate::plans::card::card(self.account.read(cx), move |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
-            }, cx)
-        });
+        // The offer of a computer from Kuvo at the sidebar's foot, while nothing's rented and until
+        // it's closed: not in Settings, which lists your computers and plans already.
+        let closed = crate::yours::now(cx).offer_closed;
+        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
+            .then(|| self.account.read(cx).from_price())
+            .flatten()
+            .map(|from| {
+                let (plans, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                crate::plans::promo::foot_card(
+                    &from,
+                    move |_, window, cx| {
+                        plans.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+                    },
+                    move |_, _, cx| {
+                        crate::yours::change(crate::yours::Change::OfferClosed, cx);
+                        close.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                    cx,
+                )
+            });
+        let sessions_visible = sessions && width.is_some() && area_view.is_none() && !self.client.gate().is_held();
+        crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), cx);
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
@@ -5754,19 +5825,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DeleteSession, window, cx| this.run_shortcut("delete", window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
-                if !this.panel_here() {
+                if !this.panel_here(cx) {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.toggle_panel(cx);
             }))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
-                if !this.panel_here() {
+                if !this.panel_here(cx) {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Changes, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                if !this.panel_here() {
+                if !this.panel_here(cx) {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Files, cx);
@@ -5774,7 +5845,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| this.show_area(Area::Sessions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_area(Area::Computers, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))

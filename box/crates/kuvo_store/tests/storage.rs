@@ -1,7 +1,7 @@
 //! Real files, subprocess-owned locks, and SQLite connections in scratch homes.
 
 use kuvo_store::{
-    declarations::{Backup, DATA_DECLARATIONS, Owner, Restore, data},
+    declarations::{Backup, Conflict, DATA_DECLARATIONS, Owner, Restore, data},
     files,
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
@@ -447,6 +447,48 @@ fn launch_lock_reclaims_a_dead_owner_and_only_one_breaker_takes_over() {
 }
 
 #[test]
+fn opens_and_extends_a_wal_store_created_with_rusqlite_0_37() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use flate2::read::ZlibDecoder;
+
+    // A closed open_wal database from libsqlite3-sys 0.35, compressed for this fixture.
+    let bytes = STANDARD
+        .decode(concat!(
+            "eNrt18FKw0AQxvHZrRRbKCteeiiBPepFEV/AWFYQK2jMwZ5CJCsEYoNuBG+9+2I+keDRRAyCBx+g",
+            "/n/sMDMLC3v9bq4XZePtff30kDf2WHZEazmxVkR0WwP5odra+rUr+ZuWg9fdifkQbdZi1uZNAAAA",
+            "AAD4f87UcBpFKm/yu8oHH0JZr0Lf9TxxcepsGp8unO1v98rCpu42tVfJ+WWcLO2FW+4f6uF0Hikp",
+            "V4V/CY9Vm+mz/Lmpv/asf5od9VOX67e7D0y6EG/epT0AAAAAAGCTjJSeBR+yuirG5H8AAAAAADbT",
+            "eDAbfef/TwBwPAI=",
+        ))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    io::copy(
+        &mut ZlibDecoder::new(bytes.as_slice()),
+        &mut File::create(&path).unwrap(),
+    )
+    .unwrap();
+    let db = sqlite::open_wal(
+        &path,
+        WAIT,
+        "example",
+        &[|_| panic!("schema already applied")],
+    )
+    .unwrap();
+    db.execute("INSERT INTO sessions VALUES ('ses_new')", [])
+        .unwrap();
+    drop(db);
+    let db = sqlite::open_index(&path, WAIT).unwrap();
+    let mut query = db.prepare("SELECT id FROM sessions ORDER BY id").unwrap();
+    let ids = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ids, ["ses_new", "ses_old"]);
+}
+
+#[test]
 fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("insights.sqlite");
@@ -504,6 +546,8 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
         "localWorkQueuePreferences",
         "the local app's Work Queue visibility is mirrored for agents on this computer",
     ),
+    ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
+    ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
 ];
 
 #[test]
@@ -538,7 +582,20 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 57);
+    assert_eq!(families.len(), 59);
+
+    for (kind, family) in [
+        ("browserTabs", "Browser tabs"),
+        ("deletedBrowserDownloads", "Deleted browser downloads"),
+    ] {
+        let row = data(kind).unwrap();
+        assert_eq!(row.families, &[family]);
+        assert_eq!(row.owner.owner(None), Some(Owner::LocalComputer));
+        assert_eq!(row.conflict, Conflict::OwnerOrder);
+        assert_eq!(row.backup, Backup::Disabled);
+        assert_eq!(row.restore, Restore::MachineLocal);
+        assert!(row.shared.is_none());
+    }
 
     for (kind, owner) in [
         ("localSettingsAndPermissions", Owner::LocalComputer),

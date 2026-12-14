@@ -377,6 +377,26 @@ fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none&statuses=todo");
 }
 
+#[gpui::test]
+fn no_label_survives_removing_the_last_label(cx: &mut TestAppContext) {
+    let stand_in = StandIn::empty(Replies::Never);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "new-label");
+    cx.simulate_input("Bug");
+    keys(cx, "enter");
+    click(cx, "queue-new");
+    cx.simulate_input("Investigate");
+    keys(cx, "cmd-enter");
+    click(cx, "label-none");
+    right_click(cx, "label-lbl_n1");
+    click(cx, "menu-item-Remove Label…");
+    keys(cx, "enter");
+    assert!(shown(cx, "labels-none"));
+    assert!(shown(cx, "label-none-open-1"));
+    click(cx, "label-none");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::NoLabel));
+}
+
 /// A box that doesn't count the items without a label: no No Label row.
 #[gpui::test]
 fn an_older_box_has_no_row_for_items_without_a_label(cx: &mut TestAppContext) {

@@ -1,6 +1,6 @@
 //! A message you sent, as ↑ in the composer brings it back (#838): its words as you wrote them
 //! (each file's `[name]` in them, as the composer writes it), where what was pasted is in them, the
-//! agents it named with "&", and the files it went with, by the addresses its box gives them (#5597).
+//! agents it named with "@", and the files it went with, by the addresses its box gives them (#5597).
 //! Read from what the box already says of the conversation's messages (their parts, and the files
 //! each carries: `attachments`, each with its `uri`) and of its queue (`attached`): no history is
 //! kept apart from the conversation itself.
@@ -22,7 +22,7 @@ pub struct Recalled {
     /// Each file it carried, named as its words write it; one with no address (`uri` empty) is one
     /// its box keeps nowhere, which can't be read back.
     pub files: Vec<File>,
-    /// The agents it named, each as its words write it ("&Mira") with its session.
+    /// The agents it named, each as its words write it ("@Mira") with its session.
     pub named: Vec<(String, String)>,
 }
 
@@ -48,7 +48,7 @@ pub fn of_message(user: &UserMessage) -> Option<Recalled> {
     if parts.words.trim().is_empty() && files.is_empty() {
         return None;
     }
-    let named = parts.agents.iter().map(|agent| (format!("&{}", agent.name.trim_start_matches(['&', '@'])), agent.session.clone())).collect();
+    let named = parts.agents.iter().map(|agent| (format!("@{}", agent.name.trim_start_matches(['&', '@'])), agent.session.clone())).collect();
     Some(Recalled { id: user.id.clone(), words: parts.words, pasted: parts.pasted, files, named })
 }
 

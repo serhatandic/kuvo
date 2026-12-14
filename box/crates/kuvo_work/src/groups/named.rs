@@ -1,5 +1,6 @@
 //! The group owner resolves the agents named by a message and ranks suggestions.
 use super::view::Member;
+use kuvo_peers::directory::Look;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -12,6 +13,30 @@ pub struct Agent {
     pub machine: Option<String>,
     pub project: Option<String>,
     pub about: Option<String>,
+    pub bot: Option<BotFace>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct BotFace {
+    id: String,
+    look: Look,
+}
+
+impl BotFace {
+    fn of(member: &Member) -> Self {
+        let look = member.look.clone().and_then(|value| serde_json::from_value(value).ok());
+        Self::new(member.id.clone(), look)
+    }
+
+    fn new(id: String, look: Option<Look>) -> Self {
+        // The sidebar's plain face for a bot that never got one.
+        let look = look.unwrap_or_else(|| Look {
+            color: "graphite".into(),
+            shape: "round".into(),
+            face: "calm".into(),
+        });
+        Self { id, look }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -40,6 +65,7 @@ pub fn directory(
         let about = crate::bots::here::BotHere::read(&home.join("bots"), &member.id)
             .map(|bot| crate::bots::job::job_of(&bot, false).line);
         agents.push(Agent {
+            bot: Some(BotFace::of(&member)),
             session: member.session,
             name: member.name,
             kind: AgentKind::Bot,
@@ -89,6 +115,7 @@ pub fn directory(
                     },
                     machine: group.then(|| view.roster.name.clone()),
                     about: None,
+                    bot: None,
                 });
             }
         }
@@ -107,6 +134,7 @@ pub fn directory(
                     machine: Some(computer.name.clone()),
                     project: agent.project,
                     about: agent.about,
+                    bot: agent.id.map(|id| BotFace::new(id, agent.look)),
                 });
             }
         }
@@ -133,7 +161,7 @@ fn word(ch: Option<char>) -> bool {
 
 impl Directory {
     pub fn named<'a>(&'a self, text: &str, excluding: &HashSet<&str>) -> Vec<&'a Agent> {
-        if !text.contains('&') {
+        if !text.contains('@') {
             return vec![];
         }
         let mut names = BTreeMap::new();
@@ -151,7 +179,7 @@ impl Directory {
         let text = folded(text);
         let mut found = Vec::<(usize, usize, &Agent)>::new();
         for (name, agent) in names {
-            let needle = format!("&{name}");
+            let needle = format!("@{name}");
             for (start, _) in text.match_indices(&needle) {
                 let end = start + needle.len();
                 if word(text[..start].chars().next_back()) || word(text[end..].chars().next()) {
@@ -207,6 +235,8 @@ pub struct Mention {
     pub detail: String,
     pub kind: AgentKind,
     pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotFace>,
 }
 
 fn rank(query: &str, name: &str, project: Option<&str>) -> Option<u8> {
@@ -242,7 +272,8 @@ pub fn mentions(query: &str, members: &[Member], agents: &[Agent], limit: usize)
         .into_iter()
         .take(limit)
         .map(|(_, member)| Mention {
-            text: format!("&{}", member.name),
+            text: format!("@{}", member.name),
+            bot: Some(BotFace::of(member)),
             title: member.name.clone(),
             detail: format!(
                 "In this chat{}",
@@ -289,7 +320,8 @@ pub fn mentions(query: &str, members: &[Member], agents: &[Agent], limit: usize)
                     },
                 };
                 Mention {
-                    text: format!("&{}", agent.name),
+                    text: format!("@{}", agent.name),
+                    bot: agent.bot.clone(),
                     title: agent.name.clone(),
                     detail: format!(
                         "{detail}{}",
@@ -325,7 +357,7 @@ mod tests {
             session: session.into(),
             directory: String::new(),
             agents: true,
-            look: None,
+            look: Some(json!({"shape":"gem","color":"sky","face":"calm"})),
             computer: computer.map(str::to_owned),
             key: None,
             joinable: true,
@@ -341,15 +373,19 @@ mod tests {
         );
         assert_eq!(shown[0].detail, "In this chat · on Studio");
         assert!(shown[0].session.is_none());
+        let face = shown[0].bot.as_ref().unwrap();
+        assert_eq!(face.id, "bot_max");
+        assert_eq!(face.look.shape, "gem");
+        assert!(shown[1].bot.is_none());
         assert!(mentions("?ma", &members, &directory.agents, 8).is_empty());
         let block = directory
             .block(
-                "&Mapping work and &Mira’s desk",
+                "@Mapping work and @Mira’s desk",
                 &HashSet::from(["ses_mira"]),
             )
             .unwrap();
         assert!(block.contains("- @Mapping work (ses_map): session, here, in app"));
         assert!(!block.contains("ses_mira"));
-        assert!(directory.block("x&Mapping work", &HashSet::new()).is_none());
+        assert!(directory.block("x@Mapping work and &Mapping work", &HashSet::new()).is_none());
     }
 }

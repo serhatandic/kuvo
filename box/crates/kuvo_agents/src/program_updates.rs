@@ -120,7 +120,7 @@ pub struct UpdateResult {
     /// The newest version the updater knew about when it started.
     pub target: Option<String>,
     pub version: Option<String>,
-    /// What went wrong, in the program's words (its last lines).
+    /// What went wrong, with the program’s bounded, redacted output.
     pub message: Option<String>,
     /// What went wrong in Kuvo's own sentence, without anything the program printed: what can be
     /// shown to the person (`message` may hold their folders or keys).
@@ -615,6 +615,20 @@ fn last_lines(ran: &Ran) -> String {
         .to_owned()
 }
 
+/// Retry only a reported download stall. A timeout of the entire installer
+/// could be in the middle of a switch, and is never a reason to run it again.
+fn download_stalled(ran: &Ran) -> bool {
+    !ran.success && !ran.timed_out && [&ran.stdout, &ran.stderr].iter().any(|text| {
+        let plain = versions::plain(text).to_ascii_lowercase();
+        plain.contains("stalltimeouterror") || plain.contains("download stalled")
+    })
+}
+
+fn update_output(ran: &Ran) -> String {
+    let text = versions::plain(&format!("{}\n{}", ran.stderr, ran.stdout));
+    crate::claude::diagnostic::redact(text.trim())
+}
+
 /// One update at a time for each program, by its name.
 fn one_at_a_time(name: &str) -> Arc<tokio::sync::Mutex<()>> {
     static RUNNING: OnceLock<Plain<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
@@ -649,21 +663,34 @@ pub async fn update(
     let args: Vec<OsString> = command[1..].iter().map(OsString::from).collect();
     // (Run where Kuvo keeps its scratch, as you'd run it: none of your projects.)
     let _ = files::private_folder(temporary);
-    let ran = run(
-        Path::new(&command[0]),
-        &args,
-        &before.env,
-        Some(temporary),
-        INSTALL_TIMEOUT,
-    )
-    .await;
+    let original = file_stamp(&definition.executable);
+    let attempt = || run(Path::new(&command[0]), &args, &before.env, Some(temporary), INSTALL_TIMEOUT);
+    let mut ran = attempt().await;
+    // Keep both attempts inside the same program lock and one Updating
+    // state. Never remove or replace the installed program to retry.
+    if ran.as_ref().is_some_and(download_stalled)
+        && original.is_some() && file_stamp(&definition.executable) == original
+    {
+        ran = attempt().await;
+    }
+    // Keep the diagnostic even if the next probe finds an incompatible
+    // OpenCode, as when upgrading from v1 failed during the download.
+    let failure = |reason: String, version| {
+        let output = ran.as_ref().map(update_output).unwrap_or_default();
+        let summary = if ran.as_ref().is_some_and(download_stalled) {
+            "Couldn’t update because the download stalled.".into()
+        } else {
+            reason
+        };
+        UpdateResult::left_as_it_was(summary, &output, version, before.latest.clone())
+    };
     // The owning installer can replace the PATH entry, rather than just its target.
     let refreshed;
     let definition = if opencode::is_computer(definition) {
         crate::login_path::refresh(home_root).await;
         refreshed = opencode::definition();
         let Some(found) = refreshed.as_ref() else {
-            return UpdateResult::failed("OpenCode isn't on PATH after the update.");
+            return failure("OpenCode isn't on PATH after the update.".into(), None);
         };
         found
     } else {
@@ -673,16 +700,16 @@ pub async fn update(
     let after = maintenance(definition, true, &folder).await;
     // (Kuvo's own sentences: `opencode::compatibility`.)
     if let Some(sentence) = after.compatibility {
-        return UpdateResult::left_as_it_was(sentence, "", after.installed, before.latest);
+        return failure(sentence, after.installed);
     }
     let changed = after.installed.is_some() && after.installed != before.installed;
     if opencode::is_computer(definition) {
-        let Some(stamp) = stamp else { return UpdateResult::failed("OpenCode disappeared during the update."); };
+        let Some(stamp) = stamp else { return failure("OpenCode disappeared during the update.".into(), None); };
         let root = home_root.to_owned();
         let found = definition.clone();
         let staged = tokio::task::spawn_blocking(move || store::stage_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)).await;
         if !matches!(staged, Ok(Ok(_))) {
-            return UpdateResult::left_as_it_was("OpenCode changed during the check or couldn't be prepared. Try again.".into(), "", after.installed, before.latest);
+            return failure("OpenCode changed during the check or couldn't be prepared. Try again.".into(), after.installed);
         }
     } else if changed {
         let root = home_root.to_owned();
@@ -704,11 +731,9 @@ pub async fn update(
             reason: None,
         };
     }
-    let output = ran.as_ref().map(last_lines).unwrap_or_default();
     let still = after.installed.as_deref().unwrap_or("the same version");
     let shown = before.shown.as_deref().unwrap_or_default();
-    let sentence = format!("{} is still {still} after “{shown}”.", definition.name);
-    UpdateResult::left_as_it_was(sentence, &output, after.installed, before.latest)
+    failure(format!("{} is still {still} after “{shown}”.", definition.name), after.installed)
 }
 
 /// How an install went.

@@ -1,6 +1,5 @@
-//! What "@" (files) and "&" (agents and sessions) suggest as you type (PROTOCOL.md, "Mentions",
-//! `sessions.mentions`), and what "&" offers in a group chat (`groups.mentions`): the box finds and
-//! ranks them; a client lists them and puts in `text`.
+//! Suggestions for @ in a conversation or group chat. The box ranks them and supplies the
+//! text to insert, the session to name and the bot's sidebar appearance when known.
 
 use serde::Deserialize;
 
@@ -8,13 +7,10 @@ use crate::client::BoxClient;
 use crate::error::Result;
 use crate::paths;
 
-/// Which list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum For {
-    /// "@": the conversation's folder's files.
-    Files,
-    /// "&": bots and sessions to name.
-    Agents,
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BotFace {
+    pub id: String,
+    pub look: crate::areas::Look,
 }
 
 /// One suggestion: what goes in the message, its name, what's beside it, what it is, and (an
@@ -26,24 +22,22 @@ pub struct Mention {
     pub detail: Option<String>,
     pub kind: String,
     pub session: Option<String>,
+    pub bot: Option<BotFace>,
 }
 
 impl BoxClient {
-    /// The best of what `wanted` suggests for `query` (what's typed after the mark) in `session`.
-    pub fn mentions(&self, session: &str, wanted: For, query: &str) -> Result<Vec<Mention>> {
+    /// Before a conversation has a session, there is no current agent to leave out.
+    pub fn mentions(&self, session: Option<&str>, query: &str) -> Result<Vec<Mention>> {
         #[derive(Deserialize)]
         struct Answer {
             mentions: Vec<Mention>,
         }
-        let what = match wanted {
-            For::Files => "files",
-            For::Agents => "agents",
-        };
-        let answer: Answer = self.get(&format!("kuvo/sessions/{}/mentions?for={what}&q={}", paths::segment(session), paths::query_value(query)))?;
+        let id = paths::segment(session.unwrap_or("new"));
+        let answer: Answer = self.get(&format!("kuvo/sessions/{id}/mentions?for=agents&q={}", paths::query_value(query)))?;
         Ok(answer.mentions)
     }
 
-    /// What "&" offers in group chat `group` for `query`: its bots first, then the guests a
+    /// What "@" offers in group chat `group` for `query`: its bots first, then the guests a
     /// message there can name, as its box ranks them.
     pub fn group_mentions(&self, group: &str, query: &str) -> Result<Vec<Mention>> {
         #[derive(Deserialize)]

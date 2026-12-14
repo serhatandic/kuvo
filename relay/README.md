@@ -40,6 +40,12 @@ It logs counts only, never an address or anything sent: once an hour, how many d
 connected, and how many connections and new setups its limits turned away and how many devices it
 cut off as too slow.
 
+Every minute the server chart can read one JSON line from stdout, for example
+`{"relay_capacity":{"connections":12,"bytes_in":4080,"bytes_out":3780}}`.
+Connections count all current WebSockets, including those waiting for hello. The byte counts
+cover incoming and outgoing WebSocket messages since the last sample or startup, including
+protocol messages. Both reset after each line. The relay sends nothing to OpenPanel.
+
 ## Setup leases on disk
 
 Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor

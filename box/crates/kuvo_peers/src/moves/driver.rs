@@ -3127,7 +3127,7 @@ impl Driver {
                 )))
             }
             Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(Some(format!(
-                "{who} talks with {agent}, which isn’t installed on {place}. Install it in Computers › {place} › Accounts, then move {name}."
+                "{who} talks with {agent}, which isn’t installed on {place}. Install it for {place} in Settings › Accounts."
             ))),
             Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(Some(format!(
                 "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Computers › {place} › Accounts, then move {name}."

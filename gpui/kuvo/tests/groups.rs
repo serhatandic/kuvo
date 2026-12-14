@@ -1,6 +1,6 @@
 //! Group chats as someone uses them, against the stand-in box (nothing real is reached): opening
 //! one from the sidebar, who wrote each message (a bot of the chat, one that left it, one that's
-//! gone), writing to it and naming a bot with "&", Stop and Keep Going, an empty chat's welcome,
+//! gone), writing to it and naming a bot with "@", Stop and Keep Going, an empty chat's welcome,
 //! New Group and a chat's editor with the box's answer drawn after (the chat as it is now, or why
 //! not in its words), and Delete asked first. Clicks and keys go through the window as AppKit hands
 //! them on.
@@ -119,6 +119,19 @@ fn a_bot_that_left_the_chat_is_still_named_and_its_wrap_up_shows_the_parts(cx: &
     assert!(shown(cx, "talking"), "the box says who talks now");
 }
 
+#[test]
+fn a_bot_has_the_same_face_and_address_in_group_and_session_mentions() {
+    let client = BoxClient::new(StandIn::at(Replies::Never, NOW));
+    let group = client.group_mentions("grp_planning", "Docs Keeper").unwrap();
+    let session = client.mentions(None, "Docs Keeper").unwrap();
+    for rows in [&group, &session] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session.as_deref(), Some("ses_docs"));
+        assert_eq!(rows[0].bot.as_ref().unwrap().id, "bot_docs");
+    }
+    assert_eq!(group[0].bot, session[0].bot);
+}
+
 #[gpui::test]
 fn writing_names_a_bot_with_and_its_list_offers_the_chats_bots(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -126,28 +139,32 @@ fn writing_names_a_bot_with_and_its_list_offers_the_chats_bots(cx: &mut TestAppC
     let chat = chat(&workspace, cx, "grp_planning");
     // An empty chat: who's here, and how it goes.
     assert!(shown(cx, "group-intro"));
-    // The keyboard is in its composer. "&" offers what the chat's box offers there: its bots first,
+    // The keyboard is in its composer. "@" offers what the chat's box offers there: its bots first,
     // then the guests a message can name.
     let offers = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.composer().read(cx).shown_offers(cx).into_iter().map(|offer| (offer.name, offer.summary)).collect::<Vec<_>>());
     cx.simulate_input("&Ke");
+    assert!(offers(cx).is_empty());
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("@Ke");
+    assert!(shown(cx, "mention-face-bot_docs"));
     let listed = offers(cx);
     assert_eq!(listed.first(), Some(&("Docs Keeper".to_owned(), "In this chat".to_owned())), "the chat's own bot first");
     assert!(listed.iter().any(|(name, _)| name == "Rate limits per API key"), "a guest after it: {listed:?}");
     assert!(stand_in.seen_at("GET", "kuvo/groups/grp_planning/mentions").iter().any(|seen| seen.path.ends_with("?q=Ke")), "asked of the box");
     cx.simulate_keystrokes("cmd-a backspace");
     // Return puts one in.
-    cx.simulate_input("What's on this week? &Do");
+    cx.simulate_input("What's on this week? @Do");
     assert_eq!(offers(cx).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), vec!["Docs Keeper".to_owned()]);
     cx.simulate_keystrokes("enter");
-    assert_eq!(typed(&chat, cx), "What's on this week? &Docs Keeper ");
+    assert_eq!(typed(&chat, cx), "What's on this week? @Docs Keeper ");
     // A face under the field asks that bot by name.
     click(cx, "ask-bot_release");
-    assert_eq!(typed(&chat, cx), "What's on this week? &Docs Keeper &Release Captain ");
+    assert_eq!(typed(&chat, cx), "What's on this week? @Docs Keeper @Release Captain ");
     cx.simulate_input("go first.");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     // Only the words go: the box names who they name.
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups/grp_planning"), vec![json!({ "text": "What's on this week? &Docs Keeper &Release Captain go first." })]);
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups/grp_planning"), vec![json!({ "text": "What's on this week? @Docs Keeper @Release Captain go first." })]);
     assert_eq!(typed(&chat, cx), "");
     assert!(!shown(cx, "group-intro"));
     assert!(shown(cx, "talking"));

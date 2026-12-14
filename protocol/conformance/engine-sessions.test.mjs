@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { firstTold, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -75,7 +75,7 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   for (const fields of [{ words: "  " }, { text: " " }]) assert.equal((await send(fields)).status, 400);
   const absent = await request(record, "POST", "kuvo/sessions/ses_missing/send", { words: "Here" }, desktop);
   assert.equal(absent.status, 404, absent.text);
-  const unlisted = await send({ id: "msg_unknown", words: "Ask &Nova", named: ["ses_nova"] });
+  const unlisted = await send({ id: "msg_unknown", words: "Ask @Nova", named: ["ses_nova"] });
   assert.equal(unlisted.status, 409, unlisted.text);
   assert.match(unlisted.json.message, /isn’t known|isn't known/);
   assert.deepEqual(here.agents.prompts(), []);
@@ -99,7 +99,7 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   const saved = written.text.split("\n").find(line => line.endsWith(path.sep + "a.png"));
   assert.equal(fs.readFileSync(saved, "utf8"), "png");
   await until(() => here.agents.prompts().length === 3, "Its messages never all reached the agent.", 20000);
-  assert.deepEqual(here.agents.prompts().map((text, index) => index ? text.split("\n")[0] : text), [firstTold(body.words), letter.split("\n")[0], letter.split("\n")[0]]);
+  assertPrompts(here.agents.prompts().map((text, index) => index ? text.split("\n")[0] : text), [body.words, letter.split("\n")[0], letter.split("\n")[0]]);
 });
 
 test("a message's pasted parts are kept with it, of the words it keeps", {
@@ -587,7 +587,7 @@ test("Send Now on a stopped queue hands its agent the saved message and retires 
   assert.equal(now.status, 200, now.text);
   await until(() => !fs.existsSync(file), "The sent message's waiting copy stayed.", 20000);
   assert.deepEqual(await userRows(here, resident, session, 1).then(rows => rows.map(row => row.id)), [id]);
-  await until(() => here.agents.prompts().includes(firstTold("Wait for proof.")), "It never reached the agent.", 20000);
+  await until(() => firstTold(here.agents.prompts()[0], "Wait for proof."), "It never reached the agent.", 20000);
 });
 
 test("an old unconfirmed handoff does not become safe to retry", { timeout: 45000 }, async t => {
@@ -650,7 +650,7 @@ test("a reordered stopped queue drains in its new order once resumed", { timeout
   assert.equal((await request(record, "POST", queue + "/resume", undefined, desktop)).status, 200);
   const expected = [drafts[0], drafts[2], drafts[1], drafts[3]];
   await until(() => here.agents.prompts().length === 4, () => "Not every draft reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
-  assert.deepEqual(here.agents.prompts(), expected.map((id, index) => index ? "Draft " + id : firstTold("Draft " + id)));
+  assertPrompts(here.agents.prompts(), expected.map(id => "Draft " + id));
   assert.deepEqual(await here.agents.users(record, session), expected);
 });
 
@@ -703,10 +703,10 @@ test("the next queued message waits for the agent's turn to end", { timeout: 450
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
   for (const [id, words] of [["msg_first", "First."], ["msg_second", "Second."]]) assert.equal((await send(id, words, "queue")).status, 200);
   await new Promise(resolve => setTimeout(resolve, 1000));
-  assert.deepEqual(here.agents.prompts(), [firstTold("Long task")]);
+  assertPrompts(here.agents.prompts(), ["Long task"]);
   here.agents.go("long-done");
   await until(() => here.agents.prompts().length === 3, () => "The queued messages never went: " + JSON.stringify(here.agents.prompts()), 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Long task"), "First.", "Second."]);
+  assertPrompts(here.agents.prompts(), ["Long task", "First.", "Second."]);
   assert.deepEqual(here.agents.sent("session/cancel"), []);
 });
 
@@ -728,7 +728,7 @@ test("after a failure only your own message to steer opens the queue again", { t
   assert.equal(letter.status, 200, letter.text);
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal((await queue()).json.paused, true);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Fails now")]);
+  assertPrompts(here.agents.prompts(), ["Fails now"]);
   assert.equal((await send("msg_yours", { words: "Try with the new model.", delivery: "steer" })).status, 200);
   await until(async () => (await queue()).json?.paused === false, "Your steer did not open the queue.", 20000, 100);
   await until(() => here.agents.prompts().some(text => text.includes("Try with the new model.")), "Your steer never reached the agent.", 20000);
@@ -750,7 +750,7 @@ test("Stop holds a steer ahead of the queue until Resume", { timeout: 45000 }, a
     return items?.length === 2 && items;
   }, "the queue to show both waiting messages");
   assert.deepEqual(held.map(row => [row.id, row.held, row.delivery]), [["msg_next", true, "queue"], ["msg_later", false, "queue"]]);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+  assertPrompts(here.agents.prompts(), ["Keep busy"]);
   const resumed = await request(record, "POST", base + "/queue/resume", undefined, desktop);
   assert.equal(resumed.json.paused, false, resumed.text);
   await until(() => here.agents.prompts().includes("Next."), "The held steer never went once resumed.", 20000);
@@ -826,7 +826,7 @@ for (const action of ["Resume", "Steer", "Send Now"]) {
       row.type === "idle" && row.outcome === "interrupted"), "The stopped turn never ended.", 20000);
     const expected = ["msg_next", "msg_second", "msg_later"];
     assert.deepEqual((await queueItems(record, session)).map(row => row.id), expected);
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    assertPrompts(here.agents.prompts(), ["Keep busy"]);
     const route = action === "Resume" ? "/queue/resume" : "/queue/msg_second/" + (action === "Steer" ? "steer" : "now");
     const resumed = await request(record, "POST", base + route, undefined, desktop);
     assert.equal(resumed.status, 200, resumed.text);
@@ -834,7 +834,7 @@ for (const action of ["Resume", "Steer", "Send Now"]) {
       () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
     // The explicit selection goes first; all other messages retain their relative order.
     const delivered = action === "Resume" ? expected : ["msg_second", "msg_next", "msg_later"];
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...delivered]);
+    assertPrompts(here.agents.prompts(), ["Keep busy", ...delivered]);
     await until(async () => (await queueItems(record, session)).length === 0, "The queue did not empty.", 20000);
     assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...delivered]);
   });
@@ -867,7 +867,7 @@ test("a restart finishes draining a resumed inbox-only queue in its saved order"
   const after = await here.start().ready();
   await until(() => here.agents.prompts().length >= 4,
     () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...expected]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", ...expected]);
   await until(async () => (await queueItems(after, session)).length === 0, "The queue did not empty.", 20000);
   assert.deepEqual(await here.agents.users(after, session), ["msg_keepBusy", ...expected]);
 });
@@ -889,7 +889,7 @@ test("a queue reordered during a turn drains in the displayed order without a St
   here.agents.go("busy-done");
   await until(() => here.agents.prompts().length >= 4,
     () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...expected]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", ...expected]);
   await until(async () => (await queueItems(record, session)).length === 0, "The queue did not empty.", 20000);
   assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...expected]);
 });
@@ -944,11 +944,11 @@ test("a paused queue stays paused when its last message is taken back", { timeou
   assert.equal(ack.status, 200, ack.text);
   assert.equal((await call("DELETE", route + "/" + late.id)).status, 404);
   assert.equal(fs.existsSync(path.join(here.home, "run", "waiting", late.id + ".json")), false);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+  assertPrompts(here.agents.prompts(), ["Keep busy"]);
   const sent = await call("POST", route + "/" + next.id + "/now");
   assert.deepEqual(sent.json, { paused: false, held: [] });
   await until(() => here.agents.prompts().includes(next.text), "Send Now never reached the agent.", 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), next.text]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", next.text]);
 });
 
 test("Stop on an empty queue keeps two later messages waiting and releases them one turn at a time", { timeout: 45000 }, async t => {
@@ -982,15 +982,15 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
       return items?.length === 2 && items;
     }, "both saved messages to be listed");
     assert.deepEqual(items.map(row => [row.id, row.on]), [["msg_firstLate", "box"], ["msg_secondLate", "box"]]);
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    assertPrompts(here.agents.prompts(), ["Keep busy"]);
     const resume = await request(record, "POST", queue + "/resume", undefined, desktop);
     assert.equal(resume.status, 200, resume.text);
     await until(() => here.agents.prompts().length === 2, "The first saved message never went.", 20000);
     await new Promise(resolve => setTimeout(resolve, 500));
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate"]);
+    assertPrompts(here.agents.prompts(), ["Keep busy", "msg_firstLate"]);
     here.agents.go("first-done");
     await until(() => here.agents.prompts().length === 3, "the second message to follow the completed turn", 20000);
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate", "msg_secondLate"]);
+    assertPrompts(here.agents.prompts(), ["Keep busy", "msg_firstLate", "msg_secondLate"]);
   } catch (error) {
     const snapshot = record ? await Promise.allSettled([
       request(record, "GET", queue, undefined, desktop),
@@ -1013,7 +1013,7 @@ test("Steer releases only one held message and starts a saved draft when selecte
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
   assert.equal((await request(record, "POST", base + "/send", { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
-  await until(() => here.agents.prompts().includes(firstTold("Keep busy")), "Its turn never started.", 20000);
+  await until(() => firstTold(here.agents.prompts()[0], "Keep busy"), "Its turn never started.", 20000);
   for (const id of ["msg_one", "msg_two"]) {
     assert.equal((await request(record, "POST", base + "/send", { id, words: id, delivery: "steer" }, desktop)).status, 200);
   }
@@ -1043,7 +1043,7 @@ test("Steer releases only one held message and starts a saved draft when selecte
   assert.deepEqual(last.json, { paused: false, held: [] });
   here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The last held steer never reached the agent.", 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_two", "Take this next.", "msg_one"]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "msg_two", "Take this next.", "msg_one"]);
 });
 
 test("the composer saves a queued prompt while stopped and Send Now interrupts for its accepted prompt", { timeout: 45000 }, async t => {
@@ -1058,7 +1058,7 @@ test("the composer saves a queued prompt while stopped and Send Now interrupts f
   const now = await send("msg_goNow", "Stop and use the new copy.", "now");
   assert.equal(now.status, 200, now.text);
   await until(() => here.agents.prompts().includes("Stop and use the new copy."), "Send Now never reached the agent.", 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "Stop and use the new copy."]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "Stop and use the new copy."]);
   const left = await request(record, "GET", base + "/queue", undefined, desktop);
   assert.equal(left.json.paused, false);
   assert.deepEqual(left.json.waiting.map(row => row.id), ["msg_waits"]);
@@ -1087,10 +1087,10 @@ test("a restart resumes the first saved draft and failure holds the next", { tim
     return result.json?.paused && result.json.waiting?.length === 1 && result.json;
   }, "the failed turn to pause the saved queue", 20000, 100);
   assert.deepEqual(held.waiting.map(row => row.id), [two]);
-  assert.deepEqual(here.agents.prompts(), [firstTold(one)]);
+  assertPrompts(here.agents.prompts(), [one]);
   assert.equal((await request(record, "POST", route + "/resume", undefined, desktop)).status, 200);
   await until(() => here.agents.prompts().length === 2, "The next saved draft never went.", 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold(one), two]);
+  assertPrompts(here.agents.prompts(), [one, two]);
 });
 
 test("a usage limit stops the queue until Resume, which a restart keeps", { timeout: 60000 }, async t => {
@@ -1133,7 +1133,7 @@ test("a usage limit that says when it resets shows the time, and Resume goes on"
   const resets = [at, at + 60_000].map(when => time(when + 2.5 * 3_600_000));
   // (What it said is the agent's words or the box's own: the time is what the app shows.)
   assert.ok(line.includes(" It resets at ") && resets.some(when => line.endsWith(when + ".")), line);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Over the limit")]);
+  assertPrompts(here.agents.prompts(), ["Over the limit"]);
   assert.deepEqual((await request(record, "POST", route + "/resume", undefined, desktop)).json, { paused: false, held: [] });
   await until(() => here.agents.prompts().includes("Next"), "Resume never sent the next message.", 20000);
 });
@@ -1163,7 +1163,7 @@ test("Stop keeps named late messages on disk and Resume forgets the ones still m
   assert.equal(waiting.status, 200, waiting.text);
   assert.deepEqual(waiting.json.held, [first, second]);
   assert.deepEqual(waiting.json.waiting.map(row => row.id), [first, second]);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+  assertPrompts(here.agents.prompts(), ["Keep busy"]);
   const notNamed = await send(after, free);
   assert.equal(notNamed.status, 200, notNamed.text);
   await until(() => here.agents.prompts().includes(free), "An unnamed message didn't go.", 20000);
@@ -1652,7 +1652,7 @@ test("Undo restores a message between its neighbors in the agent's line when the
   assert.equal((await call("POST", `kuvo/sessions/${session}/stop`)).status, 200);
   assert.equal((await call("POST", route + "/resume")).status, 200);
   await until(() => here.agents.prompts().length === 4, () => "Not all of them went: " + JSON.stringify(here.agents.prompts()), 30000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_a", "msg_b", "msg_c"]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "msg_a", "msg_b", "msg_c"]);
 });
 
 test("Undo keeps a held draft first with its full text, author and display words", { timeout: 60000 }, async t => {
@@ -1677,7 +1677,7 @@ test("Undo keeps a held draft first with its full text, author and display words
   assert.deepEqual(back.json.waiting.map(row => [row.id, row.text, row.from]), [[id, words, "Ada"]]);
   assert.equal((await call("POST", route + "/resume")).status, 200);
   await until(() => here.agents.prompts().length === 3, () => "Not both went: " + JSON.stringify(here.agents.prompts()), 30000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), text, "Later."]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", text, "Later."]);
 });
 
 test("a message removed while on its way can be taken back when it arrives", { timeout: 45000 }, async t => {
@@ -1922,7 +1922,7 @@ test("the line shows a reordered queue and its selected message goes first witho
     assert.equal(now.status, 200, now.text);
     assert.equal(now.json.paused, false);
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
-    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    assertPrompts(here.agents.prompts(), ["Keep busy"]);
     assert.equal(here.agents.sent("session/cancel").length, 0);
     here.agents.go("busy-done");
     await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
@@ -1949,7 +1949,7 @@ test("a removal requested before a send reaches a busy conversation holds that m
   assert.equal(removed.status, 200, removed.text);
   assert.equal(removed.json.removed.words, "Change this");
   assert.deepEqual(await queueItems(record, id), []);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+  assertPrompts(here.agents.prompts(), ["Keep busy"]);
   assert.deepEqual(here.agents.sent("session/cancel"), []);
 });
 
@@ -2063,8 +2063,8 @@ test("durability: a committed queue revision wins over an interrupted compatibil
   assert.equal(opened.status, 200, opened.text);
   assert.equal(opened.json.revision, 1);
   assert.equal((await request(record, "POST", base + "/now", undefined, desktop)).status, 200);
-  await until(() => here.agents.prompts().includes(firstTold("New")), "The committed revision did not go.", 15000);
-  assert.equal(here.agents.prompts().includes(firstTold("Old")), false);
+  await until(() => firstTold(here.agents.prompts()[0], "New"), "The committed revision did not go.", 15000);
+  assert.equal(firstTold(here.agents.prompts()[0], "Old"), false);
 });
 
 test("durability: an uncertain native handoff is shown and only an explicit Send Now retries it", {
@@ -2085,7 +2085,7 @@ test("durability: an uncertain native handoff is shown and only an explicit Send
   assert.deepEqual(here.agents.prompts(), []);
   const sent = await request(record, "POST", route + "/" + id + "/now", undefined, desktop);
   assert.equal(sent.status, 200, sent.text);
-  await until(() => here.agents.prompts().includes(firstTold("Unconfirmed")), "The explicit retry did not go.", 15000);
+  await until(() => firstTold(here.agents.prompts()[0], "Unconfirmed"), "The explicit retry did not go.", 15000);
   assert.equal(here.agents.prompts().length, 1);
 });
 
@@ -2099,7 +2099,7 @@ test("durability: a saved Send Now intent is taken after restart without another
     inbox: [{ id, text: "Send now", delivery: "steer", sendNow: true }],
   }));
   const record = await here.start().ready();
-  await until(() => here.agents.prompts().includes(firstTold("Send now")), "The saved intent did not go.", 15000);
+  await until(() => firstTold(here.agents.prompts()[0], "Send now"), "The saved intent did not go.", 15000);
   assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
 });
 
@@ -2121,7 +2121,7 @@ test("durability: the committed hold wins over the agent's stale selection marke
   assert.equal(items.find(item => item.id === id)?.held, true);
   assert.deepEqual(here.agents.prompts(), []);
   assert.equal((await request(record, "POST", route + "/" + id + "/now", undefined, desktop)).status, 200);
-  await until(() => here.agents.prompts().includes(firstTold("Hold me")), "The held item did not go on request.", 15000);
+  await until(() => firstTold(here.agents.prompts()[0], "Hold me"), "The held item did not go on request.", 15000);
   assert.equal(here.agents.prompts().length, 1);
 });
 

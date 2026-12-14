@@ -448,12 +448,21 @@ has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, 
 `delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
 label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
 `POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
-`sandbox.line` (`tone: urgent` in its last three days, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
+`sandbox.line` (`tone: urgent` in its last day, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
-account (sales open and the plan available, as a grant makes it); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. The panel's Files, file and
+account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
+`billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
+its page, in red) only in its last days and not while an export runs. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner and heading say that and how to
+hand main back (no past day, nothing to export or buy). The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
-(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one.
+(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
+`sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the
+billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`; a client draws
+them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
+words per plan (each billing's price, the line under it, the buy label and total for one to ten),
+`licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 the export as one tar, `Content-Length` its whole size, every chunk checked before the archive's end
@@ -648,7 +657,7 @@ empty list) and no `metadata`, `text` is only the new words: the owner keeps the
 rest of the original (its files, its blocks after the words and its parts; a
 pasted part stays marked where its words still are unless the client gives
 the complete new `pasted` list, by UTF-8 byte offsets in `text`; newly named
-`&` agents are resolved as in a send and agents no longer named go; who a
+`@` agents are resolved as in a send and agents no longer named go; who a
 letter was from and a wake-up's card don't stay). Kept files retain their
 stored MIME type. Empty words are allowed with remaining files or blocks;
 a wholly empty replacement is refused.
@@ -681,6 +690,18 @@ Only on success send the value to this computer's `POST kuvo/vault/items` with `
 saved item id, changed stamp and revision with `answer:"allowKey"` and the ticket to the owner.
 425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
 the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
+
+An integration's `kind: "elicitation"` carries its `server` and `message`. For `mode: "form"`,
+show `fields` by `key`, using each title, description, required flag and optional default. Mask
+only `format: "password"`. Send `{answer:"accept", answers:{…}}` with JSON strings, numbers,
+integers, booleans and enum option values (not labels). Include every required key even when
+its value is false. Omit unused optional keys. The owner checks types, choices, lengths and
+bounds against the pending request, including on the older form reply route. A 400 leaves it
+open. Never log values or keep drafts. A form with a password goes directly to the waiting
+agent. Its answer has no replay file and can be requested again after a restart.
+For `mode: "url"`, show the HTTPS destination and open it only on request. Send
+`{answer:"accept"}` without fields when opened. Either mode takes `{answer:"decline"}` or
+`{answer:"cancel"}` (also `{dismiss:true}`). Unsupported forms stay `other`, dismissal only.
 
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
@@ -918,8 +939,8 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 - A client sends fields, never blocks: `POST kuvo/sessions/<id>/send` (`messages.send`). The box
   writes what the agent reads, and keeps the parts in `metadata.kuvo.parts`. Clients draw from the
   parts, and never read or write blocks.
-- What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `&` (`<named-agents>`, from everyone the box lists then),
-  the review comments, and the files note. A `&` name the box doesn't list is refused (`409`), never
+- What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `@` (`<named-agents>`, from everyone the box lists then),
+  the review comments, and the files note. A `@` name the box doesn't list is refused (`409`), never
   dropped. For a group chat, a client sends only the words (and the `pasted` marks of them), and the chat's own computer writes the
   block. Vectors: `vectors/message-parts.json`, `vectors/routes/names/agent-naming.json`.
 - Older messages have no parts: `POST kuvo/messages/parts` reads them, once each, before the page
@@ -978,8 +999,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
   word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
   it's sent. A message that waited for the session's turn to end is a separate request
-  with its own report. A failure or a stop answers
-  it too. Kuvo begins no turn for what ended that Claude Code already handed its model: one that
+  with its own report. When a usage limit pauses work that Kuvo will resume automatically,
+  the starter hears `[Session paused]` with the reset time if known. The request stays open
+  through retries. Continuing after the reset belongs to that request and its finish answers
+  it once. A limit without automatic resume, another failure or a stop answers the request.
+  Kuvo begins no turn for what ended that Claude Code already handed its model: one that
   ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
   running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
@@ -1261,6 +1285,9 @@ What a client must know that the routes don't say.
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
+  On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
+  group title. Its `signIn` rows keep their own action IDs. A program’s `value.details` holds the
+  redacted diagnostic and modal labels. Show the output only on request. `agentsDown` is a banner.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
   send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with
   `wordsChangeAt` (Unix ms), when `resetWords` next read otherwise: a followed page or tab comes
@@ -1366,8 +1393,11 @@ What a client must know that the routes don't say.
   `over`) and the words; a client sets no threshold. `rail` has one item for an agent's one account,
   and one shared item from two (its `strip`, a row each). `card.name` names the account, independently of the computer
   suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
-  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows, with the
-  account's `left` (0 to 1) and `tone`. The rail item names the account in `ring` and supplies
+  boxes. Draw the account names and computers in the list and the selected account’s limits
+  below it. Older clients use `strip[].line` for a summary on each row. The box groups OpenCode Go
+  API keys when all three current windows report the same usage and reset times. Console
+  sign-ins share a row only for the same member and workspace.
+  The rail item names the account in `ring` and supplies
   its `meter` for the arc. Draw its `window`, `left`, and `tone` until its `freshUntil` when
   supplied (Unix milliseconds). `meter.tone: "unknown"` omits the figure. The box chooses an
   account with confirmed room first, then a used-up account with the soonest return. An older
@@ -1375,7 +1405,8 @@ What a client must know that the routes don't say.
   `rail[].pinned` is the effective pinned row ID or null. `rail[].pinOptions` lists eligible
   row IDs, including signed-in accounts waiting for readings. Their `card.ringPin` supplies
   `allowed`, the action `label` when allowed, and `status` when pinned. Send
-  `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Use the row ID or
+  `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Send the rail key as
+  `agent` for both coding agents and providers. Use the row ID or
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
@@ -1485,11 +1516,23 @@ closes the socket.
   resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
-  without launching an unused browser. Agents list personal tabs but cannot claim or close them.
+  without launching an unused browser. Personal tabs stay personal and survive the task.
+- Viewer input, uploads and dialog answers apply only to that socket’s current view.
+- A panel showing a personal page sends its conversation ID as `session` in `Kuvo.view`.
+  Only that conversation can use the personal page through this view. Switching pages,
+  stopping the view or disconnecting ends that access. A task tab stays private to its
+  owner even when a different conversation shows it. Tool arguments cannot grant access.
+- With `browser.tab-overview`, one panel view follows the computer's selection. `Kuvo.pages`
+  reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
+  a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page
+  unless `follow: true` requests pictures without selecting. `Kuvo.preview {targetId, url}`
+  returns `{preview: {targetId, url, data}}` with a base64 JPEG or null for unavailable data.
+  `Kuvo.pinTab {targetId, pinned}`, `Kuvo.moveTab {targetId, before?}` and `Kuvo.closeTab {targetId}`
+  act on Chrome target IDs. Omit `before` to move to the end of the pinned or unpinned group.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
-  unacknowledged frames. Local HTTP viewers get up to 30 fps at display scale (up to 4× and
+  unacknowledged frames. Local HTTP viewers get up to 60 fps at display scale (up to 4× and
   7680 × 4320 pixels). Remote viewers get up to 15 fps.
 - While an agent works in a page, a viewer can't change the page's size. Otherwise the latest local
   view or input sets it while a local viewer is present, and remote pictures fit that viewport.
@@ -1595,7 +1638,9 @@ draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absen
 `limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
 `{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
 `inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
-answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
+answers 409 when `based` is stale. Members send the edit to the main computer and return
+the accepted version. If confirmation takes too long, a 409 can still be followed by acceptance.
+Read again on 409 and keep following limits events. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
 A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
 optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;

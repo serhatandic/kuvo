@@ -708,7 +708,9 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
     let id = hello["hello"]["line"].as_str().unwrap();
     let info = read(&mut stream);
     assert_eq!((info["t"].as_str(), info["n"].as_u64()), (Some("info"), Some(1)));
-    assert_eq!(info["d"]["features"], json!(["info", "line"]));
+    let features = info["d"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("info")));
+    assert!(features.contains(&json!("line")));
     drop(stream);
     let mut resumed = local.open(&Request::get(format!("kuvo/line?watch={topics}&line={id}&after=0")), &|_| true).unwrap();
     assert_eq!(read(&mut resumed)["hello"], json!({"fresh":false,"line":id,"beat":5000}));

@@ -435,7 +435,7 @@ export function agentsOn(home, env) {
           title: "mcp__kuvo__" + tool.name, status: tool.status === "pending" ? "pending" : "in_progress", rawInput: tool.args },
       }] : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }];
       steps.push({ until: gate });
-      if (tool) steps.push({ update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" } });
+      if (tool) steps.push({ update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: tool.output } });
       agents.script(token, steps);
       const response = await request(listener, "POST", route + "/prompt", { id: "msg_" + token, text: token }, headers, 45000);
       assert.equal(response.status, 200, response.text);

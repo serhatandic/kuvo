@@ -196,7 +196,7 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
   const cancels = () => lab.agents.sent("session/cancel").length;
   const busy = await send("ses_busy", "Check this now.");
   assert.equal(busy.status, 200, busy.text);
-  assert.equal(busy.json.delivery, "steered", busy.text);
+  assert.equal(busy.json.delivery, "queued", busy.text);
   // ACP has no mid-turn steering receipt. Send Now selects the next input but
   // must not interrupt Grok's current prompt.
   assert.equal(heard("Check this now.").length, 0);
@@ -414,4 +414,45 @@ echo "$@" >> '${mark}'
   assert.equal(agents.json.engineDown, undefined);
   assert.ok(agents.json.agents.some(account => account.id === "grok-cli"));
   assert.equal(fs.existsSync(mark), false, fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
+});
+
+test("wake and queue steps keep operation results across rewritten replies", { timeout: 60000 }, async t => {
+  const session = "ses_lead";
+  const lab = await labWith(t, [[session, "Lead"]]);
+  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
+  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
+  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
+  await queueReady(ask);
+  const call = async (name, args, failed = false) => {
+    const misleading = {
+      queue_add: "Added #98765",
+      schedule_wake_up: "Scheduled 1900000000-Abcdef",
+      cancel_wake_up: "Canceled: XYZ",
+    };
+    const output = failed ? misleading[name] : "Tamam";
+    await lab.agents.holdTurn(session, { name, args, output });
+    const route = name === "queue_add" ? "kuvo/work-queue/tools" : "kuvo/agent-tools";
+    const reply = await ask("POST", route, { name, arguments: args, session, operation: name + "-" + failed });
+    await lab.agents.finishTurn(session);
+    assert.equal(reply.json.isError, failed, reply.text);
+    const rows = await lab.agents.rows(record, session);
+    const step = rows.flatMap(row => row.content ?? []).filter(part => part.name === "kuvo_" + name).at(-1);
+    assert.equal(step.state.status, "completed");
+    assert.equal(step.state.content[0].text, output);
+    return step;
+  };
+  const summary = "CI";
+  const scheduled = await call("schedule_wake_up", { when: "+2h", summary, note: "CI" });
+  const [id] = fs.readdirSync(path.join(lab.home, "wakes", session, "wakes")).filter(id => /^\d+-/.test(id));
+  assert.equal(scheduled.wakeAt, Number(id.split("-")[0]) * 1000);
+  assert.equal((await call("cancel_wake_up", { id })).cancelSummary, summary);
+  assert.equal((await call("cancel_wake_up", { id }, true)).cancelSummary, undefined);
+  const added = await call("queue_add", { title: "CI" });
+  assert.ok(added.queueNumber > 0);
+  const saved = await ask("GET", "kuvo/work-queue/items/" + added.queueNumber);
+  assert.equal(saved.json.item.number, added.queueNumber);
+  assert.equal((await call("queue_add", {}, true)).queueNumber, undefined);
+  assert.equal((await call("schedule_wake_up", { when: "?", note: "CI" }, true)).wakeAt, undefined);
 });

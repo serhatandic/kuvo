@@ -22,7 +22,7 @@ impl Owner {
         }
         let op = &envelope.edit.operation;
         if envelope.edit.reference.kind == crate::SharedKind::SetupUsageDisplay
-            && envelope.edit.fields.as_ref().is_some_and(|fields| fields.contains_key(crate::ring_pins::UNIT))
+            && envelope.edit.fields.as_ref().is_some_and(|fields| fields.contains_key(crate::ring_pins::UNIT) || fields.contains_key("pauseCaps"))
             && envelope.can_edit(&self.link)
             && self.seed_ring_pin_preferences().await.is_err()
         {

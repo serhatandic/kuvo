@@ -526,6 +526,8 @@ fi
         std::fs::remove_file(run.join("serve.log")).unwrap();
         std::fs::remove_file(run.join("pause-read")).unwrap();
     };
+    let log = run.join("update-start.log");
+    std::fs::write(&log, "old-entry\n").unwrap();
     switch(INITIAL, GOOD);
     let second = computer.ready(Some(&first));
     until(
@@ -538,6 +540,9 @@ fi
         PathBuf::from(GOOD)
     );
     assert_eq!(keeper.0.try_wait().unwrap(), None);
+    let records = std::fs::read_to_string(log).unwrap();
+    assert_eq!(records.lines().next(), Some("old-entry"));
+    assert!(records.lines().skip(1).any(|line| line.contains("0.8.0-beta.2")));
     assert!(!computer.home.join("run/split-worker").exists());
     assert!(!computer.home.join("run/agents.pid").exists());
 

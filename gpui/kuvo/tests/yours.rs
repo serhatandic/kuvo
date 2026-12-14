@@ -73,7 +73,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 /// The settings on screen: your own in Settings, or a computer's under Computers › that computer.
 fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
     workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == Area::Computers { Area::Computers } else { Area::Settings };
+        let area = Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().cloned())
     }).expect("Settings")
 }
@@ -1589,46 +1589,74 @@ fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppC
     assert_eq!(showing(&panel, cx), Some(kuvo::panel::Kind::Changes));
 }
 
+/// One sample action per card, including the labels produced by folding bindings.
+#[gpui::test]
+fn keyboard_card_words(cx: &mut TestAppContext) {
+    use kuvo::settings::{keyboard, shortcuts};
+    let (_folder, path) = kept();
+    let (_workspace, cx) = open(cx, &path);
+    let groups = cx.update(|_, cx| keyboard::groups(&shortcuts::read(cx), ""));
+    for (action, card, label, place) in [
+        ("kuvo::ToggleSidebar", "General", "Show or hide the sidebar", None),
+        ("area::ShowSettings", "Going places", "Open Settings", None),
+        ("composer::ListPick", "Writing a message", "Choose suggestion", Some("Suggestions open")),
+        ("model_picker::Row3", "Model picker", "Pick row 1–9", None),
+        ("model_picker::Previous", "Model picker", "Previous / next model", None),
+        ("session_menu::RenameSession", "Sidebar & sessions", "Rename session", Some("Outside text fields")),
+        ("queue_item_page::FindItems", "Work Queue", "Search items", Some("The item list")),
+        ("changes::Commit", "Changes & Files", "Commit changes", None),
+    ] {
+        let (area, title) = shortcuts::title(action).unwrap();
+        assert_eq!(area, card, "{action}");
+        let group = groups.iter().find(|group| group.title == card).unwrap();
+        assert!(group.rows.iter().any(|row| row.matches(&title.to_lowercase())
+            && row.title == label && row.place.as_deref() == place), "{action}: {group:?}");
+    }
+}
+
 #[gpui::test]
 fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
-    use kuvo::settings::keyboard::Keys;
+    use kuvo::settings::{keyboard::Keys, shortcuts::title};
     let shortcuts = cx.update(|_, cx| {
         let shortcuts = kuvo::settings::shortcuts::read(cx);
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        assert_eq!(shortcuts.len(), keymap.bindings().filter(|binding| !kuvo::settings::shortcuts::standard(binding.action().name()) && !gpui::is_no_action(binding.action())).count());
+        // Compare in registration order, including repeated bindings.
+        let mut rows = shortcuts.iter();
         for binding in keymap.bindings().filter(|binding| !gpui::is_no_action(binding.action())) {
             let name = binding.action().name();
             let (area, title) = kuvo::settings::shortcuts::title(name).unwrap_or_else(|| panic!("Add plain words for bound action {name}"));
             if kuvo::settings::shortcuts::standard(name) { continue; }
             let keys = binding.keystrokes().iter().map(|key| kuvo::settings::shortcuts::glyphs(key.inner())).collect::<Vec<_>>().join(" ");
             let context = binding.predicate().map(|predicate| predicate.to_string()).unwrap_or_default();
-            assert!(shortcuts.iter().any(|row| row.area == area && row.title == title && row.keys == keys && row.context == context));
+            let row = rows.next().unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!((row.area.as_str(), row.title.as_str(), &row.keys, &row.context), (area, title, &keys, &context), "{name}");
         }
+        assert!(rows.next().is_none(), "extra shortcut");
         shortcuts
     });
     assert!(shortcuts.iter().all(|row| kuvo::settings::keyboard::is_group(&row.area)), "{shortcuts:?}");
-    assert!(shortcuts.iter().any(|row| row.title == "Show or hide the sidebar" && row.keys == "⌘B"));
     // Keys as a Mac's menus write them (#5210): glyphs, never a word for a key that has one, and
     // never a glyph that reads as an icon.
     let stroke = |keys: &'static str| kuvo::settings::shortcuts::glyphs(&gpui::Keystroke::parse(keys).unwrap());
     assert_eq!([stroke("cmd-enter"), stroke("enter"), stroke("escape"), stroke("cmd-shift-k"), stroke("alt-left")], ["⌘↩", "↩", "esc", "⇧⌘K", "⌥←"]);
     assert!(shortcuts.iter().all(|row| !row.keys.contains("enter") && !row.keys.contains('⎋') && !row.keys.contains('⏎')), "{shortcuts:?}");
-    // The keymap in the order it registers, never sorted by title.
-    assert_ne!(shortcuts.iter().map(|row| &row.title).collect::<Vec<_>>(), { let mut sorted = shortcuts.iter().map(|row| &row.title).collect::<Vec<_>>(); sorted.sort(); sorted });
-    // Cards by place, with a numbered run, alternatives and a previous / next pair each one row.
+    // Identify cards by representative actions. Their labels can change.
     let groups = kuvo::settings::keyboard::groups(&shortcuts, "");
-    let titles = groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>();
-    assert_eq!(titles, ["General", "Going places", "Writing a message", "Model picker", "Sidebar & sessions", "Work Queue", "Changes & Files"]);
-    let rows = |group: &str| groups.iter().find(|each| each.title == group).unwrap().rows.clone();
-    let picker = rows("Model picker");
-    assert!(picker.iter().any(|row| row.title == "Pick row 1–9" && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{picker:?}");
-    assert!(picker.iter().any(|row| row.title == "Previous / next model" && row.keys == Keys::Pair("↑".into(), "↓".into())), "{picker:?}");
+    let cards = ["kuvo::ToggleSidebar", "area::ShowSettings", "composer::ListPick", "model_picker::Row3",
+        "session_menu::RenameSession", "queue_item_page::FindItems", "changes::Commit"];
+    assert_eq!(groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), cards.map(|id| title(id).unwrap().0));
+    let query = |id: &str| title(id).unwrap().1.to_lowercase();
+    let picker = &groups[3].rows;
+    let run = picker.iter().find(|row| row.keys == Keys::Range("⌘1".into(), "⌘9".into())).expect("numbered picker");
+    assert!(picker.iter().any(|row| row.keys == Keys::Pair("↑".into(), "↓".into())
+        && row.matches(&query("model_picker::Previous")) && row.matches(&query("model_picker::Next"))), "{picker:?}");
     assert!(picker.iter().all(|row| row.place.is_none()), "{picker:?}");
-    let writing = rows("Writing a message");
-    assert!(writing.iter().any(|row| row.title == "Choose suggestion" && row.keys == Keys::Or(vec!["⇥".into(), "↩".into()]) && row.place.as_deref() == Some("Suggestions open")), "{writing:?}");
+    let writing = &groups[2].rows;
+    assert!(writing.iter().any(|row| row.matches(&query("composer::ListPick"))
+        && row.keys == Keys::Or(vec!["⇥".into(), "↩".into()]) && row.place.is_some()), "{writing:?}");
     // Rows that work wherever their group does come before those that need more.
     for group in &groups {
         let first_placed = group.rows.iter().position(|row| row.place.is_some()).unwrap_or(group.rows.len());
@@ -1636,10 +1664,13 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     }
     assert!(groups.iter().map(|group| group.rows.len()).sum::<usize>() < shortcuts.len());
     // Search keeps only what it finds, within its groups, by what it does, where or its keys.
-    let found = kuvo::settings::keyboard::groups(&shortcuts, "row 3");
-    assert_eq!(found.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), ["Model picker"]);
-    assert!(found[0].rows.iter().all(|row| row.title == "Pick row 1–9"), "{found:?}");
-    assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.iter().any(|row| row.title == "Show or hide the sidebar")));
+    let found = kuvo::settings::keyboard::groups(&shortcuts, &query("model_picker::Row3"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, groups[3].title);
+    assert_eq!(found[0].rows.as_slice(), std::slice::from_ref(run));
+    let sidebar = groups[0].rows.iter().find(|row| row.matches(&query("kuvo::ToggleSidebar"))).unwrap();
+    assert!(shortcuts.iter().any(|row| row.title == sidebar.title && row.keys == "⌘B"));
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.contains(sidebar)));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
     click(cx, "rail-settings");
@@ -1651,16 +1682,17 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(!shown(cx, "row-shortcut-0") && shown(cx, "shortcuts-empty"));
     // Settings' own search finds a shortcut, and opening it shows the page at its row.
-    let rename = groups.iter().flat_map(|group| &group.rows).find(|row| row.title == "Rename session").expect("Rename session").key.clone();
+    let search = query("session_menu::RenameSession");
+    let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().key.as_str();
     cx.simulate_keystrokes("cmd-a backspace");
     click(cx, "settings-search");
-    cx.simulate_input("rename session");
+    cx.simulate_input(&search);
     cx.run_until_parked();
-    assert!(shown(cx, &format!("found-{rename}")) && !shown(cx, &rename));
+    assert!(shown(cx, &format!("found-{rename}")) && !shown(cx, rename));
     click(cx, &format!("found-{rename}"));
     cx.run_until_parked();
     assert!(!shown(cx, &format!("found-{rename}")), "the result is gone");
-    assert!(shown(cx, &rename), "the page is scrolled to the row");
+    assert!(shown(cx, rename), "the page is scrolled to the row");
     assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
 }
 

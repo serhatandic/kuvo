@@ -440,7 +440,15 @@ pub enum Leading {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum AccountLayout {
+    Banner,
+    Program(Option<Box<kuvo_box::settings_pages::UpdateDetails>>),
+    SignIn,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
+    pub account_layout: Option<AccountLayout>,
     /// Its debug selector, unique on the page.
     pub key: String,
     pub leading: Leading,
@@ -466,7 +474,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), chips: Vec::new() }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), chips: Vec::new() }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {

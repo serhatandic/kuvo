@@ -75,7 +75,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
     let end = div().flex().flex_none().items_center().gap(divider_gap)
         .children(left_navigation)
         .child(divider);
-    let panel_button = workspace.panel_here().then(|| {
+    let panel_button = workspace.panel_here(cx).then(|| {
         Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
             .ghost()
             .size(ButtonSize::Medium)
@@ -96,18 +96,6 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
             .icon_size(IconSize::Large)
             .tooltip("Bot Settings")
             .on_click(cx.listener(|this, _, window, cx| this.close_bot_chat(window, cx)))
-    });
-    let bot_page = if workspace.area() == Area::Bots && workspace.bot_chat().is_none() {
-        workspace.area_view(Area::Bots)
-            .and_then(|area| area.read(cx).page())
-            .filter(|page| page.read(cx).bot().is_some())
-            .cloned()
-    } else {
-        None
-    };
-    let open_bot_chat = bot_page.map(|page| {
-        Button::icon_only("bot-chat", IconName::Message, "Open bot chat").ghost().tooltip("Open bot chat")
-            .on_click(move |_, _, cx| page.update(cx, |page, cx| page.act(crate::bots::Act::Chat, cx)))
     });
     crate::chrome::mover(div().id("title-bar"))
         .flex()
@@ -166,7 +154,6 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
                 .children(bot_settings.map(buttons))
                 .child(notifications_bell(workspace, cx))
                 .children(in_sessions.then(|| workspace.conversation()).flatten().cloned().or(bot_chat).map(|view| buttons(view.read(cx).bars().clone())))
-                .children(open_bot_chat.map(buttons))
                 .children(panel_button.map(buttons)),
         )
         .children(crate::chrome::window_buttons(HEIGHT))
@@ -614,7 +601,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         .child(middle)
         .children(workspace.fleet_error().map(|error| div().px(space::S3).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .child(divider())
-        .child(quiet_row("fleet-card-open", IconName::Computer, "Open Computers", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
+        .child(quiet_row("fleet-card-open", IconName::Computer, "Open in Settings", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
         .children(changelog.map(|link| quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx))))
         .into_any_element()
 }

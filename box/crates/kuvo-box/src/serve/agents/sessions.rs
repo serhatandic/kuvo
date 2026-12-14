@@ -57,51 +57,10 @@ pub(crate) struct AttachmentInventory {
     pub home: std::path::PathBuf,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RetentionHeader {
-    id: String,
-    #[serde(rename = "parentID")]
-    parent: Option<String>,
-    metadata: Option<RetentionMetadata>,
-}
-
-#[derive(serde::Deserialize)]
-struct RetentionMetadata {
-    kuvo: Option<RetentionAncestry>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RetentionAncestry {
-    branched_from: Option<String>,
-    handoff_from: Option<String>,
-    carried_from: Option<String>,
-    started_by: Option<String>,
-    beside: Option<String>,
-    side_of: Option<String>,
-}
-
-impl RetentionHeader {
-    fn conversation(self) -> kuvo_engine::AttachmentConversation {
-        let mut ancestors = Vec::new();
-        ancestors.extend(self.parent);
-        if let Some(from) = self.metadata.and_then(|metadata| metadata.kuvo) {
-            ancestors.extend(
-                [from.branched_from, from.handoff_from, from.carried_from,
-                    from.started_by, from.beside, from.side_of]
-                    .into_iter()
-                    .flatten(),
-            );
-        }
-        kuvo_engine::AttachmentConversation { id: self.id, ancestors }
-    }
-}
-
 impl kuvo_engine::AttachmentSource for AttachmentInventory {
     fn conversations(
         &self,
-    ) -> kuvo_engine::AttachmentRead<'_, Vec<kuvo_engine::AttachmentConversation>> {
+    ) -> kuvo_engine::AttachmentRead<'_, BTreeSet<String>> {
         Box::pin(async move {
             let saved = self.store.retention_headers().await?;
             let kept: BTreeSet<_> = saved.iter().map(|header| header.id().to_owned()).collect();
@@ -110,16 +69,13 @@ impl kuvo_engine::AttachmentSource for AttachmentInventory {
             if !runtime.retention_held_sessions().await?.is_subset(&kept) {
                 return Err(io::Error::other("A held coding-agent conversation couldn't be read."));
             }
-            let older = self.opencode.retention_headers().await?;
-            saved
-                .into_iter()
-                .map(|header| header.into_fields())
-                .chain(older)
-                .map(|header| {
-                    let header: RetentionHeader = serde_json::from_value(Value::Object(header))?;
-                    Ok(header.conversation())
-                })
-                .collect()
+            let mut ids = kept;
+            for header in self.opencode.retention_headers().await? {
+                let id = header.get("id").and_then(Value::as_str)
+                    .ok_or_else(|| io::Error::other("Missing conversation ID"))?;
+                ids.insert(id.to_owned());
+            }
+            Ok(ids)
         })
     }
 
@@ -1016,6 +972,10 @@ impl AgentSessionSource for Inventory {
 
     fn interrupt_turns<'a>(&'a self, id: &'a str, turns: Vec<String>) -> AgentCall<'a, bool> {
         Box::pin(async move { self.runs()?.interrupt_turns(id.to_owned(), turns).await })
+    }
+
+    fn message_created<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(self.store.message_created(id, message))
     }
 
     fn current_turn<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<String>> {

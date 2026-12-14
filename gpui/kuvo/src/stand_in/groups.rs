@@ -9,6 +9,7 @@
 //! that's gone since), "Design review" paused after its turns with a wrap-up (one bot that left
 //! it is still a bot here), and "Weekly planning", made and nothing said yet.
 
+use kuvo_protocol::routes::get_kuvo_groups_id_mentions::Status200 as GroupMentions;
 use serde_json::{Value, json};
 
 /// One chat as the stand-in keeps it: its bots by id.
@@ -63,7 +64,7 @@ impl Groups {
             "gm_l2",
             Some("bot_release"),
             now - 40.0 * minute,
-            "Three things are still open:\n\n1. The sign-up fix (#482), in review\n2. The new pricing page copy\n3. The release notes\n\nThe first two should land Thursday. &Docs Keeper owns the notes.",
+            "Three things are still open:\n\n1. The sign-up fix (#482), in review\n2. The new pricing page copy\n3. The release notes\n\nThe first two should land Thursday. @Docs Keeper owns the notes.",
         );
         release["steps"] = json!([step("st_l2", "shell", json!({ "command": "gh pr list --label 2.4" }))]);
         let mut mira = message(
@@ -79,7 +80,7 @@ impl Groups {
             purpose: Some("Get 2.4 out the door on Friday".into()),
             members: vec!["bot_mira".into(), "bot_release".into(), "bot_docs".into()],
             messages: vec![
-                message("gm_l1", None, now - 42.0 * minute, "We ship 2.4 on Friday. &Release Captain, what’s still open? Everyone else, say if anything worries you."),
+                message("gm_l1", None, now - 42.0 * minute, "We ship 2.4 on Friday. @Release Captain, what’s still open? Everyone else, say if anything worries you."),
                 release,
                 // A bot that's gone since (deleted): the chat keeps what it said.
                 message("gm_l3", Some("bot_quill"), now - 30.0 * minute, "I’d hold the pricing page until legal has read the new copy."),
@@ -214,7 +215,7 @@ impl Groups {
                         }
                         chat.messages.push(said);
                         // Who talks next is the bridge's to say: here, the first it names, else the first.
-                        let named = chat.members.iter().find(|member| bots.iter().any(|bot| bot["id"] == json!(member) && bot["name"].as_str().is_some_and(|name| text.contains(&format!("&{name}"))))).cloned();
+                        let named = chat.members.iter().find(|member| bots.iter().any(|bot| bot["id"] == json!(member) && bot["name"].as_str().is_some_and(|name| text.contains(&format!("@{name}"))))).cloned();
                         chat.speaking = named.or_else(|| chat.members.first().cloned());
                         chat.discussing = true;
                         chat.paused = false;
@@ -312,49 +313,10 @@ impl Groups {
         changed
     }
 
-    /// What "&" offers in chat `id` for `typed` (`kuvo/groups/<id>/mentions`), as a box ranks them:
-    /// its bots, then the guests a message can name (`bots` not in it, then the sessions), each
-    /// with names starting with what's typed first; none for no such chat.
-    pub fn mentions(&self, id: &str, typed: &str, bots: &[Value]) -> Option<Vec<Value>> {
+    pub(super) fn mentions(&self, id: &str, typed: &str, bots: &[Value]) -> Option<GroupMentions> {
         let chat = self.chats.iter().find(|chat| chat.id == id)?;
-        let typed = typed.to_lowercase();
-        let ranked = |mut found: Vec<(String, Value)>| -> Vec<Value> {
-            found.retain(|(name, _)| name.to_lowercase().contains(&typed));
-            found.sort_by_key(|(name, _)| !name.to_lowercase().starts_with(&typed));
-            found.into_iter().map(|(_, mention)| mention).collect()
-        };
-        let members: Vec<Value> = chat.members.iter().filter_map(|id| bots.iter().find(|bot| bot["id"] == json!(id))).map(member).collect();
-        let theirs = ranked(
-            members
-                .iter()
-                .map(|member| {
-                    let name = member["name"].as_str().unwrap_or("").to_owned();
-                    let detail = match member["computer"].as_str() {
-                        Some(computer) => format!("In this chat · on {computer}"),
-                        None => "In this chat".to_owned(),
-                    };
-                    let session = member["session"].as_str().filter(|session| !session.is_empty());
-                    (name.clone(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": "bot", "session": session }))
-                })
-                .collect(),
-        );
-        let taken = |name: &str, session: &str| members.iter().any(|member| member["name"].as_str().is_some_and(|each| each.eq_ignore_ascii_case(name)) || member["session"] == json!(session));
-        let guest_bots = bots.iter().filter(|bot| !chat.members.iter().any(|id| bot["id"] == json!(id))).map(|bot| {
-            let name = bot["name"].as_str().unwrap_or("").to_owned();
-            // (As the box says it: its job, else "Bot", then where it is.)
-            let job = bot["job"].as_str().filter(|job| !job.is_empty()).unwrap_or("Bot");
-            let detail = match bot["computer"].as_str() {
-                Some(computer) => format!("{job} · on {computer}"),
-                None => job.to_owned(),
-            };
-            (name.clone(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": "bot", "session": bot["session"] }))
-        });
-        let sessions = super::named().into_iter().filter(|(_, kind, _, _)| *kind == "session").map(|(name, kind, session, detail)| (name.to_owned(), json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": kind, "session": session })));
-        let guests: Vec<(String, Value)> = guest_bots.chain(sessions).filter(|(name, mention)| !taken(name, mention["session"].as_str().unwrap_or(""))).collect();
-        let mut offered = theirs;
-        offered.extend(ranked(guests));
-        offered.truncate(8);
-        Some(offered)
+        let mentions = super::mentions::suggestions(bots, &chat.members, None, typed);
+        Some(GroupMentions { mentions })
     }
 
     /// The chats as `kuvo/groups` lists them (for its followers).

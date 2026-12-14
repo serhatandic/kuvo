@@ -297,7 +297,7 @@ impl Writer {
             .as_str()
             .unwrap_or_default()
             .trim()
-            .trim_start_matches('&')
+            .trim_start_matches('@')
             .trim();
         if to.is_empty() {
             return Err(bad(
@@ -543,13 +543,16 @@ impl Writer {
             let item = Item::read(&owner, &row).expect("new Work Queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
             let where_ = status_name(&item.status);
-            let answer = said(if let Some(number) = item.number {
+            let mut answer = said(if let Some(number) = item.number {
                 let linked = if working { ", linked to you" } else { "" };
                 format!("Added #{number} \"{}\" as {where_}{linked}. Refer to it as #{number}.", item.title)
             } else {
                 let (computer, _) = writer.computer_words();
                 format!("Added \"{}\" as {where_}. It has no number yet: {computer} gets one from the user's main computer, which isn't answering now. Name it as {} meanwhile.", item.title, item.id)
             });
+            if let Some(number) = allocated.first().copied() {
+                answer["queueNumber"] = number.into();
+            }
             if let Some(operation) = operation {
                 row["toolReplies"] = json!({operation:answer});
             }

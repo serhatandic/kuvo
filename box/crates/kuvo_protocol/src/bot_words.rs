@@ -16,6 +16,11 @@ pub const MOVING: &str = "It’s moving to another computer. Try again once it�
 pub const SHORTEN_JOB: &str = "Shorten Job to 200 characters or fewer.";
 pub const SHORTEN_INSTRUCTIONS: &str = "Shorten Instructions to 8,000 characters or fewer.";
 
+/// An inline edit kept as a draft when the bot's computer became unavailable.
+pub fn unsaved_edit(field: &str, submit: &str) -> String {
+    format!("{field} wasn’t saved. Press {submit} in that field to try again.")
+}
+
 /// A refusal's `reason` where its message says what's wrong with the change and what to do.
 pub const EXPLAINED: &str = "explained";
 

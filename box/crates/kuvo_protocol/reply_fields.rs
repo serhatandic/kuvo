@@ -307,6 +307,25 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     let Some(Shape::Compound(Compound::OneOf(kinds))) = at(answer, &["asks", "*"]) else {
         return Err("The exported asks shape has changed".into());
     };
+    kinds.to_mut().push(serde_json::from_str(r#"{"object":{
+        "id":"string","session":"string","kind":{"literal":"elicitation"},
+        "title":"string","server":"string","message":"string","dismiss":"bool",
+        "mode":{"oneOf":[{"literal":"form"},{"literal":"url"}]},"url?":"string",
+        "fields?":{"list":{"object":{
+            "key":"string","required":"bool","title?":"string","description?":"string",
+            "type":{"oneOf":[{"literal":"string"},{"literal":"integer"},{"literal":"number"},{"literal":"boolean"},{"literal":"enum"}]},
+            "format?":"string","default?":{"oneOf":["string","number","bool"]},
+            "minLength?":"number","maxLength?":"number","minimum?":"number","maximum?":"number",
+            "options?":{"list":{"object":{"value":"string","label":"string","description?":"string"}}}
+        }}}
+    }}"#)?);
+    // Private fields use a separate kind so an older client never treats a
+    // password as ordinary text or saves it with unfinished answers.
+    kinds.to_mut().push(serde_json::from_str(r#"{"object":{
+        "id":"string","kind":{"literal":"browser"},"session":"string","title":"string",
+        "questions":{"list":{"object":{"key":"string","question":"string","masked":"bool",
+            "custom":"bool","multiple":"bool","required":"bool"}}}
+    }}"#)?);
     for kind in kinds.to_mut() {
         let (Child::Owned(card) | Child::Named { shape: card, .. }) = kind else { continue };
         let named = serde_json::to_value(&**card)?;
@@ -315,7 +334,7 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         add(card, &[], "group", r#""string""#)?;
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
-            Some("question") => add(card, &["questions", "*"], "of", r#""string""#)?,
+            Some("question" | "browser") => add(card, &["questions", "*"], "of", r#""string""#)?,
             _ => {}
         }
     }

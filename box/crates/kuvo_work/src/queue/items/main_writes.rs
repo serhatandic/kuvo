@@ -160,7 +160,10 @@ impl Writer {
         };
         self.check_join_references(item, &body, after_move).await?;
         if super::notes::changing(&body) && !self.peers.view().advertises(&main, "work-queue.notes.edit") {
-            return Err(bad("Update the main computer before changing a note."));
+            return Err(bad(kuvo_peers::needs_newer_kuvo(
+                computer["name"].as_str().unwrap_or("Your main computer"),
+                "change a note",
+            )));
         }
         if request.path.starts_with("kuvo/work-queue/import") {
             // (The Markdown files named are on this computer: their text goes along.)
@@ -283,7 +286,10 @@ impl Writer {
             return Ok(Some(tools::said("The main computer does not support automatic Work Queue updates.")));
         }
         if super::notes::changing(args) && !self.peers.view().advertises(&main, "work-queue.notes.edit") {
-            return Err(bad("Update the main computer before changing a note."));
+            return Err(bad(kuvo_peers::needs_newer_kuvo(
+                computer["name"].as_str().unwrap_or("Your main computer"),
+                "change a note",
+            )));
         }
         let mut args = args.clone();
         if let Some(id) = self.item_id(item.as_deref()).await? {

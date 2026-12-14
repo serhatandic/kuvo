@@ -224,9 +224,17 @@ impl Owner {
                 if kuvo_wire::keys::decode_exact::<32>(&primary)
                     .is_some_and(|key| self.lacks_feature(&key, FEATURE))
                 {
+                    let name = self.roster().ok()
+                        .and_then(|roster| roster.boxes.into_iter().find(|peer| peer.key == primary))
+                        .map(|peer| peer.name)
+                        .filter(|name| !name.is_empty());
+                    let message = kuvo_peers::needs_newer_kuvo(
+                        name.as_deref().unwrap_or("Your main computer"),
+                        "change your subagents from here",
+                    );
                     Ok(Response {
                         status: 409,
-                        value: json!({"message":"Update your main computer to change your subagents from here."}),
+                        value: json!({"message":message}),
                     })
                 } else {
                     let request = ComputerRequest::Subagents { before, after };

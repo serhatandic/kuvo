@@ -7,6 +7,17 @@ use kuvo_services::browser::tools::ToolServer;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Destination {
+    id: Option<String>,
+    question: String,
+    #[serde(default)]
+    also_ask: Vec<String>,
+    path: Vec<String>,
+    platforms: Vec<String>,
+}
+
 #[tokio::test]
 async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     let scratch = tempfile::tempdir().unwrap();
@@ -77,6 +88,16 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     let found = found["content"][0]["text"].as_str().unwrap();
     let described: Value = serde_json::from_str(found.lines().next().unwrap()).unwrap();
     assert_eq!(described[0]["name"], "kuvo_help", "{found}");
+    // The build checks each fixture against the app map. Check which destination ranks first
+    // through the tool, without keeping another copy of its navigation labels here.
+    let questions: Vec<Destination> =
+        serde_json::from_str(include_str!("../../../help/questions.json")).unwrap();
+    let destination = |id: &str| {
+        let mut matches = questions.iter().filter(|q| q.id.as_deref() == Some(id));
+        let path = &matches.next().unwrap_or_else(|| panic!("missing {id}")).path;
+        assert!(matches.next().is_none(), "duplicate {id}");
+        json!(path)
+    };
     let ask = |params: Value| call("tools/call", json!({"name":"kuvo_help","arguments":params}));
     let answer = ask(json!({"question":"How do I add a new machine?", "platform":"mac","version":"unavailable-version"})).await;
     assert_eq!(answer["isError"], false);
@@ -89,7 +110,7 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     assert_eq!(reply["setup"]["computers"][0]["name"], "Mini");
     assert_eq!(
         reply["paths"][0]["steps"],
-        json!(["Sidebar", "Computers", "Add a Computer…"])
+        destination("add-computer")
     );
     assert!(
         reply["setup"]["accountsOnAgentComputer"].is_null(),
@@ -122,7 +143,7 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     let mcp: Value = serde_json::from_str(text).unwrap();
     assert_eq!(
         mcp["paths"][0]["steps"],
-        json!(["Sidebar", "Marketplace", "Integrations", "Add Integration"]),
+        destination("add-integration"),
         "{text}"
     );
     for gone in ["MCP Servers", "Your Servers", "Add Server"] {
@@ -145,18 +166,20 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
         let reply: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(
             reply["paths"][0]["steps"],
-            json!(["Title bar", "App menu", "Accounts…"]),
+            destination("windows-accounts"),
             "{question}: {}", reply["paths"]
         );
     }
 
-    let questions: Vec<Value> =
-        serde_json::from_str(include_str!("../../../help/questions.json")).unwrap();
     assert!(questions.len() >= 48);
     let mut failures = Vec::new();
-    for question in &questions {
-        for platform in question["platforms"].as_array().unwrap() {
-            let answer = ask(json!({"question":question["question"],"platform":platform})).await;
+    for (question, fixture) in questions.iter().flat_map(|fixture| {
+        std::iter::once(&fixture.question)
+            .chain(&fixture.also_ask)
+            .map(move |question| (question, fixture))
+    }) {
+        for platform in &fixture.platforms {
+            let answer = ask(json!({"question":question,"platform":platform})).await;
             assert_eq!(answer["isError"], false, "{answer}");
             let reply: Value =
                 serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -164,17 +187,17 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
             if !paths
                 .iter()
                 .take(6)
-                .any(|path| path["steps"] == question["path"])
+                .any(|path| path["steps"] == json!(fixture.path))
             {
                 failures.push(format!(
-                    "{} ({platform}) expected {}: {}",
-                    question["question"], question["path"], reply["paths"]
+                    "{} ({platform}) expected {:?}: {}",
+                    question, fixture.path, reply["paths"]
                 ));
             }
             assert!(
                 paths
                     .iter()
-                    .all(|path| path["platforms"].as_array().unwrap().contains(platform))
+                    .all(|path| path["platforms"].as_array().unwrap().contains(&json!(platform)))
             );
         }
     }

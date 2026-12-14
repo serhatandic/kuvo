@@ -11,7 +11,6 @@ pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged_checked};
 mod offline;
 mod peer_actions;
-mod review;
 mod rows;
 mod session_links;
 pub use session_links::{Activity, StartLink};
@@ -261,7 +260,6 @@ pub struct Runtime {
     task: tokio::task::JoinHandle<()>,
     pub(super) link: session_links::StartLink,
     pub(super) edits: Arc<dyn kuvo_setup::RecordEdits>,
-    pub(super) review: Arc<dyn kuvo_setup::backup::QueueReview>,
     pub(super) archives: Arc<
         tokio::sync::OnceCell<(
             kuvo_services::settings::ArchiveHandle,
@@ -320,7 +318,6 @@ impl Writer {
     fn start(self, relay: Option<RelayHandle>) -> Runtime {
         let mut incoming = relay.as_ref().and_then(RelayHandle::subscribe);
         let edits = Arc::new(offline::Routes(self.clone()));
-        let review = Arc::new(self.clone());
         let link = session_links::StartLink::new(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
@@ -432,7 +429,6 @@ impl Writer {
             task,
             link,
             edits,
-            review,
             archives,
             archive_forward,
             session_write_forward,
@@ -671,8 +667,9 @@ impl Writer {
             let answer = if took {
                 json!({"id":id,"ok":true})
             } else {
-                let here = self.peers.view().roster.name.clone();
-                let why = format!("{here} has a newer Kuvo Code, where the main computer keeps the Work Queue: update this computer to hand items to conversations there.");
+                let view = self.peers.view();
+                let sender = view.roster.member(key).map_or("This computer", |member| member.name.as_str());
+                let why = kuvo_peers::needs_newer_kuvo(sender, &format!("hand items to conversations on {}", view.roster.name));
                 json!({"id":id,"ok":false,"why":why})
             };
             send(relay, peer.clone(), json!({"handed":answer}), now).await;
@@ -1254,11 +1251,6 @@ impl Writer {
         lock_for_round(self.store.clone())
     }
 
-    #[track_caller]
-    fn lock_here(&self) -> Result<QueueLock, Refusal> {
-        lock_queue(&self.store).map_err(storage_refusal)
-    }
-
     /// Every owner's queue, and every item: as kept in memory (`memory`), each file read only
     /// once it changed.
     fn strict_items(&self, now: i64) -> Result<(Vec<String>, Arc<Vec<Item>>), Refusal> {
@@ -1510,6 +1502,9 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     migration::migrate(&queue.root)?;
     let lock = QueueLock::take_by(&queue.root, wait, by)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
+    // A newer writer may have changed the model while we waited for the lock.
+    // Check again before replaying a transition or converting any files.
+    migration::current(&queue.root)?;
     crate::queue::copies::files::recover_transition(queue)?;
     migration::upgrade_storage_locked(&queue.root)?;
     // (Not while the queue's exact bytes are the receipt of its move to the main.)
@@ -1810,7 +1805,7 @@ fn assignee(body: &Value, assignees: &Assignees) -> Result<Option<Value>, Refusa
         all.iter().find(|row| row["id"] == text).or_else(|| {
             all.iter().find(|row| {
                 row["name"].as_str().is_some_and(|name| {
-                    name.to_lowercase() == text.trim_start_matches('&').to_lowercase()
+                    name.to_lowercase() == text.trim_start_matches('@').to_lowercase()
                 })
             })
         })

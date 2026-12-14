@@ -228,6 +228,11 @@ impl BotEngine {
         self.engine.agent_sessions.get()?.left_running_changes()
     }
 
+    /// How the queue will resume after this failure, if it will do so by itself.
+    pub async fn limit_resume(&self, session: &str, error: &Value) -> Option<crate::LimitResume> {
+        crate::queue::limit::automatic_resume(&self.engine, session, error).await
+    }
+
     /// Why the conversation's line is held at a usage limit, in words; none where it isn't.
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;

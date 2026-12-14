@@ -973,7 +973,7 @@ fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::Inline
     let c = &cx.theme().colors;
     let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, c.text_muted));
     let mut items: Vec<(Range<usize>, kuvo_ui::selection::ItemOverlay)> = match (inline, &runs) {
-        (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| Some((label.range, draw(label.number, cx)?))).collect(),
+        (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| draw(&label, cx).map(|overlay| (label.range, overlay))).collect(),
         _ => Vec::new(),
     };
     for name in names {
@@ -1030,8 +1030,8 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
         let count = parts.comments.len();
         below.push(Chip::new(("comments", ix), if count == 1 { "1 comment on the changes".to_owned() } else { format!("{count} comments on the changes") }).icon(IconName::Message).into_any_element());
     }
-    for (n, agent) in parts.agents.iter().enumerate() {
-        below.push(Chip::new(("named", ix * 1000 + n), format!("&{}", agent.name)).icon(IconName::Bot).into_any_element());
+    for agent in &parts.agents {
+        below.push(Chip::new(SharedString::from(format!("named-{key}-{}", agent.session)), format!("@{}", agent.name)).icon(IconName::Bot).into_any_element());
     }
     // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());

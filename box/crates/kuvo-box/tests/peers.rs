@@ -5886,3 +5886,69 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
         }
     }).await.expect("ten changes at once were each made in their turn");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn projects_lists_large_worktrees_before_checking_them() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    write(home.path(), "box/kuvo-settings-v1.json", json!({}));
+    let first = home.path().join("trees/tree-0");
+    assert!(Command::new("git").args(["init", "-q"]).arg(&first)
+        .env("HOME", home.path()).env("GIT_CONFIG_NOSYSTEM", "1")
+        .status().await.unwrap().success());
+    fs::write(first.join("draft"), "draft").unwrap();
+    let trees = (0..270).map(|n| {
+        let root = home.path().join(format!("trees/tree-{n}"));
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::File::create(root.join("target/build")).unwrap().set_len(256 << 20).unwrap();
+        json!({"project":home.path(),"root":root,"branch":format!("kuvo/tree-{n}")})
+    }).collect::<Vec<_>>();
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":trees}));
+    let (_resident, record) = start(home.path()).await;
+    let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/projects/events", None, true).await;
+    let tab = next_line(&mut stream).await;
+    assert_eq!(status, 200);
+    let page = &tab["sections"][1];
+    assert_eq!(page["id"], "worktrees");
+    assert_ne!(page["timedOut"], true);
+    let rows = &page["groups"][1]["rows"];
+    assert_eq!(rows[0]["kind"], "status");
+    let items = rows[1]["items"].as_array().unwrap();
+    assert_eq!(items.len(), trees.len());
+    assert!(items.iter().all(|item| item["kind"] == "status"));
+    let checked = time::timeout(Duration::from_secs(120), async {
+        loop {
+            let page = next_line(&mut stream).await;
+            let rows = &page["sections"][1]["groups"][1]["rows"];
+            if rows[1]["items"][0]["kind"] == "actions" {
+                assert_eq!(rows[0]["kind"], "status");
+                assert_eq!(rows[0]["tone"], "warning");
+                break rows[1]["items"].clone();
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(checked[0]["value"]["uncommitted"], true);
+    assert_eq!(checked.as_array().unwrap().len(), trees.len());
+    for (first, checked) in items.iter().zip(checked.as_array().unwrap()) {
+        assert_eq!(first["id"], checked["id"]);
+        assert_eq!(checked["actions"][0]["id"], "remove");
+    }
+    drop(stream);
+    // A changed list starts new checks, including when opened through Storage.
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":&trees[..269]}));
+    let (_, mut storage) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
+    let row = |storage: Value| storage["sections"][0]["groups"].as_array().unwrap().iter()
+        .flat_map(|group| group["rows"].as_array().unwrap())
+        .find(|row| row["id"] == "worktrees-safe").unwrap().clone();
+    let pending = row(next_line(&mut storage).await);
+    assert_eq!(pending["kind"], "status");
+    assert!(pending.get("tone").is_none());
+    time::timeout(Duration::from_secs(120), async {
+        loop {
+            let checked = row(next_line(&mut storage).await);
+            assert_eq!(checked["kind"], "status");
+            if checked["tone"] == "warning" { break; }
+        }
+    }).await.unwrap();
+}

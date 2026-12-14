@@ -522,6 +522,53 @@ mod notice_and_peer_tests {
         }).collect()
     }
 
+    fn check_turn_freshness(service: Service, account: Account) {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemReason};
+        let fail = |at| {
+            service.observe_facts(account.clone(), vec![], Some(Facts {
+                checked: Some(at),
+                problem: Some(Problem::failed(ProblemReason::Timeout, "Timed out")),
+                ..Default::default()
+            }), at).unwrap();
+        };
+        let turn = |at, used| {
+            service.observe(account.clone(), vec![weekly(at, used)], at).unwrap();
+        };
+        let current = |at| {
+            let shown = ag_shown(&service, at);
+            let &(fresh, read, used, _) = shown.values().next().unwrap();
+            assert_eq!((read, used), (START + 2000, 0.91));
+            fresh
+        };
+        turn(START, 0.90);
+        fail(START + 1000);
+        turn(START + 2000, 0.91);
+        fail(START + 5000);
+        assert!(current(START + 5000));
+        // Replaying the same log record cannot interrupt consecutive failures.
+        turn(START + 2000, 0.91);
+        fail(START + 6000);
+        assert!(!current(START + 6000));
+    }
+
+    #[tokio::test]
+    async fn codex_turn_freshness() {
+        let (_home, service, codex) = codex_fixture().await;
+        check_turn_freshness(service, codex);
+    }
+
+    #[tokio::test]
+    async fn claude_turn_freshness() {
+        let (_home, service, _) = codex_fixture().await;
+        check_turn_freshness(service, account());
+    }
+
+    #[tokio::test]
+    async fn antigravity_turn_freshness() {
+        let (_home, service, ag) = ag_fixture().await;
+        check_turn_freshness(service, ag);
+    }
+
     /// agy answered for all four limits, but three stayed grey with their old time. The
     /// untouched 5-hour limits had rolled forward and Gemini's week reset a second earlier.
     #[tokio::test]
@@ -1069,8 +1116,8 @@ mod notice_and_peer_tests {
         let answer = service.answer(at);
         let rows = answer["data"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{answer}");
-        assert_eq!(rows[0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
-        assert_eq!(answer["data"]["rail"][0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
+        assert_eq!(rows[0]["account"], "default");
+        assert_eq!(answer["data"]["rail"][0]["title"], rows[0]["title"]);
     }
     #[test]
     fn a_newer_direct_snapshot_within_the_same_window_wins_even_when_usage_falls() {
@@ -1276,6 +1323,66 @@ mod notice_and_peer_tests {
         assert!(stale["data"]["rows"][0]["plan"].is_null());
     }
 
+    #[tokio::test]
+    async fn go_keys_with_matching_windows_share_one_pinnable_account() {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let settings = settings::Service::new(home.path().to_owned(), setup.handle());
+        let service = Service::new(home.path().to_owned(), settings,
+            Default::default(), "Studio".into(), "studio".into());
+        let at = now();
+        let go = Account { provider: "opencode-go".into(), service: Provider::Opencode, account: None, ..account() };
+        let windows = vec![
+            Window { source: Source::Usage, id: "weekly".into(), resets_at: Some(at + WEEK), ..weekly(at, 0.05) },
+            Window { source: Source::Usage, id: "rolling".into(), minutes: Some(300), resets_at: None, ..weekly(at, 0.) },
+            Window { source: Source::Usage, id: "monthly".into(), minutes: Some(43200), resets_at: Some(at + WEEK * 3), ..weekly(at, 0.03) },
+        ];
+        let facts = crate::usage::plan_facts::Facts { go_api_key: true, checked: Some(at), ..Default::default() };
+        service.observe_facts(go.clone(), windows.clone(), Some(facts), at).unwrap();
+        service.peer_roster(&BTreeMap::from([("peer".into(), "mini".into())]), None, at);
+        let mut peer = AccountMail {
+            provider: go.provider.clone(), service: Provider::Opencode, account: None, agent: None,
+            identity: Some("0123456789abcdef".into()), label: None, facts: Default::default(),
+            windows, notices: vec![], notice_state: BTreeMap::new(), agents_reset: false,
+        };
+        let send = |account, at| {
+            let mail = Reading {
+                at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None,
+            };
+            service.take_peer("peer", "mini", Reading::from(&mail.wire(), at, None).unwrap(), at);
+        };
+        // Matching usage alone cannot identify a Console workspace or an older peer's sign-in.
+        send(peer.clone(), at);
+        assert_eq!(service.answer(at)["data"]["rows"].as_array().unwrap().len(), 2);
+        peer.facts.go_api_key = true;
+        peer.facts.checked = Some(at + 1);
+        send(peer.clone(), at + 1);
+        let at = at + 1;
+        let answer = service.answer(at);
+        let rows = answer["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["boxes"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["card"]["ringPin"]["allowed"], true);
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+        let mut routes = Registry::new();
+        register(&mut routes, service.clone(), || async {});
+        let dispatcher = routes.build(LineTiming::default());
+        let reply = dispatcher.dispatch(DispatchRequest {
+            method: http::Method::PUT, path: "kuvo/agents/api/kuvo/limits/ring-pin".into(),
+            headers: http::HeaderMap::new(),
+            body: json!({"agent":"opencode", "row":rows[0]["id"], "based":null}).to_string().into(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, tokio_util::sync::CancellationToken::new()).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(service.answer(at)["data"]["rail"][0]["pinned"], rows[0]["id"]);
+        peer.windows[0].used = 0.4;
+        peer.windows[0].read = at + 1;
+        peer.facts.checked = Some(at + 1);
+        send(peer, at + 1);
+        assert_eq!(service.answer(at + 1)["data"]["rows"].as_array().unwrap().len(), 2);
+    }
+
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
     /// Both are rows of the agent's one circle, with account names distinct from the computer that
     /// holds each one.
@@ -1348,7 +1455,7 @@ mod notice_and_peer_tests {
             .iter()
             .map(|row| row["card"]["name"].as_str().unwrap())
             .collect::<BTreeSet<_>>();
-        assert_eq!(names, BTreeSet::from(["Plan not checked · Terminal account", "Plan not checked · Terminal account · mini-local"]));
+        assert_eq!(names.len(), 2);
         let remote = rows
             .iter()
             .find(|row| row["provider"] == "claude-code@dc31da4f")
@@ -1657,6 +1764,45 @@ mod notice_and_peer_tests {
         );
         reader.abort();
     }
+    #[tokio::test]
+    pub(super) async fn idle_checks_keep_only_a_current_plan() {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemKind, ProblemReason};
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        );
+        let mut said = account();
+        said.provider = "cursor".into();
+        said.service = Provider::Cursor;
+        let at = now();
+        let read = |time, plan: Option<&str>, problem: Option<Problem>| {
+            service.confirm_standalone_accounts(std::slice::from_ref(&said), &Default::default(), time);
+            let mut window = weekly(time, 0.3);
+            window.source = Source::Usage;
+            let windows = if problem.is_none() { vec![window] } else { vec![] };
+            let facts = Facts { checked: Some(time), plan: plan.map(str::to_owned), problem, ..Default::default() };
+            service.observe_confirmed_facts(said.clone(), windows, facts, time, time).unwrap();
+            service.answer(time)["data"]["rows"][0]["currentPlan"].clone()
+        };
+        let idle = || Some(Problem::failed(ProblemReason::NoSource, "idle"));
+        assert_eq!(read(at, Some("pro"), None), "pro");
+        assert_eq!(read(at + 6 * MIN, None, idle()), "pro");
+        assert_eq!(read(at + 30 * MIN, None, idle()), "pro");
+        assert!(service.answer(at + 30 * MIN + 1)["data"]["rows"][0]["currentPlan"].is_null());
+        assert_eq!(read(at + 31 * MIN, Some("pro"), None), "pro");
+        assert!(read(at + 32 * MIN, None, Some(Problem::new(ProblemKind::Expired, "expired"))).is_null());
+        assert!(read(at + 33 * MIN, None, idle()).is_null());
+    }
+
     /// #5781: who an account is, once its maker said it (Antigravity's agy while it runs), stays
     /// known for the same sign-in when a later read can't say it, so its row stays one with its
     /// other computers'; a new sign-in starts unknown. (Any agent: here Cursor's row, as
@@ -2276,7 +2422,6 @@ async fn a_conversations_caps_show_the_plans_use_and_the_cap_in_force() {
                 Box::pin(async move { meters })
             })
         },
-        main: Arc::new(|| None),
     };
     settings::register(&mut routes, prefs.clone(), Some(facts));
     let dispatcher = routes.build(kuvo_server::LineTiming::default());

@@ -39,7 +39,10 @@ impl<'de> Deserialize<'de> for Asks {
 pub enum Ask {
     Permission(Permission),
     Question(Question),
+    /// Private sign-in fields share the question layout and never have saved drafts.
+    Browser(#[serde(deserialize_with = "browser_fields")] Question),
     Vault(Vault),
+    Elicitation(Integration),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
     /// it was asked; `dismiss`: whether it can be put away unanswered from here; `of`: where it is
     /// among the asks, in its box's words.
@@ -53,8 +56,9 @@ impl Ask {
     pub fn id(&self) -> &str {
         match self {
             Ask::Permission(permission) => &permission.id,
-            Ask::Question(question) => &question.id,
+            Ask::Question(question) | Ask::Browser(question) => &question.id,
             Ask::Vault(vault) => &vault.id,
+            Ask::Elicitation(request) => &request.id,
             Ask::Other { id, .. } => id,
             Ask::Unknown => "",
         }
@@ -65,8 +69,9 @@ impl Ask {
     pub fn of(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.of.as_deref(),
-            Ask::Question(question) => question.of.as_deref(),
+            Ask::Question(question) | Ask::Browser(question) => question.of.as_deref(),
             Ask::Vault(vault) => vault.of.as_deref(),
+            Ask::Elicitation(request) => request.of.as_deref(),
             Ask::Other { of, .. } => of.as_deref(),
             Ask::Unknown => None,
         }
@@ -76,8 +81,9 @@ impl Ask {
     pub fn group(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.group.as_deref(),
-            Ask::Question(question) => question.group.as_deref(),
+            Ask::Question(question) | Ask::Browser(question) => question.group.as_deref(),
             Ask::Vault(vault) => vault.group.as_deref(),
+            Ask::Elicitation(request) => request.group.as_deref(),
             Ask::Other { group, .. } => group.as_deref(),
             Ask::Unknown => None,
         }
@@ -92,6 +98,30 @@ impl Ask {
             _ => None,
         }
     }
+}
+
+pub use kuvo_protocol::elicitation::{Input, Kind, sign_in_address};
+
+/// An integration the owner has allowed this client to answer. Unsupported
+/// schemas and links arrive as Ask::Other and never reach the form controls.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Integration {
+    pub id: String,
+    pub session: String,
+    pub title: String,
+    pub message: String,
+    pub dismiss: bool,
+    pub of: Option<String>,
+    pub group: Option<String>,
+    #[serde(flatten)]
+    pub request: IntegrationRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum IntegrationRequest {
+    Form { fields: Vec<Input> },
+    Url { url: String },
 }
 
 /// The answers a card's keys give, each one of its choices' `answer` (#5617): Return's, and
@@ -214,7 +244,16 @@ pub struct AddApiKey {
     pub answer_failed: String,
 }
 
-/// The agent's questions.
+// A missing masking instruction must never turn a password into visible text.
+fn browser_fields<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Question, D::Error> {
+    let card = Question::deserialize(deserializer)?;
+    if card.questions.iter().any(|field| field.masked.is_none()) {
+        return Err(serde::de::Error::missing_field("masked"));
+    }
+    Ok(card)
+}
+
+/// The agent's questions or the browser's sign-in fields.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Question {
     pub id: String,
@@ -233,6 +272,9 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Asked {
     pub key: String,
+    /// Only browser fields specify masking. Neither kind is saved as a draft.
+    #[serde(default)]
+    pub masked: Option<bool>,
     pub title: Option<String>,
     pub question: String,
     #[serde(default)]
@@ -268,8 +310,20 @@ pub enum Answer {
     },
     /// A question's answers, by each question's key: a choice's value, your words, or several.
     Questions { answers: serde_json::Map<String, Value> },
+    Integration {
+        answer: Decision,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<serde_json::Map<String, Value>>,
+    },
     /// A question put away unanswered.
     Dismiss { dismiss: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Accept,
+    Decline,
 }
 
 impl Answer {

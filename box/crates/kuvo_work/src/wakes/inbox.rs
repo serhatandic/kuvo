@@ -304,6 +304,26 @@ mod tests {
     use super::super::folder::names;
 
     #[test]
+    fn bot_page_cancel_is_scoped_even_with_matching_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = super::super::folder::Roots::of(home.path());
+        for id in ["a", "b"] {
+            let bot = roots.bots.join(format!("bot_{id}"));
+            fs::create_dir_all(bot.join("watches/Wt1")).unwrap();
+            fs::create_dir_all(bot.join("wakes")).unwrap();
+            fs::write(bot.join("session"), format!("ses_{id}")).unwrap();
+            fs::write(bot.join("wakes/200-Ab1"), "note").unwrap();
+        }
+        let first = roots.folder_of("ses_a").unwrap();
+        let other = roots.folder_of("ses_b").unwrap();
+        for (key, watch) in [("Ab1", false), ("Wt1", true)] {
+            cancel(&first, &find_key(&first, key, watch).unwrap().unwrap()).unwrap();
+            assert_eq!(find_key(&first, key, watch).unwrap(), None);
+            assert_eq!(find_key(&other, key, watch).unwrap().as_deref(), Some(key));
+        }
+    }
+
+    #[test]
     fn plain_files_by_kuvo_wakes_names_are_taken_in() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path();

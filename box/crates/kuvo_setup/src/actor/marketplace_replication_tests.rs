@@ -194,3 +194,48 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
         Err(documents::Error::Size)
     );
 }
+
+#[tokio::test]
+async fn away_main_refuses_rename() {
+    use crate::actor::computer_requests::ComputerRequest;
+    use crate::edits::Submitter;
+    use kuvo_peers::{reach::Reach, setup_lists::ResidentPeers};
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let root = tempfile::tempdir().unwrap();
+    let (_, member) = pair(root.path()).await;
+    let home = root.path().join("member");
+    let run = home.join("run");
+    let main = &member.link.setup().unwrap().position.primary;
+    Reach::load(&run)
+        .unreachable(&run, main, 1_000_000)
+        .unwrap();
+    let peers = ResidentPeers::start(
+        &home,
+        member.peer_roster().unwrap(),
+        None,
+        None,
+        std::sync::Arc::new(|| 1_180_001),
+    )
+    .await
+    .unwrap();
+    let (mut owner, _task) = member.owner(None).unwrap();
+    assert!(owner.handle.heard.set(peers.reader()).is_ok());
+    let request = ComputerRequest::Rename {
+        key: owner.own().unwrap().public.clone(),
+        name: "Office".into(),
+    };
+    let (reply, answer) = oneshot::channel();
+    let response = tokio::time::timeout(Duration::from_secs(1), async {
+        owner
+            .begin_computer_request(request, Submitter::Computer, reply)
+            .await
+            .unwrap();
+        answer.await.unwrap().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.status, 503);
+    assert_eq!(response.value["kind"], "renameMainAway");
+}

@@ -130,7 +130,11 @@ fn action(action: &mut Value) -> Value {
 }
 
 /// A row's revision depends only on what governs its changes, not its display words.
-pub fn row(mut row: Value) -> Value {
+pub fn row(row: Value) -> Value {
+    row_at(row, kuvo_store::now_ms() as f64)
+}
+
+fn row_at(mut row: Value, now: f64) -> Value {
     let mut governs = fields_of(
         &row,
         &[
@@ -213,8 +217,8 @@ pub fn row(mut row: Value) -> Value {
                 window["words"] = json!(format!("{}% used", (used * 100.).round().max(0.) as u64));
                 window["level"] = json!("calm");
             }
-            if let Some(time) = window["resets"].as_f64().and_then(|at| kuvo_protocol::display_words::countdown(at, kuvo_store::now_ms() as f64)) {
-                window["resetWords"] = json!(format!("Resets in {}", time.short));
+            if let Some(time) = window["resets"].as_f64().and_then(|at| kuvo_protocol::display_words::meter_reset(at, now)) {
+                window["resetWords"] = json!(time.words);
                 if let Some(at) = time.changes_at {
                     window["wordsChangeAt"] = json!(at);
                 }
@@ -406,6 +410,17 @@ impl Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_due_meter_has_no_pending_reset() {
+        let now = 1_700_000_000_000_u64;
+        for resets in [now - 1, now, now + 1] {
+            let described = row_at(json!({"kind":"meter","windows":[{"used":0.42,"resets":resets}]}), now as f64);
+            let window = &described["windows"][0];
+            assert_eq!(window.get("resetWords").is_some(), resets > now);
+            assert_eq!(window.get("wordsChangeAt").is_some(), resets > now);
+        }
+    }
 
     #[test]
     fn a_meters_window_says_when_its_reset_words_next_change() {

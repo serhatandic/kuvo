@@ -54,6 +54,30 @@ async function settled(device: Device) {
   assert.deepEqual(await device.next(), bytes([3], nobody));
 }
 
+test('relay capacity counts all sockets and only the current interval of traffic', async t => {
+  const server = createRelay({});
+  t.after(() => server.close());
+  await new Promise<void>(resolve => server.server.listen(0, '127.0.0.1', resolve));
+  const at = `ws://127.0.0.1:${(server.server.address() as AddressInfo).port}`;
+  const a = await device(undefined, at);
+  const b = await device(undefined, at);
+  assert.deepEqual(server.takeCapacity(), { connections: 2, bytes_in: 66, bytes_out: 34 });
+  const packet = bytes([2], b.address, 'hello');
+  a.send(packet);
+  await b.next();
+  await settled(b); // Unreachable replies omit the four-byte payload.
+  const totals = server.takeCapacity();
+  assert.deepEqual(totals, { connections: 2, bytes_in: packet.length + 21, bytes_out: packet.length + 17 });
+  assert.deepEqual(server.takeCapacity(), { connections: 2, bytes_in: 0, bytes_out: 0 });
+  b.socket.close();
+  await a.next(); // Left
+  assert.equal(server.takeCapacity().connections, 1);
+
+  const page = readFileSync(new URL('../../docs/telemetry.md', import.meta.url), 'utf8');
+  const published = page.split('<!-- events:end -->')[1]!.split('\n## ').find(section => section.includes('`relay_capacity`'));
+  assert.deepEqual(published?.split('`').filter((_, i) => i % 2 === 1), ['relay_capacity', ...Object.keys(totals)]);
+});
+
 test('the address matches the shared vectors', () => {
   const vectors = JSON.parse(readFileSync(new URL('../../protocol/vectors/link.json', import.meta.url), 'utf8'));
   for (const { secret, address } of vectors.addresses) {

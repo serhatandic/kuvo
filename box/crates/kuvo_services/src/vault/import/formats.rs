@@ -366,13 +366,16 @@ fn parse_zip(raw: &[u8]) -> Result<ParsedExport, ImportError> {
                 "That archive file is damaged or couldn't be opened.",
             )
         })?;
-        let name = entry.name();
-        if !safe_zip_path(name) || entry.enclosed_name().is_none() {
-            return Err(ImportError::new(
+        let unsafe_path = || {
+            ImportError::new(
                 400,
                 "corrupt_file",
                 "That archive contains an unsafe file path and can't be imported.",
-            ));
+            )
+        };
+        let name = entry.name().map_err(|_| unsafe_path())?;
+        if !safe_zip_path(&name) || entry.enclosed_name().is_none() {
+            return Err(unsafe_path());
         }
         let lower = name.to_ascii_lowercase();
         if entry.encrypted() {

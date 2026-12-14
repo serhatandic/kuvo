@@ -54,6 +54,7 @@ const EARLIER_MOST: usize = 8;
 /// What a failure at a usage limit is kept as in `told.json` (`failure`): one limit after another
 /// is told once, whatever its words say of its reset.
 const LIMIT_FAILURE: &str = "[usage limit]";
+const LIMIT_PAUSE: &str = "[usage limit paused]";
 pub(super) const EVENTS: &[&str] = &[
     "session.inbox.delivered",
     "session.execution.started",
@@ -706,6 +707,7 @@ impl Watcher {
         let (starter, wakes) = (started_by(&session).map(str::to_owned), wakes_of(&session));
         let stopped = self.kept().stopped().contains_key(&session_id);
         if kind == "session.inbox.delivered" {
+            self.work().report_letter_refusal(&session, data).await;
             return self
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;
@@ -775,8 +777,8 @@ impl Watcher {
         match kind {
             "session.execution.succeeded" => self.finish(&engine, &session, &starter, None).await,
             "session.execution.failed" => {
-                self.failed(&engine, &session, &starter, &data["error"])
-                    .await
+                let last = turns::last_reply(&engine, &session_id).await;
+                self.failed(&engine, &session, &starter, &data["error"], last.as_ref()).await
             }
             _ => {
                 // From one put away, nothing; from one stopped, only what didn't go with its stop.
@@ -954,7 +956,8 @@ impl Watcher {
         let Some(earlier) = request.and_then(|request| request.earlier) else {
             return false;
         };
-        if was.answered(&earlier.id, earlier.at, false) {
+        // A message queued during a limit pause continues the unfinished work.
+        if was.failure.as_deref() == Some(LIMIT_PAUSE) || was.answered(&earlier.id, earlier.at, false) {
             return false;
         }
         // A finish already waiting on a continuation belongs to the earlier request.
@@ -1036,6 +1039,12 @@ impl Watcher {
             }
             return;
         }
+        // A background completion doesn't finish work paused at a limit.
+        if was.failure.as_deref() == Some(LIMIT_PAUSE)
+            && last.as_ref().is_some_and(|last| last.began.kind == BeganBy::Left)
+        {
+            return self.note_told(id, only(reply));
+        }
         // A request not answered yet; or, with none of the starter's to be found, a finish that
         // was already waiting (it isn't left unsaid). Anything else is told nothing.
         let request = request.filter(|request| {
@@ -1113,60 +1122,71 @@ impl Watcher {
 
     /// A turn that failed: why, told to who started it, once; one at its account or its limit holds
     /// that model back.
-    async fn failed(&self, engine: &BotEngine, session: &Value, starter: &str, error: &Value) {
+    async fn failed(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        error: &Value,
+        last: Option<&LastReply>,
+    ) {
         let id = session["id"].as_str().unwrap_or_default();
         let at = now();
-        let last = turns::last_reply(engine, id).await;
-        let (reply, turn) = (
-            last.as_ref().and_then(|last| last.id.clone()),
-            last.as_ref().and_then(|last| last.turn.clone()),
-        );
+        let reply = last.and_then(|last| last.id.clone());
+        let turn = last.and_then(|last| last.turn.clone());
         let noted = |reply, turn| Note {
             reply,
             turn,
             ..Note::default()
         };
-        if is_archived(session) || self.stays_stopped(id, last.as_ref()) {
+        if is_archived(session) || self.stays_stopped(id, last) {
             self.kept().let_go_of(id);
             return self.note_told(id, noted(reply, turn));
         }
         // (One the user started, writing to it: theirs to see, as its answer would be.)
         if last
-            .as_ref()
             .is_some_and(|last| last.began.kind == BeganBy::You)
         {
             return self.note_told(id, noted(reply, turn));
         }
         // The same failure again, in a turn no one asked for (a timer's), or at the same limit
         // whoever asked (tried again at it, #5748): told once. What it was asked is answered by it.
-        let error = error_of(error, None);
+        let resume = engine.limit_resume(id, error).await;
+        let error = error_of(error, last.and_then(|last| last.turn_at));
         // (A limit's words change with its reset: any limit is the same failure as another.)
         let limit = error.as_ref().is_some_and(|error| error.limit.is_some() || error.kind == "limit");
         let failure = match &error {
+            _ if resume.is_some() => LIMIT_PAUSE.to_owned(),
             Some(_) if limit => LIMIT_FAILURE.to_owned(),
             Some(error) => error.message.clone(),
             None => String::new(),
         };
         let unasked = last
-            .as_ref()
             .is_some_and(|last| last.began.kind != BeganBy::Asked);
         if !failure.is_empty()
-            && (unasked || limit)
+            && (unasked || limit || resume.is_some())
             && self.kept().session_told(id).failure.as_deref() == Some(failure.as_str())
         {
-            let request = self.request_now(engine, id, starter, last.as_ref()).await;
+            if resume.is_some() {
+                return self.note_told(id, noted(reply, turn));
+            }
+            let request = self.request_now(engine, id, starter, last).await;
             return self.note_told(id, Note { reply, turn, ..Note::answering(request) });
         }
         // (A request of the starter's before the one that failed, done before it began: its own
         // report first.)
-        self.finish_earlier_before_failure(engine, session, starter, last.as_ref())
+        self.finish_earlier_before_failure(engine, session, starter, last)
             .await;
-        let line = self.failed_line_of(engine, session, error).await;
+        let line = self.failure_line_of(engine, session, error, resume.as_ref()).await;
         self.kept().let_go_of(id);
         self.tell(starter, line, false);
+        if resume.is_some() {
+            // Neither a request ID nor a finish time: even a first request stays unanswered.
+            return self.note_told(id, Note { failure: Some(failure), ..noted(reply, turn) });
+        }
         // (Its failure answers the request it worked on: what it does by itself after that isn't
         // told as its finish.)
-        let request = self.request_now(engine, id, starter, last.as_ref()).await;
+        let request = self.request_now(engine, id, starter, last).await;
         self.note_told(
             id,
             Note {
@@ -1194,11 +1214,12 @@ impl Watcher {
 
     /// A failed session's line: why, in its engine's words (the event's own, else read from its
     /// conversation); one at its account or its limit holds that model back, and says so.
-    async fn failed_line_of(
+    async fn failure_line_of(
         &self,
         engine: &BotEngine,
         session: &Value,
         error: Option<super::unanswering::TurnError>,
+        resume: Option<&kuvo_engine::LimitResume>,
     ) -> String {
         let id = session["id"].as_str().unwrap_or_default();
         let error = match error {
@@ -1229,6 +1250,9 @@ impl Watcher {
             }
             _ => None,
         };
+        if let Some(resume) = resume {
+            return self.work().paused_line(session, resume);
+        }
         let held = held.map(|held| hold_words(&held, &self.work().home));
         let why = error.as_ref().map(|error| error.message.as_str());
         self.work().failed_line(session, why, held)

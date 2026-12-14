@@ -35,6 +35,7 @@ pub mod insights;
 pub mod landing;
 mod library;
 pub mod marketplace;
+mod mentions;
 pub mod panel;
 pub mod queue;
 pub mod settings;
@@ -1779,19 +1780,26 @@ impl StandIn {
     pub fn set_bot_wakes(&self, bot: &str, wakes: Vec<Value>, watches: Vec<Value>) {
         let mut state = self.state();
         let made = state.made.unwrap_or_else(now_ms);
+        let set_next = |row: &mut Value| {
+            if let Some(wake) = wakes.first() {
+                row["wakes"] = wake["due"].clone();
+            } else {
+                row.as_object_mut().expect("bot row").remove("wakes");
+            }
+        };
         // One on another computer: its row carries what that computer told this box of them.
         if let Some(there) = state.bots.elsewhere.iter_mut().find(|each| each["id"] == bot) {
             // (As the box words it: with what it's doing there, idle unless told otherwise.)
             if there.get("now").is_none_or(Value::is_null) {
                 there["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": made });
             }
-            there["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
+            set_next(there);
             state.sync_bots();
             return;
         }
         let Some(listed) = state.bots.bots.iter_mut().find(|each| each["id"] == bot) else { return };
         let session = listed["session"].as_str().expect("bot session").to_owned();
-        listed["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
+        set_next(listed);
         listed["watching"] = json!(watches.len());
         state.wakes.insert(session.clone(), json!({ "wakes": wakes, "watches": watches, "paused": false }));
         state.sync_bots();
@@ -1993,7 +2001,12 @@ impl StandIn {
         self.terminals_not_here(why);
     }
 
+    pub fn browser_overview(&self) {
+        self.state().browser.overview = true;
+    }
+
     /// Its browser's keeper runs (the live view's socket opens), or doesn't.
+
     pub fn browser_running(&self, running: bool) {
         self.state().browser.running = running;
     }
@@ -2910,13 +2923,8 @@ fn signup_queue() -> Vec<Value> {
     ]
 }
 
-/// The files "@" finds in a session's folder.
+/// The file list for older clients.
 const FILES: &[&str] = &["web/src/signup/Form.tsx", "web/src/signup/Form.test.tsx", "web/src/signup/schema.ts", "web/src/settings/Profile.tsx", "web/src/api/client.ts", "web/package.json", "README.md"];
-
-/// The agents and sessions "&" names: bots, then sessions with titles.
-fn named() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>)> {
-    vec![("Mira", "bot", "ses_mira", Some("Design reviews")), ("Scout", "bot", "ses_scout", Some("Watches CI")), ("Rate limits per API key", "session", "ses_limits", Some("API")), ("Move the blog to the new CMS", "session", "ses_cms", Some("Website"))]
-}
 
 /// The agent's question in the CMS move.
 pub fn cms_question() -> Value {
@@ -4014,15 +4022,15 @@ impl StandIn {
             return answer(status, value);
         }
         let made = state.made.unwrap_or_else(now_ms);
-        let bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
+        let listed_bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
         if let ("GET", ["kuvo", "groups", group, "mentions"]) = (method, route.split('/').collect::<Vec<_>>().as_slice()) {
             let typed = query(path, "q").map(decoded).unwrap_or_default();
-            return match state.groups.mentions(group, &typed, &bots) {
-                Some(mentions) => answer(200, json!({ "mentions": mentions })),
+            return match state.groups.mentions(group, &typed, &listed_bots) {
+                Some(reply) => answer(200, json!(reply)),
                 None => answer(404, json!({ "message": "There’s no such group chat here." })),
             };
         }
-        if let Some((status, value, changed)) = state.groups.answer(method, route, &body, &bots, if method == "GET" { made } else { now_ms() }) {
+        if let Some((status, value, changed)) = state.groups.answer(method, route, &body, &listed_bots, if method == "GET" { made } else { now_ms() }) {
             if let Some(group) = changed {
                 state.group_changed(&group);
                 if self.inner.replies == Replies::Live && method == "POST" && route == format!("kuvo/groups/{group}") {
@@ -4291,7 +4299,11 @@ impl StandIn {
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
         let State { bots, marketplace, .. } = &mut *state;
-        if let Some((status, value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+        if let Some((status, mut value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+            if route.ends_with("/page") && status==200
+                && let Some(schedule)=value["bot"]["session"].as_str().and_then(|s|state.wakes.get(s)) {
+                value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
+            }
             state.sync_bots();
             if let Some((session, text)) = state.bots.started_job.take() {
                 state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));
@@ -4376,6 +4388,7 @@ impl StandIn {
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
+                if state.browser.overview { features.extend([kuvo_box::browser_view::PANEL_TABS, kuvo_box::browser_view::OVERVIEW]); }
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
@@ -4939,7 +4952,7 @@ impl StandIn {
                     }),
                 )
             }
-            ("GET", ["kuvo", "sessions", session, "mentions"]) if state.sessions.contains_key(*session) => {
+            ("GET", ["kuvo", "sessions", session, "mentions"]) if *session == "new" || state.sessions.contains_key(*session) => {
                 let wanted = query(path, "q").map(decoded).unwrap_or_default().to_lowercase();
                 let mentions: Vec<Value> = match query(path, "for") {
                     Some("files") => FILES
@@ -4951,11 +4964,10 @@ impl StandIn {
                             json!({ "text": format!("@{file}"), "title": name, "detail": if folder.is_empty() { Value::Null } else { json!(folder) }, "kind": "file", "session": null })
                         })
                         .collect(),
-                    Some("agents") => named()
-                        .into_iter()
-                        .filter(|(name, _, id, _)| *id != *session && name.to_lowercase().contains(&wanted))
-                        .map(|(name, kind, id, detail)| json!({ "text": format!("&{name}"), "title": name, "detail": detail, "kind": kind, "session": id }))
-                        .collect(),
+                    Some("agents") => {
+                        let mentions = mentions::suggestions(&listed_bots, &[], Some(session), &wanted);
+                        return answer(200, json!(kuvo_protocol::routes::get_kuvo_sessions_id_mentions::Status200 { mentions }));
+                    }
                     _ => return answer(400, json!({ "message": "Say which: for=files or for=agents." })),
                 };
                 answer(200, json!({ "mentions": mentions }))

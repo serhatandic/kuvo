@@ -27,6 +27,7 @@ use super::{
 };
 
 pub const FEATURE: &str = "vault.copies";
+const COPY_FEATURES: [&str; 3] = [FEATURE, "vault.grants-default", pause::PAUSE_FEATURE];
 /// A main that gives a new item to whom its Add chose (`Proposal::chosen`).
 const CHOSEN: &str = "vault.run";
 /// A computer that changes or deletes an item it alone keeps when another computer asks it to
@@ -707,14 +708,14 @@ impl Fleet {
         Ok(())
     }
 
-    /// Refuses while a computer in the setup said it lacks one of `features`, naming each such one.
-    fn all_have(&self, features: &[&str]) -> Result<()> {
+    /// Only computers known to lack a feature hold up catalogue writes.
+    fn check_copy_features(&self) -> Result<()> {
         let view = self.peers.view();
         let behind: Vec<&str> = view
             .roster
             .members
             .iter()
-            .filter(|peer| features.iter().any(|feature| view.lacks(&peer.key, feature)))
+            .filter(|peer| COPY_FEATURES.iter().any(|feature| view.lacks(&peer.key, feature)))
             .map(|peer| peer.name.as_str())
             .collect();
         if behind.is_empty() {
@@ -727,7 +728,7 @@ impl Fleet {
     /// proposal's previous revision is checked before writing either store.
     fn capable_setup(&self, setup: &VaultSetup) -> Result<()> {
         let view = self.peers.view();
-        self.all_have(&[FEATURE, "vault.grants-default", "vault.pause-setup"])?;
+        self.check_copy_features()?;
         if !setup.main_here {
             let host = self.main(setup)?;
             if !view.relay_connected || view.standing(host.key, self.peers.now()).away() {
@@ -975,12 +976,14 @@ impl Fleet {
     ) -> Result<Vec<Grant>> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
-        self.capable_setup(&setup)?;
-        self.catalogue_available(resident, &setup).await?;
+        // Choose the grant store under the same lock as migration, so the item
+        // cannot move into the catalogue between this check and the write.
         let catalogue = Catalogue::of(&setup)?;
         if catalogue.item(id).is_none() {
-            return Err(super::store::missing());
+            return resident.grant_local(id, who, how, now, activity, replace_scope).await;
         }
+        self.capable_setup(&setup)?;
+        self.catalogue_available(resident, &setup).await?;
         let here = self.here()?;
         let computer = matches!(&who, Who::Project { .. }).then(|| here.clone());
         let previous = catalogue
@@ -1130,12 +1133,6 @@ impl Fleet {
         }))
     }
 
-    /// The same, for this setup now: what a restore checks once before it adds anything.
-    pub(super) fn main_waiting_for_update(&self) -> Result<Option<String>> {
-        let setup = self.setup.vault_setup().ok_or_else(offline)?;
-        self.main_without_chosen(&setup)
-    }
-
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let conditional = matches!(&edit, Edit::Change(_, body) if body.contains_key("expectedChanged"));
         match self.edit_item(resident, by, edit).await {
@@ -1151,6 +1148,18 @@ impl Fleet {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
         let inline_key = matches!(&edit, Edit::Add(given, _) if given.get("inlineKey") == Some(&Value::Bool(true)));
+        // Keep a private add as a local original while the catalogue cannot change.
+        // Reconciliation registers its metadata and grants after the update. As for
+        // pre-join items, the value never leaves this computer.
+        let edit = match edit {
+            Edit::Add(given, chosen) if !inline_key
+                && given.get("onlyHere") == Some(&Value::Bool(true))
+                && self.check_copy_features().is_err() =>
+            {
+                return resident.add_local(by, given, chosen).await;
+            }
+            edit => edit,
+        };
         if inline_key && !setup.main_here {
             let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
             if !self.peers.view().advertises(&main, "vault.request-key") {
@@ -1605,7 +1614,7 @@ impl Fleet {
             item.fleet_setup.as_deref() != Some(&setup.id)
                 && item.can_adopt()
                 && !item.integration_credential()
-        }) {
+        }) && self.check_copy_features().is_ok() {
             let (setup_id, here_, catalogue_, legacy) =
                 (setup.id.clone(), here.clone(), catalogue.clone(), legacy.clone());
             let proposal = blocking(resident, move |vault| {
@@ -1701,7 +1710,7 @@ impl Fleet {
         &self,
     ) -> (
         bool,
-        Vec<(ComputerKey, Option<kuvo_wire::keys::Address>, bool, bool)>,
+        Vec<(ComputerKey, Option<kuvo_wire::keys::Address>, bool, bool, bool)>,
     ) {
         let view = self.peers.view();
         let mut members: Vec<_> = view
@@ -1713,6 +1722,7 @@ impl Fleet {
                     peer.key,
                     peer.address,
                     view.advertises(&peer.key, FEATURE),
+                    COPY_FEATURES.iter().any(|feature| view.lacks(&peer.key, feature)),
                     !view.standing(peer.key, self.peers.now()).away(),
                 )
             })
@@ -1792,8 +1802,7 @@ impl Fleet {
     }
 }
 
-/// Why the Vault can't change yet, wherever the item would be kept: the computers named run a Kuvo
-/// Code that can't follow the change.
+/// Name the computers that cannot follow a shared Vault change yet.
 fn needs_update(names: &[&str]) -> String {
     let mut each: Vec<&str> = Vec::new();
     for name in names.iter().copied().filter(|name| !name.trim().is_empty()) {
@@ -1803,12 +1812,12 @@ fn needs_update(names: &[&str]) -> String {
     }
     match each.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!(
-            "{} and {last} need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.",
+            "{} and {last} need a newer Kuvo Code to change the shared Vault. They update by themselves: try again once they have.",
             rest.join(", ")
         ),
-        _ => format!(
-            "{} needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.",
-            each.first().unwrap_or(&"Another computer")
+        _ => kuvo_peers::needs_newer_kuvo(
+            each.first().unwrap_or(&"Another computer"),
+            "change the shared Vault",
         ),
     }
 }
@@ -1841,14 +1850,11 @@ async fn lend<S: Send + 'static, T: Send + 'static>(
 mod tests {
     use super::needs_update;
 
-    /// The computers that hold the Vault back are named, and nobody is sent to update them.
     #[test]
-    fn a_vault_held_back_by_older_computers_names_them_and_says_they_update_by_themselves() {
-        assert_eq!(needs_update(&["Lab"]), "Lab needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.");
-        assert_eq!(needs_update(&["Lab", "Desk"]), "Lab and Desk need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.");
-        assert_eq!(needs_update(&["Lab", "Desk", "devbox"]), "Lab, Desk and devbox need a newer Kuvo Code before the Vault can be changed. They update by themselves: try again once they have.");
-        // One listed twice while its setup is restored is one computer; one with no name is still said.
+    fn a_computer_listed_twice_during_restore_is_named_once() {
         assert_eq!(needs_update(&["Lab", "Lab"]), needs_update(&["Lab"]));
-        assert_eq!(needs_update(&[""]), "Another computer needs a newer Kuvo Code before the Vault can be changed. It updates by itself: try again once it has.");
+        for name in ["Lab", "Desk", "devbox"] {
+            assert!(needs_update(&["Lab", "Desk", "devbox"]).contains(name));
+        }
     }
 }

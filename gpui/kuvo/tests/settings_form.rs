@@ -727,11 +727,12 @@ fn a_secret_only_conflict_warns_even_during_check_and_waits_for_save(cx: &mut Te
     vault.becomes(page("e2"));
     type_in(&sheet, cx, "password", "draft");
     assert!(shown(cx, "settings-form-reread"));
+    assert!(!shown(cx, "settings-form-not-saved"));
     assert!(vault.saved().is_empty());
     vault.becomes(page("e3"));
     click(cx, "settings-form-submit");
     assert_eq!(vault.saved().len(), 1);
-    assert!(shown(cx, "settings-form-reread"));
+    assert!(shown(cx, "settings-form-not-saved"));
     sheet.read_with(cx, |sheet, cx| {
         assert!(sheet.is_ready());
         assert!(sheet.values(cx)["password"] == "draft");

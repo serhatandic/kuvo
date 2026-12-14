@@ -29,10 +29,11 @@ impl Sheet {
         account: Entity<Account>,
         title: &'static str,
         description: &'static str,
+        order: Option<super::checkout::Order>,
         cx: &mut Context<T>,
         finish: impl Fn(&mut T, &Outcome, &mut Context<T>) + 'static,
     ) -> Self {
-        let view = cx.new(|cx| SignIn::new(account, title, description, cx));
+        let view = cx.new(|cx| SignIn::new(account, title, description, order, cx));
         let finished = cx.subscribe(&view, move |this, _, outcome, cx| finish(this, outcome, cx));
         Self { view, _finished: finished }
     }
@@ -41,7 +42,9 @@ impl Sheet {
 pub(super) struct SignIn {
     account: Entity<Account>,
     title: &'static str,
-    description: &'static str,
+    description: String,
+    /// What's being bought, where signing in is for that: said at the top, the same as while paying.
+    order: Option<super::checkout::Order>,
     email: Entity<TextField>,
     code: Entity<TextField>,
     focus_next: Option<Entity<TextField>>,
@@ -55,7 +58,7 @@ pub(super) struct SignIn {
 impl EventEmitter<Outcome> for SignIn {}
 
 impl SignIn {
-    fn new(account: Entity<Account>, title: &'static str, description: &'static str, cx: &mut Context<Self>) -> Self {
+    fn new(account: Entity<Account>, title: &'static str, description: &'static str, order: Option<super::checkout::Order>, cx: &mut Context<Self>) -> Self {
         let email = cx.new(|cx| TextField::new(cx).placeholder("you@example.com").submits_on_enter(true));
         let code = cx.new(|cx| TextField::new(cx).placeholder("8-character code").submits_on_enter(true));
         let subscriptions = [&email, &code].into_iter().map(|field| {
@@ -66,7 +69,8 @@ impl SignIn {
             })
         }).collect();
         Self {
-            account, title, description, focus_next: Some(email.clone()), email, code,
+            description: account.read(cx).holder_away.as_ref().map_or_else(|| description.to_owned(), |offer| offer.message.clone()),
+            account, title, order, focus_next: Some(email.clone()), email, code,
             key: kuvo_box::ids::sign_in(), challenge: None, busy: false, problem: None, _subscriptions: subscriptions,
         }
     }
@@ -137,9 +141,12 @@ impl Render for SignIn {
             (self.title, self.description.to_owned(), "Send Code")
         };
         let ready = !self.field().read(cx).text().trim().is_empty();
-        let card = kuvo_ui::Modal::new("plans-sign-in").occlude().width(kuvo_ui::ModalWidth::Small)
+        let width = if self.order.is_some() { kuvo_ui::ModalWidth::Medium } else { kuvo_ui::ModalWidth::Small };
+        let order = self.order.as_ref().map(|order| super::checkout::order(order, cx));
+        let card = kuvo_ui::Modal::new("plans-sign-in").occlude().width(width)
             .title(title)
             .description(line)
+            .children(order)
             .child(self.field().clone())
             .children(self.problem.clone().map(|problem| kuvo_ui::Notice::said("plans-sign-in-problem", kuvo_ui::Tone::Error, problem)))
             .button(Button::new("plans-sign-in-cancel", "Cancel").ghost().on_click(cx.listener(|_, _, _, cx| cx.emit(Outcome::Cancelled))))

@@ -2,7 +2,7 @@
 //! real is reached): a card at the window's corner where this computer's box says it's due (a
 //! fresh install once its first run is over, or an install from before the note), in nothing's way;
 //! Learn more leaves it be; Turn Off tells the box sharing's off, its close or its time (counted
-//! only while it's looked at) that it was shown, sharing left on. And the app's two events go
+//! only while it's looked at) that it was shown, sharing left on. And the app's events go
 //! through that box.
 
 use std::time::Duration;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
-fn open<'a>(cx: &'a mut TestAppContext, stand_in: StandIn, folder: &std::path::Path) -> (Entity<Home>, &'a mut VisualTestContext) {
+fn before_read<'a>(cx: &'a mut TestAppContext, stand_in: StandIn, folder: &std::path::Path) -> (Entity<Home>, &'a mut VisualTestContext) {
     let file = Some(folder.join(kuvo::yours::FILE));
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -31,6 +31,11 @@ fn open<'a>(cx: &'a mut TestAppContext, stand_in: StandIn, folder: &std::path::P
     cx.simulate_resize(size(px(1200.), px(800.)));
     // (Kuvo's window in front, as it opens.)
     cx.update(|window, _| window.activate_window());
+    (home, cx)
+}
+
+fn open<'a>(cx: &'a mut TestAppContext, stand_in: StandIn, folder: &std::path::Path) -> (Entity<Home>, &'a mut VisualTestContext) {
+    let (home, cx) = before_read(cx, stand_in, folder);
     home.update_in(cx, |home, _, cx| {
         home.set_now(NOW, cx);
         home.read_at_once(cx);
@@ -102,6 +107,44 @@ fn no_note_where_the_box_says_it_isnt_due(cx: &mut TestAppContext) {
     assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty(), "the box was asked");
     assert!(!shown(cx, "usage-note"));
     assert!(told(&stand_in).is_empty());
+}
+
+#[gpui::test]
+fn app_started_times_the_workspace_and_first_sessions_draw_once(cx: &mut TestAppContext) {
+    let folder = folder();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    cx.update(|cx| kuvo::usage_note::launched(cx.background_executor().now(), cx));
+    cx.executor().advance_clock(Duration::from_millis(41));
+    let (home, cx) = before_read(cx, stand_in.clone(), folder.path());
+    cx.run_until_parked();
+    assert!(shown(cx, "area-sidebar"));
+    assert!(events(&stand_in).is_empty());
+
+    cx.executor().advance_clock(Duration::from_millis(73));
+    home.update_in(cx, |home, _, cx| home.read_at_once(cx));
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1210.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(events(&stand_in), vec![json!({
+        "name": "app_started", "properties": { "window_ms": 41, "first_list_ms": 114 }
+    })]);
+}
+
+#[gpui::test]
+fn app_started_excludes_time_spent_with_the_list_hidden(cx: &mut TestAppContext) {
+    let folder = folder();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    cx.update(|cx| kuvo::usage_note::launched(cx.background_executor().now(), cx));
+    let (home, cx) = before_read(cx, stand_in.clone(), folder.path());
+    cx.simulate_resize(size(px(720.), px(800.)));
+    cx.run_until_parked();
+    assert!(!shown(cx, "area-sidebar"));
+    home.update_in(cx, |home, _, cx| home.read_at_once(cx));
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    assert!(shown(cx, "area-sidebar"));
+    assert!(events(&stand_in).is_empty());
 }
 
 #[gpui::test]

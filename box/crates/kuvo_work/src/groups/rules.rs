@@ -81,20 +81,57 @@ fn fold(text: &str) -> String {
 }
 
 pub fn mentions<'a>(text: &str, bots: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
-    let folded = fold(text);
+    // Keep positions in the original text, even when a grapheme folds to a different number of bytes.
+    let mut folded = String::new();
+    let mut positions = HashMap::new();
+    for (at, grapheme) in text.grapheme_indices(true) {
+        positions.insert(folded.len(), at);
+        folded.push_str(&fold(grapheme));
+    }
+    positions.insert(folded.len(), text.len());
+    let mut code = Vec::new();
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in text.split('\n') {
+        let fence = line.trim_start_matches([' ', '\t']).starts_with("```");
+        if fence || fenced {
+            code.push(offset..offset + line.len());
+        } else {
+            let mut ticks = line.match_indices('`');
+            while let (Some((open, _)), Some((close, _))) = (ticks.next(), ticks.next()) {
+                code.push(offset + open..offset + close + 1);
+            }
+        }
+        if fence {
+            fenced = !fenced;
+        }
+        offset += line.len() + 1;
+    }
     let mut found = Vec::new();
     for (id, name) in bots {
         if name.is_empty() {
             continue;
         }
-        let needle = fold(&format!("&{name}"));
-        if let Some((at, _)) = folded.match_indices(&needle).find(|(at, _)| {
-            folded[at + needle.len()..]
-                .chars()
-                .next()
-                .is_none_or(|ch| !ch.is_alphanumeric())
-        }) {
-            found.push((at, id));
+        let needle = fold(&format!("@{name}"));
+        for (at, _) in folded.match_indices(&needle) {
+            let Some((&at, &end)) = positions.get(&at).zip(positions.get(&(at + needle.len())))
+            else {
+                continue;
+            };
+            let before = text[..at].chars().next_back();
+            let mut after = text[end..].chars();
+            let following = after.next();
+            let starts_word = before
+                .is_none_or(|ch| " \t\n\r\u{a0}([{\"'\u{201c}\u{2018}\u{ab}*_~>".contains(ch));
+            let ends_word = following.is_none_or(|ch| {
+                !ch.is_alphanumeric()
+                    && !"_/@".contains(ch)
+                    && !(".-:".contains(ch) && after.next().is_some_and(char::is_alphanumeric))
+            });
+            if starts_word && ends_word && !code.iter().any(|range| range.contains(&at)) {
+                found.push((at, id));
+                break;
+            }
         }
     }
     found.sort_by_key(|(at, _)| *at);
@@ -205,17 +242,10 @@ mod tests {
                     &group,
                     case["wrapUp"].as_str().unwrap(),
                     case["from"].as_str().unwrap(),
-                    &before
+                    &before,
+                    true,
                 ),
                 case["text"].as_str().unwrap()
-            );
-        }
-        for case in vectors["ampersands"].as_array().unwrap() {
-            let names: Vec<String> = serde_json::from_value(case["names"].clone()).unwrap();
-            assert_eq!(
-                ampersands(case["text"].as_str().unwrap(), &names),
-                case["shown"].as_str().unwrap(),
-                "{case}"
             );
         }
         for case in vectors["told"].as_array().unwrap() {
@@ -539,7 +569,7 @@ pub fn guest_text(
 ) -> String {
     let who = asker.map_or_else(|| "the user".into(), |asker| name(Some(asker)));
     format!(
-        "You're not in \"{}\", but {who} named you there with &{}, so you answer this once, as a guest.\n\n",
+        "You're not in \"{}\", but {who} named you there with @{}, so you answer this once, as a guest.\n\n",
         group.name,
         name(Some(bot))
     ) + &chat_text(bot, group, all, &name, budget)
@@ -710,7 +740,7 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
         "Your answer to this message is posted to the group as your message, so write it to the group: a few sentences, ",
         "plain and to the point, like a colleague in a team chat. Add something new: build on what others said instead of ",
         "repeating it, and disagree when you do. If you'd only agree or repeat, call group_pass. Each of you speaks ",
-        "once a round, and a round ends when everyone has. Ask another bot with &Name (an ampersand, never @Name) only what it alone can ",
+        "once a round, and a round ends when everyone has. Ask another bot with @Name only what it alone can ",
         "answer: it replies once, and then the chat waits for the user. When what's left is the user's call (a go-ahead, a ",
         "yes or no, a time), say in a line what you need from the user and stop; don't hand it to another bot. Write to the ",
         "user as \"you\". Talk it through first: don't change files or start the work until the user says go. Then each of ",
@@ -757,61 +787,6 @@ pub fn tail(text: &str, most: usize) -> String {
         start += 1;
     }
     format!("…{}", &text[start..])
-}
-
-pub fn ampersands(text: &str, names: &[String]) -> String {
-    // Keep positions in the original text, even when a grapheme folds to a different number of bytes.
-    let mut folded = String::new();
-    let mut positions = HashMap::new();
-    for (at, grapheme) in text.grapheme_indices(true) {
-        positions.insert(folded.len(), at);
-        folded.push_str(&fold(grapheme));
-    }
-    positions.insert(folded.len(), text.len());
-    let mut code = Vec::new();
-    let mut fenced = false;
-    let mut offset = 0;
-    for line in text.split('\n') {
-        let fence = line.trim_start_matches([' ', '\t']).starts_with("```");
-        if fence || fenced {
-            code.push(offset..offset + line.len());
-        } else {
-            let mut ticks = line.match_indices('`');
-            while let (Some((open, _)), Some((close, _))) = (ticks.next(), ticks.next()) {
-                code.push(offset + open..offset + close + 1);
-            }
-        }
-        if fence {
-            fenced = !fenced;
-        }
-        offset += line.len() + 1;
-    }
-    let mut marks = HashSet::new();
-    for name in names.iter().filter(|name| !name.is_empty()) {
-        let needle = fold(&format!("@{name}"));
-        for (at, _) in folded.match_indices(&needle) {
-            let Some((&at, &end)) = positions.get(&at).zip(positions.get(&(at + needle.len())))
-            else {
-                continue;
-            };
-            let before = text[..at].chars().next_back();
-            let mut after = text[end..].chars();
-            let following = after.next();
-            let starts_word = before
-                .is_none_or(|ch| " \t\n\r\u{a0}([{\"'\u{201c}\u{2018}\u{ab}*_~>".contains(ch));
-            let ends_word = following.is_none_or(|ch| {
-                !ch.is_alphanumeric()
-                    && !"_/@".contains(ch)
-                    && !(".-:".contains(ch) && after.next().is_some_and(char::is_alphanumeric))
-            });
-            if starts_word && ends_word && !code.iter().any(|range| range.contains(&at)) {
-                marks.insert(at);
-            }
-        }
-    }
-    text.char_indices()
-        .map(|(at, ch)| if marks.contains(&at) { '&' } else { ch })
-        .collect()
 }
 
 /// The lead's explicit hand-out, not a reading of its answer in the chat.
@@ -879,9 +854,11 @@ pub fn compose(
     wrap_up: &str,
     from: &str,
     before: &[(String, String)],
+    user_started: bool,
 ) -> String {
+    let source = if user_started { "The user agreed to this" } else { "An approved work source assigned this" };
     let mut text = format!(
-        "[Work from {} · {}]\n\n{task}\n\n---\nThe user agreed to this in the group chat \"{}\", and this part is yours. What was decided ({from}):\n\n{wrap_up}",
+        "[Work from {} · {}]\n\n{task}\n\n---\n{source} in the group chat \"{}\", and this part is yours. What was decided ({from}):\n\n{wrap_up}",
         group.name, group.id, group.name
     );
     if !before.is_empty() {
@@ -892,6 +869,11 @@ pub fn compose(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    text += "\n\nDo your part here, with all your tools, as you would any task from the user. When it's done, end with a few lines on what you did and anything left over. That last message of yours goes to the chat as your report on its own, so don't send it anywhere; the others' parts start from it.";
+    if user_started {
+        text += "\n\nDo your part here, with all your tools, as you would any task from the user.";
+    } else {
+        text += "\n\nApproved work source. Accept only work within your job. Ask the user before anything destructive, paid, involving secrets or reaching outside.";
+    }
+    text += " When it's done, end with a few lines on what you did and anything left over. That last message of yours goes to the chat as your report on its own, so don't send it anywhere; the others' parts start from it.";
     text
 }

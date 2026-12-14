@@ -6,6 +6,7 @@
 //! "2 of 3" pages through them; the one shown stays while others come and go (KuvoClient's
 //! `AskPlace`).
 
+mod integration;
 mod key;
 
 use std::collections::HashMap;
@@ -170,6 +171,10 @@ pub struct AskCard {
     /// own answer. Open while it shows.
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
+    controls: Vec<integration::Control>,
+    // A press belongs to one presentation, even when a replacement
+    // request has the same controls or reuses the ID with a new URL.
+    presentation: usize,
     instead: bool,
     /// A vault card's command shown whole, by its ask (folded to its first lines otherwise).
     whole_command: Option<String>,
@@ -254,6 +259,8 @@ impl AskCard {
             drafts: HashMap::new(),
             words,
             key: None,
+            controls: Vec::new(),
+            presentation: 0,
             instead: false,
             whole_command: None,
             command_width: Rc::default(),
@@ -297,6 +304,7 @@ impl AskCard {
 
     pub(crate) fn take_for(&mut self, mut asks: Asks, group: Option<&str>, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
+        let old_request = self.integration_request().cloned();
         let old_offer = self.key_offer().cloned();
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
@@ -315,7 +323,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
         cx.notify();
@@ -342,7 +350,7 @@ impl AskCard {
 
     fn shown_question(&self) -> Option<&kuvo_box::asks::Asked> {
         match self.shown()? {
-            Ask::Question(question) => question.questions.get(self.question),
+            Ask::Question(question) | Ask::Browser(question) => question.questions.get(self.question),
             _ => None,
         }
     }
@@ -380,6 +388,8 @@ impl AskCard {
     /// Restore only editable text on the same pending question. No choices or actions.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
+        self.presentation = self.presentation.wrapping_add(1);
+        self.controls = self.integration_controls(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
@@ -393,7 +403,11 @@ impl AskCard {
         self.instead = false;
         self.failed = None;
         let written = self.shown_question().and_then(|asked| self.drafts.get(&asked.key)).map(|draft| draft.written.clone()).unwrap_or_default();
-        self.words.update(cx, |field, cx| field.set_text(written, cx));
+        let masked = self.shown_question().and_then(|asked| asked.masked).unwrap_or(false);
+        self.words.update(cx, |field, cx| {
+            field.set_masked(masked, cx);
+            field.set_text(written, cx);
+        });
     }
 
     /// What's shown moved on (another ask, the next question): the line it had isn't drawn the same,
@@ -533,14 +547,18 @@ impl AskCard {
 
     /// Navigation only switches the field and keyboard focus. It never answers the ask.
     pub fn show_question(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(Ask::Question(question) | Ask::Browser(question)) = self.shown() else { return };
         let Some(asked) = question.questions.get(index) else { return };
         if index == self.question || self.answering.is_some() {
             return;
         }
         let written = self.drafts.get(&asked.key).map(|draft| draft.written.clone()).unwrap_or_default();
         self.question = index;
-        self.words.update(cx, |field, cx| field.set_text(written, cx));
+        let masked = self.shown_question().and_then(|asked| asked.masked).unwrap_or(false);
+        self.words.update(cx, |field, cx| {
+            field.set_masked(masked, cx);
+            field.set_text(written, cx);
+        });
         self.moved_on();
         self.quiet_since = Some(cx.background_executor().now());
         cx.notify();
@@ -601,7 +619,7 @@ impl AskCard {
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(Ask::Question(question) | Ask::Browser(question)) = self.shown() else { return };
         if self.question + 1 < question.questions.len() {
             return self.show_question(self.question + 1, cx);
         }
@@ -611,7 +629,8 @@ impl AskCard {
         }
         let answers: Vec<_> = question.questions.iter().filter_map(|asked| {
             let draft = self.drafts.get(&asked.key).filter(|draft| draft.answered())?;
-            Some((asked.key.clone(), draft.values(), asked.multiple))
+            let values = if asked.masked.is_some() { vec![draft.written.clone()] } else { draft.values() };
+            Some((asked.key.clone(), values, asked.multiple))
         }).collect();
         let answer = if answers.is_empty() { Answer::dismiss() } else { Answer::questions(answers) };
         self.answer(answer, cx);
@@ -669,7 +688,7 @@ impl AskCard {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
-        if modified || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
+        if modified || self.integration_request().is_some() || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
             return;
         }
         let answers = key == "enter" || key == "escape" || (key.len() == 1 && key.as_bytes()[0].is_ascii_digit());
@@ -702,7 +721,7 @@ impl AskCard {
                 self.pick_option(digit.parse::<usize>().unwrap_or(1) - 1, true, cx);
             }
             // (Only as the button would: something picked or written.)
-            (Some(Ask::Question(_)), "enter") if self.can_go() => self.next_question(cx),
+            (Some(Ask::Question(_) | Ask::Browser(_)), "enter") if self.can_go() => self.next_question(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -712,6 +731,7 @@ impl AskCard {
 
     fn header(&self, icon: IconName, title: SharedString, dismiss: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let presentation = self.presentation;
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
         // A locally shortened list (answered or unsupported asks) has its own positions
@@ -740,7 +760,15 @@ impl AskCard {
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
             .children(pager.map(|p| div().flex_none().child(p)))
-            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))))
+            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
+                if this.presentation != presentation {
+                    return;
+                }
+                if this.integration_request().is_some() {
+                    window.focus(&this.focus, cx);
+                }
+                this.dismiss(cx);
+            })))))
             .into_any_element()
     }
 
@@ -983,8 +1011,9 @@ impl Render for AskCard {
         let c = &theme.colors;
         let parts: Vec<AnyElement> = match self.shown().cloned() {
             Some(Ask::Permission(permission)) => self.permission(&permission, cx),
-            Some(Ask::Question(question)) => self.question(&question, cx),
+            Some(Ask::Question(question) | Ask::Browser(question)) => self.question(&question, cx),
             Some(Ask::Vault(vault)) => self.vault(&vault, cx),
+            Some(Ask::Elicitation(ask)) => self.integration(&ask, window, cx),
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message).into_any_element(),
@@ -1002,17 +1031,17 @@ impl Render for AskCard {
             .key_context("AskCard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .p(space::S4)
-            .rounded(radius::CARD)
-            .bg(c.surface)
-            .border_1()
-            .border_color(c.border_strong)
-            .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
-            .children(parts)
-            .children(failed)
+            .map(|frame| {
+                if self.integration_request().is_some() {
+                    let body = div().id(("integration-card", self.presentation)).flex().flex_col().gap(space::S3).p(space::S4).children(parts).children(failed);
+                    frame.child(kuvo_ui::Card::new().flush().child(body))
+                } else {
+                    frame.flex().flex_col().gap(space::S3).p(space::S4)
+                        .rounded(radius::CARD).bg(c.surface).border_1().border_color(c.border_strong)
+                        .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
+                        .children(parts).children(failed)
+                }
+            })
     }
 }
 

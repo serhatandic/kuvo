@@ -134,12 +134,23 @@ pub enum TaskState {
     Failed,
 }
 
+/// Where permission for this individual part came from. A lead's grant
+/// can be revoked while the part waits for its dependencies.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkSource {
+    User,
+    Lead(String),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Task {
     pub id: String,
     pub bot: String,
     pub task: String,
     pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<WorkSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

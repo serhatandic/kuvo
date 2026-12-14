@@ -38,6 +38,8 @@ const RETIRED_ACTIVITY: &str = "activity";
 
 /// The file's key for whether the first Quit's note was seen.
 const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
+/// The card at the sidebar's foot offering computers from Kuvo, put away for good with ×.
+const OFFER_CLOSED: &str = "offerClosed";
 const WENT_BACK_SEEN: &str = "wentBackSeen";
 
 /// Light, dark, or as the system is (following it as it changes), as picked in Appearance. Each
@@ -370,15 +372,22 @@ pub struct Spot {
     /// for one at its latest, following it.
     #[serde(deserialize_with = "or_default")]
     pub reading: std::collections::BTreeMap<String, ReadAt>,
-    /// The side panel open beside the conversation, and its width (none: as it first opens).
+    /// The side panel beside each conversation, keyed like its tab strip.
     #[serde(deserialize_with = "or_default")]
-    pub panel_open: bool,
-    #[serde(deserialize_with = "or_default")]
-    pub panel_width: Option<f32>,
+    pub panels: std::collections::BTreeMap<String, PanelPlace>,
     /// The settings place last shown (`yours/…` or `box/<key>/<section>`), which the Settings
     /// button opens.
     #[serde(deserialize_with = "or_default")]
     pub settings: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPlace {
+    pub open: bool,
+    pub width: Option<f32>,
+    #[serde(deserialize_with = "or_default")]
+    pub(crate) tab: Option<crate::panel::Selection>,
 }
 
 /// A conversation scrolled up from its latest: the row at the top of its view (by its key, as
@@ -402,6 +411,8 @@ pub struct Yours {
     pub privacy: Privacy,
     /// The first Quit's note was seen on this device (`quit_note`).
     pub quit_note_seen: bool,
+    /// The card offering computers from Kuvo at the sidebar's foot was closed (×).
+    pub offer_closed: bool,
     /// The version whose card, that it didn't open, was closed.
     pub went_back_seen: Option<String>,
     /// First run completed on this desktop device.
@@ -432,6 +443,7 @@ pub enum Change {
     /// Notifications while Kuvo is in front too, or not.
     InFront(bool),
     QuitNoteSeen,
+    OfferClosed,
     WentBackSeen(String),
     Welcomed,
 }
@@ -497,6 +509,7 @@ impl Change {
             Change::InFront(on) => yours.notifications.in_front = Some(on),
             Change::Welcomed => yours.welcomed = true,
             Change::QuitNoteSeen => yours.quit_note_seen = true,
+            Change::OfferClosed => yours.offer_closed = true,
             Change::WentBackSeen(version) => yours.went_back_seen = Some(version),
         }
     }
@@ -531,7 +544,7 @@ impl Store {
         let file = file.unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen, went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
         let place: Place = page(&value, "place");
         Store { path, now, place: place.into(), file: file.into(), problem: None.into() }
     }
@@ -602,6 +615,9 @@ impl Store {
         }
         if self.now.quit_note_seen {
             file.insert(QUIT_NOTE_SEEN.into(), Value::Bool(true));
+        }
+        if self.now.offer_closed {
+            file.insert(OFFER_CLOSED.into(), Value::Bool(true));
         }
         if let Some(version) = &self.now.went_back_seen {
             file.insert(WENT_BACK_SEEN.into(), Value::from(version.as_str()));

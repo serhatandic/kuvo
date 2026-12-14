@@ -20,6 +20,7 @@ use kuvo_box::transport::Transport;
 use kuvo_ui::{Appearance, Assets, Theme};
 
 fn main() {
+    let launched = std::time::Instant::now();
     // A Mac: what an administrator runs where only they may change the app (Restart to Update asked for
     // their password): the version that's chosen put in place, and nothing else of the app's.
     #[cfg(target_os = "macos")]
@@ -217,6 +218,7 @@ fn main() {
             })
         } else {
             // This computer's Kuvo, set up where it isn't yet, then the app.
+            kuvo::usage_note::launched(launched, cx);
             let opens = opens();
             cx.open_window(options, |window, cx| {
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);

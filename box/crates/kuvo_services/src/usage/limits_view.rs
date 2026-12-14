@@ -1265,12 +1265,12 @@ fn rail_meter(row: &Value) -> Value {
     }
     meter
 }
-pub(super) fn ring_agent(name: &str) -> bool {
-    kuvo_agents::accounts::AgentKind::ALL.iter().any(|kind| kind.name() == name)
+pub(super) fn ring_provider(name: &str) -> bool {
+    matches!(serde_json::from_value::<Provider>(json!(name)), Ok(provider) if !matches!(provider, Provider::Future(_)))
 }
 
 pub(super) fn pin_allowed(row: &Value) -> bool {
-    row["agent"].as_str().is_some_and(ring_agent)
+    ring_provider(rail_key(row))
         && row["identity"].is_string()
         && row["ended"] != true
         && row["card"]["action"]["id"] != "sign-in"
@@ -1577,6 +1577,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         plan_read,
         window_set_read: members.iter().filter_map(|m| m.entry.facts.window_set_read).max(),
         go_entitlement,
+        go_api_key: members.iter().any(|m| m.entry.facts.go_api_key),
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),
         balance,
         extras,

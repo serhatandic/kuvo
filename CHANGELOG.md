@@ -6,15 +6,83 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude errors now show when a token has expired while keeping the token hidden.
+
+- Settings stops showing a usage reset countdown when it reaches zero.
+
+- Vault now explains when an item changed while you were editing it and only says a save failed after you press Save.
+- Cursor finishes your current turn before switching to SDK 1.6.0 for your next message.
+
+- A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
+- You can add a computer over SSH even if it has Kuvo Code 0.7 sessions. Those sessions stay where they are.
+- When you remove a computer-only skill, Kuvo names the computer and leaves skills with the same name on other computers alone.
+- The Work Queue keeps No Label and its open count when you remove the last label.
+
+- Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
+- Wake-up times, canceled wake-up summaries and Work Queue numbers stay on conversation steps when an agent rewords the reply.
+- When you share anonymous usage, Kuvo measures how long the window and Sessions list take to appear at startup.
+
+- Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
+
+- Attachments scroll sideways in one row above your message. When they don’t all fit, the count sits beside the row so every remove button stays within reach.
+- Antigravity keeps showing your plan while its usage reading is current, even after the agent stops.
+- Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
+- Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
+- When your main computer is away, Kuvo tells you immediately if you try to rename or unlink a computer or add one over SSH. It also tells you when to try again.
+- Accounts numbers unnamed accounts before sign-in and shows which account you’re removing.
+- Bots hear when a session pauses at a usage limit and get its report once it resumes and finishes.
+- You can save a Vault item only on this computer while another computer is waiting for an update. Kuvo Code names the computer when shared changes have to wait.
+
+- You can fill out an integration’s form or open its sign-in link right in the conversation. Kuvo masks passwords as you type and leaves those answers out of saved replies and backups.
+- Open a bot’s page to see its work, job, memory and settings, and choose which other bots can give it work.
+- If a bot’s computer goes offline while you edit, Kuvo warns you and keeps your draft in Settings, even after you restart the app.
+- Group tasks wait for you to start them if Kuvo can’t confirm that every bot takes work from the lead.
+- A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
+- Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
+- Restarting the browser skips form results, including those opened in new tabs.
+- After upgrading, personal tabs saved by older versions reopen blank because those versions could save form results as ordinary addresses.
+- Each computer has one Browser tab. Preview, pin and rearrange pages there. Popups open as tabs, and Kuvo remembers your tabs and selection after a restart.
+- Browser tabs follow title changes after loading. When a popup closes, Kuvo returns to the page that opened it.
+- The Browser now streams changes from Chrome at your display’s resolution on the same computer.
+- Storage shows the size of deleted browser downloads. You can undo cleanup for 7 days.
+- Full Access uses a key icon. The lightning bolt still means Fast.
+- Browser sign-in requests now appear in the conversation that asked, including when it runs on another computer.
+- When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.
+- Accounts groups sign-ins under each coding agent, with one version and Update button per agent. OpenCode providers appear together. Stalled downloads retry once, and Details shows what went wrong.
+
+- Projects lists your worktrees while Git checks them. Storage checks which ones are safe to remove without waiting for folder sizes.
+- Each conversation remembers whether its side panel is open, how wide it is and which tab you last used, even after you restart Kuvo. New conversations start with the panel closed.
+- When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
+- Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. OpenCode Go keys with matching usage share one row across computers. Different Console workspaces stay separate.
+
+- Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
+- Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.
+
+- Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
+- If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
+- When a paragraph or bullet in chat mentions three or more Work Queue items, each shows just its status and number. Hover to see the title or click to open the item.
+
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
+- A new usage reading from a turn stays current if the next account check fails.
+- Files attached to waiting messages and pending drafts survive cleanup even after you edit them out of the original conversation.
+- Branching a conversation and editing the original during startup keeps the new branch’s attachments intact.
+- A computer with many conversations answers sooner after a restart or update: files left by deleted conversations are cleared after it starts answering, not before.
+- Agents get the Work Queue in shorter pages and can open any item for details.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
 - A session started on a sleeping sandbox, or a chat or bot moved there, wakes it and goes once it's ready, instead of failing as away or waiting a minute to try again. A message to a conversation started on a computer that had just woken is no longer refused as if its model were gone.
 - A paused or ended sandbox shows as away in the sidebar, instead of as ready to wake.
 - A sandbox waits as long idle before it sleeps as its plan says; before, it was always fifteen minutes.
 - A sandbox from Kuvo can be your main computer, so the Work Queue and your account keep working while your other computers sleep. When its plan ends, it hands the main role to one of your own computers as soon as one is on; a plan you cancelled hands it over in the last half hour, while the sandbox still runs, and if a plan ends suddenly, the sandbox is started once, only to hand it over, when one of your computers comes back.
+- When one computer prepares an update, your other computers check for it right away.
+- A notice on a page shows its explanation under its title, so a long explanation no longer squeezes the title.
+- Your computers are now in Settings: each computer's Overview shows what runs there, its plan, its details and what you can do with it, and the sidebar marks only a computer that needs attention. The rail no longer has Computers; ⌃4 opens this computer's Overview.
+- Adding a computer offers two ways: connect one of yours, or get one from Kuvo. A cloud button in the rail shows the plans, and once you rent a computer it lists the ones you rent. The offer at the sidebar’s foot can be closed for good, and checkout shows what you’re buying.
+- Plans shows each size with its specs, its own count and its own button, so you can get up to ten at once. Changing a sandbox's plan uses the same cards, and Resubscribe brings back the same computer with its data; a plan that ended over a failed payment offers Update Payment instead.
+- An ended plan's export line turns red only on its last day.
+- A rented computer kept past its export window because it's still your main computer says so, and to open Kuvo on your Mac, instead of a day already gone.
 - Conversations keep your place while new messages and command results arrive. Sending a message takes you back to the latest reply.
 - Idle agents now gather routine wake-ups, watch changes and session reports into one turn. Your messages and failures still get through right away. Resume also restarts pending wake-ups. News deferred by the small model waits up to one more gathering window for the next prompt.
 
@@ -48,7 +116,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Account now shows a heading above your sign-in details and uses the same larger, outlined buttons as the rest of Settings.
 - When a bot asks for an API key and Vault has none, you can paste it on the request, rename it and allow one use. The key stays out of chat.
 
-- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents now puts the fallback model, agent, thinking and access for new sessions in one row.
+- Pick a model, then choose how hard it thinks in the same picker. Press Enter or double-click a model to keep its current level. Settings › Agents uses the same picker for the fallback model and thinking level, without a second agent menu or access controls.
 - When an integration call fails because the computer running your conversation needs you to sign in, choose Sign In under the failed step to open that computer’s row. The browser opens here when you choose Sign In on the row.
 
 - Choose how Kuvo warns you about plan limits in Settings › Notifications. Each choice applies across your computers. Until you choose, each computer keeps its previous setting.

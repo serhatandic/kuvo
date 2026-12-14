@@ -43,6 +43,7 @@ bots.job-fields
 bots.make
 bots.make.job
 bots.now
+bots.page
 bots.peer-activity
 bots.primary
 bots.primary.dismiss
@@ -69,6 +70,7 @@ browser
 browser.data
 browser.data.never
 browser.panel-tabs
+browser.tab-overview
 browser.view
 claude-code
 clients.kind

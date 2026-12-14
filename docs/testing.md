@@ -24,6 +24,10 @@ Where tests live:
 Assert what the app shows, keeps, sends or does: a route's answer, the message delivered, the file
 on disk, the text in the view. Not which function was called or what a private field holds.
 
+Check states, IDs, counts and routes in scenarios. Keep exact UI wording in one shared table or
+snapshot per source (such as `display_words` or `box/help/questions.json`). For search, look up
+the current label by ID. Still check user-entered text and file contents exactly.
+
 For every test ask: **would this fail if the feature broke for a user?** If not, delete it.
 
 Good (`gpui/kuvo/tests/send_while_working.rs`): keys and clicks go through the window, and the test

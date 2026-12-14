@@ -311,17 +311,28 @@ fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
     let route = answers["routes"].as_array().unwrap().iter().find(|route| route["route"] == "GET kuvo/sessions/:id/asks").expect("the asks route's shape");
     let kinds = route["answers"]["200"]["object"]["asks"]["list"]["oneOf"].as_array().expect("each kind of ask");
     let samples: Vec<Value> = kinds.iter().map(sample).collect();
-    assert_eq!(samples.len(), 5, "permission, question, sandbox, vault, other");
+    assert_eq!(samples.len(), 6, "permission, question, sandbox, vault, other, browser");
     let asks: Asks = serde_json::from_value(serde_json::json!({ "asks": samples })).unwrap();
-    assert!(matches!(asks.asks.as_slice(), [Ask::Permission(_), Ask::Question(_), Ask::Unknown, Ask::Vault(_), Ask::Other { .. }]), "{asks:?}");
+    assert!(matches!(asks.asks.as_slice(), [Ask::Permission(_), Ask::Question(_), Ask::Unknown, Ask::Vault(_), Ask::Other { .. }, Ask::Browser(_)]), "{asks:?}");
+    let mut unmarked = samples.clone();
+    unmarked[5]["questions"][0].as_object_mut().unwrap().remove("masked");
+    let read: Asks = serde_json::from_value(serde_json::json!({ "asks": unmarked })).unwrap();
+    assert_eq!(read.asks[5], Ask::Unknown);
+    assert_eq!(read.asks[..5], asks.asks[..5]);
+
     for (n, kind) in samples.iter().enumerate() {
         for field in kind.as_object().unwrap().keys().filter(|field| *field != "kind") {
             let mut amiss = samples.clone();
             amiss[n].as_object_mut().unwrap().remove(field);
-            let asks: Asks = serde_json::from_value(serde_json::json!({ "asks": amiss })).unwrap();
-            assert_eq!(asks.asks.len(), 5);
-            let read = asks.asks.iter().filter(|ask| **ask != Ask::Unknown).count();
-            assert!(read >= 3, "without {field}, one ask spoiled the others: {asks:?}");
+            let read: Asks = serde_json::from_value(serde_json::json!({ "asks": amiss })).unwrap();
+            assert_eq!(read.asks.len(), samples.len());
+            for (index, expected) in asks.asks.iter().enumerate() {
+                if index != n {
+                    assert_eq!(&read.asks[index], expected, "removing {field} from ask {n} changed ask {index}");
+                } else if field == "id" {
+                    assert_eq!(read.asks[index], Ask::Unknown);
+                }
+            }
         }
     }
 }

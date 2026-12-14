@@ -926,7 +926,7 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     click(cx, "model-signed-out-action");
     assert!(!shown(cx, "model-picker"), "Sign In closes it");
     let place = workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        let area = kuvo::area::Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
     });
     assert!(place.as_deref().is_some_and(|place| place.starts_with("box/") && place.ends_with("/accounts")), "its computer's accounts: {place:?}");
@@ -975,7 +975,7 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     cx.executor().allow_parking();
     click(cx, "model-unavailable-action");
     let place = workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        let area = kuvo::area::Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
     });
     assert!(place.as_deref().is_some_and(|place| place.ends_with("/accounts")), "its computer's accounts: {place:?}");
@@ -1023,7 +1023,7 @@ fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut 
     composer.update(cx, |composer, cx| composer.take_model_action(cx));
     cx.run_until_parked();
     let place = workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        let area = kuvo::area::Area::Settings;
         workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
     });
     assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
@@ -1117,4 +1117,16 @@ fn flow_double_click_keeps_current_thinking(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!shown(cx, "model-picker"));
     assert!(shown(cx, "model-chip-effort-High"));
+}
+
+#[test]
+fn full_access_has_its_own_icon_beside_fast_and_auto() {
+    use kuvo::model_picker::approval_icon;
+    use kuvo_box::approval::Approval;
+    use kuvo_ui::icon::IconName;
+
+    let full = approval_icon(&Approval::FullAccess);
+    assert_ne!(full, IconName::Bolt);
+    assert_ne!(full, approval_icon(&Approval::Auto));
+    assert_eq!(full, IconName::Key);
 }

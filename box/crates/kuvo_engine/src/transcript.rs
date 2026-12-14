@@ -1,4 +1,4 @@
-//! The bounded transcript read used by local agents and by peer letters.
+//! The transcript read used by local agents and by peer letters.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -22,7 +22,7 @@ pub enum TranscriptScope {
 impl TranscriptScope {
     fn limit(self) -> usize {
         match self {
-            Self::Local => 24_000,
+            Self::Local => usize::MAX,
             Self::Peer => 20_000,
         }
     }
@@ -219,6 +219,10 @@ impl Engine {
                     messages.truncate(before);
                 }
                 let text = markdown(title, messages.iter());
+                // The local relay puts the full result in a file. Only mail has a wire limit.
+                if matches!(scope, TranscriptScope::Local) && query.is_none() {
+                    return Ok(text);
+                }
                 Ok(excerpt(&text, query, scope.limit(), false))
             })
             .await

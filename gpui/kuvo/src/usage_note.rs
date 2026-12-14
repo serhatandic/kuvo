@@ -12,6 +12,8 @@
 //! A development build of the app shows no note and sends no events of its own (tests and shots
 //! draw it against the stand-in).
 
+use std::time::Instant;
+
 use kuvo_ui::Raised as _;
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px};
 use kuvo_box::settings::UsageNote;
@@ -113,13 +115,52 @@ where
     deferred(div().absolute().bottom(space::S4).right(space::S4).child(card)).into_any_element()
 }
 
+/// One clock for the process, including the time spent in Launch before Home opens.
+struct Startup {
+    launched: Instant,
+    window_ms: Option<u64>,
+}
+
+impl gpui::Global for Startup {}
+
+pub fn launched(launched: Instant, cx: &mut App) {
+    cx.set_global(Startup { launched, window_ms: None });
+}
+
+/// Called only for the usable workspace, after the starting and first-run screens.
+/// Take the times after the frame has drawn. If Sessions isn't visible at startup,
+/// don't count time the user spends elsewhere as time spent loading the list.
+pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, cx: &mut App) {
+    let Some(start) = cx.try_global::<Startup>() else { return };
+    if !sessions_visible {
+        cx.remove_global::<Startup>();
+        return;
+    }
+    if start.window_ms.is_some() && !list_drawn {
+        return;
+    }
+    cx.defer(move |cx| {
+        if !cx.has_global::<Startup>() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let start = cx.global_mut::<Startup>();
+        let elapsed = now.saturating_duration_since(start.launched).as_millis() as u64;
+        let window_ms = *start.window_ms.get_or_insert(elapsed);
+        if list_drawn {
+            cx.remove_global::<Startup>();
+            tell("app_started", serde_json::json!({ "window_ms": window_ms, "first_list_ms": elapsed }), cx);
+        }
+    });
+}
+
 /// This computer's own box, which the app's own events go through (set by the window: none with
 /// no box here, and then none are sent).
 pub struct Through(pub Option<kuvo_box::BoxClient>);
 
 impl gpui::Global for Through {}
 
-/// One of the app's events on the published list (`update_now_shown`, `notification_acted`), sent
+/// One of the app's events on the published list, sent
 /// through this computer's box, which keeps it only once the note was shown and sharing is on.
 /// Nothing else of the app's goes: the box refuses anything not on the list.
 pub fn tell(name: &'static str, properties: serde_json::Value, cx: &mut App) {

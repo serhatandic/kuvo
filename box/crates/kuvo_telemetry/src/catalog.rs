@@ -298,6 +298,10 @@ events! {
         "When the analytics switch changes; turning it off sends this last, then nothing." {
         enabled: bool,
     }
+    Desktop AppStarted "app_started"
+        "When the app opens with the Sessions sidebar visible, time from launch to a usable window and to the first Sessions list drawn." {
+        window_ms: Ms, first_list_ms: Ms,
+    }
     Desktop UpdateNowShown "update_now_shown" "When the app shows Update Now." {}
     Desktop NotificationActed "notification_acted" "When you click a notification." {
         kind: NotificationKind,

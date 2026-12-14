@@ -1,6 +1,9 @@
 //! What this computer shows of the others' lists, merged.
 use super::*;
 
+/// This computer answers checks for queued bot deletions before scheduled work.
+pub const BOT_DELETE_CHECK: &str = "bots.held.check";
+
 /// What a computer says it reads of the setup's values: the analytics switch, and your
 /// instructions for every session.
 pub const SETUP_ANALYTICS: &str = "analytics";
@@ -596,7 +599,7 @@ impl View {
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
         // releases that made seats, until they go.)
-        features.extend(["bots.held", "bots.effort", "bots.job-fields", crate::GROUPS_TAKEN, crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
+        features.extend([BOT_DELETE_CHECK, "bots.held", "bots.effort", "bots.job-fields", crate::GROUPS_TAKEN, crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);
@@ -723,11 +726,12 @@ impl View {
                                 .find(|(_, bot)| bot.session == row.id)
                         })
                         .flatten();
-                    let id = row
-                        .facts
-                        .bot
-                        .clone()
-                        .or_else(|| bot.map(|(id, _)| id.clone()));
+                    // A conversation can outlive its bot while deletion finishes.
+                    // Only the current bot list can confirm the bot's identity.
+                    if row.facts.kind == lists::Kind::Bot && self.local.bots.is_some() && bot.is_none() {
+                        return None;
+                    }
+                    let id = bot.map(|(id, _)| id.clone()).or_else(|| row.facts.bot.clone());
                     let bot = bot.map(|(_, bot)| bot);
                     let is_bot = row.facts.kind == lists::Kind::Bot;
                     Some(AnnouncedAgent {

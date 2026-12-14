@@ -213,7 +213,7 @@ impl Restores {
             return Err(bad("force must be true or false.".into()));
         }
         if !dry_run && request.get("dryRun").is_some_and(|value| value != false) {
-            return Err(bad("Update the box and retry the preview.".into()));
+            return Err(bad(kuvo_peers::needs_newer_kuvo("This computer", "preview a label restore")));
         }
         let Some(setup) = self.setup.queue_setup().filter(|setup| !setup.main_here) else {
             return self.here(request, dry_run).await;
@@ -235,7 +235,7 @@ impl Restores {
                 Standing::Unavailable => {
                     return Err(Refusal::new(
                         StatusCode::CONFLICT,
-                        "Update the box on the main computer before restoring labels from another computer.",
+                        kuvo_peers::needs_newer_kuvo(&computer.name, "restore labels from here"),
                     ));
                 }
             }
@@ -248,7 +248,7 @@ impl Restores {
         if !view.advertises(&primary, PREVIEW) || !view.advertises(&primary, memory_read::FEATURE) {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
-                "Update the box on the main computer before previewing a restore from another computer.",
+                kuvo_peers::needs_newer_kuvo(&computer.name, "preview a label restore from here"),
             ));
         }
         let name = computer.name.clone();

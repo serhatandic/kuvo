@@ -575,11 +575,13 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             ));
         }
         if added {
+            let login = listed.first().map(|connection| plain(&connection["label"])).unwrap_or_default();
+            let title = kuvo_protocol::settings_pages::accounts::remove_account_title(&name, &plain(&account["metadata"]["accountLabel"]), &login);
             actions.push(action("rename", "Rename", false));
             actions.push(confirm(
                 "remove",
                 "Remove Account",
-                format!("Remove {name}?"),
+                title,
                 format!("This account is signed out and forgotten on {computer}: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in."),
             ));
         }
@@ -816,6 +818,10 @@ mod tests {
         assert_eq!(actions("claude-code"), ["signIn", "update", "remove"], "its own row: no Add Another Account");
         assert_eq!(actions("claude-code@5e9389de"), ["addAnother", "signInAgain", "rename", "remove"]);
         let (_, another) = described.iter().find(|(account, _)| account["id"] == "claude-code@5e9389de").unwrap();
+        let removal = &another["actions"][3];
+        assert_eq!(removal["id"], "remove");
+        assert!(removal["confirm"]["title"].as_str().unwrap().contains(listed[2]["connections"][0]["label"].as_str().unwrap()));
+        assert!(removal["confirm"]["message"].as_str().unwrap().contains("hetzner"));
         assert_eq!(another["actions"][0], json!({"id": "addAnother", "label": "Add Another Account", "here": true, "sheetTitle": "Sign In to Claude Code"}));
         // (Codex has no other account: its own row signs in as before.)
         assert_eq!(actions("codex-cli"), ["signIn", "addAnother", "update", "remove"]);

@@ -1,4 +1,5 @@
-//! COMPAT(2027-03-11): Read-only update status and the retained legacy installer repair.
+//! Update status and peer reminders to check this computer's feed.
+//! COMPAT(2027-03-11): The retained legacy installer repair.
 //! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 mod progress;
@@ -22,7 +23,7 @@ use kuvo_keeper::{
     update_status, updater,
 };
 use kuvo_peers::{
-    directory::{CannotUpdate, FeedProblem, PreparedRelease, UpdateFacts},
+    directory::{CannotUpdate, ComputerKey, FeedProblem, PreparedRelease, UpdateFacts},
     reach::UpdatePresence,
     setup_lists::{BridgeAdmission, BridgeUpdate, Reader, ResidentPeers, UpdatePublication, View},
 };
@@ -191,6 +192,7 @@ pub fn start(
         fetcher: Fetcher::default(),
         released_machines: released_machines::Checks::new(scratch),
         last_sent: None,
+        nudges: BTreeMap::new(),
         summary,
     };
     let task = tokio::spawn(async move {
@@ -502,6 +504,8 @@ struct StatusPublisher {
     fetcher: Fetcher,
     released_machines: released_machines::Checks,
     last_sent: Option<Arc<UpdatePublication>>,
+    /// Last newer version heard from each peer, so periodic announcements don't repeat the hint.
+    nudges: BTreeMap<ComputerKey, String>,
     summary: summary::History,
 }
 
@@ -553,17 +557,27 @@ fn newest<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
         .map(|(_, version)| version)
 }
 
+fn peer_newest(facts: &UpdateFacts) -> Option<&str> {
+    newest(
+        [
+            facts.kuvo.as_deref(),
+            facts.staged.as_ref().map(|ready| ready.version.as_str()),
+            facts.switching.as_ref().map(|ready| ready.version.as_str()),
+        ]
+        .into_iter()
+        .flatten(),
+    )
+}
+
 /// The newest version any computer of the setup has, by what each said last (what it runs, has
 /// ready or switches to), with `own`: this computer's.
 fn setup_newest<'a>(view: &View, now: kuvo_peers::reach::Millis, own: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
     let mut versions: Vec<String> = own.into_iter().flatten().map(str::to_owned).collect();
     for peer in &view.roster.members {
-        if let Some(facts) = view.peer_update(&peer.key, now).1 {
-            versions.extend(
-                [facts.kuvo, facts.staged.map(|ready| ready.version), facts.switching.map(|ready| ready.version)]
-                    .into_iter()
-                    .flatten(),
-            );
+        if let Some(facts) = view.peer_update(&peer.key, now).1
+            && let Some(version) = peer_newest(&facts)
+        {
+            versions.push(version.to_owned());
         }
     }
     newest(versions.iter().map(String::as_str)).map(str::to_owned)
@@ -724,10 +738,21 @@ impl StatusPublisher {
                 })
             };
         let members = view.roster.members_by_name();
+        // The existing announcement of a staged, switching or running version is the
+        // nudge. Only a request to check goes to the keeper, never the peer's offer.
+        let known = signed_release
+            .map(Candidate::version)
+            .or(facts.kuvo.as_deref());
+        let mut nudges = BTreeMap::new();
         let peer_rows: BTreeMap<_, _> = members
             .iter()
             .filter_map(|peer| {
                 let (presence, facts) = view.peer_update(&peer.key, now);
+                if let Some(version) = facts.as_ref().and_then(peer_newest)
+                    && behind(known, Some(version))
+                {
+                    nudges.insert(peer.key, version.to_owned());
+                }
                 let target = facts.as_ref().and_then(cannot);
                 let row = if let Some((facts, target)) = facts.as_ref().zip(target).filter(|(facts, _)| {
                     let pending = facts
@@ -753,6 +778,14 @@ impl StatusPublisher {
                 Some((peer.key, row))
             })
             .collect();
+        if nudges
+            .iter()
+            .any(|(key, version)| self.nudges.get(key) != Some(version))
+            && let Err(error) = updater::nudge(&self.home)
+        {
+            eprintln!("Requesting an early release check: {error}");
+        }
+        self.nudges = nudges;
         let summary = signed_release.and_then(|release| {
             let local = local_row.as_ref()?;
             let named = std::iter::once((here.name.as_str(), local)).chain(

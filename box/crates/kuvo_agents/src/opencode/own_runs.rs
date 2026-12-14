@@ -345,7 +345,7 @@ impl OwnRuns {
             (some, running)
         };
         if running {
-            self.stop(native).await;
+            self.stop(native, "the resident discarded the pending follow-up").await;
         }
         some
     }
@@ -371,7 +371,7 @@ impl OwnRuns {
                     Offered::Refused => {
                         let running = runs.heard().remove(&native, &report);
                         if running == Some(true) {
-                            runs.stop(&native).await;
+                            runs.stop(&native, "the conversation declined the follow-up").await;
                         }
                     }
                 }
@@ -466,7 +466,7 @@ impl OwnRuns {
         Some(info["data"].clone())
     }
 
-    async fn stop(&self, native: &str) {
+    async fn stop(&self, native: &str, reason: &str) {
         let Some(used) = self.server.observe().await else {
             return;
         };
@@ -474,6 +474,7 @@ impl OwnRuns {
             Some(info) => info["location"]["directory"].as_str().map(PathBuf::from),
             None => None,
         };
+        eprintln!("Stopping OpenCode session {native} because {reason}");
         let at = format!("api/session/{}/interrupt", encode(native));
         if let Err(failure) = used
             .call(Method::POST, &at, None, directory.as_deref())

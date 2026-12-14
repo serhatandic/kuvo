@@ -505,6 +505,15 @@ impl SessionStore {
         Ok(if changed { Viewed::Read { idle } } else { Viewed::Gone })
     }
 
+    /// Read the start of a long turn without paging back through its steps.
+    pub async fn message_created(&self, id: &str, message: &str) -> io::Result<Option<u64>> {
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        let message = message.to_owned();
+        tokio::task::spawn_blocking(move || {
+            Ok(super::read_row(&folder, &message)?.and_then(|row| row["time"]["created"].as_u64()))
+        }).await?
+    }
+
     pub async fn has_message(&self, id: &str, message: &str) -> io::Result<bool> {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
@@ -572,7 +581,7 @@ impl SessionStore {
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
                     .ok_or_else(unreadable)?;
-                if matches!(key.as_str(), "startedSessions" | "answeredSessions" | "sendResults") {
+                if matches!(key.as_str(), "startedSessions" | "answeredSessions" | "sendResults" | "toolResults") {
                     let starts = kuvo
                         .entry(key)
                         .or_insert_with(|| Value::Object(Map::new()))

@@ -175,7 +175,7 @@ test("a started session promises a finished notice only to the conversation that
   const outside = await begin({ ...given, task: "Review the other files." });
   assert.equal(outside.status, 200, outside.text);
   assert.equal(outside.json.wakes, undefined);
-  assert.equal(await heard("Review the other files.", "Its task never reached its agent."), firstTold("Review the other files."));
+  assert.ok(firstTold(await heard("Review the other files.", "Its task never reached its agent."), "Review the other files."));
 });
 
 test("a session started in a recorded worktree is told its worktree and branch", { timeout: 45000 }, async t => {
@@ -192,7 +192,7 @@ test("a session started in a recorded worktree is told its worktree and branch",
   assert.ok(told.includes(`You work in a git worktree of this project, on the branch ${branch}, so your changes stay apart from the user's own checkout at ${project} until they merge them. Make your changes here, not there.`), told);
   const plain = await begin({ folder: project, task: "Work in the project." });
   assert.equal(plain.status, 200, plain.text);
-  assert.equal(await heard("Work in the project.", "Its task never reached its agent."), firstTold("Work in the project."));
+  assert.ok(firstTold(await heard("Work in the project.", "Its task never reached its agent."), "Work in the project."));
 });
 
 test("session Delete and Delete All confirm which worktrees and saved changes go with them", { timeout: 45000 }, async t => {

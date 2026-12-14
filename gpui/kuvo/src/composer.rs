@@ -1,6 +1,6 @@
 //! The composer: the text field, the model and effort chips, and Send (Stop while a run is under
 //! way and nothing's written). What's written goes to the box through `kuvo_box`'s draft send, as a
-//! message for the agent, whatever it starts with. "@" and "&" offer what the box suggests as you
+//! message for the agent, whatever it starts with. "@" offers what the box suggests as you
 //! type.
 //!
 //! In a new conversation (the landing view) Send starts it on the box, in the project picked, then
@@ -26,7 +26,7 @@ use kuvo_box::client::DraftReceiptStatus;
 use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_title};
 use kuvo_box::typed::ModelRef;
 use kuvo_box::groups::GroupMember;
-use kuvo_box::mentions::{For, Mention};
+use kuvo_box::mentions::{BotFace, Mention};
 use kuvo_box::session_context::{ContextSize, short_tokens};
 use kuvo_box::quoting::{self, Quote};
 use kuvo_box::parts::{Delivery, File};
@@ -291,7 +291,7 @@ pub struct Note {
 pub struct Offer {
     pub name: String,
     pub summary: String,
-    /// What it is, for a mention: a file, a folder, a bot or a session.
+    pub bot: Option<BotFace>,
     pub icon: Option<IconName>,
 }
 
@@ -427,17 +427,17 @@ pub struct Composer {
     context_reads: u64,
     /// The keyboard to come back to the field as it's next drawn (a reply added from its box).
     focus_field: bool,
-    /// What "@" or "&" suggests for the mention being typed (the box's: `sessions.mentions`, or in a
+    /// What "@" suggests for the mention being typed (the box's: `sessions.mentions`, or in a
     /// group chat `groups.mentions`), and which mention that was; which read of them is the latest.
     mentions: Vec<Mention>,
-    mentions_for: Option<(For, String)>,
+    mentions_for: Option<String>,
     mention_reads: u64,
     /// A mention's suggestions asked for and not answered yet.
     mention_pending: bool,
-    /// The agents and sessions picked from "&"'s list, by what went in the message: the send names
+    /// The agents and sessions picked from "@"'s list, by what went in the message: the send names
     /// those still in it.
     named: Vec<(String, String)>,
-    /// A group chat's bots, as its box lists them: "&" offers them, and each face asks one.
+    /// A group chat's bots, as its box lists them: "@" offers them, and each face asks one.
     members: Vec<GroupMember>,
     /// What the empty field says.
     placeholder: SharedString,
@@ -835,13 +835,13 @@ impl Composer {
         }
     }
 
-    /// "&Name " where the message goes on: the bot's asked by name.
+    /// "@Name " where the message goes on: the bot's asked by name.
     pub fn ask(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut text = self.text(cx);
         if !text.is_empty() && !text.ends_with(char::is_whitespace) {
             text.push(' ');
         }
-        text.push_str(&format!("&{name} "));
+        text.push_str(&format!("@{name} "));
         self.field.update(cx, |field, cx| field.set_text(text, cx));
         window.focus(&self.field.focus_handle(cx), cx);
         cx.notify();
@@ -949,6 +949,8 @@ impl Composer {
         };
         self.client = client;
         self.on = key.clone();
+        self.mentions_for = None;
+        self.read_mentions(cx);
         self.picked = None;
         self.picked_approval = None;
         self.confirming_full_access = false;
@@ -1641,7 +1643,7 @@ impl Composer {
         };
         // (Its files go with it as its box takes them, read as it goes: `go`.)
         let files = std::mem::take(&mut self.attached);
-        // The agents picked from "&"'s list that are still named in it.
+        // The agents picked from "@"'s list that are still named in it.
         draft.named = self.named.iter().filter(|(text, _)| mentioned(&draft.text, text)).map(|(_, session)| session.clone()).collect();
         draft.named.dedup();
         draft.refusal = self.models.state.as_ref().and_then(|state| state.refusal.clone());
@@ -2638,12 +2640,13 @@ impl Composer {
     /// The mention being typed, if one is, and what the box suggests for it: read as it changes.
     fn read_mentions(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        // A group chat's "&" (its bots, then guests) or a conversation's "@" and "&", by where it goes.
-        let (place, typed) = match &self.target {
-            Target::Group { id } => (Place::Group(id.clone()), group_mention_query(&text).map(|(_, query)| (For::Agents, query.to_owned()))),
-            Target::Session { id, .. } => (Place::Session(id.clone()), mention_query(&text).map(|(wanted, _, query)| (wanted, query.to_owned()))),
+        let place = match &self.target {
+            Target::Group { id } => Place::Group(id.clone()),
+            Target::Session { id, .. } => Place::Session(Some(id.clone())),
+            Target::New(_) if !self.item_editor => Place::Session(None),
             _ => return,
         };
+        let typed = mention_query(&text).map(|(_, query)| query.to_owned());
         if typed == self.mentions_for {
             return;
         }
@@ -2652,7 +2655,7 @@ impl Composer {
         // What was suggested for what was typed before goes: the list waits for the box's answer.
         self.mentions.clear();
         let read = self.mention_reads;
-        let Some((wanted, query)) = typed else {
+        let Some(query) = typed else {
             self.mention_pending = false;
             return;
         };
@@ -2662,7 +2665,7 @@ impl Composer {
         let client = self.client.clone();
         let ask = move || match &place {
             Place::Group(group) => client.group_mentions(group, &query),
-            Place::Session(session) => client.mentions(session, wanted, &query),
+            Place::Session(session) => client.mentions(session.as_deref(), &query),
         };
         if self.live {
             // Asked once typing pauses a moment, not on every key.
@@ -2689,25 +2692,21 @@ impl Composer {
         }
     }
 
-    /// What the list over the field offers now: what "@" or "&" suggests while a mention's being
+    /// What the list over the field offers now: what "@" suggests while a mention's being
     /// typed. Each as it shows: its name, and what's beside it.
     pub fn shown_offers(&self, cx: &App) -> Vec<Offer> {
         let text = self.text(cx);
-        let typing = match self.target {
-            Target::Group { .. } => group_mention_query(&text).is_some(),
-            _ => mention_query(&text).is_some(),
-        };
-        if typing && self.list_dismissed.as_deref() != Some(text.as_str()) {
+        if mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str()) {
             return self.mentions.iter().map(|mention| Offer {
-                    name: mention.title.clone(),
-                    summary: mention.detail.clone().unwrap_or_default(),
-                    icon: Some(match mention.kind.as_str() {
-                        "folder" => IconName::Folder,
-                        "bot" => IconName::Bot,
-                        "session" => IconName::Message,
-                        _ => IconName::File,
-                    }),
-                }).collect();
+                name: mention.title.clone(),
+                summary: mention.detail.clone().unwrap_or_default(),
+                bot: mention.bot.clone(),
+                icon: match mention.kind.as_str() {
+                    "bot" if mention.bot.is_some() => None,
+                    "bot" => Some(IconName::Bot),
+                    _ => Some(IconName::Message),
+                },
+            }).collect();
         }
         Vec::new()
     }
@@ -2716,17 +2715,14 @@ impl Composer {
     /// named when it's sent.
     fn mention_pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        let start = match self.target {
-            Target::Group { .. } => group_mention_query(&text).map(|(start, _)| start),
-            _ => mention_query(&text).map(|(_, start, _)| start),
-        };
-        let Some(start) = start else { return };
+        let Some((start, _)) = mention_query(&text) else { return };
         let Some(mention) = self.mentions.get(at.min(self.mentions.len().saturating_sub(1))).cloned() else { return };
         if let Some(session) = &mention.session {
             self.named.retain(|(text, _)| text != &mention.text);
             self.named.push((mention.text.clone(), session.clone()));
         }
         let joined = format!("{}{} ", &text[..start], mention.text);
+        self.list_dismissed = Some(joined.clone());
         self.field.update(cx, |field, cx| field.set_text(joined, cx));
         window.focus(&self.field.focus_handle(cx), cx);
         cx.notify();
@@ -2754,6 +2750,11 @@ impl Composer {
                 .detail(offer.summary.clone())
                 .highlighted(ix == self.list_at)
                 .on_click(cx.listener(move |this, _, window, cx| this.list_pick(ix, window, cx)));
+            if let Some(bot) = &offer.bot {
+                let selector = format!("mention-face-{}", bot.id);
+                let face = crate::bot_face::bot_face(&bot.id, &bot.look, kuvo_ui::AvatarSize::Tiny.pixels());
+                return item.leading(div().debug_selector(move || selector).child(face));
+            }
             match offer.icon {
                 Some(icon) => item.leading_icon(icon),
                 None => item,
@@ -3050,7 +3051,7 @@ impl Composer {
                 .bg(c.sunken)
                 .border_1()
                 .border_color(c.border)
-                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(IconName::Bolt).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
+                .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(crate::model_picker::approval_icon(&Approval::FullAccess)).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(FULL_ACCESS_CONFIRMATION))
                 .child(
                     div()
@@ -3113,31 +3114,10 @@ fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, fol
     (offered, said_all, state)
 }
 
-/// The mention being typed at the end of `text`: "@" a file (a word with no spaces), or "&" an
-/// agent or session (names have spaces, so it runs on to the line's end), each starting a word.
-/// Which, where its mark is, and what's typed after it. As the Mac's `Mentions.query` and
-/// `AgentReferences.query` read it.
-pub fn mention_query(text: &str) -> Option<(For, usize, &str)> {
+/// A name starts at a word boundary and may contain spaces, up to the end of the line.
+pub fn mention_query(text: &str) -> Option<(usize, &str)> {
     let starts_word = |at: usize| at == 0 || text[..at].chars().next_back().is_some_and(char::is_whitespace);
-    let file = text.rfind('@').filter(|at| starts_word(*at)).filter(|at| !text[at + 1..].contains(char::is_whitespace));
-    let agent = text.rfind('&').filter(|at| starts_word(*at)).filter(|at| {
-        let rest = &text[at + 1..];
-        !rest.starts_with(char::is_whitespace) && !rest.contains('\n')
-    });
-    match (file, agent) {
-        (Some(file), Some(agent)) if agent > file => Some((For::Agents, agent, &text[agent + 1..])),
-        (Some(file), _) => Some((For::Files, file, &text[file + 1..])),
-        (None, Some(agent)) => Some((For::Agents, agent, &text[agent + 1..])),
-        (None, None) => None,
-    }
-}
-
-/// The bot being named at the end of `text` in a group chat: "&" (as the chat names its bots), or
-/// "@" (as you might write it), starting a word, a name running over spaces to the line's end.
-/// Where its mark is, and what's typed after it.
-pub fn group_mention_query(text: &str) -> Option<(usize, &str)> {
-    let starts_word = |at: usize| at == 0 || text[..at].chars().next_back().is_some_and(char::is_whitespace);
-    let at = text.rfind(['&', '@']).filter(|at| starts_word(*at))?;
+    let at = text.rfind('@').filter(|at| starts_word(*at))?;
     let rest = &text[at + 1..];
     (!rest.starts_with(char::is_whitespace) && !rest.contains('\n')).then_some((at, rest))
 }
@@ -3145,10 +3125,10 @@ pub fn group_mention_query(text: &str) -> Option<(usize, &str)> {
 /// Where a mention's suggestions are asked: a group chat, or a conversation.
 enum Place {
     Group(String),
-    Session(String),
+    Session(Option<String>),
 }
 
-/// Whether `name` (as "&" put it in) is still in `text`, as a word of its own.
+/// Whether `name` (as "@" put it in) is still in `text`, as a word of its own.
 fn mentioned(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(at, _)| {
         let after = text[at + name.len()..].chars().next();
@@ -3304,7 +3284,7 @@ pub fn field_line(field: impl IntoElement, send: impl IntoIterator<Item = AnyEle
         .flex()
         .items_end()
         .gap(space::S1)
-        .child(div().flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
+        .child(div().debug_selector(|| "composer-field".into()).flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
         .child(div().flex_none().flex().items_center().gap(space::S1).children(send))
 }
 
@@ -3597,19 +3577,17 @@ mod tests {
 
     #[test]
     fn the_mention_being_typed_is_read_from_the_end() {
-        assert_eq!(mention_query("look at @sche").map(|(w, at, q)| (w, at, q.to_owned())), Some((For::Files, 8, "sche".into())));
-        assert!(mention_query("look at @schema.ts now").is_none(), "a file's word ended");
-        assert!(mention_query("me@example").is_none(), "not a word's start");
-        // An agent's name runs over spaces, to the line's end.
-        assert_eq!(mention_query("ask &Rate lim").map(|(w, _, q)| (w, q.to_owned())), Some((For::Agents, "Rate lim".into())));
-        assert!(mention_query("& then").is_none());
-        assert_eq!(mention_query("@a.ts and &Mi").map(|(w, _, _)| w), Some(For::Agents), "the later one");
+        assert_eq!(mention_query("ask @Rate lim"), Some((4, "Rate lim")));
+        assert_eq!(mention_query("@A and @Mi"), Some((7, "Mi")));
+        assert!(mention_query("me@example").is_none());
+        assert!(mention_query("&Mi").is_none());
+        assert!(mention_query("@ then").is_none());
     }
 
     #[test]
     fn an_agent_picked_is_named_while_its_name_stays() {
-        assert!(mentioned("ask &Mira about it", "&Mira"));
-        assert!(!mentioned("ask &Miranda", "&Mira"));
-        assert!(!mentioned("ask her", "&Mira"));
+        assert!(mentioned("ask @Mira about it", "@Mira"));
+        assert!(!mentioned("ask @Miranda", "@Mira"));
+        assert!(!mentioned("ask her", "@Mira"));
     }
 }

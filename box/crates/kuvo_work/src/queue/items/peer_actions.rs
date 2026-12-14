@@ -330,7 +330,11 @@ impl Writer {
             RequestKind::LabelRestore => {
                 let value = act.body.unwrap_or_default()["value"].clone();
                 if value.get("dryRun").is_some_and(|given| given != false) {
-                    Err(bad("Update the box and retry the preview."))
+                    let view = self.peers.view();
+                    let sender = kuvo_wire::keys::decode_exact(peer)
+                        .and_then(|key| view.roster.member(&key))
+                        .map_or("This computer", |member| member.name.as_str());
+                    Err(bad(kuvo_peers::needs_newer_kuvo(sender, "preview a label restore")))
                 } else {
                     self.reads.restore_labels.here(value, false).await
                 }

@@ -22,6 +22,11 @@ relay.server.listen(port, env.HOST ?? '0.0.0.0', () => {
   console.log(`Kuvo Link relay on ${port}`);
 });
 
+// One server-wide sample for the capacity chart. Keep it separate from app analytics.
+setInterval(() => {
+  console.log(JSON.stringify({ relay_capacity: relay.takeCapacity() }));
+}, 60_000).unref();
+
 // Counts only: who talks to whom stays out of the logs. How many are connected, and how many the
 // relay's limits turned away or cut off.
 setInterval(() => {

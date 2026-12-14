@@ -23,7 +23,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, IconSize, StyledType, TextRole,
     row::{NavRow, SectionHeader},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::{spinner, status_words},
+    small::status_words,
     theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
 };
 
@@ -35,7 +35,7 @@ use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
 use crate::queue::marks::{label_dot, no_label_dot};
 use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
-use crate::settings::{AddMachine, Opened, Pick, SettingsView};
+use crate::settings::{Opened, Pick, SettingsView};
 use crate::time;
 use kuvo_box::follow::Followed;
 
@@ -95,6 +95,8 @@ pub struct Picked;
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
+    AddBotItem(String),
+    BotItem(String),
     PairAgain,
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
@@ -107,8 +109,6 @@ pub enum Go {
     Sessions,
     /// Your computers read again (something was done to them), where they aren't followed.
     ReadComputers,
-    /// The Computers area's Add a Computer page.
-    AddMachine,
     /// A place in Computers: Plans (`plans`), or a computer's page (`computer:<key>`).
     Computers(String),
     /// A row in Settings opened this address (it's open already).
@@ -166,7 +166,6 @@ pub struct AreaView {
     /// Settings' own view: its sidebar drawn here, its pages as the main view.
     settings: Option<gpui::Entity<SettingsView>>,
     _settings_picks: Option<gpui::Subscription>,
-    _settings_adds: Option<gpui::Subscription>,
     _settings_shows: Option<gpui::Subscription>,
     _settings_opens: Option<gpui::Subscription>,
     _settings_integrations: Option<gpui::Subscription>,
@@ -232,7 +231,6 @@ impl AreaView {
                 }
             })
         });
-        let adds = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, _: &AddMachine, cx| cx.emit(Go::AddMachine)));
         let shows = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::ShowInComputers, cx| cx.emit(Go::Computers(asked.0.clone()))));
         let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.address.clone()))));
         let integrations = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::OpenIntegration, cx| cx.emit(Go::Integration(asked.id.clone(), asked.computer.clone()))));
@@ -243,6 +241,8 @@ impl AreaView {
             .map(|page| {
                 vec![
                     cx.subscribe(page, |this: &mut AreaView, _, event: &BotsEvent, cx| match event {
+                        BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
+                        BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
@@ -310,7 +310,12 @@ impl AreaView {
             })
             .unwrap_or_default();
         let this_mac = client.here();
-        let computers_page = (area == Area::Computers).then(|| cx.new(|cx| ComputersView::new(client.clone(), live, this_mac, cx)));
+        // (Your computers are Settings': each one's Overview, Add a Computer and Plans.)
+        let computers_page = (area == Area::Settings).then(|| cx.new(|cx| ComputersView::new(client.clone(), live, this_mac, cx)));
+        if let (Some(settings), Some(page)) = (&settings, &computers_page) {
+            let page = page.clone();
+            settings.update(cx, |settings, cx| settings.set_computers_page(page, cx));
+        }
         let computers_subscriptions = computers_page
             .as_ref()
             .map(|page| {
@@ -318,10 +323,8 @@ impl AreaView {
                     // (A computer's settings are Settings'.)
                     ComputersEvent::Select(Some(key)) if key.starts_with("box/") => cx.emit(Go::Setting(key.clone())),
                     ComputersEvent::Select(Some(key)) => this.pick(key.clone(), cx),
-                    ComputersEvent::Select(None) => {
-                        this.select(None, cx);
-                        cx.emit(Picked);
-                    }
+                    // (Add a Computer left: the window's own computer.)
+                    ComputersEvent::Select(None) => this.pick("this".into(), cx),
                     ComputersEvent::Sessions => cx.emit(Go::Sessions),
                     ComputersEvent::Open(session) => cx.emit(Go::Session(session.clone())),
                     ComputersEvent::PairAgain => cx.emit(Go::PairAgain),
@@ -356,7 +359,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -577,7 +580,7 @@ impl AreaView {
         self.queue_page.as_ref()
     }
 
-    /// Computers' main view, in the Computers area.
+    /// Your computers' view: Settings draws it as a computer's Overview, Add a Computer and Plans.
     pub fn computers_page(&self) -> Option<&gpui::Entity<ComputersView>> {
         self.computers_page.as_ref()
     }
@@ -585,9 +588,6 @@ impl AreaView {
     /// The area's own main view, for what's picked: a bot's page or New Bot, a group chat, its
     /// editor or New Group, the Work Queue or one of its items, your computers or one of them.
     pub fn main(&self) -> Option<gpui::AnyView> {
-        if let Some(page) = &self.computers_page {
-            return Some(page.clone().into());
-        }
         if let Some(page) = &self.queue_page {
             return Some(page.clone().into());
         }
@@ -891,11 +891,6 @@ impl AreaView {
                     _ => said.labels.iter().any(|label| label.id == id),
                 }),
             },
-            (Area::Computers, "computer") => match &self.computers {
-                Reading::NotYet => None,
-                Reading::Failed(_) => Some(true),
-                Reading::Ready(computers) => Some(computers.iter().any(|computer| computer.key == id)),
-            },
             _ => Some(true),
         }
     }
@@ -942,8 +937,13 @@ impl AreaView {
     /// Settings shows the section picked (its first, Clock, for none); Bots, what's picked.
     fn show_section(&mut self, cx: &mut Context<Self>) {
         if let (Some(settings), Some(place)) = (&self.settings, self.selected.clone()) {
-            // (A section named alone, "Accounts", is the window's computer's.)
-            let place = if place.starts_with("yours/") || place.starts_with("box/") { place } else { crate::settings::box_key("", &place.to_lowercase().replace(' ', "-")) };
+            // (A place in your computers' view, "add", "plans", "computer:<key>", is Settings'
+            // own; a section named alone, "Accounts", is the window's computer's.)
+            let place = match crate::settings::computers_place(&place) {
+                Some(place) => place,
+                None if place.starts_with("yours/") || place.starts_with("box/") => place,
+                None => crate::settings::box_key("", &place.to_lowercase().replace(' ', "-")),
+            };
             settings.update(cx, |settings, cx| settings.set_place(&place, cx));
             // (A section named alone, "Accounts", is kept as the place it came to.)
             self.selected = Some(settings.read(cx).place());
@@ -960,10 +960,6 @@ impl AreaView {
             let key = self.selected.clone();
             page.update(cx, |page, cx| page.show(key.as_deref(), cx));
         }
-        if let Some(page) = &self.computers_page {
-            let key = self.selected.clone();
-            page.update(cx, |page, cx| page.show(key.as_deref(), cx));
-        }
     }
 
     /// The page's title: what's picked, named as its row is.
@@ -972,14 +968,6 @@ impl AreaView {
             return settings.read(cx).title();
         }
         let Some(key) = self.selected.as_deref() else { return self.area.name().into() };
-        // (Computers names its place once: the area, or Plans, or Add a Computer.)
-        if self.area == Area::Computers {
-            return match key {
-                "add" => "Add a Computer".into(),
-                _ if key == "plans" || key.starts_with("plans:") => "Plans".into(),
-                _ => self.area.name().into(),
-            };
-        }
         let (kind, id) = key.split_once(':').unwrap_or((key, ""));
         let named = match kind {
             "bot" => ready(&self.bots).and_then(|bots| bots.bots.iter().find(|bot| bot.id == id).map(|bot| bot.name.clone())),
@@ -1061,7 +1049,6 @@ impl Render for AreaView {
             Area::Bots if compact => self.bot_avatars(cx),
             Area::Bots => self.bots_rows(cx),
             Area::Queue => self.queue_rows(cx),
-            Area::Computers => self.computer_rows(cx),
             Area::Settings | Area::Insights | Area::Library | Area::Marketplace => Vec::new(),
             Area::Sessions => Vec::new(),
         };
@@ -1489,7 +1476,7 @@ impl AreaView {
         // it has no row. It's no label: nothing to edit or remove.
         let key = crate::queue::NO_LABEL_KEY;
         let selected = self.is_selected(key);
-        if let Some(n) = counts.no_label_open.filter(|n| !queue.labels.is_empty() && (*n > 0 || selected)) {
+        if let Some(n) = counts.no_label_open.filter(|n| *n > 0 || selected) {
             let row = NavRow::new("label-none", "No Label")
                 .leading(div().flex().items_center().justify_center().size(px(16.)).child(no_label_dot(cx)))
                 .trailing(open("label-none".into(), Some(n), selected))
@@ -1499,118 +1486,6 @@ impl AreaView {
         }
         rows
     }
-
-    /// Your computers as the box lists them (`kuvo/computers`), the one this window shows first;
-    /// machines that Macs of different setups share, under their own header.
-    fn computer_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        // All of them, side by side: the area's own page.
-        let all = NavRow::new("computers-all", "All Computers").icon(kuvo_ui::IconName::Computer).selected(self.selected.is_none()).on_click(cx.listener(|this, _, _, cx| {
-            this.select(None, cx);
-            cx.emit(Picked);
-        }));
-        let mut rows = vec![
-            div().debug_selector(|| "computers-all".into()).pb(space::S0_5).child(all).into_any_element(),
-            SectionHeader::new("computers", "Your Computers").into_any_element(),
-        ];
-        let add_row = |this: &Self, cx: &mut Context<Self>| {
-            let row = NavRow::new("computers-add-row", "Add a Computer…").leading(Icon::new(kuvo_ui::IconName::Plus).color(c.icon)).muted(true).selected(this.is_selected("add")).on_click(this.row_click("add".into(), cx));
-            div().debug_selector(|| "computers-add-row".into()).pt(space::S1).child(row).into_any_element()
-        };
-        let computers = match &self.computers {
-            // (The computer this window shows is known without the list: its row stays.)
-            Reading::NotYet => {
-                rows.push(self.this_row(cx));
-                rows.push(loading("computers-loading", "Loading your computers…"));
-                rows.push(add_row(self, cx));
-                return rows;
-            }
-            Reading::Failed(why) => {
-                rows.push(self.this_row(cx));
-                rows.push(CouldntLoad::new("computers-failed", "Your other computers couldn’t be read.").then(why.clone()).dense().into_any_element());
-                rows.push(add_row(self, cx));
-                return rows;
-            }
-            Reading::Ready(computers) => computers,
-        };
-        if !computers.iter().any(|computer| computer.here) {
-            rows.push(self.this_row(cx));
-        }
-        rows.extend(computers.iter().map(|computer| self.computer_row(computer, cx)));
-        rows.extend(self.joining.iter().map(|machine| joining_row(machine, cx)));
-        rows.push(add_row(self, cx));
-        rows
-    }
-
-    /// The row of the computer this window shows, while the box's list isn't read: the window
-    /// knows which it is, and what its `kuvo/info` said it is; nothing is claimed of its reach
-    /// (no dot), which only the list says.
-    fn this_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = Computer { name: self.this_box.to_string(), kind: self.this_kind.clone(), here: true, ..Default::default() };
-        self.computer_row(&this, cx)
-    }
-
-    /// A computer in the sidebar, one line: its tile, its name, and at the right what's at work
-    /// there, "away", or a spinner while a sandbox gets ready (#5368, 2A).
-    fn computer_row(&self, computer: &Computer, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        // The one this window shows is picked as "this"; it's named as its box names it.
-        let (key, id) = if computer.here { ("this".to_owned(), "this".to_owned()) } else { (computer_key(computer), computer.key.clone()) };
-        let name = if computer.name.is_empty() { self.this_box.to_string() } else { computer.name.clone() };
-        let selected = self.is_selected(&key);
-        let row_bg = selected.then(|| c.sidebar.blend(c.selected));
-        let selector = format!("computer-{id}");
-        let faint = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-        let meta = |words: String| div().flex_none().text_role(TextRole::Meta).text_color(faint).child(words).into_any_element();
-        let getting_ready = computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready());
-        let right: Option<AnyElement> = if getting_ready {
-            let spin = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
-            Some(div().flex_none().child(spinner(SharedString::from(format!("computer-spin-{id}")), IconSize::Nav, spin)).into_any_element())
-        } else if let Some(line) = computer.sandbox.as_ref().and_then(|sandbox| sandbox.line.clone()) {
-            // A sandbox's own line, as its box says it: ended (its days to export), red at the last.
-            let words = line.short.clone().unwrap_or(line.words.clone());
-            Some(if line.urgent() { div().flex_none().text_role(TextRole::Meta).text_color(c.danger).child(words).into_any_element() } else { meta(words) })
-        } else if computer.sandbox.is_some() && computer.reach == "connecting" && !computer.title.is_empty() {
-            // Being woken: its box's quiet word ("Waking…").
-            Some(meta(computer.title.clone()))
-        } else if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some()) {
-            // On standby it's available: it wakes when used.
-            computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
-        } else if !computer.here && computer.reach == "away" {
-            // (The box's word for it: "Offline".)
-            Some(meta(crate::computers::offline_word(computer)))
-        } else {
-            computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
-        };
-        let meta_selector = format!("computer-meta-{id}");
-        let mut row = NavRow::new(SharedString::from(selector.clone()), name).leading(crate::computers::tile(computer, px(24.), cx)).selected(selected).on_click(self.row_click(key, cx));
-        if let Some(right) = right {
-            row = row.trailing(div().debug_selector(move || meta_selector).flex_none().child(right));
-        }
-        div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element()
-    }
-}
-
-/// A machine still joining: a quiet tile and the box's short words, muted; it has no page yet.
-fn joining_row(machine: &Computer, cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let selector = format!("computer-joining-{}", machine.name);
-    div()
-        .debug_selector(move || selector)
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .px(space::S2)
-        .py(space::S1_5)
-        .mb(space::S0_5)
-        .child(crate::computers::quiet_tile(machine, px(28.), cx))
-        .child(two_lines(machine.name.clone(), div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(machine.title.clone()), &c))
-        .into_any_element()
-}
-
-/// What a computer's row is picked by.
-fn computer_key(computer: &Computer) -> String {
-    format!("computer:{}", computer.key)
 }
 
 /// A computer's line under its name, from the box's facts: the one this window shows says so; one
@@ -1696,7 +1571,7 @@ pub fn placeholder(area: Area, title: SharedString) -> AnyElement {
 
 /// A new view for each area past Sessions.
 pub fn views(client: &BoxClient, live: bool, cx: &mut App) -> Vec<(Area, gpui::Entity<AreaView>)> {
-    [Area::Bots, Area::Queue, Area::Computers, Area::Settings].into_iter().map(|area| (area, cx.new(|cx| AreaView::new(area, client.clone(), live, cx)))).collect()
+    [Area::Bots, Area::Queue, Area::Settings].into_iter().map(|area| (area, cx.new(|cx| AreaView::new(area, client.clone(), live, cx)))).collect()
 }
 
 #[cfg(test)]

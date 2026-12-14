@@ -509,6 +509,23 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn bot_page_discussion_and_information_cannot_launch_other_work() {
+        let bench = Bench::new();
+        let discussion = json!({"type":"user","metadata":{"kuvo":{"news":[{"group":"grp_team"}]}}});
+        let info = crate::LetterText::from_agent("Lead", "ses_other", "", &Value::Null, false, Some(false), false);
+        let letter = json!({"type":"user","metadata":info.metadata});
+        for tool in ["start_session", "send_message"] {
+            for prompt in [&discussion, &letter] {
+                bench.runs(LEAD, &[tool]);
+                bench.agents.rows.lock().unwrap().get_mut(LEAD).unwrap().push(prompt.clone());
+                assert!(!bench.engine.bot_can_delegate(LEAD).await);
+                bench.agents.rows.lock().unwrap().get_mut(LEAD).unwrap().insert(1, json!({"type":"idle"}));
+                assert!(bench.engine.bot_can_delegate(LEAD).await);
+            }
+        }
+    }
+
     fn item() -> Value {
         json!({ "item": "#5" })
     }
